@@ -741,6 +741,17 @@ impl DockState {
                         media_chip_radius_px,
                     );
                 }
+                let pulse = self
+                    .ai_reset_alerts
+                    .contains(&widgets::canonical_widget_id(wv.id));
+                if wv.pulsing != pulse {
+                    wv.pulsing = pulse;
+                    if pulse {
+                        self.dcomp.pulse_node_opacity(&wv.node, 0.25, 1.2);
+                    } else {
+                        wv.node.set_opacity(1.0);
+                    }
+                }
                 wv.set_chip_opacity(1.0);
                 wv.node
                     .set_transform(1.0, 1.0, (wx * dpi).round(), (widget_top * dpi).round());

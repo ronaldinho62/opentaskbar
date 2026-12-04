@@ -129,6 +129,86 @@ fn claude_oauth_token_expiry_includes_a_one_minute_margin() {
 }
 
 #[test]
+fn ai_reset_watch_fires_once_per_passed_future_reset() {
+    let now = 1_800_000_000_000;
+    let mut watch = AiResetWatch::default();
+    // A reset already in the past when first seen (stale cache, startup) never fires.
+    assert!(!watch.observe(Some(now - 1), now));
+    assert!(!watch.observe(None, now));
+    // A future reset fires exactly once after it passes, even with no new data.
+    assert!(!watch.observe(Some(now + 60_000), now));
+    assert!(!watch.observe(Some(now + 60_000), now + 59_999));
+    assert!(watch.observe(Some(now + 60_000), now + 60_000));
+    assert!(!watch.observe(Some(now + 60_000), now + 120_000));
+    assert!(!watch.observe(None, now + 180_000));
+    // The next window arms it again; a fetch that lands after the reset still fires.
+    assert!(!watch.observe(Some(now + 300_000), now + 200_000));
+    assert!(watch.observe(Some(now + 18_300_000), now + 301_000));
+    assert!(!watch.observe(Some(now + 18_300_000), now + 302_000));
+}
+
+#[test]
+fn ai_window_countdown_follows_the_clock_between_fetches() {
+    let window = AiWindowData {
+        label: "5h".to_owned(),
+        used: 0.5,
+        reset_text: "fetched".to_owned(),
+        reset_unix_ms: Some(3_700_000),
+    };
+    assert_eq!(window.live_reset_text(100), "1h 0m");
+    assert_eq!(window.live_reset_text(3_100), "10m");
+    let undated = AiWindowData {
+        reset_unix_ms: None,
+        ..window
+    };
+    assert_eq!(undated.live_reset_text(3_100), "fetched");
+}
+
+#[test]
+fn ai_percent_mode_reads_legacy_switch_and_reports_left_or_used() {
+    let with = |value: serde_json::Value| {
+        let mut settings = DockSettings::default();
+        crate::widgets::set_setting(&mut settings, AI_SHOW_PERCENT_SETTING, value);
+        AiPercentMode::from_settings(&settings)
+    };
+    assert_eq!(
+        AiPercentMode::from_settings(&DockSettings::default()),
+        AiPercentMode::Off
+    );
+    assert_eq!(with(serde_json::json!(true)), AiPercentMode::Remaining);
+    assert_eq!(with(serde_json::json!(false)), AiPercentMode::Off);
+    assert_eq!(with(serde_json::json!("Used")), AiPercentMode::Used);
+    assert_eq!(
+        with(serde_json::json!("remaining")),
+        AiPercentMode::Remaining
+    );
+    assert_eq!(with(serde_json::json!("bogus")), AiPercentMode::Off);
+    for mode in [
+        AiPercentMode::Off,
+        AiPercentMode::Remaining,
+        AiPercentMode::Used,
+    ] {
+        assert_eq!(with(serde_json::json!(mode.setting_value())), mode);
+    }
+    // The bar fills by usage in Used mode and by the remaining share otherwise, so it always
+    // agrees with the printed percent.
+    assert_eq!(AiPercentMode::Used.bar_ratio(0.8), 0.8);
+    assert_eq!(AiPercentMode::Used.bar_ratio(1.4), 1.0);
+    for mode in [AiPercentMode::Off, AiPercentMode::Remaining] {
+        assert_eq!(
+            mode.bar_ratio(0.8),
+            crate::design::remaining_quota_ratio(0.8)
+        );
+    }
+    assert_eq!(AiPercentMode::Off.percent(0.3), None);
+    assert_eq!(AiPercentMode::Used.percent(0.3), Some(30));
+    assert_eq!(
+        AiPercentMode::Remaining.percent(0.3),
+        Some((crate::design::remaining_quota_ratio(0.3) * 100.0).round() as u32)
+    );
+    assert_eq!(AiPercentMode::Used.percent(1.4), Some(100));
+}
+#[test]
 fn day_progress_respects_leap_year_and_first_day_of_week() {
     // 2024 is a leap year (366 days). Dec 31 noon = (365 + 0.5) / 366.
     let (day, _, year_leap, left) = day_progress_for(2024, 12, 31, 2, 12, 0, 1);

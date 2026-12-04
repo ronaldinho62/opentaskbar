@@ -27,6 +27,9 @@ pub struct WidgetVisual {
     pub(crate) expand: f32,
     pub(crate) expand_velocity: f32,
     pub(crate) glass_hover: Option<GlassChipHover>,
+    /// The chip content runs a compositor opacity pulse (AI quota reset alert);
+    /// static opacity updates leave `node` alone until it stops.
+    pub(crate) pulsing: bool,
 }
 
 impl WidgetVisual {
@@ -34,9 +37,11 @@ impl WidgetVisual {
         if self.has_collapsible_surfaces
             && let Some(summary_node) = &self.summary_node
         {
-            self.node.set_opacity(opacity * self.expand);
+            if !self.pulsing {
+                self.node.set_opacity(opacity * self.expand);
+            }
             summary_node.set_opacity(opacity * (1.0 - self.expand));
-        } else {
+        } else if !self.pulsing {
             self.node.set_opacity(opacity);
         }
     }
@@ -894,6 +899,10 @@ pub struct DockState {
     pub(crate) pressed_tray_pin: Option<String>,
     pub(crate) pressed_bin: bool,
     pub(crate) pressed_widget: Option<&'static str>,
+    /// Per-provider watch of the 5-hour quota reset moment.
+    pub(crate) ai_reset_watches: Vec<(&'static str, crate::widgets::telemetry::AiResetWatch)>,
+    /// AI usage chips blinking after a quota reset until clicked.
+    pub(crate) ai_reset_alerts: Vec<&'static str>,
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
     pub(crate) widget_drag: Option<WidgetDragState>,
@@ -1440,6 +1449,8 @@ impl DockState {
             pressed_tray_pin: None,
             pressed_bin: false,
             pressed_widget: None,
+            ai_reset_watches: Vec::new(),
+            ai_reset_alerts: Vec::new(),
             pressed_scroll: None,
             drag: None,
             widget_drag: None,

@@ -1018,6 +1018,7 @@ impl DockState {
             self.cancel_content_order_drag();
         }
         if let Some(wid) = pressed_widget {
+            self.clear_ai_reset_alert(wid);
             self.update_visuals();
             // The click that merely dismisses a flyout must not re-open it.
             if self.widget_runtime.hover.is_suppressed(wid, Instant::now()) {

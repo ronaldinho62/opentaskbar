@@ -363,6 +363,7 @@ impl DcompEngine {
                     provider_id,
                     brand_color,
                     rows,
+                    percent,
                 } => {
                     draw_brand(provider_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_color.unwrap_or(pal.text_primary))?;
                     draw_vdiv(32.0, 18.0);
@@ -385,13 +386,22 @@ impl DcompEngine {
                         draw_text(lbl, &fmt_10_b_l, rect(rx, y1, lbl_r, y2), &s_brush);
                         if bw >= 4.0 {
                             if let Some(used) = used {
-                                draw_bar(dc, bl, (y1 + y2) * 0.5 - 2.0, bw, 4.0, 2.0, design::remaining_quota_ratio(*used), 1.0, &muted_tr, *bar_col, 0.98)?;
+                                draw_bar(dc, bl, (y1 + y2) * 0.5 - 2.0, bw, 4.0, 2.0, percent.bar_ratio(*used), 1.0, &muted_tr, *bar_col, 0.98)?;
                             } else {
                                 draw_text("—", &fmt_10_l, rect(bl, y1, bl + bw, y2), &s_brush);
                             }
                         }
+                        let mut reset_l_min = 0.0_f32;
+                        // Only where the chip was widened for it, so the reset time keeps its room.
+                        let pct_l = bl + bw + 4.0;
+                        let pct_fits = reset_span
+                            .is_none_or(|(_, rr)| rr - (pct_l + AI_DUAL_PERCENT_DIPS) >= 34.0);
+                        if pct_fits && let Some(value) = used.and_then(|used| percent.percent(used)) {
+                            reset_l_min = pct_l + AI_DUAL_PERCENT_DIPS;
+                            draw_text(&crate::widgets::format_percent(value), &fmt_10_l, rect(pct_l, y1, reset_l_min, y2), &s_brush);
+                        }
                         if let Some((rl, rr)) = reset_span {
-                            draw_text(reset_txt, &fmt_10_r, rect(rl, y1, rr, y2), &p_brush);
+                            draw_text(reset_txt, &fmt_10_r, rect(rl.max(reset_l_min), y1, rr, y2), &p_brush);
                         }
                     }
                 }

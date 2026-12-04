@@ -3497,6 +3497,7 @@ fn ai_rows(rows: &[(&str, Option<f32>)]) -> dcomp::WidgetChipSpec {
             .iter()
             .map(|(label, used)| ((*label).to_owned(), *used, (0, 0, 0), String::new()))
             .collect(),
+        percent: crate::widgets::telemetry::AiPercentMode::Off,
     }
 }
 

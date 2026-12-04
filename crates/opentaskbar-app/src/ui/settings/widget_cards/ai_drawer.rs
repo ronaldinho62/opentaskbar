@@ -561,6 +561,75 @@ impl SettingsView {
             )
             .into_any_element()
         });
+        if widgets::telemetry::AI_SESSION_PROVIDERS.contains(&wid) {
+            let claude = wid == "aiusage_claude";
+            use widgets::telemetry::AiPercentMode;
+            let percent_dropdown = self.enum_dropdown(
+                format!("ai-percent-{wid}"),
+                t,
+                vec![
+                    (loc::t("WidgetDetailOff"), AiPercentMode::Off),
+                    (loc::t("AiUsagePercentRemaining"), AiPercentMode::Remaining),
+                    (loc::t("AiUsagePercentUsed"), AiPercentMode::Used),
+                ],
+                AiPercentMode::from_settings(&self.settings),
+                |this, mode: AiPercentMode, cx| {
+                    widgets::set_setting(
+                        &mut this.settings,
+                        widgets::telemetry::AI_SHOW_PERCENT_SETTING,
+                        serde_json::Value::String(mode.setting_value().to_owned()),
+                    );
+                    this.auto_save(cx);
+                },
+                cx,
+            );
+            rows.push(
+                setting_row_desc(
+                    t,
+                    Some("\u{E9D9}"),
+                    loc::t("AiUsageShowPercent"),
+                    loc::t("SettingDescAiUsageShowPercent"),
+                    percent_dropdown,
+                )
+                .into_any_element(),
+            );
+            let toggles = [
+                (
+                    if claude {
+                        "sw-ai-reset-notify-claude"
+                    } else {
+                        "sw-ai-reset-notify-codex"
+                    },
+                    "\u{EA8F}",
+                    widgets::telemetry::AI_RESET_NOTIFY_SETTING,
+                    "AiUsageResetNotify",
+                    "SettingDescAiUsageResetNotify",
+                ),
+                (
+                    if claude {
+                        "sw-ai-reset-blink-claude"
+                    } else {
+                        "sw-ai-reset-blink-codex"
+                    },
+                    "\u{E7E7}",
+                    widgets::telemetry::AI_RESET_BLINK_SETTING,
+                    "AiUsageResetBlink",
+                    "SettingDescAiUsageResetBlink",
+                ),
+            ];
+            for (id, glyph, key, label, desc) in toggles {
+                rows.push(
+                    setting_row_desc(
+                        t,
+                        Some(glyph),
+                        loc::t(label),
+                        loc::t(desc),
+                        self.extra_bool_switch(id, t, key, false, cx),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
         rows
     }
 }

@@ -1253,6 +1253,13 @@ impl WidgetRuntime {
                 });
                 bluetooth_width_dips(visible_count)
             }
+            "aiusage_claude" | "aiusage_codex"
+                if telemetry::AiPercentMode::from_settings(settings)
+                    != telemetry::AiPercentMode::Off =>
+            {
+                widget_descriptor(canonical).map_or(96.0, |d| d.width_dips)
+                    + crate::dock::dcomp::AI_DUAL_PERCENT_DIPS
+            }
             _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
         }
     }
@@ -1385,6 +1392,19 @@ impl WidgetRuntime {
         (self.audio_vol, self.audio_muted) = get_audio_state();
         self.tooltip_text = None;
         self.audio_vol
+    }
+
+    /// Reset moment (Unix ms) of `provider_id`'s cached 5-hour window, if known.
+    pub(crate) fn ai_session_reset_ms(&self, provider_id: &str) -> Option<i64> {
+        self.ai_usage
+            .lock()
+            .ok()?
+            .providers
+            .get(provider_id)?
+            .windows
+            .iter()
+            .find(|window| window.label == "5h")?
+            .reset_unix_ms
     }
 
     /// Records the last external foreground HWND so Keyboard Layout flyout picks and wheel

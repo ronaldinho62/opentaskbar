@@ -1131,6 +1131,7 @@ impl DockState {
                     expand: 0.0,
                     expand_velocity: 0.0,
                     glass_hover: None,
+                    pulsing: false,
                 });
             }
         }
@@ -1157,6 +1158,64 @@ impl DockState {
                 .iter()
                 .zip(self.stack_visuals.iter())
                 .any(|(path, sv)| sv.path != *path)
+    }
+
+    /// Fires the opted-in toast and chip blink once when a watched 5-hour AI
+    /// quota window resets. Returns `true` when the blinking set changed.
+    pub(crate) fn check_ai_quota_resets(&mut self) -> bool {
+        use crate::widgets::telemetry::{
+            AI_RESET_BLINK_SETTING, AI_RESET_NOTIFY_SETTING, AI_SESSION_PROVIDERS,
+            ai_provider_meta, unix_now_ms,
+        };
+        let notify = widgets::setting_bool(&self.settings, AI_RESET_NOTIFY_SETTING, false);
+        let blink = widgets::setting_bool(&self.settings, AI_RESET_BLINK_SETTING, false);
+        let alerts_before = self.ai_reset_alerts.len();
+        if !blink {
+            self.ai_reset_alerts.clear();
+        }
+        if !notify && !blink {
+            self.ai_reset_watches.clear();
+            return self.ai_reset_alerts.len() != alerts_before;
+        }
+        let now_ms = unix_now_ms();
+        for provider in AI_SESSION_PROVIDERS {
+            if !self.settings.is_widget_enabled(provider) {
+                self.ai_reset_alerts.retain(|id| *id != provider);
+                continue;
+            }
+            let reset_ms = self.widget_runtime.ai_session_reset_ms(provider);
+            let index = if let Some(index) = self
+                .ai_reset_watches
+                .iter()
+                .position(|(id, _)| *id == provider)
+            {
+                index
+            } else {
+                self.ai_reset_watches
+                    .push((provider, crate::widgets::telemetry::AiResetWatch::default()));
+                self.ai_reset_watches.len() - 1
+            };
+            if !self.ai_reset_watches[index].1.observe(reset_ms, now_ms) {
+                continue;
+            }
+            if notify {
+                let name = ai_provider_meta(provider).map_or(provider, |meta| meta.name);
+                let _ = crate::platform::toast::show_info_toast(&loc::t_fmt(
+                    "AiUsageResetToast",
+                    &[name],
+                ));
+            }
+            if blink && !self.ai_reset_alerts.contains(&provider) {
+                self.ai_reset_alerts.push(provider);
+            }
+        }
+        self.ai_reset_alerts.len() != alerts_before
+    }
+
+    /// Stops the reset blink of the AI usage chip `widget_id`, if any.
+    pub(crate) fn clear_ai_reset_alert(&mut self, widget_id: &str) {
+        let canonical = widgets::canonical_widget_id(widget_id);
+        self.ai_reset_alerts.retain(|id| *id != canonical);
     }
 
     pub(crate) fn refresh_widgets(&mut self) -> bool {

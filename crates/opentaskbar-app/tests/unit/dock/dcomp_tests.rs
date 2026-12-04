@@ -60,6 +60,7 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
         provider_id: "aiusage_claude",
         brand_color: None,
         rows: vec![("5h".to_owned(), Some(0.42), (0, 0, 0), "2h 15m".to_owned())],
+        percent: crate::widgets::telemetry::AiPercentMode::Off,
     };
     let ai_lines = ai.details_lines();
     assert_eq!(ai_lines.len(), 1);
@@ -72,6 +73,7 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
         provider_id: "aiusage_claude",
         brand_color: None,
         rows: vec![("5h".to_owned(), None, (0, 0, 0), "—".to_owned())],
+        percent: crate::widgets::telemetry::AiPercentMode::Off,
     };
     assert!(
         missing.details_lines()[0]

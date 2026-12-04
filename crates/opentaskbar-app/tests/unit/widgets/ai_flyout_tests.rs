@@ -114,11 +114,13 @@ fn flyout_respects_ai_usage_ring_selection() {
                 label: "5h".to_owned(),
                 used: 0.25,
                 reset_text: "2h 0m".to_owned(),
+                reset_unix_ms: None,
             },
             AiWindowData {
                 label: "7d".to_owned(),
                 used: 0.75,
                 reset_text: "3d 0h".to_owned(),
+                reset_unix_ms: None,
             },
         ],
         has_cred: true,

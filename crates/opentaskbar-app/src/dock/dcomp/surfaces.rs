@@ -542,6 +542,35 @@ impl DcompEngine {
         }
     }
 
+    /// Loops `node`'s opacity between `low` and 1.0 on the compositor clock,
+    /// starting fully opaque. The next static `set_opacity` replaces it.
+    pub(crate) fn pulse_node_opacity(&self, node: &VisualNode, low: f32, period_secs: f32) {
+        let Some(visual) = &node.opacity else {
+            return;
+        };
+        let amplitude = (1.0 - low.clamp(0.0, 1.0)) * 0.5;
+        let period = f64::from(period_secs.max(0.1));
+        // SAFETY: the visual and device are live COM objects owned by the UI thread.
+        unsafe {
+            if let Ok(animation) = self.dcomp_device.CreateAnimation()
+                && animation
+                    .AddSinusoidal(
+                        0.0,
+                        1.0 - amplitude,
+                        amplitude,
+                        1.0 / period_secs.max(0.1),
+                        90.0,
+                    )
+                    .is_ok()
+                && animation.AddRepeat(period, period).is_ok()
+                && visual.SetOpacity(&animation).is_ok()
+            {
+                node.state.alpha.set(None);
+                self.dirty.set(true);
+            }
+        }
+    }
+
     pub(crate) fn animate_node_opacity(
         &self,
         node: &VisualNode,

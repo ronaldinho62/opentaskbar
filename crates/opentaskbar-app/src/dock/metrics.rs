@@ -170,9 +170,11 @@ pub fn compact_ai_summary(spec: &WidgetChipSpec) -> Option<(String, String)> {
     let missing = || "\u{2014}".to_owned();
     match spec {
         WidgetChipSpec::AiDual { rows, .. } => {
+            // Claude and Codex rows carry the localized session label.
+            let session = loc::t("AiUsageSessionShort");
             let row = rows
                 .iter()
-                .find(|row| row.0 == FIVE_HOURS)
+                .find(|row| row.0 == FIVE_HOURS || row.0 == session)
                 .or_else(|| rows.first())?;
             // Like the full chip, the summary shows the quota that is left.
             let value = row.1.map_or_else(missing, |used| {

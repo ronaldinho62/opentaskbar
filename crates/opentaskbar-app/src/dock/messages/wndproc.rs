@@ -907,7 +907,8 @@ pub unsafe extern "system" fn wnd_proc(
             if state.widget_drag.is_some_and(|d| d.active) {
                 return 0;
             }
-            if state.refresh_widgets() {
+            let alerts_changed = state.check_ai_quota_resets();
+            if state.refresh_widgets() || alerts_changed {
                 state.update_visuals();
             }
             state.display_care_tick();

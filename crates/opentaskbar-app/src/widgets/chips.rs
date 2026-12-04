@@ -284,17 +284,23 @@ impl WidgetRuntime {
                     let w_win = snap.windows.iter().find(|w| w.label == "7d");
                     let s_used = s_win.map(|w| w.used);
                     let w_used = w_win.map(|w| w.used);
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |since| since.as_secs());
+                    let reset = |win: Option<&telemetry::AiWindowData>| {
+                        win.map_or_else(|| "—".to_owned(), |w| w.live_reset_text(now_secs))
+                    };
                     let s_row = (
-                        "5h".to_owned(),
+                        loc::t("AiUsageSessionShort"),
                         s_used,
                         s_used.map_or(pal.text_secondary, bar_accent),
-                        s_win.map_or_else(|| "—".to_owned(), |w| w.reset_text.clone()),
+                        reset(s_win),
                     );
                     let w_row = (
-                        "7d".to_owned(),
+                        loc::t("AiUsageWeeklyShort"),
                         w_used,
                         w_used.map_or(pal.text_secondary, bar_accent),
-                        w_win.map_or_else(|| "—".to_owned(), |w| w.reset_text.clone()),
+                        reset(w_win),
                     );
                     let rows = match ring {
                         AiUsageRing::Session => vec![s_row, w_row],
@@ -315,6 +321,7 @@ impl WidgetRuntime {
                         provider_id: ai.id,
                         brand_color: Some(ai_provider_color_for_theme(ai.id, is_dark)),
                         rows,
+                        percent: telemetry::AiPercentMode::from_settings(settings),
                     }
                 }
                 "aiusage_cursor" => {
@@ -335,6 +342,7 @@ impl WidgetRuntime {
                             used.map_or(pal.text_secondary, bar_accent),
                             win.map_or_else(|| "—".to_owned(), |w| w.reset_text.clone()),
                         )],
+                        percent: telemetry::AiPercentMode::Off,
                     }
                 }
                 "aiusage_opencode" => {
@@ -418,6 +426,7 @@ impl WidgetRuntime {
                     provider_id: ai.id,
                     brand_color: Some(ai_provider_color_for_theme(ai.id, is_dark)),
                     rows: vec![("5h".to_owned(), None, pal.text_secondary, "—".to_owned())],
+                    percent: telemetry::AiPercentMode::Off,
                 },
             };
         }
