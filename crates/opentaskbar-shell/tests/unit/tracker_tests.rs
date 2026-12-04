@@ -1,6 +1,8 @@
 use super::*;
+use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, WS_CAPTION, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW, WS_CAPTION,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -42,6 +44,46 @@ impl Drop for HiddenWindow {
     }
 }
 
+/// Steam's real VGUI frame: a titled popup with a system menu, kept hidden.
+fn steam_vgui_frame() -> HiddenWindow {
+    unsafe extern "system" fn wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: default handling for the fixture window's own messages.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(wndproc),
+        lpszClassName: w!("vguiPopupWindow"),
+        // SAFETY: WNDCLASSW is plain data; zero is valid for every other field.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: the class name and window procedure are 'static.
+    unsafe { RegisterClassW(&raw const class) };
+    // SAFETY: the class was registered above; the window is never shown.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            w!("vguiPopupWindow"),
+            w!("Untitled"),
+            WS_POPUP | WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            200,
+            100,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    HiddenWindow(hwnd)
+}
+
 #[test]
 fn background_app_lookup_skips_utility_windows_and_finds_a_hidden_app_window() {
     let pid = std::process::id();
@@ -50,6 +92,7 @@ fn background_app_lookup_skips_utility_windows_and_finds_a_hidden_app_window() {
     let _no_activate = HiddenWindow::new(WS_EX_NOACTIVATE, w!("Notification"));
     // Qt's tray message window: titled, ownerless, hidden, but no system menu.
     let _qt_tray = HiddenWindow::with_style(0, WS_CAPTION, w!("QTrayIconMessageWindow"));
+    let _steam_vgui = steam_vgui_frame();
     assert_eq!(find_app_window(pid), None);
 
     let app = HiddenWindow::new(0, w!("Application window"));

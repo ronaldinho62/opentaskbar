@@ -722,6 +722,10 @@ fn queue_snapshot(request: SnapshotRequest) {
     }
 }
 
+/// Steam keeps hidden, titled VGUI frames around while its real UI (in
+/// `steamwebhelper.exe`) is closed to the tray; relaunching Steam reopens it.
+const STEAM_VGUI_HELPER_CLASS: &str = "vguiPopupWindow";
+
 /// Finds a visible or hidden application window for an already verified process.
 pub fn find_app_window(pid: u32) -> Option<usize> {
     struct Search {
@@ -747,9 +751,12 @@ pub fn find_app_window(pid: u32) -> Option<usize> {
                 return 0;
             }
             // Hidden fallback: only real frame windows. Framework helper windows
-            // (Qt's `QTrayIconMessageWindow`, GDI+ hook windows) are titled and
-            // ownerless too, but showing one surfaces a blank frame.
-            if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU != 0 {
+            // (Qt's `QTrayIconMessageWindow`, GDI+ hook windows, Steam's VGUI
+            // popups) are titled and ownerless too, but showing one surfaces a
+            // blank frame.
+            if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU != 0
+                && !window_has_class(hwnd, STEAM_VGUI_HELPER_CLASS)
+            {
                 search.hwnd.get_or_insert(hwnd as usize);
             }
             1
