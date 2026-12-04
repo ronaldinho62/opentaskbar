@@ -613,6 +613,14 @@ pub unsafe extern "system" fn wnd_proc(
             state.handle_volume_key(wparam);
             0
         }
+        WM_APP_VOLUME_CHANGED => {
+            state.handle_volume_notification();
+            0
+        }
+        WM_APP_AUDIO_ENDPOINT_CHANGED => {
+            state.handle_audio_endpoint_changed();
+            0
+        }
         WM_APP_SETTINGS_RELOAD => {
             // Idle half: save + reload only once per coalesced request.
             state.flush_deferred_settings_reload();
@@ -1863,6 +1871,38 @@ impl DockState {
             _ => return,
         }
         let (vol, muted) = widgets::get_audio_state();
+        self.show_volume_change(vol, muted);
+    }
+
+    /// Volume or mute changed from any source (keyboard knob, mixer, another app): show the
+    /// Volume HUD at once instead of on the next widget poll. Our own key and wheel
+    /// adjustments already updated the cached level, so their echo is ignored.
+    pub(crate) fn handle_volume_notification(&mut self) {
+        let Some(level) = self.volume_watcher.as_ref().map(|w| w.take_level()) else {
+            return;
+        };
+        let vol = u32::from(level.pct);
+        if (
+            self.widget_runtime.audio_vol,
+            self.widget_runtime.audio_muted,
+        ) == (vol, level.muted)
+        {
+            return;
+        }
+        self.show_volume_change(vol, level.muted);
+    }
+
+    /// The default output device changed: follow it and refresh the cached level silently.
+    pub(crate) fn handle_audio_endpoint_changed(&mut self) {
+        let Some(level) = self.volume_watcher.as_mut().and_then(|w| w.rebind()) else {
+            return;
+        };
+        self.widget_runtime.audio_vol = u32::from(level.pct);
+        self.widget_runtime.audio_muted = level.muted;
+        self.widget_runtime.tooltip_text = None;
+    }
+
+    fn show_volume_change(&mut self, vol: u32, muted: bool) {
         self.widget_runtime.audio_vol = vol;
         self.widget_runtime.audio_muted = muted;
         self.widget_runtime.tooltip_text = None;

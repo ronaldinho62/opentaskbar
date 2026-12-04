@@ -61,6 +61,10 @@ pub(crate) fn foreground_monitor_or_cursor_fallback() -> usize {
 pub(crate) const WM_APP_WIN_SLOT: u32 = WM_APP + 0x23;
 /// Posted by `win_key_hook` when Dynamic Island intercepts hardware volume keys.
 pub(crate) const WM_APP_VOLUME_KEY: u32 = WM_APP + 0x24;
+/// Core Audio reported a new output level (`VolumeWatcher::take_level`).
+pub(crate) const WM_APP_VOLUME_CHANGED: u32 = WM_APP + 0x27;
+/// The default output device changed (`VolumeWatcher::rebind`).
+pub(crate) const WM_APP_AUDIO_ENDPOINT_CHANGED: u32 = WM_APP + 0x28;
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
 pub(crate) const VOLUME_KEY_UP: usize = 1;
 pub(crate) const VOLUME_KEY_DOWN: usize = 2;
@@ -582,8 +586,10 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
 
-        // Hardware volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD).
-        if is_key_down && !injected && REPLACE_VOLUME_OSD.load(Ordering::Relaxed) {
+        // Volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD). Injected keys are
+        // included: keyboard volume knobs are often driven by vendor software that injects
+        // them, and OpenTaskbar itself never injects volume keys, so this cannot loop.
+        if is_key_down && REPLACE_VOLUME_OSD.load(Ordering::Relaxed) {
             let volume_action = match info.vk_code {
                 VK_VOLUME_MUTE_CODE => Some(VOLUME_KEY_MUTE),
                 VK_VOLUME_UP_CODE => Some(VOLUME_KEY_UP),
@@ -1267,6 +1273,19 @@ pub fn run(mut settings: DockSettings) {
                     }
                     state.power_notify = power_notify;
                     state.shell_hook_registered = is_main;
+                    if is_main {
+                        state.volume_watcher = crate::platform::volume_watch::VolumeWatcher::start(
+                            hwnd_val as isize,
+                            WM_APP_VOLUME_CHANGED,
+                            WM_APP_AUDIO_ENDPOINT_CHANGED,
+                        )
+                        .inspect_err(|err| {
+                            opentaskbar_core::log::warn(format!(
+                                "Volume change notifications unavailable: {err}"
+                            ));
+                        })
+                        .ok();
+                    }
                     state.sync_window_close_timer();
                     let ptr = Box::into_raw(Box::new(state));
                     unsafe {

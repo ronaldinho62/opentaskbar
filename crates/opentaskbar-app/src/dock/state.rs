@@ -824,6 +824,8 @@ pub struct DockState {
     /// The single widget runtime shared with every Dynamic Island. Boxed so its
     /// address stays stable while `DockState` moves.
     pub(crate) widget_runtime: Box<WidgetRuntime>,
+    /// Main dock only: Core Audio push notifications for the default output volume.
+    pub(crate) volume_watcher: Option<crate::platform::volume_watch::VolumeWatcher>,
     /// ShrinkPriority compaction factor per widget while the dock overflows.
     pub(crate) widget_shrink: HashMap<&'static str, f32>,
     /// Current ambient-mode dim level (`1.0` = full opacity).
@@ -1465,6 +1467,7 @@ impl DockState {
             window_close_timer_ms: None,
             window_close_fast_until: None,
             power_notify: 0,
+            volume_watcher: None,
             session_locked: false,
             display_off: false,
             shell_hook_registered: false,
