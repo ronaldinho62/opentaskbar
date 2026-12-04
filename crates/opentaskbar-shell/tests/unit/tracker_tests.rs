@@ -1,6 +1,6 @@
 use super::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DestroyWindow, WS_CAPTION, WS_OVERLAPPEDWINDOW,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -8,14 +8,18 @@ use windows_sys::w;
 struct HiddenWindow(HWND);
 
 impl HiddenWindow {
-    fn new(style: u32, title: PCWSTR) -> Self {
+    fn new(ex_style: u32, title: PCWSTR) -> Self {
+        Self::with_style(ex_style, WS_OVERLAPPEDWINDOW, title)
+    }
+
+    fn with_style(ex_style: u32, style: u32, title: PCWSTR) -> Self {
         // SAFETY: STATIC is a system window class. No window is shown or activated.
         let hwnd = unsafe {
             CreateWindowExW(
-                style,
+                ex_style,
                 w!("STATIC"),
                 title,
-                WS_OVERLAPPEDWINDOW,
+                style,
                 0,
                 0,
                 200,
@@ -44,6 +48,8 @@ fn background_app_lookup_skips_utility_windows_and_finds_a_hidden_app_window() {
     let _utility = HiddenWindow::new(WS_EX_TOOLWINDOW, w!("Utility"));
     let _untitled = HiddenWindow::new(0, w!(""));
     let _no_activate = HiddenWindow::new(WS_EX_NOACTIVATE, w!("Notification"));
+    // Qt's tray message window: titled, ownerless, hidden, but no system menu.
+    let _qt_tray = HiddenWindow::with_style(0, WS_CAPTION, w!("QTrayIconMessageWindow"));
     assert_eq!(find_app_window(pid), None);
 
     let app = HiddenWindow::new(0, w!("Application window"));

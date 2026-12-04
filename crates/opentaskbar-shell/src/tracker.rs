@@ -29,10 +29,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER,
-    GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -746,7 +746,12 @@ pub fn find_app_window(pid: u32) -> Option<usize> {
                 search.hwnd = Some(hwnd as usize);
                 return 0;
             }
-            search.hwnd.get_or_insert(hwnd as usize);
+            // Hidden fallback: only real frame windows. Framework helper windows
+            // (Qt's `QTrayIconMessageWindow`, GDI+ hook windows) are titled and
+            // ownerless too, but showing one surfaces a blank frame.
+            if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU != 0 {
+                search.hwnd.get_or_insert(hwnd as usize);
+            }
             1
         }
     }
