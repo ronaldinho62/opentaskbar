@@ -32,6 +32,7 @@ pub struct FlyoutState<'a> {
     pub(crate) base_stays_open: bool,
     pub(crate) hook: Option<HHOOK>,
     pub(crate) shadow_rings: u8,
+    pub(crate) wheel_slider: Option<(u32, f32)>,
     pub(crate) on_secondary: Option<&'a mut dyn FnMut(u32) -> bool>,
     pub(crate) on_live: Option<&'a mut dyn FnMut(LiveEvent) -> LiveOutcome>,
     /// Optional handle woken by a background worker to trigger `LiveEvent::Update`.

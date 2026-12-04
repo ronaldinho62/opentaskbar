@@ -655,9 +655,33 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xffff) as i16;
+            if let Some((slider_id, step)) = state.wheel_slider
+                && state.on_live.is_some()
+            {
+                // Wheel coordinates are in screen space.
+                let mut pt = POINT {
+                    x: i32::from((lparam & 0xffff) as i16),
+                    y: i32::from(((lparam >> 16) & 0xffff) as i16),
+                };
+                unsafe {
+                    windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                if state
+                    .hit_at(pt.x, pt.y)
+                    .is_some_and(|target| target.is_slider && target.id == slider_id)
+                {
+                    if let Some(ratio) = wheel_slider_ratio(&state.spec, slider_id, step, delta) {
+                        state.dispatch_live(LiveEvent::Slider {
+                            id: slider_id,
+                            ratio,
+                        });
+                    }
+                    return 0;
+                }
+            }
             let max_s = state.max_scroll();
             if max_s > 0 {
-                let delta = ((wparam >> 16) & 0xffff) as i16;
                 let step = (36.0 * state.dpi).round() as i32;
                 let next = (state.scroll_y - (i32::from(delta) * step) / 120).clamp(0, max_s);
                 if next != state.scroll_y {

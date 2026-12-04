@@ -2,6 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 
 impl SettingsView {
@@ -644,22 +645,51 @@ impl SettingsView {
                     ),
                 ]
             }
-            "quicksettings" => vec![self.target_row(
-                "QuickPowerActionsEnabled",
-                t,
-                Some("\u{E7E8}"),
-                loc::t("QuickPowerActionsEnabled"),
-                ios_switch(
-                    "sw-quick-power-actions",
+            "quicksettings" => vec![
+                self.target_row(
+                    "QuickPowerActionsEnabled",
                     t,
-                    self.settings.quick_power_actions_enabled(),
-                    cx.listener(|this, _, _, cx| {
-                        let next = !this.settings.quick_power_actions_enabled();
-                        this.settings.set_quick_power_actions_enabled(next);
-                        this.auto_save(cx);
-                    }),
+                    Some("\u{E7E8}"),
+                    loc::t("QuickPowerActionsEnabled"),
+                    ios_switch(
+                        "sw-quick-power-actions",
+                        t,
+                        self.settings.quick_power_actions_enabled(),
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.settings.quick_power_actions_enabled();
+                            this.settings.set_quick_power_actions_enabled(next);
+                            this.auto_save(cx);
+                        }),
+                    ),
                 ),
-            )],
+                setting_row(
+                    t,
+                    Some("\u{E765}"),
+                    loc::t("QuickSettingsKeyboardLayout"),
+                    self.extra_bool_switch(
+                        "sw-quick-keyboard-layout",
+                        t,
+                        widgets::QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING,
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+                setting_row_desc(
+                    t,
+                    Some("\u{E767}"),
+                    loc::t("QuickSettingsWheelVolume"),
+                    loc::t("QuickSettingsWheelVolumeDescription"),
+                    self.extra_bool_switch(
+                        "sw-quick-wheel-volume",
+                        t,
+                        widgets::QUICK_SETTINGS_WHEEL_VOLUME_SETTING,
+                        false,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            ],
             "audio" => vec![
                 setting_row_desc(
                     t,

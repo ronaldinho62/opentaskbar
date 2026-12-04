@@ -140,6 +140,9 @@ pub struct FlyoutOptions {
     /// uses `CS_DROPSHADOW` (a square shadow behind rounded corners); its shadow
     /// comes from the DWM rounded-corner frame.
     pub shadow_rings: u8,
+    /// Opt-in mouse-wheel stepping for one `AudioSliderSection`: `(slider_id, ratio per detent)`.
+    /// Wheel detents over that slider emit `LiveEvent::Slider` instead of scrolling the popup.
+    pub wheel_slider: Option<(u32, f32)>,
 }
 
 /// Window class of every dock flyout.
@@ -155,6 +158,7 @@ impl Default for FlyoutOptions {
             retain_for_external_context_menu: false,
             edge: FlyoutEdge::Bottom,
             shadow_rings: 4,
+            wheel_slider: None,
         }
     }
 }
@@ -186,6 +190,14 @@ impl FlyoutOptions {
     pub const fn with_edge(mut self, edge: FlyoutEdge) -> Self {
         self.edge = edge;
         self.use_anchor_position = true;
+        self
+    }
+
+    /// Fluent builder: wheel detents over slider `id` step its ratio by `step` (see
+    /// [`FlyoutOptions::wheel_slider`]).
+    #[must_use]
+    pub const fn with_wheel_slider(mut self, id: u32, step: f32) -> Self {
+        self.wheel_slider = Some((id, step));
         self
     }
 

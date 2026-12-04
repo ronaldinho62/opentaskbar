@@ -110,15 +110,14 @@ pub fn keyboard_target_action(
             VK_RIGHT | VK_UP => 0.05,
             _ => return None,
         };
-        let ratio = spec.blocks.iter().find_map(|block| match block {
-            FlyoutBlock::AudioSliderSection {
-                slider_id, ratio, ..
-            } if !target.is_seek && *slider_id == target.id => Some(*ratio),
-            FlyoutBlock::SeekSlider { id, ratio, .. } if target.is_seek && *id == target.id => {
-                Some(*ratio)
-            }
-            _ => None,
-        })?;
+        let ratio = if target.is_seek {
+            spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::SeekSlider { id, ratio, .. } if *id == target.id => Some(*ratio),
+                _ => None,
+            })?
+        } else {
+            audio_slider_ratio(spec, target.id)?
+        };
         if !ratio.is_finite() {
             return None;
         }
@@ -135,6 +134,24 @@ pub fn keyboard_target_action(
         return None;
     }
     Some(KeyboardTargetAction::Activate(target.id))
+}
+
+/// Current ratio of the `AudioSliderSection` whose slider id is `id`.
+fn audio_slider_ratio(spec: &FlyoutSpec, id: u32) -> Option<f32> {
+    spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::AudioSliderSection {
+            slider_id, ratio, ..
+        } if *slider_id == id => Some(*ratio),
+        _ => None,
+    })
+}
+
+/// New ratio for an opted-in wheel slider after `wheel_delta` (`WHEEL_DELTA` = 120 per detent),
+/// or `None` when `id` is not an `AudioSliderSection` or the value would not change.
+pub fn wheel_slider_ratio(spec: &FlyoutSpec, id: u32, step: f32, wheel_delta: i16) -> Option<f32> {
+    let current = audio_slider_ratio(spec, id).filter(|r| r.is_finite())?;
+    let next = (current + step * f32::from(wheel_delta) / 120.0).clamp(0.0, 1.0);
+    (next.is_finite() && (next - current).abs() > f32::EPSILON).then_some(next)
 }
 
 #[inline]

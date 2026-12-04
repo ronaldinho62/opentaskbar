@@ -973,3 +973,43 @@ fn seek_drag_uses_start_and_end_events_for_the_media_timeline() {
         _ => panic!("unexpected events"),
     }
 }
+
+#[test]
+fn wheel_slider_steps_only_the_opted_in_audio_slider_and_clamps() {
+    use super::wheel_slider_ratio;
+
+    let spec = |ratio: f32| FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 240.0,
+        blocks: vec![FlyoutBlock::AudioSliderSection {
+            label: String::new(),
+            device_name: String::new(),
+            value_text: String::new(),
+            ratio,
+            muted: false,
+            mute_id: 4,
+            slider_id: 10,
+            icon: None,
+            compact: false,
+        }],
+    };
+    let up = wheel_slider_ratio(&spec(0.37), 10, 0.01, 120).expect("one detent up");
+    assert!((up - 0.38).abs() < 1e-4);
+    let down = wheel_slider_ratio(&spec(0.37), 10, 0.01, -240).expect("two detents down");
+    assert!((down - 0.35).abs() < 1e-4);
+    // Clamped at the ends, and no event when the value cannot move.
+    assert_eq!(wheel_slider_ratio(&spec(0.995), 10, 0.01, 120), Some(1.0));
+    assert_eq!(wheel_slider_ratio(&spec(1.0), 10, 0.01, 120), None);
+    assert_eq!(wheel_slider_ratio(&spec(0.0), 10, 0.01, -120), None);
+    // Other slider ids are untouched.
+    assert_eq!(wheel_slider_ratio(&spec(0.5), 11, 0.01, 120), None);
+    assert_eq!(
+        FlyoutOptions::default()
+            .with_wheel_slider(10, 0.01)
+            .wheel_slider,
+        Some((10, 0.01))
+    );
+    assert_eq!(FlyoutOptions::default().wheel_slider, None);
+}

@@ -11,8 +11,56 @@ use std::time::Instant;
 /// Flyout click ID of the first "Quick Theme" pill; pills run `BASE..BASE + 6`, one per
 /// `crate::design::shell_style::featured_shell_presets()` entry (3 compact 2-wide rows).
 const QUICK_THEME_TILE_BASE: u32 = 300;
+/// Slider id of the Quick Settings master volume (also the opt-in wheel target).
+const QUICK_SETTINGS_VOLUME_SLIDER_ID: u32 = 10;
+/// Flyout click ID of the first keyboard-layout row in Quick Settings (one per installed layout;
+/// `GetKeyboardLayoutList` is read into a 16-entry buffer, so ids stay below `BASE + 16`).
+const QUICK_KEYBOARD_ROW_BASE: u32 = 400;
+/// Flyout click ID of the first row in the Keyboard Layout widget flyout.
+const KEYBOARD_ROW_BASE: u32 = 100;
 
 impl WidgetRuntime {
+    /// One selectable row per installed keyboard layout, the active one highlighted.
+    fn keyboard_layout_rows(
+        &self,
+        layouts: &[(isize, String, String)],
+        id_base: u32,
+    ) -> Vec<FlyoutBlock> {
+        let active_hkl = active_keyboard_hkl(self.keyboard_target_hwnd);
+        let active_code = active_keyboard_code();
+        layouts
+            .iter()
+            .enumerate()
+            .map(|(i, (hkl, code, display))| FlyoutBlock::BadgeRow {
+                id: id_base + i as u32,
+                code: code.clone(),
+                title: display.clone(),
+                active: if active_hkl != 0 {
+                    *hkl == active_hkl
+                } else {
+                    code == &active_code
+                },
+            })
+            .collect()
+    }
+
+    /// Switches the remembered foreground app (or the system default) to `layouts[index]`.
+    fn activate_keyboard_layout_choice(
+        &mut self,
+        layouts: &[(isize, String, String)],
+        index: usize,
+    ) {
+        let Some((hkl, code, _)) = layouts.get(index) else {
+            return;
+        };
+        if let Some(target) = self.keyboard_target_hwnd {
+            telemetry::activate_keyboard_layout_for(target, *hkl);
+        } else {
+            telemetry::activate_keyboard_layout(*hkl);
+        }
+        self.keyboard_override = Some((code.clone(), Instant::now()));
+    }
+
     pub fn open_widget_flyout(
         &mut self,
         id: &str,
@@ -48,7 +96,13 @@ impl WidgetRuntime {
             return false;
         }
         let border = BorderStyle::from_widget_settings(is_dark, settings);
-        let options = flyout::FlyoutOptions::default().with_edge(edge);
+        let mut options = flyout::FlyoutOptions::default().with_edge(edge);
+        if id == "quicksettings" && quick_settings_wheel_volume_enabled(settings) {
+            options = options.with_wheel_slider(
+                QUICK_SETTINGS_VOLUME_SLIDER_ID,
+                QUICK_SETTINGS_WHEEL_STEP as f32 / 100.0,
+            );
+        }
         let show_primary = |spec: FlyoutSpec| {
             flyout::show_primary_with_options(
                 owner_hwnd, is_dark, anchor_x, anchor_y, spec, border, options,
@@ -859,39 +913,20 @@ impl WidgetRuntime {
             // Exact `KeyboardLayoutWidget.BuildFlyoutContent` (`BadgeRow` with code pill + full name)
             "keyboard" => {
                 let layouts = telemetry::installed_keyboard_layouts();
-                let active_hkl = active_keyboard_hkl(self.keyboard_target_hwnd);
-                let active_code = active_keyboard_code();
-                let blocks: Vec<FlyoutBlock> = layouts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (hkl, code, display))| FlyoutBlock::BadgeRow {
-                        id: 100 + i as u32,
-                        code: code.clone(),
-                        title: display.clone(),
-                        active: if active_hkl != 0 {
-                            *hkl == active_hkl
-                        } else {
-                            code == &active_code
-                        },
-                    })
-                    .collect();
                 let spec = FlyoutSpec {
                     atmosphere: None,
                     title: loc::t("WidgetKeyboardLayout"),
                     subtitle: None,
                     width_dips: 268.0,
-                    blocks,
+                    blocks: self.keyboard_layout_rows(&layouts, KEYBOARD_ROW_BASE),
                 };
                 if let Some(act) = show_primary(spec)
-                    && act >= 100
-                    && let Some((hkl, code, _)) = layouts.get((act - 100) as usize)
+                    && act >= KEYBOARD_ROW_BASE
                 {
-                    if let Some(target) = self.keyboard_target_hwnd {
-                        telemetry::activate_keyboard_layout_for(target, *hkl);
-                    } else {
-                        telemetry::activate_keyboard_layout(*hkl);
-                    }
-                    self.keyboard_override = Some((code.clone(), Instant::now()));
+                    self.activate_keyboard_layout_choice(
+                        &layouts,
+                        (act - KEYBOARD_ROW_BASE) as usize,
+                    );
                 }
             }
             "dayprogress" => {
@@ -1400,7 +1435,7 @@ impl WidgetRuntime {
                             ratio: vol as f32 / 100.0,
                             muted,
                             mute_id: 4,
-                            slider_id: 10,
+                            slider_id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
                             icon: None,
                             compact: false,
                         },
@@ -1410,6 +1445,23 @@ impl WidgetRuntime {
                             value: String::new(),
                         },
                     ];
+                    if quick_settings_keyboard_layout_enabled(settings) {
+                        let layouts = telemetry::installed_keyboard_layouts();
+                        // A single layout has nothing to switch to.
+                        if layouts.len() >= 2 {
+                            // Directly below the volume section, above the theme switcher title.
+                            let at = blocks.len() - 1;
+                            let mut section = vec![FlyoutBlock::StatRow {
+                                label: loc::t("WidgetKeyboardLayout"),
+                                value: String::new(),
+                            }];
+                            section.extend(
+                                runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
+                            );
+                            section.push(FlyoutBlock::Separator);
+                            blocks.splice(at..at, section);
+                        }
+                    }
                     blocks.extend(theme_rows);
                     blocks.push(FlyoutBlock::Separator);
                     // 8 crisp Control Center shortcuts (2 neat rows of 4): only live stateful radios highlight ON.
@@ -1475,7 +1527,10 @@ impl WidgetRuntime {
                         (self.audio_vol, self.audio_muted) = get_audio_state();
                         LiveOutcome::Update(build_qs_spec(self, settings))
                     }
-                    LiveEvent::Slider { id: 10, ratio } => {
+                    LiveEvent::Slider {
+                        id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
+                        ratio,
+                    } => {
                         set_audio_volume((ratio * 100.0).round() as u32);
                         (self.audio_vol, self.audio_muted) = get_audio_state();
                         LiveOutcome::Update(build_qs_spec(self, settings))
@@ -1503,6 +1558,17 @@ impl WidgetRuntime {
                     LiveEvent::Click(id @ 100..=116) => {
                         pins::launch(shortcut_uri(id).to_owned());
                         LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id)
+                        if (QUICK_KEYBOARD_ROW_BASE..QUICK_KEYBOARD_ROW_BASE + 16)
+                            .contains(&id) =>
+                    {
+                        let layouts = telemetry::installed_keyboard_layouts();
+                        self.activate_keyboard_layout_choice(
+                            &layouts,
+                            (id - QUICK_KEYBOARD_ROW_BASE) as usize,
+                        );
+                        LiveOutcome::Update(build_qs_spec(self, settings))
                     }
                     // "Quick Theme" tiles: apply the preset in one click and rebuild the panel.
                     LiveEvent::Click(id)

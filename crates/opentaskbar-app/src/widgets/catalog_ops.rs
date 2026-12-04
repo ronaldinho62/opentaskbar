@@ -204,6 +204,24 @@ pub fn setting_i64(settings: &DockSettings, key: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
+pub const QUICK_SETTINGS_WHEEL_VOLUME_SETTING: &str = "QuickSettingsWheelVolume";
+/// Fine-grained step for the Quick Settings wheel, in volume percent per detent.
+pub const QUICK_SETTINGS_WHEEL_STEP: u32 = 1;
+
+/// Whether wheeling over the Quick Settings volume readout changes the volume (off by default).
+pub fn quick_settings_wheel_volume_enabled(settings: &DockSettings) -> bool {
+    setting_bool(settings, QUICK_SETTINGS_WHEEL_VOLUME_SETTING, false)
+}
+
+/// Settings key of the keyboard-layout section in the Quick Settings flyout.
+pub const QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING: &str = "QuickSettingsKeyboardLayout";
+
+/// Whether Quick Settings lists the installed keyboard layouts (on by default; the section
+/// only appears when two or more layouts are installed).
+pub fn quick_settings_keyboard_layout_enabled(settings: &DockSettings) -> bool {
+    setting_bool(settings, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, true)
+}
+
 pub fn setting_f64(settings: &DockSettings, key: &str, default: f64) -> f64 {
     setting_value(settings, key)
         .and_then(|v| v.as_f64())

@@ -230,6 +230,7 @@ pub fn show_flyout_impl<'a>(
         base_stays_open: options.stays_open,
         hook: None,
         shadow_rings: options.shadow_rings.min(8),
+        wheel_slider: options.wheel_slider,
         on_secondary,
         on_live,
         live_update,
