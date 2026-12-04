@@ -315,6 +315,9 @@ pub struct ScrollMetrics {
     pub(crate) shell_start_x: f32,
     pub(crate) apps_start_x: f32,
     pub(crate) right_anchor_x: f32,
+    /// Extra shift of the widgets and trailing group past the apps
+    /// (`DockContentAlignment::Split`); `0` for every other alignment.
+    pub(crate) widgets_shift: f32,
     pub(crate) can_scroll_left: bool,
     pub(crate) can_scroll_right: bool,
 }
@@ -363,9 +366,10 @@ pub(crate) fn compute_scroll_metrics_with_edge_pad(
     // only the trailing anchor split the slack into a bogus gap between the
     // last widget and the trail divider plus a second gap right of the Recycle
     // Bin. A content-fitted pill has no slack, so Start stays at the inner
-    // edge there; a scrolling strip always starts at the edge.
-    let strip_shift = if max_scroll > 0.5 {
-        0.0
+    // edge there; a scrolling strip always starts at the edge. `Split`
+    // instead puts the slack between the apps and the widgets group.
+    let (strip_shift, widgets_shift) = if max_scroll > 0.5 {
+        (0.0, 0.0)
     } else {
         content_alignment_offset(vp_w, content_w, alignment)
     };
@@ -374,7 +378,7 @@ pub(crate) fn compute_scroll_metrics_with_edge_pad(
     let right_anchor_x = if max_scroll > 0.5 {
         vp_left + content_w - edge_pad - offset
     } else {
-        (vp_left + content_w - edge_pad + strip_shift).min(vp_right - edge_pad)
+        (vp_left + content_w - edge_pad + strip_shift + widgets_shift).min(vp_right - edge_pad)
     };
     ScrollMetrics {
         vp_left,
@@ -384,6 +388,7 @@ pub(crate) fn compute_scroll_metrics_with_edge_pad(
         shell_start_x,
         apps_start_x,
         right_anchor_x,
+        widgets_shift,
         can_scroll_left: max_scroll > 0.5 && offset > 1.0,
         can_scroll_right: max_scroll > 0.5 && offset < max_scroll - 1.0,
     }
@@ -581,6 +586,31 @@ pub struct WidgetDragState {
     pub(crate) grab_offset_x: f32,
     pub(crate) active: bool,
     pub(crate) from_index: usize,
+}
+
+/// Pointer-owned seek on the Media chip's timeline row, mapped in dock client coordinates so
+/// the drag keeps tracking the pointer when it leaves the chip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaScrubState {
+    pub(crate) chip_left: f32,
+    pub(crate) fit: f32,
+    pub(crate) bar: crate::widgets::MediaSeekBar,
+}
+
+impl MediaScrubState {
+    pub(crate) fn ratio_at(self, mx: f32) -> f32 {
+        self.bar.ratio_at((mx - self.chip_left) / self.fit)
+    }
+}
+
+/// Press on the background-apps group (pinned tray icons + tray button),
+/// armed until the pointer travels past the drag threshold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrayDragState {
+    pub(crate) origin_x: f32,
+    pub(crate) current_x: f32,
+    pub(crate) grab_offset_x: f32,
+    pub(crate) active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -906,6 +936,8 @@ pub struct DockState {
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
     pub(crate) widget_drag: Option<WidgetDragState>,
+    pub(crate) media_scrub: Option<MediaScrubState>,
+    pub(crate) tray_drag: Option<TrayDragState>,
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
     pub(crate) resize_drag: Option<ResizeDragState>,
@@ -1454,6 +1486,8 @@ impl DockState {
             pressed_scroll: None,
             drag: None,
             widget_drag: None,
+            media_scrub: None,
+            tray_drag: None,
             stack_drag: None,
             content_order_drag: None,
             resize_drag: None,

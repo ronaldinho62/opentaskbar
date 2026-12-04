@@ -579,11 +579,27 @@ pub fn use_hover_icon(hovered: bool, magnified: bool, has_hover_variant: bool) -
     hovered && magnified && has_hover_variant
 }
 
+/// Settings key of the user-adjustable end padding, in DIPs.
+pub const CONTENT_EDGE_PAD_SETTING: &str = "DockContentEdgePad";
+/// Largest end padding the setting accepts.
+pub const CONTENT_EDGE_PAD_MAX_DIPS: i64 = 24;
+
+/// Configured end padding, clamped to `0..=CONTENT_EDGE_PAD_MAX_DIPS`;
+/// [`CONTENT_EDGE_PAD_DIPS`] when unset.
+pub fn configured_edge_pad(settings: &DockSettings) -> i64 {
+    crate::widgets::setting_i64(
+        settings,
+        CONTENT_EDGE_PAD_SETTING,
+        CONTENT_EDGE_PAD_DIPS as i64,
+    )
+    .clamp(0, CONTENT_EDGE_PAD_MAX_DIPS)
+}
+
 /// Horizontal inset from either end of a dock shell to its contents.
 pub fn content_edge_pad(settings: &DockSettings) -> f32 {
     use opentaskbar_core::settings::DockCornerStyle;
 
-    CONTENT_EDGE_PAD_DIPS
+    configured_edge_pad(settings) as f32
         + if settings.dock_corner_style == DockCornerStyle::Capsule {
             6.0
         } else {

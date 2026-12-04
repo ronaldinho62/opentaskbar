@@ -1485,7 +1485,9 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
         "image" => Some(FlyoutBlock::Image {
             glyph: u16_field(value, "glyph", 0xE81E),
             path: opt_str_field(value, "path"),
+            pixels: None,
             size_dips: num_field(value, "size", 48.0).clamp(16.0, 256.0) as f32,
+            centered: false,
         }),
         "iconBar" => {
             let buttons = value

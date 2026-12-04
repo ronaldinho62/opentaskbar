@@ -21,9 +21,9 @@ impl WidgetRuntime {
                     loc::t("PrayerNext"),
                     moment.next.localized()
                 )),
-                right_meta: Some(loc::t_fmt(
-                    "PrayerRemaining",
-                    &[&moment.remaining_min.to_string()],
+                right_meta: Some(telemetry::prayer_remaining_text(
+                    settings,
+                    moment.remaining_min,
                 )),
                 centered: false,
                 large: true,

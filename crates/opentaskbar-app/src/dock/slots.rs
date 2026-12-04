@@ -560,6 +560,14 @@ pub fn pin_real_exe_lower(pin: &PinnedApp) -> Option<String> {
             .then_some(launch)
         })
         .map(str::to_lowercase)
+        .or_else(|| {
+            // The File Explorer pin carries only the shell AUMID while Explorer
+            // windows report just `explorer.exe`; match them through the exe the
+            // pin launches so they share one slot instead of an "Explorer" duplicate.
+            let id = pin_effective_aumid(pin)?;
+            pins::explorer_launch_target(&format!(r"shell:AppsFolder\{id}"))
+                .map(|exe| exe.to_lowercase())
+        })
 }
 
 /// Stable cache key for a dock slot's icon surface/retry state. When a slot has
@@ -1528,11 +1536,12 @@ pub fn pill_height_dips(settings: &DockSettings) -> f32 {
 
 pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
     let icons_w = app_strip_width(settings, slot_count);
-    pill_width_for_content(content_strip_width(
+    pill_width_for_content(layout::content_strip_width_with_edge_pad(
         shell_section_width(settings),
         icons_w,
         widgets_section_width(settings, slot_count, mon_w_dips),
         0.0,
+        layout::content_edge_pad(settings),
     ))
 }
 

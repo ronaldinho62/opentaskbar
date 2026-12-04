@@ -123,6 +123,9 @@ pub enum DockContentAlignment {
     #[default]
     Center,
     Right,
+    /// Windows taskbar layout: Start and apps at the start edge, widgets and
+    /// the trailing tray group at the end edge.
+    Split,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

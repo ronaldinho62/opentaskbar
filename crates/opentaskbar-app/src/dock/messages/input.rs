@@ -136,6 +136,13 @@ impl DockState {
             return;
         }
 
+        if let Some(scrub) = self.media_scrub {
+            self.widget_runtime.update_media_drag(scrub.ratio_at(mx));
+            self.refresh_widgets();
+            self.update_visuals();
+            return;
+        }
+
         if let Some(mut wdrag) = self.widget_drag {
             self.hide_preview_now();
             wdrag.current_x = mx;
@@ -159,6 +166,27 @@ impl DockState {
                 self.update_visuals();
             } else {
                 self.widget_drag = Some(wdrag);
+            }
+            return;
+        }
+
+        if let Some(mut tdrag) = self.tray_drag {
+            self.hide_preview_now();
+            tdrag.current_x = mx;
+            if !tdrag.active && (mx - tdrag.origin_x).abs() >= DRAG_THRESHOLD_PX {
+                tdrag.active = true;
+                self.pressed_tray = false;
+                self.pressed_tray_pin = None;
+                self.hovered_tray = false;
+                self.hovered_tray_pin = None;
+                self.hover_mouse_x = None;
+                self.hovered_idx = None;
+                self.cancel_widget_hover();
+            }
+            self.tray_drag = Some(tdrag);
+            if tdrag.active {
+                self.update_content_order_drag(mx);
+                self.update_visuals();
             }
             return;
         }
@@ -685,12 +713,14 @@ impl DockState {
                 .user_pinned_background_apps
                 .get(index)
                 .cloned();
+            self.arm_tray_drag(mx, tray_rc);
             self.ensure_animation();
             self.update_visuals();
             return;
         }
         if Self::hit_rect_in_vp(&sm, tray_rc, mx, my) {
             self.pressed_tray = true;
+            self.arm_tray_drag(mx, tray_rc);
             self.ensure_animation();
             self.update_visuals();
             return;
@@ -706,6 +736,9 @@ impl DockState {
             .find(|(_, rc)| Self::hit_rect_in_vp(&sm, Some(*rc), mx, my))
             .copied()
         {
+            if wid == "media" && self.begin_media_scrub(rc, mx, my) {
+                return;
+            }
             self.pressed_widget = Some(wid);
             if let Some(from_index) = self.widget_visuals.iter().position(|wv| wv.id == wid) {
                 self.widget_drag = Some(WidgetDragState {
@@ -747,6 +780,22 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
         }
+    }
+
+    /// Arms a drag of the background-apps group from a press on its tray
+    /// button or one of its pinned tray icons.
+    fn arm_tray_drag(&mut self, mx: f32, tray: Option<DipRect>) {
+        let Some((_, _, right, _)) = tray else {
+            return;
+        };
+        let group_center = right - self.tray_group_width() * 0.5;
+        self.tray_drag = Some(TrayDragState {
+            origin_x: mx,
+            current_x: mx,
+            grab_offset_x: mx - group_center,
+            active: false,
+        });
+        self.begin_content_order_drag(layout::ContentItem::Tray, mx);
     }
 
     /// Search button toggle: a press that found Search open dismisses it and
@@ -832,6 +881,14 @@ impl DockState {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, mx: f32, my: f32) {
+        if let Some(scrub) = self.media_scrub.take() {
+            release_capture(CAP_LEFT);
+            self.widget_runtime
+                .finish_media_drag(Some(scrub.ratio_at(mx)));
+            self.refresh_widgets();
+            self.update_visuals();
+            return;
+        }
         // Snapshot whether this gesture started on the dock before the handlers
         // below take the individual press fields. It guards the up-path fallback
         // so a release over an icon never activates it after a press that began
@@ -840,6 +897,7 @@ impl DockState {
             || self.drag.is_some()
             || self.widget_drag.is_some()
             || self.stack_drag.is_some()
+            || self.tray_drag.is_some()
             || self.pressed_scroll.is_some()
             || self.pressed_shell.is_some()
             || self.pressed_stack.is_some()
@@ -892,6 +950,7 @@ impl DockState {
         let (tray_rc, bin_rc, wrects) = self.right_widget_rects_dips();
         if self.stack_drag.is_some_and(|drag| drag.active)
             || self.widget_drag.is_some_and(|drag| drag.active)
+            || self.tray_drag.is_some_and(|drag| drag.active)
         {
             self.update_content_order_drag(mx);
         }
@@ -926,6 +985,14 @@ impl DockState {
                 self.open_stack_flyout(index);
             }
             return;
+        }
+        if let Some(tdrag) = self.tray_drag.take() {
+            if tdrag.active {
+                self.finish_content_order_drag(mx - tdrag.grab_offset_x);
+                self.update_visuals();
+                return;
+            }
+            self.cancel_content_order_drag();
         }
         if let Some(path) = self.pressed_tray_pin.take() {
             if self.animations_effective()
@@ -1247,10 +1314,47 @@ impl DockState {
             .map(|(id, _)| id)
     }
 
+    /// Starts a seek drag when a press lands on the Media chip's timeline row of a seekable item.
+    fn begin_media_scrub(&mut self, rc: (f32, f32, f32, f32), mx: f32, my: f32) -> bool {
+        let fit = self.widget_fit_scale();
+        let (width, height) = ((rc.2 - rc.0) / fit, (rc.3 - rc.1) / fit);
+        let snap = self.widget_runtime.media_snapshot();
+        let duration = snap.effective_duration_secs_f64().round().max(0.0) as u64;
+        let elapsed = (snap.position_secs).min(duration);
+        let Some(bar) = widgets::media_chip_seek_bar(
+            width,
+            height,
+            &widgets::media_ext::format_clock(elapsed),
+            &widgets::media_ext::format_clock(duration),
+            (mx - rc.0) / fit,
+            (my - rc.1) / fit,
+        ) else {
+            return false;
+        };
+        let scrub = MediaScrubState {
+            chip_left: rc.0,
+            fit,
+            bar,
+        };
+        if !self.widget_runtime.begin_media_drag(scrub.ratio_at(mx)) {
+            return false;
+        }
+        self.media_scrub = Some(scrub);
+        self.cancel_widget_hover();
+        self.refresh_widgets();
+        self.update_visuals();
+        true
+    }
+
     /// Cancels an active or armed widget/folder-stack drag (`WM_CAPTURECHANGED` / `Esc`),
     /// restoring the dragged visual opacity and landing highlight without modifying order.
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
         let mut cancelled = false;
+        if self.media_scrub.take().is_some() {
+            self.widget_runtime.cancel_media_drag();
+            self.refresh_widgets();
+            cancelled = true;
+        }
         if let Some(wdrag) = self.widget_drag.take() {
             if let Some(wv) = self.widget_visuals.get(wdrag.from_index) {
                 wv.set_chip_opacity(1.0);
@@ -1265,6 +1369,11 @@ impl DockState {
         }
         if self.stack_drag.take().is_some() {
             self.pressed_stack = None;
+            cancelled = true;
+        }
+        if self.tray_drag.take().is_some() {
+            self.pressed_tray = false;
+            self.pressed_tray_pin = None;
             cancelled = true;
         }
         if self.drag.take().is_some() {
@@ -1287,6 +1396,7 @@ impl DockState {
         self.drag.is_some()
             || self.widget_drag.is_some()
             || self.stack_drag.is_some()
+            || self.tray_drag.is_some()
             || self.content_order_drag.is_some()
             || self.resize_drag.is_some()
     }
@@ -1363,7 +1473,8 @@ impl DockState {
     /// on the same frame (unthrottled). Also pushes an instant Dynamic Island HUD
     /// update when the volume HUD is enabled.
     pub(crate) fn apply_volume_wheel(&mut self, delta: i16) {
-        self.widget_runtime.adjust_volume_wheel(i32::from(delta));
+        self.widget_runtime
+            .adjust_volume_wheel(i32::from(delta), widgets::volume_wheel_step(&self.settings));
         if self.settings.dynamic_island_enable
             && self.settings.hud_volume_enabled()
             && let Some((pct, muted)) = self.widget_runtime.audio_volume_snapshot()
@@ -1385,8 +1496,8 @@ impl DockState {
         if !horizontal {
             match hit_widget.map(registry::canonical_widget_id) {
                 // Only the Audio chip owns the volume wheel; Media does not adjust system volume
-                // on scroll, and `wheel_volume_enabled` governs dock-wide background scrolling.
-                Some("audio") => {
+                // on scroll. The user can turn the Audio wheel off.
+                Some("audio") if widgets::audio_wheel_volume_enabled(&self.settings) => {
                     self.apply_volume_wheel(delta);
                     return;
                 }

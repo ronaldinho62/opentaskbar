@@ -32,6 +32,7 @@ impl DockState {
         self.drag = None;
         self.stack_drag = None;
         self.widget_drag = None;
+        self.tray_drag = None;
         self.cancel_content_order_drag();
         self.resize_drag = None;
         self.scroll_pan = None;

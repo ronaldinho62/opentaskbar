@@ -199,6 +199,7 @@ impl DockState {
             let _ = KillTimer(hwnd, TIMER_WINDOW_CLOSE);
             let _ = KillTimer(hwnd, TIMER_WIDGETS);
             let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
+            let _ = KillTimer(hwnd, TIMER_CLOCK_SECOND);
             let _ = KillTimer(hwnd, TIMER_REVEALED_GUARD);
             let _ = KillTimer(hwnd, TIMER_DRAG_HOVER);
             let _ = KillTimer(hwnd, TIMER_DRAG_MERGE);
@@ -775,6 +776,9 @@ impl DockState {
                     // included), so there is no second `show_media` gate here.
                     !self.light_strip
                         && (!self.is_secondary || self.settings.secondary_widgets)
+                        && (wd.id != "media"
+                            || !widgets::media_hide_when_idle(&self.settings)
+                            || self.widget_runtime.media_recently_present())
                         && dynamic_island::is_widget_visible_on_dock(
                             &self.settings,
                             wd.id,
@@ -1158,6 +1162,33 @@ impl DockState {
                 .iter()
                 .zip(self.stack_visuals.iter())
                 .any(|(path, sv)| sv.path != *path)
+    }
+
+    /// Index of the dock clock chip while it shows seconds.
+    pub(crate) fn seconds_clock_index(&self) -> Option<usize> {
+        if !self.settings.clock_show_seconds {
+            return None;
+        }
+        self.widget_visuals.iter().position(|wv| wv.id == "clock")
+    }
+
+    /// Arms `TIMER_CLOCK_SECOND` for just after the next wall-clock second, so
+    /// a seconds clock ticks in step with the system clock; disarms it when no
+    /// seconds clock is shown.
+    pub(crate) fn sync_clock_second_timer(&self) {
+        let hwnd = self.hwnd as HWND;
+        if self.is_suspended() || self.seconds_clock_index().is_none() {
+            // SAFETY: killing a timer of this window; a missing timer is a no-op.
+            let _ = unsafe { KillTimer(hwnd, TIMER_CLOCK_SECOND) };
+            return;
+        }
+        let into_second = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_millis());
+        // A few ms past the boundary so the repaint never reads the old second.
+        let delay = 1000 - into_second + 15;
+        // SAFETY: re-arming (replacing) a timer of this window.
+        unsafe { SetTimer(hwnd, TIMER_CLOCK_SECOND, delay, None) };
     }
 
     /// Fires the opted-in toast and chip blink once when a watched 5-hour AI

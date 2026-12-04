@@ -1,5 +1,6 @@
 // Best-effort async city refresh; dropped entity updates are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 use crate::widgets::telemetry::{PRAYER_METHODS, auto_prayer_method, prayer_method_key};
 
@@ -261,6 +262,21 @@ impl SettingsView {
             loc::t("PrayerMethodLabel"),
             method,
         ));
+        rows.push(
+            setting_row(
+                t,
+                Some("\u{E916}"),
+                loc::t("PrayerCountdownHours"),
+                self.extra_bool_switch(
+                    "prayer-countdown-hours",
+                    t,
+                    widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
+                    false,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        );
         let reminder = self.bool_switch(
             "prayer-reminders",
             t,

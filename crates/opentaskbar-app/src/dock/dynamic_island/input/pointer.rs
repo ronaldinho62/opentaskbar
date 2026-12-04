@@ -225,8 +225,8 @@ impl DynamicIslandWindow {
     }
 
     /// Wheel over the island: horizontal wheel or `Shift`+wheel pages; otherwise
-    /// Audio/Media adjust the volume (always, the `wheel_volume_enabled` toggle only
-    /// governs dock-wide background wheel) and Keyboard cycles the input layout.
+    /// Audio/Media adjust the volume unless the Audio wheel is turned off, and
+    /// Keyboard cycles the input layout.
     pub(crate) fn handle_wheel(&mut self, delta: i16, horizontal: bool, shift: bool) {
         if delta == 0 {
             return;
@@ -243,8 +243,11 @@ impl DynamicIslandWindow {
             return;
         };
         match registry::canonical_widget_id(&wid) {
-            "audio" | "media" => {
-                self.runtime.get().adjust_volume_wheel(i32::from(delta));
+            "audio" | "media" if widgets::audio_wheel_volume_enabled(&self.settings) => {
+                self.runtime.get().adjust_volume_wheel(
+                    i32::from(delta),
+                    widgets::volume_wheel_step(&self.settings),
+                );
                 if self.settings.hud_volume_enabled()
                     && let Some((pct, muted)) = self.runtime.get().audio_volume_snapshot()
                 {

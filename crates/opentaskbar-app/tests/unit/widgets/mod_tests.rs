@@ -797,6 +797,29 @@ fn wheel_step_uses_five_percent_per_detent() {
 }
 
 #[test]
+fn audio_wheel_settings_default_on_and_clamp_the_step() {
+    let mut settings = DockSettings::default();
+    // The legacy field is saved `false` for most users; it must not switch the wheel off.
+    assert!(!settings.wheel_volume_enabled);
+    assert!(audio_wheel_volume_enabled(&settings));
+    assert_eq!(volume_wheel_step(&settings), 5);
+    set_setting(
+        &mut settings,
+        AUDIO_WHEEL_VOLUME_SETTING,
+        serde_json::Value::Bool(false),
+    );
+    assert!(!audio_wheel_volume_enabled(&settings));
+    for (stored, expected) in [(1, 1), (0, 1), (7, 7), (99, VOLUME_WHEEL_STEP_MAX)] {
+        set_setting(
+            &mut settings,
+            VOLUME_WHEEL_STEP_SETTING,
+            serde_json::json!(stored),
+        );
+        assert_eq!(volume_wheel_step(&settings), expected);
+    }
+}
+
+#[test]
 fn ai_usage_ring_changes_ai_chip_spec_and_honors_per_provider_override() {
     let runtime = WidgetRuntime::default();
     {

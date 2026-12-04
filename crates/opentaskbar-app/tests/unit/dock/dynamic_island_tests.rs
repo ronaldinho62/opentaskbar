@@ -410,7 +410,11 @@ fn island_flyouts_and_menus_open_below_the_island() {
     assert!(code.contains("crate::ui::menu::MenuEdge::Top"));
     assert!(code.contains("self.island_menu_anchor()"));
     assert!(!code.contains(&["adjust_audio", "_volume("].concat()));
-    assert!(code.contains("adjust_volume_wheel(i32::from(delta))"));
+    assert!(code.contains(
+        "adjust_volume_wheel(
+                    i32::from(delta),
+                    widgets::volume_wheel_step(&self.settings),"
+    ));
 }
 
 #[test]

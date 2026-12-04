@@ -900,7 +900,25 @@ pub fn select_smtc_session(
             }
         }
     }
-    manager.GetCurrentSession().ok()
+    let current = manager.GetCurrentSession().ok();
+    if current.as_ref().is_some_and(smtc_session_playing) {
+        return current;
+    }
+    // Windows' "current" session can be a paused browser tab while another player is playing;
+    // follow the audible one until the user picks a source explicitly.
+    manager
+        .GetSessions()
+        .ok()
+        .and_then(|sessions| sessions.into_iter().find(smtc_session_playing))
+        .or(current)
+}
+
+fn smtc_session_playing(session: &SmtcSession) -> bool {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|status| status == Status::Playing)
 }
 
 /// Collects lightweight metadata for all active/paused SMTC sessions so the Media flyout

@@ -1957,30 +1957,36 @@ impl FlyoutState<'_> {
                     FlyoutBlock::Image {
                         glyph,
                         path,
+                        pixels,
                         size_dips,
+                        centered,
                     } => {
                         let sz = s(image_size_dips(*size_dips));
                         let szf = sz as f32;
+                        let left = if *centered {
+                            (pad + (content_w - sz).max(0) / 2) as f32
+                        } else {
+                            pad_f
+                        };
+                        let dst = d2d_rect(left, yf, left + szf, yf + szf);
                         d2d.fill_rrect_bordered(
-                            pad_f,
+                            left,
                             yf,
-                            pad_f + szf,
+                            left + szf,
                             yf + szf,
                             card_r,
                             card_bg,
                             subtle_border,
                             1.0,
                         );
-                        if let Some(path) = path.as_deref().filter(|p| !p.is_empty()) {
-                            d2d.draw_cover_image(path, d2d_rect(pad_f, yf, pad_f + szf, yf + szf));
+                        if let Some(decoded) = pixels.as_deref() {
+                            let (w, h, bgra) = decoded;
+                            d2d.draw_bgra_bitmap(*w, *h, bgra, dst);
+                        } else if let Some(path) = path.as_deref().filter(|p| !p.is_empty()) {
+                            d2d.draw_cover_image(path, dst);
                         } else {
                             let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E9AA}');
-                            d2d.draw_glyph(
-                                ch,
-                                d2d_rect(pad_f, yf, pad_f + szf, yf + szf),
-                                szf * 0.56,
-                                text_fg,
-                            );
+                            d2d.draw_glyph(ch, dst, szf * 0.56, text_fg);
                         }
                         y += sz + s(8.0);
                     }

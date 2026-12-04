@@ -1513,19 +1513,23 @@ fn wheel_direction_and_step_match_reference() {
 fn content_alignment_and_gesture_toggles_are_decided_by_policy() {
     assert_eq!(
         content_alignment_offset(500.0, 300.0, DockContentAlignment::Left),
-        0.0
+        (0.0, 0.0)
     );
     assert_eq!(
         content_alignment_offset(500.0, 300.0, DockContentAlignment::Center),
-        100.0
+        (100.0, 0.0)
     );
     assert_eq!(
         content_alignment_offset(500.0, 300.0, DockContentAlignment::Right),
-        200.0
+        (200.0, 0.0)
+    );
+    assert_eq!(
+        content_alignment_offset(500.0, 300.0, DockContentAlignment::Split),
+        (0.0, 200.0)
     );
     assert_eq!(
         content_alignment_offset(300.0, 500.0, DockContentAlignment::Center),
-        0.0
+        (0.0, 0.0)
     );
     assert!(drag_hover_allowed(true));
     assert!(!drag_hover_allowed(false));
@@ -1860,6 +1864,38 @@ fn order_tokens_match_pin_and_running_identities_without_merging_distinct_aumids
     ));
     assert!(!content_token_matches("aumid:app!main", "aumid:app!other"));
     assert!(!content_token_matches("stack:a.exe", "exe:a.exe"));
+}
+
+#[test]
+fn tray_group_trails_only_behind_every_visible_widget() {
+    let widgets = ["widget:Clock", "widget:Audio"].map(str::to_owned);
+    let order = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    // Empty or tray-less orders keep the default trailing place.
+    assert!(tray_group_trails(&[], &widgets));
+    assert!(tray_group_trails(&order(&["widget:Clock"]), &widgets));
+    assert!(tray_group_trails(
+        &order(&["widget:audio", "widget:Clock", "tray-group"]),
+        &widgets
+    ));
+    // A hidden widget saved after the group does not pull it inline.
+    assert!(tray_group_trails(
+        &order(&[
+            "widget:Clock",
+            "widget:Audio",
+            "tray-group",
+            "widget:Weather"
+        ]),
+        &widgets
+    ));
+    assert!(!tray_group_trails(
+        &order(&["widget:Clock", "tray-group", "widget:Audio"]),
+        &widgets
+    ));
+    // An unlisted visible widget resolves after the group.
+    assert!(!tray_group_trails(
+        &order(&["widget:Clock", "tray-group"]),
+        &widgets
+    ));
 }
 
 #[test]

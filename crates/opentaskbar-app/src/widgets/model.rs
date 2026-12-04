@@ -183,6 +183,9 @@ pub struct WidgetRuntime {
     /// Pointer-owned seek position while the user drags the timeline; provider samples cannot
     /// overwrite it. Cleared on release, capture loss, track/session change and media close.
     pub(crate) media_drag: Option<MediaDrag>,
+    /// Last tick at which a playing or paused media item was present (drives the opt-in
+    /// "hide Media when idle" setting).
+    pub(crate) media_last_present: Option<Instant>,
     /// Coalesced media seek queue: at most one WinRT seek in flight, latest target wins.
     pub(crate) media_seek: telemetry::SeekCoalescer,
     /// Monotonic epoch backing every `MediaTimeline` timestamp.
@@ -315,6 +318,7 @@ impl WidgetRuntime {
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),
             media_timeline: MediaTimeline::default(),
             media_drag: None,
+            media_last_present: None,
             media_seek: telemetry::SeekCoalescer::default(),
             timeline_epoch: Instant::now(),
             poll_snapshot: WidgetPollSnapshot::default(),

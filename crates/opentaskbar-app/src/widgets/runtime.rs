@@ -255,6 +255,9 @@ impl WidgetRuntime {
         self.clear_stale_media_drag();
         if let Ok(guard) = self.media_session.lock() {
             playing = guard.playing;
+            if !guard.title.is_empty() {
+                self.media_last_present = Some(Instant::now());
+            }
             let now = self.now_secs();
             let sample = media_ext::timeline_from_snapshot(&guard, self.timeline_epoch);
             let rate = guard.effective_playback_rate();
@@ -283,6 +286,54 @@ impl WidgetRuntime {
         snap.position_secs_f64 = pos_f64;
         snap.position_secs = pos_f64.floor().max(0.0) as u64;
         snap
+    }
+
+    /// Starts a pointer-owned seek drag at `ratio` when the current item supports seeking.
+    /// Returns `false` (and leaves no drag) for live streams or players without seek support.
+    pub(crate) fn begin_media_drag(&mut self, ratio: f32) -> bool {
+        let (can_seek, duration, identity) = self
+            .media_session
+            .lock()
+            .ok()
+            .map(|g| {
+                (
+                    g.can_seek && g.timeline_status.is_ready(),
+                    g.effective_duration_secs_f64(),
+                    g.session_identity(),
+                )
+            })
+            .unwrap_or_default();
+        self.cancel_media_drag();
+        if !can_seek || duration <= 0.0 || !ratio.is_finite() {
+            return false;
+        }
+        let drag = MediaDrag::new(ratio, duration, &identity);
+        let now = self.now_secs();
+        self.media_timeline.begin_drag_hold(drag.position_secs, now);
+        self.media_drag = Some(drag);
+        true
+    }
+
+    /// Ends the active drag at the final pointer `ratio` (if known) and sends one coalesced seek.
+    pub(crate) fn finish_media_drag(&mut self, ratio: Option<f32>) {
+        if self.media_drag.is_none() {
+            return;
+        }
+        if let Some(ratio) = ratio.filter(|r| r.is_finite()) {
+            self.update_media_drag(ratio);
+        }
+        if let Some(target) = self.release_media_drag() {
+            self.seek_media_coalesced(target);
+        }
+        telemetry::schedule_fast_media_refresh(&self.media_session);
+    }
+
+    /// Whether a playing or paused item was present within the grace period, so a track change
+    /// (briefly empty metadata) does not collapse and re-open the chip.
+    pub(crate) fn media_recently_present(&self) -> bool {
+        const MEDIA_IDLE_GRACE: Duration = Duration::from_secs(5);
+        self.media_last_present
+            .is_some_and(|seen| seen.elapsed() < MEDIA_IDLE_GRACE)
     }
 
     /// Marks a new pointer position for the active drag (no seek is sent; the UI owns it).
@@ -1377,16 +1428,16 @@ impl WidgetRuntime {
         settings.prayer_location().is_some()
     }
 
-    /// `AudioWidget` wheel handler: 120 delta = ±5% with fractional remainder carried across
-    /// events. Refreshes live audio state first, preserves mute when scrolling down, auto-unmutes
-    /// when scrolling up, and invalidates the cached tooltip immediately.
-    pub fn adjust_volume_wheel(&mut self, delta: i32) -> u32 {
+    /// `AudioWidget` wheel handler: 120 delta = ±`step_pct`% with fractional remainder carried
+    /// across events. Refreshes live audio state first, preserves mute when scrolling down,
+    /// auto-unmutes when scrolling up, and invalidates the cached tooltip immediately.
+    pub fn adjust_volume_wheel(&mut self, delta: i32, step_pct: u32) -> u32 {
         (self.audio_vol, self.audio_muted) = get_audio_state();
         let next = media_ext::volume_from_wheel_step(
             self.audio_vol,
             delta,
             &mut self.volume_wheel_remainder,
-            5,
+            i32::try_from(step_pct).unwrap_or(1),
         );
         telemetry::set_audio_volume_preserving_mute(next, delta > 0);
         (self.audio_vol, self.audio_muted) = get_audio_state();

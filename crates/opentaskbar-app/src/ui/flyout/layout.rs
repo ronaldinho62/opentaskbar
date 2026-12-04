@@ -986,7 +986,9 @@ mod height_parity_tests {
             FlyoutBlock::Image {
                 glyph: 0xE9AA,
                 path: None,
+                pixels: None,
                 size_dips: 48.0,
+                centered: false,
             },
             FlyoutBlock::IconBar {
                 buttons: vec![

@@ -90,6 +90,48 @@ pub fn media_timeline_row_layout(
     }
 }
 
+/// Horizontal span of the dock Media chip's seek bar, in chip-relative DIP.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaSeekBar {
+    pub left: f32,
+    pub width: f32,
+}
+
+impl MediaSeekBar {
+    /// Seek ratio for a chip-relative x; presses on the time labels snap to the start or end.
+    pub fn ratio_at(self, rel_x: f32) -> f32 {
+        ((rel_x - self.left) / self.width).clamp(0.0, 1.0)
+    }
+}
+
+/// The seek bar under a pointer at (`rel_x`, `rel_y`) DIP inside the dock Media chip, or `None`
+/// outside the bottom timeline row. Hit-testing runs without DirectWrite, so the time labels use
+/// the menu's width estimate; the painter's tabular digits stay within a DIP or two of it.
+pub fn media_chip_seek_bar(
+    width_dips: f32,
+    height_dips: f32,
+    elapsed_text: &str,
+    duration_text: &str,
+    rel_x: f32,
+    rel_y: f32,
+) -> Option<MediaSeekBar> {
+    // Touch slop above the thin row; the transport buttons sit in the band above it.
+    const ROW_SLOP_DIPS: f32 = 3.0;
+    let font = design::fonts::scaled_size(9.0);
+    let row = media_timeline_row_layout(
+        width_dips,
+        height_dips,
+        crate::ui::menu::estimate_text_width_dips(elapsed_text, font),
+        crate::ui::menu::estimate_text_width_dips(duration_text, font),
+    );
+    let in_row = rel_y >= row.text_top - ROW_SLOP_DIPS
+        && (row.elapsed_left..=row.duration_right).contains(&rel_x);
+    (in_row && row.bar_width > 4.0).then_some(MediaSeekBar {
+        left: row.bar_left,
+        width: row.bar_width,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaChipHint {
     pub playing: bool,
@@ -503,10 +545,7 @@ impl WidgetRuntime {
                                 offset,
                                 settings.clock_24_hour,
                             ),
-                            Some(loc::t_fmt(
-                                "PrayerRemaining",
-                                &[&m.remaining_min.to_string()],
-                            )),
+                            Some(telemetry::prayer_remaining_text(settings, m.remaining_min)),
                             if c.city.is_empty() {
                                 settings.prayer_city.clone()
                             } else {
@@ -1097,7 +1136,7 @@ impl WidgetRuntime {
                         settings.clock_24_hour,
                     );
                     let remaining =
-                        loc::t_fmt("PrayerRemaining", &[&moment.remaining_min.to_string()]);
+                        telemetry::prayer_remaining_text(settings, moment.remaining_min);
                     let city = if cache.city.is_empty() {
                         settings.prayer_city.as_str()
                     } else {
@@ -1153,24 +1192,29 @@ impl WidgetRuntime {
         match id {
             "media" => {
                 let has_media = !self.media_snapshot().title.is_empty();
-                if !has_media {
-                    let play_l = (width_dips - 38.0).max(0.0);
-                    if rel_x_dips >= play_l {
-                        self.dispatch_media_command(VK_MEDIA_PLAY_PAUSE);
-                    }
+                let command = if !has_media {
+                    (rel_x_dips >= (width_dips - 38.0).max(0.0)).then_some(VK_MEDIA_PLAY_PAUSE)
                 } else {
                     let controls_l = (width_dips - 88.0).max(0.0);
                     if rel_x_dips >= controls_l && rel_x_dips < controls_l + 26.0 {
-                        self.dispatch_media_command(VK_MEDIA_PREV_TRACK);
+                        Some(VK_MEDIA_PREV_TRACK)
                     } else if rel_x_dips >= controls_l + 27.0 && rel_x_dips < controls_l + 55.0 {
-                        self.dispatch_media_command(VK_MEDIA_PLAY_PAUSE);
+                        Some(VK_MEDIA_PLAY_PAUSE)
                     } else if rel_x_dips >= controls_l + 56.0 && rel_x_dips < controls_l + 82.0 {
-                        self.dispatch_media_command(VK_MEDIA_NEXT_TRACK);
+                        Some(VK_MEDIA_NEXT_TRACK)
+                    } else {
+                        None
                     }
+                };
+                match command {
+                    Some(vk) => {
+                        self.dispatch_media_command(vk);
+                        DirectClickOutcome::Handled
+                    }
+                    // The player flyout is opt-in; otherwise the body is handled in place.
+                    None if media_player_flyout_enabled(settings) => DirectClickOutcome::OpenFlyout,
+                    None => DirectClickOutcome::Handled,
                 }
-                // Media has no flyout; transport buttons run above, every other part of
-                // the chip is handled in place.
-                DirectClickOutcome::Handled
             }
             "quicksettings" => {
                 // 4 interactive zones: Wi-Fi, Bluetooth, Night Light, and Control Center chevron.
@@ -1406,6 +1450,13 @@ mod chip_behavior_tests {
             runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
             DirectClickOutcome::Handled
         );
+        // Opt-in: the body opens the player flyout instead.
+        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, true.into());
+        assert_eq!(
+            runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
+            DirectClickOutcome::OpenFlyout
+        );
+        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, false.into());
         // Capture the URI without opening Windows Settings during tests.
         let launched = std::cell::RefCell::new(Vec::new());
         assert_eq!(
@@ -1450,5 +1501,22 @@ mod chip_behavior_tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].0, BluetoothDeviceKind::Mouse);
         assert_eq!(devices[0].1, 82);
+    }
+
+    #[test]
+    fn media_seek_bar_hit_covers_only_the_timeline_row() {
+        let (w, h) = (244.0, 46.0);
+        let row = media_timeline_row_layout(w, h, 20.0, 20.0);
+        let y = (row.text_top + row.text_bottom) * 0.5;
+        let bar = media_chip_seek_bar(w, h, "0:17", "3:33", w * 0.5, y).expect("row hit");
+        // Ratio grows left to right and snaps to the ends over the time labels.
+        assert!(
+            bar.ratio_at(bar.left + bar.width * 0.25) < bar.ratio_at(bar.left + bar.width * 0.75)
+        );
+        assert_eq!(bar.ratio_at(row.elapsed_left), 0.0);
+        assert_eq!(bar.ratio_at(row.duration_right), 1.0);
+        // The title/transport band above the row and points past the edges do not seek.
+        assert!(media_chip_seek_bar(w, h, "0:17", "3:33", w * 0.5, 4.0).is_none());
+        assert!(media_chip_seek_bar(w, h, "0:17", "3:33", 2.0, y).is_none());
     }
 }

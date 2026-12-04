@@ -208,6 +208,33 @@ fn ai_percent_mode_reads_legacy_switch_and_reports_left_or_used() {
     );
     assert_eq!(AiPercentMode::Used.percent(1.4), Some(100));
 }
+
+#[test]
+fn prayer_countdown_switches_between_minutes_and_hours() {
+    let mut settings = DockSettings::default();
+    assert_eq!(
+        prayer_remaining_text(&settings, 251),
+        loc::t_fmt("PrayerRemaining", &["251"])
+    );
+    crate::widgets::set_setting(
+        &mut settings,
+        PRAYER_COUNTDOWN_HOURS_SETTING,
+        serde_json::json!(true),
+    );
+    assert_eq!(
+        prayer_remaining_text(&settings, 251),
+        loc::t_fmt("PrayerRemainingHoursLeft", &["4", "11"])
+    );
+    assert_eq!(
+        prayer_remaining_text(&settings, 60),
+        loc::t_fmt("PrayerRemainingHoursLeft", &["1", "0"])
+    );
+    assert_eq!(
+        prayer_remaining_text(&settings, 59),
+        loc::t_fmt("PrayerRemainingMinutesLeft", &["59"])
+    );
+}
+
 #[test]
 fn day_progress_respects_leap_year_and_first_day_of_week() {
     // 2024 is a leap year (366 days). Dec 31 noon = (365 + 0.5) / 366.

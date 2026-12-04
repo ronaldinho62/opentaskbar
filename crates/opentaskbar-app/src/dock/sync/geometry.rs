@@ -411,7 +411,7 @@ impl DockState {
             sm.apps_start_x + apps_w,
             apps_w > 0.0,
             self.island_separation(apps_w),
-        )
+        ) + sm.widgets_shift
     }
 
     pub(crate) fn shell_island_spans(
@@ -480,9 +480,8 @@ impl DockState {
             0.0
         };
         let reserve = layout::split_island_clearance(self.island_separation(apps_w)).unwrap_or(0.0);
-        reserve
-            + self.live_widgets_strip_width(apps_w > 0.0)
-            + self.live_trail_section_width()
+        reserve + self.live_widgets_strip_width(apps_w > 0.0) + self.live_trail_section_width()
+            - self.inline_tray_slack()
             + match group {
                 layout::StartStripGroup::Head => 0.0,
                 layout::StartStripGroup::AfterApps | layout::StartStripGroup::InWidgets => start_w,
@@ -895,12 +894,151 @@ impl DockState {
                 },
             );
         }
+        if self.settings.show_tray_button {
+            let left = cells[widget_start..]
+                .last()
+                .map_or(self.widget_start_x(sm, apps_w), |cell| {
+                    cell.rect.2 + widget_gap
+                });
+            cells.push(ContentCell {
+                item: ContentItem::Tray,
+                token: layout::TRAY_GROUP_TOKEN.to_owned(),
+                rect: (
+                    left,
+                    pill_top,
+                    left + self.tray_group_width(),
+                    pill_top + pill_h,
+                ),
+            });
+        }
         let order = self
             .content_order_drag
             .as_ref()
             .and_then(|drag| drag.preview.as_deref())
             .unwrap_or(&self.settings.dock_item_order);
-        layout::ordered_content_cells(cells, order)
+        let mut cells = layout::ordered_content_cells(cells, order);
+        // Left last, the group keeps its classic trailing place behind the
+        // divider; moved among the widgets, it packs like a widget chip.
+        if let Some(last) = cells.last_mut()
+            && last.item == ContentItem::Tray
+        {
+            let right = self.trailing_tray_right(sm);
+            last.rect.0 = right - (last.rect.2 - last.rect.0);
+            last.rect.2 = right;
+        }
+        cells
+    }
+
+    /// Width of the background-apps group: the pinned tray icons and the gap
+    /// before the tray button, then the button itself.
+    pub(crate) fn tray_group_width(&self) -> f32 {
+        let base = self.size_profile().cell;
+        let pins = self.tray_pin_visuals.len();
+        if pins == 0 {
+            base
+        } else {
+            base + widget_gap(&self.settings) + pins as f32 * tray_pin_cell(base)
+        }
+    }
+
+    /// Right edge of the tray button in its trailing place, left of the bin.
+    fn trailing_tray_right(&self, sm: &ScrollMetrics) -> f32 {
+        if self.settings.show_recycle_bin {
+            sm.right_anchor_x - self.size_profile().cell - widget_gap(&self.settings)
+        } else {
+            sm.right_anchor_x
+        }
+    }
+
+    /// Tray button rect for drawing, hits and the Control Center anchor. The
+    /// pinned tray icons sit to its left; an active drag follows the pointer.
+    pub(crate) fn tray_button_rect_in(
+        &self,
+        cells: &[layout::ContentCell],
+        pill_top: f32,
+        pill_h: f32,
+    ) -> Option<DipRect> {
+        let right = match self.tray_drag {
+            Some(drag) if drag.active => {
+                drag.current_x - drag.grab_offset_x + self.tray_group_width() * 0.5
+            }
+            _ => {
+                cells
+                    .iter()
+                    .find(|cell| cell.item == layout::ContentItem::Tray)?
+                    .rect
+                    .2
+            }
+        };
+        let inset = layout::cell_inset_dips(pill_h);
+        Some((
+            right - self.size_profile().cell,
+            pill_top + inset,
+            right,
+            pill_top + pill_h - inset,
+        ))
+    }
+
+    /// X of the trailing divider: before the background-apps group while it
+    /// sits in its trailing place, otherwise before the Recycle Bin.
+    pub(crate) fn trail_divider_x(
+        &self,
+        cells: &[layout::ContentCell],
+        sm: &ScrollMetrics,
+    ) -> Option<f32> {
+        let gap = widget_gap(&self.settings);
+        let left = match cells.last() {
+            Some(cell) if cell.item == layout::ContentItem::Tray => {
+                let tray_left = cell.rect.2 - self.size_profile().cell;
+                if self.tray_pin_visuals.is_empty() {
+                    tray_left - gap
+                } else if self.stack_visuals.is_empty() {
+                    cell.rect.0
+                } else {
+                    cell.rect.0 - gap
+                }
+            }
+            _ if self.settings.show_recycle_bin => {
+                sm.right_anchor_x - self.size_profile().cell - gap
+            }
+            _ => return None,
+        };
+        Some(left - 5.0)
+    }
+
+    /// True while the background-apps group sits in its trailing place.
+    /// Trailing-section width a background-apps group moved among the widgets
+    /// no longer uses (its divider room and gap), so the widgets can reach the
+    /// end edge instead of stopping short of it.
+    fn inline_tray_slack(&self) -> f32 {
+        if !self.settings.show_tray_button {
+            return 0.0;
+        }
+        let widget_tokens: Vec<String> = self
+            .widget_visuals
+            .iter()
+            .map(|widget| {
+                format!(
+                    "widget:{}",
+                    settings::canonical_widget_setting_id(widget.id)
+                )
+            })
+            .collect();
+        if layout::tray_group_trails(&self.settings.dock_item_order, &widget_tokens) {
+            return 0.0;
+        }
+        let bin_trail = if self.settings.show_recycle_bin {
+            self.size_profile().cell + widget_gap(&self.settings) + TRAIL_DIVIDER_ROOM_DIPS
+        } else {
+            0.0
+        };
+        (self.live_trail_section_width() - self.tray_group_width() - bin_trail).max(0.0)
+    }
+
+    fn tray_group_is_trailing(&self, cells: &[layout::ContentCell]) -> bool {
+        cells
+            .last()
+            .is_some_and(|cell| cell.item == layout::ContentItem::Tray)
     }
 
     pub(crate) fn slot_centers(&self, sm: &ScrollMetrics, resting: bool) -> Vec<f32> {
@@ -1006,7 +1144,20 @@ impl DockState {
         if kind == ShellButton::Start && group != layout::StartStripGroup::Head {
             match group {
                 layout::StartStripGroup::AfterApps => {
-                    sm.right_anchor_x - self.live_trail_section_width() - base * 0.5 - 2.0
+                    // A background-apps group moved among the widgets takes
+                    // its share of the trailing section with it.
+                    let now = Instant::now();
+                    let (_, top, _, height) = self.pill_geometry_impl(now, resting);
+                    let cells = self.content_cells(sm, top, height, now, resting);
+                    let moved_tray =
+                        if self.settings.show_tray_button && !self.tray_group_is_trailing(&cells) {
+                            self.tray_group_width() + widget_gap(&self.settings)
+                        } else {
+                            0.0
+                        };
+                    sm.right_anchor_x - self.live_trail_section_width() + moved_tray
+                        - base * 0.5
+                        - 2.0
                 }
                 layout::StartStripGroup::InWidgets => {
                     let now = Instant::now();
@@ -1074,7 +1225,8 @@ impl DockState {
         let sm = self.scroll_metrics_for_pill_at(pill_left, pill_w, now);
         let inset = layout::cell_inset_dips(pill_h);
         let mut widget_rects = Vec::with_capacity(self.widget_visuals.len());
-        for cell in self.content_cells(&sm, pill_top, pill_h, now, false) {
+        let cells = self.content_cells(&sm, pill_top, pill_h, now, false);
+        for cell in &cells {
             if let layout::ContentItem::Widget(index) = cell.item {
                 let widget = &self.widget_visuals[index];
                 let (left, top, right, bottom) = cell.rect;
@@ -1084,25 +1236,16 @@ impl DockState {
                 ));
             }
         }
-        let gap = widget_gap(&self.settings);
-        let mut right_cursor = sm.right_anchor_x;
-        let bin = if self.settings.show_recycle_bin {
-            let bw = self.size_profile().cell;
-            let l = right_cursor - bw;
-            let r = right_cursor;
-            right_cursor -= bw + gap;
-            Some((l, pill_top + inset, r, pill_top + pill_h - inset))
-        } else {
-            None
-        };
-        let tray = if self.settings.show_tray_button {
-            let tw = self.size_profile().cell;
-            let l = right_cursor - tw;
-            let r = right_cursor;
-            Some((l, pill_top + inset, r, pill_top + pill_h - inset))
-        } else {
-            None
-        };
+        let bin = self.settings.show_recycle_bin.then(|| {
+            let r = sm.right_anchor_x;
+            (
+                r - self.size_profile().cell,
+                pill_top + inset,
+                r,
+                pill_top + pill_h - inset,
+            )
+        });
+        let tray = self.tray_button_rect_in(&cells, pill_top, pill_h);
         (tray, bin, widget_rects)
     }
 
@@ -1645,7 +1788,7 @@ impl DockState {
             let offset = match cell.item {
                 layout::ContentItem::Stack(index) => self.stack_visuals[index].slide_x,
                 layout::ContentItem::Widget(index) => self.widget_visuals[index].slide_x,
-                layout::ContentItem::Start => 0.0,
+                layout::ContentItem::Start | layout::ContentItem::Tray => 0.0,
                 layout::ContentItem::App(_) => continue,
             };
             if mx >= cell.rect.0 + offset && mx <= cell.rect.2 + offset {

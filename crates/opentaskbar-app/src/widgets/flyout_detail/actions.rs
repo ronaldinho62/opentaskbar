@@ -92,7 +92,10 @@ impl WidgetRuntime {
         edge: flyout::FlyoutEdge,
         settings: &mut DockSettings,
     ) -> bool {
-        if !widget_has_flyout(id) {
+        // Media is flyout-free unless its opt-in player flyout is enabled.
+        let has_flyout =
+            widget_has_flyout(id) || (id == "media" && media_player_flyout_enabled(settings));
+        if !has_flyout {
             return false;
         }
         let border = BorderStyle::from_widget_settings(is_dark, settings);
@@ -1245,25 +1248,7 @@ impl WidgetRuntime {
                     // C2 LiveEvent::SeekStart/Seek/SeekEnd — the drag owns the displayed position; provider
                     // samples cannot move it, and seeks are coalesced onto a worker thread.
                     LiveEvent::SeekStart { id: 50, ratio } => {
-                        let (can_seek, dur) =
-                            self.media_session.lock().ok().map_or((false, 0.0), |g| {
-                                (
-                                    g.can_seek && g.timeline_status.is_ready(),
-                                    g.effective_duration_secs_f64(),
-                                )
-                            });
-                        self.cancel_media_drag();
-                        if can_seek && dur > 0.0 {
-                            let identity = self
-                                .media_session
-                                .lock()
-                                .map(|g| g.session_identity())
-                                .unwrap_or_default();
-                            self.media_drag = Some(MediaDrag::new(ratio, dur, &identity));
-                            let drag_secs = self.media_drag.map_or(0.0, |drag| drag.position_secs);
-                            let now = self.now_secs();
-                            self.media_timeline.begin_drag_hold(drag_secs, now);
-                        }
+                        self.begin_media_drag(ratio);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Seek { id: 50, ratio } => {
@@ -1288,15 +1273,7 @@ impl WidgetRuntime {
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::SeekEnd { id: 50, ratio } => {
-                        if self.media_drag.is_some() {
-                            if let Some(ratio) = ratio.filter(|r| r.is_finite()) {
-                                self.update_media_drag(ratio);
-                            }
-                            if let Some(target) = self.release_media_drag() {
-                                self.seek_media_coalesced(target);
-                            }
-                            telemetry::schedule_fast_media_refresh(&self.media_session);
-                        }
+                        self.finish_media_drag(ratio);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Slider { id: 51, ratio } => {

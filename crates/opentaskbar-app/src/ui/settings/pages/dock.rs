@@ -1,5 +1,6 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+use crate::dock::layout;
 use crate::ui::settings::*;
 use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
 
@@ -107,6 +108,7 @@ impl SettingsView {
                 (loc::t("ContentAlignStart"), DockContentAlignment::Left),
                 (loc::t("ContentAlignCenter"), DockContentAlignment::Center),
                 (loc::t("ContentAlignEnd"), DockContentAlignment::Right),
+                (loc::t("ContentAlignSplit"), DockContentAlignment::Split),
             ],
             self.settings.content_alignment,
             |this, value, cx| {
@@ -432,6 +434,35 @@ impl SettingsView {
                 ),
             ),
             self.target_row(
+                "DockContentEdgePad",
+                t,
+                Some(DOCK_GAP_GLYPH),
+                loc::t("DockContentEdgePad"),
+                self.setting_slider(
+                    "edge-pad",
+                    t,
+                    layout::configured_edge_pad(&self.settings) as f32
+                        / layout::CONTENT_EDGE_PAD_MAX_DIPS as f32,
+                    (layout::CONTENT_EDGE_PAD_MAX_DIPS / 2 + 1) as usize,
+                    loc::t_fmt(
+                        "PixelsValue",
+                        &[&layout::configured_edge_pad(&self.settings).to_string()],
+                    ),
+                    |this, i, _, cx| {
+                        let next = (i as i64 * 2).clamp(0, layout::CONTENT_EDGE_PAD_MAX_DIPS);
+                        if layout::configured_edge_pad(&this.settings) != next {
+                            widgets::set_setting(
+                                &mut this.settings,
+                                layout::CONTENT_EDGE_PAD_SETTING,
+                                serde_json::json!(next),
+                            );
+                            this.live_save(cx);
+                        }
+                    },
+                    cx,
+                ),
+            ),
+            self.target_row(
                 "DockIconPadding",
                 t,
                 Some("\u{E96E}"),
@@ -553,11 +584,11 @@ impl SettingsView {
                         t,
                         Some("\u{E767}"),
                         loc::t("WheelVolume"),
-                        self.bool_switch(
+                        self.extra_bool_switch(
                             "sw-wheel-volume",
                             t,
-                            self.settings.wheel_volume_enabled,
-                            |s| &mut s.wheel_volume_enabled,
+                            widgets::AUDIO_WHEEL_VOLUME_SETTING,
+                            true,
                             cx,
                         ),
                     ),
@@ -692,6 +723,22 @@ impl SettingsView {
                             "sw-tray-custom-menu",
                             t,
                             "TrayUseCustomMenu",
+                            false,
+                            cx,
+                        ),
+                    ),
+                    // Pinned background apps: icons beside the tray button (OFF)
+                    // or only at the top of the tray flyout (ON).
+                    self.target_row_desc(
+                        "TrayPinsInFlyoutOnly",
+                        t,
+                        Some("\u{E718}"),
+                        loc::t("TrayPinsInFlyoutOnly"),
+                        loc::t("SettingDescTrayPinsInFlyoutOnly"),
+                        self.extra_bool_switch(
+                            "sw-tray-pins-flyout-only",
+                            t,
+                            "TrayPinsInFlyoutOnly",
                             false,
                             cx,
                         ),

@@ -323,14 +323,21 @@ pub fn centered_shell_rect(
     (center_x - base * 0.5, top, center_x + base * 0.5, bottom)
 }
 
-/// `content_alignment` decides where the trailing strip sits inside a wide pill.
-/// The leading shell group never uses this offset (see `compute_scroll_metrics`).
-pub fn content_alignment_offset(available: f32, used: f32, alignment: DockContentAlignment) -> f32 {
+/// `content_alignment` decides where the content strip sits inside a wide pill:
+/// returns `(strip_shift, widgets_shift)`. `strip_shift` moves the whole run;
+/// `widgets_shift` additionally moves only the widgets and trailing group, so
+/// `Split` opens the slack between the apps and the widgets.
+pub fn content_alignment_offset(
+    available: f32,
+    used: f32,
+    alignment: DockContentAlignment,
+) -> (f32, f32) {
     let slack = (available - used).max(0.0);
     match alignment {
-        DockContentAlignment::Left => 0.0,
-        DockContentAlignment::Center => (slack * 0.5).round(),
-        DockContentAlignment::Right => slack.round(),
+        DockContentAlignment::Left => (0.0, 0.0),
+        DockContentAlignment::Center => ((slack * 0.5).round(), 0.0),
+        DockContentAlignment::Right => (slack.round(), 0.0),
+        DockContentAlignment::Split => (0.0, slack.round()),
     }
 }
 

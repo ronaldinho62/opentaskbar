@@ -220,7 +220,9 @@ fn c2_blocks_have_the_agreed_field_signatures() {
         FlyoutBlock::Image {
             glyph: 0xE9C4,
             path: None,
+            pixels: None,
             size_dips: 48.0,
+            centered: false,
         },
         FlyoutBlock::IconBar {
             buttons: vec![(13, "Reset".to_owned(), 0xE72C, false)],

@@ -204,6 +204,9 @@ const SIZE_SETTLE_MS: u32 = 250;
 /// One-shot follow-up scan after `HSHELL_WINDOWCREATED`: creation arrives
 /// before the new window is visible/titled, so the immediate snapshot misses it.
 const TIMER_WINDOW_CREATION: usize = 15;
+/// One-shot repaint of a seconds clock at the next wall-clock second; the
+/// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
+const TIMER_CLOCK_SECOND: usize = 16;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

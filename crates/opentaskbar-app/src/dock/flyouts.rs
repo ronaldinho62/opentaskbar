@@ -638,7 +638,6 @@ impl DockState {
         }
 
         let widget_h = base;
-        let wg = widget_gap(&self.settings);
         let active_widget_drag = self.widget_drag.filter(|d| d.active);
         let glass_chips = dcomp::ChipChrome::for_dock(&self.settings) == dcomp::ChipChrome::Glass;
         let animate_widget_hover = self.animations_effective();
@@ -767,20 +766,25 @@ impl DockState {
         }
 
         // 4a. Trailing shell group pinned to the right edge (`[Divider] [PinnedTray...] [Tray] [Bin]`).
+        // The background-apps group (`[PinnedTray...] [Tray]`) is a movable
+        // content cell: it leaves the trailing group when dragged among widgets.
         let trail_w = self.live_trail_section_width();
         if trail_w > 0.0 {
-            let mut right_cursor = sm.right_anchor_x;
-
             if self.settings.show_recycle_bin {
-                self.update_recycle_bin_visual(right_cursor - base, icon_base_bottom, pill_h, now);
-                right_cursor -= base + wg;
+                self.update_recycle_bin_visual(
+                    sm.right_anchor_x - base,
+                    icon_base_bottom,
+                    pill_h,
+                    now,
+                );
             } else {
                 self.bin_bg.hide();
                 self.bin_node.hide();
             }
 
-            if self.settings.show_tray_button {
-                let tx_box = right_cursor - base;
+            let cells = self.content_cells(&sm, pill_top, pill_h, now, false);
+            if let Some(tray_rect) = self.tray_button_rect_in(&cells, pill_top, pill_h) {
+                let tx_box = tray_rect.0;
                 let box_x_px = (tx_box * dpi).round();
                 let box_y_px = (shell_top * dpi).round();
                 let scale = self.tray_hover_scale * self.tray_press_scale;
@@ -808,36 +812,24 @@ impl DockState {
                 let tx_px = box_x_px + (box_sz_px - drawn_px) * 0.5;
                 let ty_px = box_y_px + (box_sz_px - drawn_px) * 0.5 + tray_dip_px;
                 self.tray_node.set_transform(scale, scale, tx_px, ty_px);
-                let inset = layout::cell_inset_dips(pill_h);
-                let tray_rect = (
-                    tx_box,
-                    pill_top + inset,
-                    right_cursor,
-                    pill_top + pill_h - inset,
-                );
                 self.update_tray_pin_visuals(tray_rect, shell_top);
-                right_cursor -= base + wg;
-                if !self.tray_pin_visuals.is_empty() {
-                    right_cursor -= tray_pin_cell(base) * self.tray_pin_visuals.len() as f32;
-                    if !self.stack_visuals.is_empty() {
-                        right_cursor -= wg;
-                    }
-                }
             } else {
                 self.tray_bg.hide();
                 self.tray_node.hide();
             }
 
-            if !show_dividers || tray_span.is_some_and(|(left, _)| right_cursor - 5.0 < left) {
-                self.widget_divider.hide();
-            } else {
-                let wdiv_x = right_cursor - 5.0;
+            let divider_x = self
+                .trail_divider_x(&cells, &sm)
+                .filter(|x| show_dividers && !tray_span.is_some_and(|(left, _)| *x < left));
+            if let Some(wdiv_x) = divider_x {
                 self.widget_divider.set_transform(
                     1.0,
                     1.0,
                     (wdiv_x * dpi).round(),
                     (div_y * dpi).round(),
                 );
+            } else {
+                self.widget_divider.hide();
             }
         } else {
             self.widget_divider.hide();

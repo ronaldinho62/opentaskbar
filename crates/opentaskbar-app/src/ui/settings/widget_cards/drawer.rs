@@ -627,6 +627,34 @@ impl SettingsView {
                             }),
                         ),
                     ),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8A7}"),
+                        loc::t("MediaPlayerFlyout"),
+                        loc::t("MediaPlayerFlyoutDescription"),
+                        self.extra_bool_switch(
+                            "sw-media-player-flyout",
+                            t,
+                            widgets::MEDIA_PLAYER_FLYOUT_SETTING,
+                            false,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{ED1A}"),
+                        loc::t("MediaHideWhenIdle"),
+                        loc::t("MediaHideWhenIdleDescription"),
+                        self.extra_bool_switch(
+                            "sw-media-hide-idle",
+                            t,
+                            widgets::MEDIA_HIDE_WHEN_IDLE_SETTING,
+                            false,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
                     self.target_row(
                         "ResetMediaAmbient",
                         t,
@@ -696,11 +724,35 @@ impl SettingsView {
                     Some("\u{E767}"),
                     loc::t("WheelVolume"),
                     loc::t("WheelVolumeDescription"),
-                    self.bool_switch(
+                    self.extra_bool_switch(
                         "sw-audio-wheel-volume",
                         t,
-                        self.settings.wheel_volume_enabled,
-                        |s| &mut s.wheel_volume_enabled,
+                        widgets::AUDIO_WHEEL_VOLUME_SETTING,
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+                setting_row(
+                    t,
+                    Some("\u{E767}"),
+                    loc::t("VolumeWheelStep"),
+                    self.number_stepper_with_suffix(
+                        "audio-wheel-step",
+                        t,
+                        widgets::volume_wheel_step(&self.settings) as i32,
+                        "%",
+                        1,
+                        widgets::VOLUME_WHEEL_STEP_MAX as i32,
+                        1,
+                        |s| widgets::volume_wheel_step(s) as i32,
+                        |s, value| {
+                            widgets::set_setting(
+                                s,
+                                widgets::VOLUME_WHEEL_STEP_SETTING,
+                                serde_json::json!(value),
+                            );
+                        },
                         cx,
                     ),
                 )

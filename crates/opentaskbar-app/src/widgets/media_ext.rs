@@ -60,6 +60,8 @@ pub struct MediaDetails {
     pub timeline_status: TimelineStatus,
     pub playing: bool,
     pub cover_path: Option<String>,
+    /// Decoded SMTC artwork (straight-alpha BGRA); preferred over `cover_path`.
+    pub cover_pixels: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
     pub tint: Rgb,
     pub volume: u32,
     pub muted: bool,
@@ -871,6 +873,7 @@ pub fn get_details(snap: &MediaSessionSnapshot, volume: u32, muted: bool) -> Med
         timeline_status: snap.timeline_status,
         playing: snap.playing,
         cover_path,
+        cover_pixels: snap.cover_pixels.clone(),
         tint,
         volume,
         muted,
@@ -980,13 +983,16 @@ pub fn build_media_flyout(
     sessions: &[AudioAppSession],
     _settings: &DockSettings,
 ) -> FlyoutSpec {
+    // Player-style header: large centered cover (music-note placeholder without artwork).
+    const COVER_DIPS: f32 = 160.0;
     let mut blocks = Vec::new();
-    if let Some(ref path) = details.cover_path {
-        // C2 FlyoutBlock::Image — album cover / flag.
+    if !details.title.is_empty() {
         blocks.push(FlyoutBlock::Image {
             glyph: 0xE93C, // MusicNote
-            path: Some(path.clone()),
-            size_dips: 56.0,
+            path: details.cover_path.clone(),
+            pixels: details.cover_pixels.clone(),
+            size_dips: COVER_DIPS,
+            centered: true,
         });
     }
     blocks.push(FlyoutBlock::Hero {
@@ -1000,7 +1006,7 @@ pub fn build_media_flyout(
         } else {
             Some(details.artist.clone())
         },
-        centered: false,
+        centered: true,
         large: false,
         right_meta: None,
     });
@@ -1052,19 +1058,18 @@ pub fn build_media_flyout(
             value: format_time(details.duration_secs),
         });
     }
-    blocks.push(FlyoutBlock::ButtonBar(vec![
-        (1, loc::t("MediaPrevious"), false),
-        (
-            2,
-            if details.playing {
-                loc::t("FocusPause")
-            } else {
-                loc::t("MediaPlay")
-            },
-            true,
-        ),
-        (3, loc::t("MediaNext"), false),
-    ]));
+    let (play_label, play_glyph) = if details.playing {
+        (loc::t("FocusPause"), 0xE769)
+    } else {
+        (loc::t("MediaPlay"), 0xE768)
+    };
+    blocks.push(FlyoutBlock::IconBar {
+        buttons: vec![
+            (1, loc::t("MediaPrevious"), 0xE892, false),
+            (2, play_label, play_glyph, true),
+            (3, loc::t("MediaNext"), 0xE893, false),
+        ],
+    });
 
     // Vertical volume popover (`MediaWidget.VolumeFlyout`), stacked as an AudioSliderSection.
     blocks.push(FlyoutBlock::Separator);

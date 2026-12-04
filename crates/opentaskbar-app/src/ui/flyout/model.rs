@@ -575,12 +575,15 @@ pub enum FlyoutBlock {
         series: Vec<(String, Vec<f32>)>,
         accent: Rgb,
     },
-    /// Cover art / country flag. `glyph` is a Segoe Fluent Icons code point used
-    /// when `path` is absent or cannot be decoded; `size_dips` is the square size.
+    /// Cover art / country flag. `pixels` (straight-alpha BGRA, e.g. SMTC artwork) wins over
+    /// `path`; `glyph` is a Segoe Fluent Icons code point used when neither can be drawn.
+    /// `size_dips` is the square size; `centered` places it in the middle of the content width.
     Image {
         glyph: u16,
         path: Option<String>,
+        pixels: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
         size_dips: f32,
+        centered: bool,
     },
     /// Compact toolbar: `(id, accessible label, Segoe Fluent Icons glyph, active)`.
     IconBar {

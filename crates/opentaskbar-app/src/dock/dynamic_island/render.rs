@@ -1511,8 +1511,10 @@ impl DynamicIslandWindow {
                         || moment.period.localized(),
                         |v| format!("{} · {:.0}%", moment.period.localized(), v * 100.0),
                     );
-                    detail.countdown =
-                        loc::t_fmt("PrayerRemaining", &[&moment.remaining_min.to_string()]);
+                    detail.countdown = widgets::telemetry::prayer_remaining_text(
+                        &self.settings,
+                        moment.remaining_min,
+                    );
                 }
                 detail
             });

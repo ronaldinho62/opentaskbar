@@ -15,6 +15,30 @@ pub(crate) enum ContentItem {
     Stack(usize),
     Widget(usize),
     Start,
+    /// Background-apps group: pinned tray icons and the tray button. Its
+    /// default place is the trailing group, just before the Recycle Bin.
+    Tray,
+}
+
+/// Saved-order token of [`ContentItem::Tray`]. Distinct from the pinned
+/// `"tray"` shell token, which `apply_pinned_groups` strips and re-appends.
+pub(crate) const TRAY_GROUP_TOKEN: &str = "tray-group";
+
+/// Whether the saved order leaves the background-apps group behind every
+/// visible widget, in its classic trailing place. Mirrors `resolve_content_order`:
+/// an unlisted group or widget goes last, and an empty order keeps the default.
+pub(crate) fn tray_group_trails(saved: &[String], widget_tokens: &[String]) -> bool {
+    let Some(tray) = saved
+        .iter()
+        .position(|token| token.trim().eq_ignore_ascii_case(TRAY_GROUP_TOKEN))
+    else {
+        return true;
+    };
+    widget_tokens.iter().all(|widget| {
+        saved[..tray]
+            .iter()
+            .any(|token| content_token_matches(token, widget))
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -85,7 +109,7 @@ fn resolve_content_order(mut cells: Vec<ContentCell>, saved: &[String]) -> Vec<C
                         .rposition(|cell| matches!(cell.item, ContentItem::App(_)))
                 })
                 .map_or(0, |index| index + 1),
-            ContentItem::Widget(_) | ContentItem::Start => ordered.len(),
+            ContentItem::Widget(_) | ContentItem::Start | ContentItem::Tray => ordered.len(),
         };
         ordered.insert(position, cell);
     }

@@ -1692,3 +1692,65 @@ fn widget_row_planner_preserves_two_column_slots_for_lone_and_expanded_cards() {
         ]
     );
 }
+
+/// Every widget/dock option stored in the settings' `extra` map must survive both the JSON
+/// settings export/import and the full backup archive, with non-default values intact.
+#[test]
+fn widget_extra_options_survive_settings_export_and_full_backup() {
+    use crate::dock::layout::CONTENT_EDGE_PAD_SETTING;
+    use crate::widgets::telemetry::{
+        AI_RESET_BLINK_SETTING, AI_RESET_NOTIFY_SETTING, AI_SHOW_PERCENT_SETTING,
+        PRAYER_COUNTDOWN_HOURS_SETTING,
+    };
+    use crate::widgets::{
+        AUDIO_WHEEL_VOLUME_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING, MEDIA_PLAYER_FLYOUT_SETTING,
+        QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, QUICK_SETTINGS_WHEEL_VOLUME_SETTING,
+        VOLUME_WHEEL_STEP_SETTING, set_setting,
+    };
+    use serde_json::json;
+
+    // Non-default values, so a dropped key would read back as its default and fail.
+    let options = [
+        (CONTENT_EDGE_PAD_SETTING, json!(3)),
+        ("TrayPinsInFlyoutOnly", json!(true)),
+        (AI_RESET_NOTIFY_SETTING, json!(true)),
+        (AI_RESET_BLINK_SETTING, json!(true)),
+        (AI_SHOW_PERCENT_SETTING, json!("Used")),
+        (PRAYER_COUNTDOWN_HOURS_SETTING, json!(true)),
+        (AUDIO_WHEEL_VOLUME_SETTING, json!(false)),
+        (VOLUME_WHEEL_STEP_SETTING, json!(1)),
+        (MEDIA_PLAYER_FLYOUT_SETTING, json!(true)),
+        (MEDIA_HIDE_WHEN_IDLE_SETTING, json!(true)),
+        (QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, json!(false)),
+        (QUICK_SETTINGS_WHEEL_VOLUME_SETTING, json!(true)),
+    ];
+    let mut settings = DockSettings::default();
+    for (key, value) in &options {
+        set_setting(&mut settings, key, value.clone());
+    }
+    // The movable tray group is persisted as a token in the typed widget order.
+    settings.widget_order = vec!["Clock".to_owned(), "tray-group".to_owned()];
+    let assert_kept = |restored: &DockSettings, path: &str| {
+        for (key, value) in &options {
+            assert_eq!(
+                restored.extra.get(*key),
+                Some(value),
+                "{key} lost by {path}"
+            );
+        }
+        assert_eq!(
+            restored.widget_order, settings.widget_order,
+            "order lost by {path}"
+        );
+    };
+
+    let root = temp_theme_root("extra-options");
+    let json_path = root.join("settings.backup.json");
+    opentaskbar_core::settings::save_to(&json_path, &settings).expect("export settings");
+    let reloaded = opentaskbar_core::settings::try_load_from(&json_path).expect("import settings");
+    assert_kept(&reloaded, "settings export");
+
+    let imported = import_backup_into(&build_backup(&settings), &root).expect("restore backup");
+    assert_kept(&imported, "full backup");
+    let _ = std::fs::remove_dir_all(&root);
+}

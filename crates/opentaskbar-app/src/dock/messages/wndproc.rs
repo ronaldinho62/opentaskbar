@@ -267,6 +267,7 @@ pub unsafe extern "system" fn wnd_proc(
                 || state.hovered_scroll.is_some()
                 || state.widget_drag.is_some()
                 || state.stack_drag.is_some()
+                || state.tray_drag.is_some()
             {
                 IDC_HAND
             } else {
@@ -323,7 +324,10 @@ pub unsafe extern "system" fn wnd_proc(
         WM_MOUSEACTIVATE => {
             if crate::dock::autohide::dock_input_transparent(
                 state.target_hidden,
-                state.drag.is_some() || state.stack_drag.is_some() || state.widget_drag.is_some(),
+                state.drag.is_some()
+                    || state.stack_drag.is_some()
+                    || state.widget_drag.is_some()
+                    || state.tray_drag.is_some(),
                 state.resize_drag.is_some(),
                 state.scroll_pan.is_some(),
             ) {
@@ -911,6 +915,7 @@ pub unsafe extern "system" fn wnd_proc(
             if state.refresh_widgets() || alerts_changed {
                 state.update_visuals();
             }
+            state.sync_clock_second_timer();
             state.display_care_tick();
             let wants_widget_anim =
                 (effective_animations_enabled(
@@ -930,6 +935,17 @@ pub unsafe extern "system" fn wnd_proc(
                     let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
                 }
             }
+            0
+        }
+        WM_TIMER if wparam == TIMER_CLOCK_SECOND => {
+            if !state.is_suspended()
+                && !dynamic_island::is_modal_flyout_active()
+                && let Some(index) = state.seconds_clock_index()
+                && state.paint_dock_widget_chip(index)
+            {
+                state.update_visuals();
+            }
+            state.sync_clock_second_timer();
             0
         }
         WM_TIMER if wparam == TIMER_WIDGET_ANIM => {

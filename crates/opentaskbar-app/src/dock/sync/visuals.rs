@@ -628,7 +628,7 @@ impl DockState {
                 .widget_visuals
                 .get_mut(index)
                 .map(|widget| (&mut widget.slide_x, &mut widget.slide_vel_x)),
-            layout::ContentItem::Start => None,
+            layout::ContentItem::Start | layout::ContentItem::Tray => None,
         }
     }
 

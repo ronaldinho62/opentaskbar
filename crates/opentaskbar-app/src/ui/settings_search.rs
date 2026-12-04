@@ -133,6 +133,11 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
                 "ai usage limit compact collapse hover expand",
             ),
             ("DockBottomGap", "", "bottom margin distance pixels"),
+            (
+                "DockContentEdgePad",
+                "",
+                "edge padding margin side right left pixels",
+            ),
             ("DockIconPadding", "", "icon spacing padding pixels"),
             ("LayoutFullWidth", "", "fill screen edge to edge width"),
             (
@@ -938,7 +943,7 @@ settings_rows! {
         ("SearchLabelFullWidth", "Layout", &["FullWidth", "stretch"]),
         ("SearchLabelWidthMode", "DockWidthMode", &["DockWidthPixels", "DockWidthPercent", "fixed", "percent"]),
         ("SearchLabelHeightMode", "DockHeightMode", &["DockHeightPixels", "DockHeightPercent", "side dock"]),
-        ("SearchLabelContentAlignment", "ContentAlignment", &["ContentAlignStart", "ContentAlignCenter", "ContentAlignEnd"]),
+        ("SearchLabelContentAlignment", "ContentAlignment", &["ContentAlignStart", "ContentAlignCenter", "ContentAlignEnd", "ContentAlignSplit"]),
         ("SearchLabelResetWidth", "DockCustomWidthDips", &["auto", "width"]),
     ],
     ("Dock", "SearchSectionBehaviorDisplays") => [

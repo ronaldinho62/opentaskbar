@@ -931,6 +931,35 @@ fn aumid_grouping_merges_packaged_windows_but_keeps_shared_hosts_separate() {
 }
 
 #[test]
+fn explorer_windows_join_the_aumid_only_file_explorer_pin() {
+    let Some(explorer) = crate::platform::pins::explorer_launch_target(
+        r"shell:AppsFolder\Microsoft.Windows.Explorer",
+    ) else {
+        panic!("Explorer AppsFolder spec must resolve to explorer.exe");
+    };
+    let pin = PinnedApp {
+        name: "File Explorer".into(),
+        launch_path: r"C:\Pins\File Explorer.lnk".into(),
+        target_exe: None,
+        aumid: Some("Microsoft.Windows.Explorer".into()),
+        icon_source: String::new(),
+    };
+    let window = RunningWindow {
+        hwnd: 1,
+        pid: 10,
+        title: "Documents".into(),
+        exe_path: explorer.to_uppercase(),
+        is_foreground: false,
+        aumid: String::new(),
+    };
+    let slots = build_slots_for(&[pin], &[window], &[], &DockSettings::default());
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0].pinned);
+    assert_eq!(slots[0].label, "File Explorer");
+    assert_eq!(slots[0].windows.len(), 1);
+}
+
+#[test]
 fn wm_close_path_restores_taskbar_and_quits() {
     // Source-level contract: the dock WM_CLOSE handler must restore Explorer's
     // taskbar and end the message loop, and the Exit menu must do the same.
@@ -1943,7 +1972,9 @@ fn audio_wheel_is_never_gated_and_menus_use_the_dock_anchor() {
         1,
         "volume wheel must only trigger over the Audio widget, never over app icons or dock background"
     );
-    assert!(code.contains("adjust_volume_wheel(i32::from(delta))"));
+    assert!(code.contains(
+        "adjust_volume_wheel(i32::from(delta), widgets::volume_wheel_step(&self.settings))"
+    ));
     // Both wheel paths are de-duplicated.
     assert!(code.contains("layout::WheelSource::Window"));
     assert!(code.contains("layout::WheelSource::Hook"));
@@ -2002,8 +2033,23 @@ fn wide_pill_keeps_widgets_flush_against_the_trail_group() {
             DockContentAlignment::Right => {
                 assert!((right_gap - CONTENT_EDGE_PAD_DIPS).abs() < 0.01);
             }
+            DockContentAlignment::Split => unreachable!("covered below"),
         }
     }
+    // `Split` (Windows taskbar layout): apps hug the start edge, the widgets
+    // and trail group hug the end edge, and the slack sits between them.
+    let split = compute_scroll_metrics(
+        vp_left,
+        vp_right,
+        apps_w + widgets_w,
+        trail_w,
+        shell_w,
+        0.0,
+        DockContentAlignment::Split,
+    );
+    assert_eq!(split.shell_start_x, vp_left + CONTENT_EDGE_PAD_DIPS);
+    assert_eq!(split.right_anchor_x, vp_right - CONTENT_EDGE_PAD_DIPS);
+    assert_eq!(split.widgets_shift, slack);
     // A content-fitted pill has no slack: Start stays at the inner edge.
     let fitted = compute_scroll_metrics(
         vp_left,
