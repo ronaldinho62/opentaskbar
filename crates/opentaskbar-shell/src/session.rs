@@ -95,6 +95,15 @@ pub fn hide_retry_initial_delay_ms(require_stable_settle: bool) -> u32 {
     if require_stable_settle { 500 } else { 250 }
 }
 
+/// Whether a tray that just became visible is hidden at once instead of waiting for the
+/// first retry step. Explorer shows its taskbar when Start opens over a fullscreen app;
+/// waiting the 250 ms retry delay left it on screen. Only a freshly restarted Explorer,
+/// still settling its XAML shell, keeps the delayed, stability-checked path.
+#[must_use]
+pub const fn hide_shown_tray_immediately(require_stable_settle: bool) -> bool {
+    !require_stable_settle
+}
+
 /// Pure step function for bounded hide enforcement. Requires consecutive clean
 /// observations so startup / `TaskbarCreated` enforcement does not stop before
 /// Explorer finishes XAML shell init, but still stops with zero idle cost once
@@ -829,6 +838,10 @@ fn on_shell_tray_change() {
         let _ = reconcile_after_taskbar_created();
     } else {
         let stable = runtime().hide_stable_settle;
+        if hide_shown_tray_immediately(stable) {
+            let _ = taskbar::ensure_hidden();
+        }
+        // The retry worker still confirms the tray stays hidden.
         start_hide_retry(stable);
     }
 }

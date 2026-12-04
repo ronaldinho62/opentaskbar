@@ -277,3 +277,12 @@ fn live_settings_update_reports_only_changes_from_the_active_dock() {
     assert!(!update_replacement_config(0x1234, false, 72));
     assert_eq!(runtime().config, ReplacementConfig::default());
 }
+
+#[test]
+fn shown_tray_is_hidden_at_once_unless_explorer_is_still_settling() {
+    assert!(hide_shown_tray_immediately(false), "Start over fullscreen");
+    assert!(
+        !hide_shown_tray_immediately(true),
+        "a restarted Explorer keeps the delayed, stability-checked path"
+    );
+}
