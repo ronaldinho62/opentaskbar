@@ -1112,3 +1112,131 @@ fn tall_menus_cap_the_viewport_before_placement_and_handle_wheel() {
         "a single cap constant must exist"
     );
 }
+
+mod native_command_probe {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        HWND_MESSAGE, MSG, PostQuitMessage, RegisterClassExW, SC_CLOSE, WM_SYSCOMMAND, WM_USER,
+        WNDCLASSEXW,
+    };
+
+    /// Longest the probe window blocks inside a command, like an app showing a modal dialog.
+    pub(super) const BLOCK_LIMIT: Duration = Duration::from_secs(5);
+    pub(super) const QUIT: u32 = WM_USER + 1;
+    pub(super) static RELEASED: AtomicBool = AtomicBool::new(false);
+    pub(super) static HANDLED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn probe_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_SYSCOMMAND && wparam == SC_CLOSE as usize {
+            let started = Instant::now();
+            while !RELEASED.load(Ordering::SeqCst) && started.elapsed() < BLOCK_LIMIT {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            HANDLED.store(true, Ordering::SeqCst);
+            return 0;
+        }
+        if msg == QUIT {
+            // SAFETY: called on the window's own thread.
+            unsafe {
+                DestroyWindow(hwnd);
+                PostQuitMessage(0);
+            }
+            return 0;
+        }
+        // SAFETY: default handling for the probe window.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Runs a message-only window on its own thread and reports its handle.
+    pub(super) fn spawn(ready: std::sync::mpsc::Sender<usize>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let class: Vec<u16> = "OpenTaskbarMenuCommandProbe\0".encode_utf16().collect();
+            // SAFETY: plain class registration and window creation on this thread; the class
+            // name buffer outlives both calls.
+            let hwnd = unsafe {
+                let wc = WNDCLASSEXW {
+                    cbSize: size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(probe_proc),
+                    lpszClassName: class.as_ptr(),
+                    ..std::mem::zeroed()
+                };
+                RegisterClassExW(&raw const wc);
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            let _ = ready.send(hwnd as usize);
+            if hwnd.is_null() {
+                return;
+            }
+            // SAFETY: standard message loop for this thread's window.
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn native_app_commands_do_not_wait_for_the_app() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let (ready, handle) = std::sync::mpsc::channel();
+    let thread = native_command_probe::spawn(ready);
+    let hwnd = handle
+        .recv_timeout(Duration::from_secs(5))
+        .expect("probe window thread starts");
+    assert_ne!(hwnd, 0, "probe window was created");
+
+    let started = Instant::now();
+    let queued = super::invoke_native_app_command(
+        hwnd,
+        NATIVE_SYS_COMMAND_FLAG | windows_sys::Win32::UI::WindowsAndMessaging::SC_CLOSE,
+    );
+    let elapsed = started.elapsed();
+    native_command_probe::RELEASED.store(true, Ordering::SeqCst);
+    // SAFETY: posting to the probe window, which stays alive until it handles `QUIT`.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+            native_command_probe::QUIT,
+            0,
+            0,
+        );
+    }
+    thread.join().expect("probe window thread exits");
+
+    assert!(queued, "the command is queued for the app");
+    assert!(
+        elapsed < native_command_probe::BLOCK_LIMIT / 5,
+        "a busy app must not block the caller (took {elapsed:?})"
+    );
+    assert!(
+        native_command_probe::HANDLED.load(Ordering::SeqCst),
+        "the app still receives the command"
+    );
+}

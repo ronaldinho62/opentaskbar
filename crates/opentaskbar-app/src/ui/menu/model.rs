@@ -1,7 +1,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 use crate::ui::menu::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetSubMenu;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSubMenu, PostMessageW};
 
 pub fn to_app_icon(icon: MenuIcon) -> Option<AppIcon> {
     Some(match icon {
@@ -225,21 +225,19 @@ unsafe fn read_native_menu_nodes(menu: HWND, system: bool, depth: usize) -> Vec<
 
 /// Executes a native menu command on the target window via `WM_COMMAND` / `WM_SYSCOMMAND`.
 /// Used by the same dock/window-picker call sites as [`native_app_menu_entries`].
+///
+/// The command is posted, as Explorer does: a synchronous send would freeze the dock for as
+/// long as the app runs the command, e.g. while its "close?" confirmation dialog stays open.
+/// Returns whether the command was queued.
 pub fn invoke_native_app_command(target_hwnd: usize, command_id: u32) -> bool {
     if target_hwnd == 0 {
         return false;
     }
     let system = command_id & NATIVE_SYS_COMMAND_FLAG != 0;
     let command = command_id & !NATIVE_SYS_COMMAND_FLAG;
-    // SAFETY: target window is owned by the caller; both messages are standard Win32 commands.
-    unsafe {
-        let result = if system {
-            SendMessageW(target_hwnd as HWND, WM_SYSCOMMAND, command as usize, 0)
-        } else {
-            SendMessageW(target_hwnd as HWND, WM_COMMAND, command as usize, 0)
-        };
-        result == 0
-    }
+    let message = if system { WM_SYSCOMMAND } else { WM_COMMAND };
+    // SAFETY: posting a standard command message; a destroyed window only makes it fail.
+    unsafe { PostMessageW(target_hwnd as HWND, message, command as usize, 0) != 0 }
 }
 
 /// Translates a pane-local row rect into screen coordinates using the pane's
