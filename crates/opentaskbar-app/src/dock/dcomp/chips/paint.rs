@@ -394,10 +394,11 @@ impl DcompEngine {
                         let mut reset_l_min = 0.0_f32;
                         // Only where the chip was widened for it, so the reset time keeps its room.
                         let pct_l = bl + bw + 4.0;
+                        let pct_w = ai_dual_percent_dips();
                         let pct_fits = reset_span
-                            .is_none_or(|(_, rr)| rr - (pct_l + AI_DUAL_PERCENT_DIPS) >= 34.0);
+                            .is_none_or(|(_, rr)| rr - (pct_l + pct_w) >= 34.0);
                         if pct_fits && let Some(value) = used.and_then(|used| percent.percent(used)) {
-                            reset_l_min = pct_l + AI_DUAL_PERCENT_DIPS;
+                            reset_l_min = pct_l + pct_w;
                             draw_text(&crate::widgets::format_percent(value), &fmt_10_l, rect(pct_l, y1, reset_l_min, y2), &s_brush);
                         }
                         if let Some((rl, rr)) = reset_span {

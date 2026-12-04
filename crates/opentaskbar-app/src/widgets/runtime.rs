@@ -1258,7 +1258,7 @@ impl WidgetRuntime {
                     != telemetry::AiPercentMode::Off =>
             {
                 widget_descriptor(canonical).map_or(96.0, |d| d.width_dips)
-                    + crate::dock::dcomp::AI_DUAL_PERCENT_DIPS
+                    + crate::dock::dcomp::ai_dual_percent_dips()
             }
             _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
         }
