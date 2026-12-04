@@ -727,6 +727,23 @@ pub(crate) fn is_borderless_fullscreen_candidate(
     left <= monitor.left && top <= monitor.top && right >= monitor.right && bottom >= monitor.bottom
 }
 
+/// One step of the top-down z-order walk in [`is_any_fullscreen_on_monitor`] over
+/// the monitor's application windows: `Some(true)` when the window is fullscreen,
+/// `Some(false)` when a normal window sits above any fullscreen one (the user
+/// switched away from a game that keeps running), and `None` to keep walking
+/// past a non-fullscreen always-on-top window that floats over everything.
+pub(crate) fn fullscreen_scan_verdict(fullscreen: bool, topmost: bool) -> Option<bool> {
+    if fullscreen {
+        Some(true)
+    } else if topmost {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// True when the top-most application window on `monitor` is fullscreen, so a
+/// fullscreen app left running behind another window no longer hides the dock.
 pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
     if monitor.handle == 0 {
         return false;
@@ -739,9 +756,6 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
             let scan = &mut *(lparam as *mut FullscreenScan);
-            if scan.found {
-                return 0;
-            }
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 return 1;
             }
@@ -773,27 +787,6 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
             if !has_taskbar_btn {
                 return 1;
             }
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            let is_zoomed = IsZoomed(hwnd) != 0;
-            let mut rc: RECT = std::mem::zeroed();
-            let hr = DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
-                (&mut rc as *mut RECT).cast(),
-                size_of::<RECT>() as u32,
-            );
-            if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
-                return 1;
-            }
-            if !is_borderless_fullscreen_candidate(
-                style,
-                is_zoomed,
-                cloaked,
-                (rc.left, rc.top, rc.right, rc.bottom),
-                &scan.monitor,
-            ) {
-                return 1;
-            }
             let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             if (hmon as usize) != scan.monitor.handle {
                 return 1;
@@ -813,8 +806,32 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
                     return 1;
                 }
             }
-            scan.found = true;
-            0
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let is_zoomed = IsZoomed(hwnd) != 0;
+            let mut rc: RECT = std::mem::zeroed();
+            let hr = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut rc as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            );
+            if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
+                return 1;
+            }
+            let fullscreen = is_borderless_fullscreen_candidate(
+                style,
+                is_zoomed,
+                cloaked,
+                (rc.left, rc.top, rc.right, rc.bottom),
+                &scan.monitor,
+            );
+            match fullscreen_scan_verdict(fullscreen, (ex & WS_EX_TOPMOST) != 0) {
+                Some(found) => {
+                    scan.found = found;
+                    0
+                }
+                None => 1,
+            }
         }
     }
 

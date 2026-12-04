@@ -4,8 +4,9 @@ use super::{
     MENU_TASKMGR, MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, MonitorInfo,
     STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION,
     WS_THICKFRAME, WidgetContextAction, build_dock_menu_entries, dock_menu_entries,
-    folder_stack_menu_entries, is_borderless_fullscreen_candidate, map_context_action,
-    map_widget_context_action, monitor_from_raw, order_monitors, widget_menu_entries,
+    folder_stack_menu_entries, fullscreen_scan_verdict, is_borderless_fullscreen_candidate,
+    map_context_action, map_widget_context_action, monitor_from_raw, order_monitors,
+    widget_menu_entries,
 };
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -373,6 +374,31 @@ fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() 
         (0, 0, 1280, 720),
         &mon,
     ));
+}
+
+#[test]
+fn fullscreen_hides_only_while_it_is_the_top_window_on_its_monitor() {
+    // Each entry is one application window on the monitor, top of the z-order
+    // first: (is borderless fullscreen, is always-on-top).
+    let top_is_fullscreen = |windows: &[(bool, bool)]| {
+        windows
+            .iter()
+            .find_map(|&(fullscreen, topmost)| fullscreen_scan_verdict(fullscreen, topmost))
+            .unwrap_or(false)
+    };
+    // The game is in front.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // Alt-tab to a browser while the game keeps running behind it.
+    assert!(!top_is_fullscreen(&[(false, false), (true, false)]));
+    // Back to the game.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // A small always-on-top window (picture-in-picture, overlay) over the game.
+    assert!(top_is_fullscreen(&[(false, true), (true, false)]));
+    // An always-on-top fullscreen app counts too.
+    assert!(top_is_fullscreen(&[(true, true)]));
+    // No fullscreen window on this monitor, or none at all.
+    assert!(!top_is_fullscreen(&[(false, true), (false, false)]));
+    assert!(!top_is_fullscreen(&[]));
 }
 
 #[test]
