@@ -402,7 +402,12 @@ impl DockState {
             }
         }
         self.cancel_genie(false);
-        super::tracker::activate_or_toggle_verified(windows)
+        let handled =
+            super::tracker::activate_or_toggle_verified(windows, self.keyboard_target_hwnd);
+        // Remember the app this click activated: the next click must see it as
+        // active even while `GetForegroundWindow` briefly reports no window.
+        self.note_external_foreground();
+        handled
     }
 
     fn try_genie(&mut self, window: Window, point: (i32, i32), edge: DockEdge) -> bool {

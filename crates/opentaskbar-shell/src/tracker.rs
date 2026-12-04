@@ -1019,9 +1019,18 @@ pub fn activate_or_toggle(hwnds: &[usize]) -> bool {
     }
 }
 
+/// The window a dock click treats as active. `GetForegroundWindow` is briefly
+/// NULL while activation moves between windows (seen right after restoring a
+/// minimized window); the last known foreground app is still the active one then.
+#[must_use]
+pub const fn toggle_foreground(live: usize, last_known: usize) -> usize {
+    if live == 0 { last_known } else { live }
+}
+
 /// Same as [`activate_or_toggle`], but drops windows whose HWND was recycled into a different
-/// process since the snapshot was captured.
-pub fn activate_or_toggle_verified(windows: &[(usize, u32)]) -> bool {
+/// process since the snapshot was captured. `last_foreground` stands in for a NULL foreground
+/// (see [`toggle_foreground`]); pass 0 when no such history exists.
+pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: usize) -> bool {
     let live: Vec<usize> = windows
         .iter()
         .filter(|(hwnd, pid)| {
@@ -1034,7 +1043,7 @@ pub fn activate_or_toggle_verified(windows: &[(usize, u32)]) -> bool {
     if live.is_empty() {
         return false;
     }
-    let fg = unsafe { GetForegroundWindow() as usize };
+    let fg = toggle_foreground(unsafe { GetForegroundWindow() as usize }, last_foreground);
     if live.len() == 1 {
         let hwnd = live[0] as HWND;
         if fg == live[0] && unsafe { IsIconic(hwnd) } == 0 {

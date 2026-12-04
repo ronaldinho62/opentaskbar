@@ -721,7 +721,7 @@ fn select_window(state: &mut PickerState) {
     // trigger a second close / activation cycle.
     state.activating = true;
     close(state);
-    let _ = tracker::activate_or_toggle_verified(&identity);
+    let _ = tracker::activate_or_toggle_verified(&identity, 0);
 }
 
 fn apply_action(state: &mut PickerState, action: PickerAction) {

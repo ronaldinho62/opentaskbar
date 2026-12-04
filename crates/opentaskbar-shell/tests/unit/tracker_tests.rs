@@ -297,3 +297,18 @@ fn virtual_desktop_manager_cache_releases_before_com_uninitialize() {
     .join()
     .expect("virtual desktop manager thread teardown must complete cleanly");
 }
+
+#[test]
+fn toggle_foreground_bridges_a_null_foreground_with_the_last_known_app() {
+    assert_eq!(
+        super::toggle_foreground(0x10, 0x20),
+        0x10,
+        "live foreground wins"
+    );
+    assert_eq!(
+        super::toggle_foreground(0, 0x20),
+        0x20,
+        "activation gap keeps the last app"
+    );
+    assert_eq!(super::toggle_foreground(0, 0), 0, "no history stays empty");
+}
