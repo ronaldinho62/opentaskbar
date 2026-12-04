@@ -631,6 +631,8 @@ pub struct SlotVisuals {
     pub(crate) dot_clip: Option<IDCompositionRectangleClip>,
     pub(crate) badge: Option<VisualNode>,
     pub(crate) badge_count: u32,
+    /// App overlay icon bound to `badge`: `(OverlayIcon::id, surface px)`.
+    pub(crate) badge_overlay: Option<(u64, u32)>,
     pub(crate) bound_source: String,
     pub(crate) bound_has_icon: bool,
     pub(crate) bound_surface_gen: u64,

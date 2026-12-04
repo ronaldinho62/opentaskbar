@@ -515,6 +515,16 @@ impl DcompEngine {
     }
 
     pub fn create_app_icon_surface(&self, raw: &RawIcon) -> Result<IDCompositionSurface> {
+        self.create_scaled_icon_surface(raw, raw.width, raw.height)
+    }
+
+    /// Draws `raw` scaled into an `out_w x out_h` px surface (e.g. an app overlay badge at dock DPI).
+    pub fn create_scaled_icon_surface(
+        &self,
+        raw: &RawIcon,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<IDCompositionSurface> {
         // Convert straight BGRA32 to premultiplied BGRA32 once at upload time.
         let mut premul = raw.pixels.to_vec();
         for px in premul.as_chunks_mut::<4>().0 {
@@ -532,7 +542,7 @@ impl DcompEngine {
 
         let w = raw.width.max(1);
         let h = raw.height.max(1);
-        self.draw_surface(w, h, |dc, fw, fh| unsafe {
+        self.draw_surface(out_w.max(1), out_h.max(1), |dc, fw, fh| unsafe {
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,

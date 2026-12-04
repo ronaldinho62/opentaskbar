@@ -27,6 +27,8 @@ fn position_shell_bubble(
 }
 
 const CHIP_HOVER_FADE: Duration = Duration::from_millis(120);
+/// Edge of an app overlay badge (`SetOverlayIcon`), matching the numbered badge pill height.
+const OVERLAY_BADGE_DIPS: f32 = 18.0;
 
 impl WidgetVisual {
     fn position_glass_hover(
@@ -590,7 +592,58 @@ impl DockState {
                     );
                 }
 
-                let badge_count = if layout::notification_badges_enabled(&self.settings) {
+                let badges_enabled = layout::notification_badges_enabled(&self.settings);
+                // The app's own overlay (Windows taskbar badge) wins over derived counts.
+                let overlay = badges_enabled
+                    .then(|| {
+                        let slot = &self.slots[idx];
+                        crate::platform::taskbar_overlay::overlay_for_windows(
+                            slot.windows
+                                .iter()
+                                .map(|w| w.hwnd)
+                                .chain(slot.rep_hwnd.map(|hwnd| hwnd as usize)),
+                        )
+                    })
+                    .flatten();
+                if let Some(overlay) = overlay {
+                    let visuals = &mut self.slot_visuals[idx];
+                    if let Some(badge) = &visuals.badge {
+                        let size_px = (OVERLAY_BADGE_DIPS * dpi).round().max(1.0) as u32;
+                        let bound = Some((overlay.id, size_px));
+                        if visuals.badge_overlay != bound
+                            && let Ok(surface) = self.dcomp.create_scaled_icon_surface(
+                                &overlay.icon,
+                                size_px,
+                                size_px,
+                            )
+                        {
+                            badge.set_content(Some(&surface));
+                            visuals.badge_overlay = bound;
+                        }
+                        if visuals.badge_overlay == bound {
+                            // Same corner as the numbered pill, which is also 18 DIPs tall.
+                            let badge_px = OVERLAY_BADGE_DIPS * small;
+                            let bx =
+                                slot_center + slide_x + bounce_dx + width * 0.5 - badge_px * 0.6;
+                            let by = iy - 4.0 * small;
+                            badge.set_transform(
+                                small,
+                                small,
+                                (bx * dpi).round(),
+                                (by * dpi).round(),
+                            );
+                        } else {
+                            badge.hide();
+                        }
+                    }
+                    // Forces the count/dot content to be rebound once the overlay clears.
+                    visuals.badge_count = 0;
+                    continue;
+                }
+                if self.slot_visuals[idx].badge_overlay.take().is_some() {
+                    self.slot_visuals[idx].badge_count = 0;
+                }
+                let badge_count = if badges_enabled {
                     self.slots[idx].badge
                 } else {
                     0

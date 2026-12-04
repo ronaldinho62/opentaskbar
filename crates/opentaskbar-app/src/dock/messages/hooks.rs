@@ -74,6 +74,7 @@ impl DockState {
             }
             HSHELL_WINDOWDESTROYED_CODE => {
                 self.forget_genie_window(target_hwnd);
+                crate::platform::taskbar_overlay::forget_window(target_hwnd);
                 if self.is_suspended() || self.drag.is_some() {
                     return;
                 }

@@ -26,6 +26,7 @@ pub mod shell_files;
 pub mod shell_shortcuts_ex;
 pub mod start_menu_state;
 pub mod startup_registration;
+pub mod taskbar_overlay;
 pub mod taskbar_pin_monitor;
 pub mod theme_packs;
 pub mod toast;

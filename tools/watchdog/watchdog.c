@@ -45,6 +45,30 @@ static BOOL CALLBACK EnumSecondaryTrays(HWND hwnd, LPARAM lParam) {
     return TRUE;
 }
 
+static BOOL CALLBACK FindTaskband(HWND hwnd, LPARAM lParam) {
+    WCHAR className[64];
+    if (GetClassNameW(hwnd, className, 64) > 0 && wcscmp(className, L"MSTaskSwWClass") == 0) {
+        *(HWND *)lParam = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// The dock points the tray's "TaskbandHWND" property at its own window to receive ITaskbarList
+// calls (overlay badges). If the dock died or hung while holding it, hand it back to Explorer's
+// band so app overlays, progress and thumbnail buttons reach the native taskbar again.
+static void RestoreTaskbandProperty(HWND hTray, DWORD dockPid) {
+    HWND current = (HWND)GetPropW(hTray, L"TaskbandHWND");
+    DWORD ownerPid = 0;
+    if (current && IsWindow(current)) {
+        GetWindowThreadProcessId(current, &ownerPid);
+        if (ownerPid != dockPid) return;
+    }
+    HWND band = NULL;
+    EnumChildWindows(hTray, FindTaskband, (LPARAM)&band);
+    if (band && band != current) SetPropW(hTray, L"TaskbandHWND", (HANDLE)band);
+}
+
 typedef enum FlyoutRestoreStatus {
     FLYOUT_JOURNAL_CLEAN = 0,
     FLYOUT_JOURNAL_DEFERRED = 1,
@@ -119,7 +143,7 @@ static void BroadcastTaskbarCreated(void) {
     if (message) SendNotifyMessageW((HWND)0xFFFF, message, 0, 0);
 }
 
-static void RestoreNativeTaskbars(void) {
+static void RestoreNativeTaskbars(DWORD dockPid) {
     AttachToDefaultDesktop();
 
     // 0. The dock may be gone, but its flyouts are hosted by long-lived shell processes. Put them back first.
@@ -146,6 +170,7 @@ static void RestoreNativeTaskbars(void) {
     // 2. Locate primary taskbar
     HWND hPrimary = FindWindowW(L"Shell_TrayWnd", NULL);
     if (!hPrimary) return;
+    RestoreTaskbandProperty(hPrimary, dockPid);
 
     // 3. Re-assert state and visibility with retries (defeats transient Explorer re-hides)
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -254,7 +279,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     HANDLE hProcess = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parentPid);
     if (!hProcess) {
-        RestoreNativeTaskbars();
+        RestoreNativeTaskbars((DWORD)parentPid);
         return 0;
     }
 
@@ -328,7 +353,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     CloseHandle(hProcess);
 
     if (!cleanExit) {
-        RestoreNativeTaskbars();
+        RestoreNativeTaskbars((DWORD)parentPid);
     }
 
     return 0;

@@ -593,6 +593,7 @@ impl DockState {
                     dot_clip,
                     badge: Some(badge),
                     badge_count: 0,
+                    badge_overlay: None,
                     bound_source: String::new(),
                     bound_has_icon: false,
                     bound_surface_gen: 0,

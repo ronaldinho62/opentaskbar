@@ -824,7 +824,7 @@ fn hbitmap_to_bgra(bitmap: SYS_HBITMAP, premultiplied: bool) -> Option<RawIcon> 
 
 /// Extracts an `HICON` to top-down straight BGRA32, supporting 32bpp alpha icons,
 /// legacy color+AND-mask icons, and monochrome mask-only icons (`hbmColor == null`).
-fn hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
+pub(crate) fn hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
     if hicon.is_null() {
         return None;
     }
