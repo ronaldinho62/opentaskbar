@@ -795,17 +795,21 @@ pub unsafe extern "system" fn notification_alert_hook(
     });
 }
 
-/// Asks every dock to repaint its badges after an app overlay changed. Runs on the dock
-/// thread (inside the overlay tap's window procedure), so it only posts.
+/// Asks every dock to repaint its badges after an app overlay changed. Runs on the overlay
+/// tap thread, so it reads the process-wide dock list and only posts.
 fn post_overlay_icons_changed() {
-    DOCK_HWNDS.with(|list| {
-        for dock in list.borrow().iter() {
-            // SAFETY: posting to a dock window; a destroyed window only makes it fail.
-            unsafe {
-                let _ = PostMessageW(*dock as HWND, WM_APP_OVERLAY_ICONS, 0, 0);
-            }
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: posting to a dock window; a destroyed window only makes it fail.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_OVERLAY_ICONS, 0, 0);
         }
-    });
+    }
 }
 
 pub fn install_notification_alert_hook() -> HANDLE {

@@ -12,19 +12,23 @@
 //! watchdog (`tools/watchdog/watchdog.c`) does the same. A new Explorer instance announces
 //! itself with `TaskbarCreated`, after which the tap installs itself on the new tray.
 //!
-//! All state lives on the dock UI thread that owns the tap window.
+//! The tap window runs on its own thread, so neither a slow Explorer nor an app's call can
+//! stall the dock UI; the dock reads the recorded overlays through a shared store.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
 
 use opentaskbar_core::wide;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows,
-    FindWindowW, GetClassNameW, GetPropW, IsWindow, MSGFLT_ALLOW, RegisterClassExW,
-    RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_APP, WM_USER,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EnumChildWindows, FindWindowW, GetClassNameW, GetMessageW, GetPropW, IsWindow, MSG,
+    MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_APP, WM_CLOSE, WM_DESTROY, WM_USER,
     WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
@@ -110,116 +114,168 @@ struct Installation {
     band: HWND,
 }
 
+/// Tap-thread state.
 struct TapState {
     tap: HWND,
     taskbar_created_msg: u32,
     installation: Option<Installation>,
-    notify: fn(),
-    store: OverlayStore,
 }
 
 thread_local! {
     static TAP: RefCell<Option<TapState>> = const { RefCell::new(None) };
 }
 
-/// Owns the tap window; dropping it hands `TaskbandHWND` back to Explorer.
+/// Overlays shared between the tap thread (writer) and the dock UI thread (reader).
+#[derive(Default)]
+struct Shared {
+    store: OverlayStore,
+    /// Asks the dock to repaint; `None` while no tap runs.
+    notify: Option<fn()>,
+}
+
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
+
+fn shared() -> std::sync::MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Owns the tap thread; dropping it hands `TaskbandHWND` back to Explorer.
 pub struct OverlayIconTap {
-    hwnd: HWND,
+    hwnd: usize,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl OverlayIconTap {
-    /// Creates the tap on the calling (dock UI) thread. `notify` runs on that thread whenever
-    /// an overlay appears, changes or disappears; it should only schedule a repaint.
+    /// Starts the tap thread. `notify` runs on that thread whenever an overlay appears,
+    /// changes or disappears; it must only post a repaint request to the dock.
     pub fn start(notify: fn()) -> Result<Self, String> {
-        if TAP.with(|tap| tap.borrow().is_some()) {
-            return Err("overlay icon tap already running on this thread".into());
-        }
-        let class_name = wide(TAP_CLASS);
-        // SAFETY: plain window class/creation calls; the class name buffer outlives both calls
-        // and `tap_wnd_proc` matches `WNDPROC`. Re-registering an existing class fails
-        // harmlessly and `CreateWindowExW` then uses the earlier registration.
-        let hwnd = unsafe {
-            let instance = GetModuleHandleW(std::ptr::null());
-            let class = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(tap_wnd_proc),
-                hInstance: instance,
-                lpszClassName: class_name.as_ptr(),
-                ..std::mem::zeroed()
-            };
-            RegisterClassExW(&raw const class);
-            // A hidden top-level window (not message-only) so it receives the
-            // `TaskbarCreated` broadcast after an Explorer restart.
-            CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                class_name.as_ptr(),
-                std::ptr::null(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            )
-        };
-        if hwnd.is_null() {
-            return Err(format!(
-                "creating the overlay icon tap window failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        for msg in TASKBAR_LIST_MESSAGES {
-            // SAFETY: `hwnd` is our live window. Without this an elevated dock would make
-            // every normal app's `ITaskbarList` call fail (UIPI).
-            unsafe {
-                ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
+        let (ready, started) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("opentaskbar-overlay-tap".into())
+            .spawn(move || run_tap(&ready))
+            .map_err(|err| format!("starting the overlay icon tap thread failed: {err}"))?;
+        // The thread reports once its window exists; if it dies first, the sender is dropped.
+        let hwnd = match started.recv() {
+            Ok(Ok(hwnd)) => hwnd,
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                return Err(err);
             }
-        }
-        let taskbar_created = wide("TaskbarCreated");
-        // SAFETY: NUL-terminated name buffer.
-        let taskbar_created_msg = unsafe { RegisterWindowMessageW(taskbar_created.as_ptr()) };
-        let installation = install(hwnd);
-        if installation.is_none() {
-            opentaskbar_core::log::warn(
-                "Overlay icons unavailable until Explorer's taskbar band appears.",
-            );
-        }
-        TAP.with(|tap| {
-            *tap.borrow_mut() = Some(TapState {
-                tap: hwnd,
-                taskbar_created_msg,
-                installation,
-                notify,
-                store: OverlayStore::default(),
-            });
-        });
-        Ok(Self { hwnd })
+            Err(_) => {
+                let _ = thread.join();
+                return Err("the overlay icon tap thread stopped while starting".into());
+            }
+        };
+        shared().notify = Some(notify);
+        Ok(Self {
+            hwnd,
+            thread: Some(thread),
+        })
     }
 }
 
 impl Drop for OverlayIconTap {
     fn drop(&mut self) {
-        let state = TAP.with(|tap| tap.borrow_mut().take());
-        if let Some(installation) = state.and_then(|state| state.installation) {
-            uninstall(self.hwnd, installation);
+        let mut shared = shared();
+        shared.notify = None;
+        shared.store = OverlayStore::default();
+        drop(shared);
+        // SAFETY: posting to the tap window; its thread uninstalls and destroys it on `WM_CLOSE`.
+        let posted = unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
+        if posted && let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
-        // SAFETY: the window was created on this thread and is destroyed exactly once.
+    }
+}
+
+/// Creates the tap window, installs it and pumps its messages until `WM_CLOSE`.
+fn run_tap(ready: &mpsc::Sender<Result<usize, String>>) {
+    let class_name = wide(TAP_CLASS);
+    // SAFETY: plain window class/creation calls; the class name buffer outlives both calls
+    // and `tap_wnd_proc` matches `WNDPROC`. Re-registering an existing class fails
+    // harmlessly and `CreateWindowExW` then uses the earlier registration.
+    let hwnd = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(tap_wnd_proc),
+            hInstance: instance,
+            lpszClassName: class_name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassExW(&raw const class);
+        // A hidden top-level window (not message-only) so it receives the
+        // `TaskbarCreated` broadcast after an Explorer restart.
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class_name.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        let _ = ready.send(Err(format!(
+            "creating the overlay icon tap window failed: {}",
+            std::io::Error::last_os_error()
+        )));
+        return;
+    }
+    for msg in TASKBAR_LIST_MESSAGES {
+        // SAFETY: `hwnd` is our live window. Without this an elevated dock would make
+        // every normal app's `ITaskbarList` call fail (UIPI).
         unsafe {
-            DestroyWindow(self.hwnd);
+            ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
         }
+    }
+    let taskbar_created = wide("TaskbarCreated");
+    // SAFETY: NUL-terminated name buffer.
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(taskbar_created.as_ptr()) };
+    let installation = install(hwnd);
+    if installation.is_none() {
+        opentaskbar_core::log::warn(
+            "Overlay icons unavailable until Explorer's taskbar band appears.",
+        );
+    }
+    TAP.with(|tap| {
+        *tap.borrow_mut() = Some(TapState {
+            tap: hwnd,
+            taskbar_created_msg,
+            installation,
+        });
+    });
+    let _ = ready.send(Ok(hwnd as usize));
+    // SAFETY: standard message loop for this thread's window.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            DispatchMessageW(&raw const msg);
+        }
+    }
+}
+
+/// Hands the property back and destroys the tap window (tap thread only).
+fn close_tap(hwnd: HWND) {
+    let state = TAP.with(|tap| tap.borrow_mut().take());
+    if let Some(installation) = state.and_then(|state| state.installation) {
+        uninstall(hwnd, installation);
+    }
+    // SAFETY: the window belongs to this thread and is destroyed exactly once.
+    unsafe {
+        DestroyWindow(hwnd);
     }
 }
 
 /// The most recent overlay set by any of `hwnds`, or `None` without a running tap.
 pub fn overlay_for_windows(hwnds: impl IntoIterator<Item = usize>) -> Option<OverlayIcon> {
-    TAP.with(|tap| {
-        tap.borrow()
-            .as_ref()
-            .and_then(|state| state.store.latest_for(hwnds).cloned())
-    })
+    shared().store.latest_for(hwnds).cloned()
 }
 
 /// Forgets the overlay of a destroyed window (Explorer drops it with the button).
@@ -229,12 +285,12 @@ pub fn forget_window(hwnd: usize) {
 
 /// Applies `change` to the store and notifies the dock when it changed something.
 fn update_store(change: impl FnOnce(&mut OverlayStore) -> bool) {
-    let notify = TAP.with(|tap| {
-        let mut tap = tap.borrow_mut();
-        let state = tap.as_mut()?;
-        change(&mut state.store).then_some(state.notify)
-    });
-    // Called after the borrow ends: the callback may re-enter this module.
+    let notify = {
+        let mut shared = shared();
+        let changed = change(&mut shared.store);
+        shared.notify.filter(|_| changed)
+    };
+    // Called after the lock is released: the callback may read the store.
     if let Some(notify) = notify {
         notify();
     }
@@ -362,6 +418,18 @@ unsafe extern "system" fn tap_wnd_proc(
     if msg != 0 && msg == taskbar_created_msg {
         reinstall();
         return 0;
+    }
+    match msg {
+        WM_CLOSE => {
+            close_tap(hwnd);
+            return 0;
+        }
+        WM_DESTROY => {
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            return 0;
+        }
+        _ => {}
     }
     if !is_taskbar_list_message(msg) {
         // SAFETY: default handling for our own window.
