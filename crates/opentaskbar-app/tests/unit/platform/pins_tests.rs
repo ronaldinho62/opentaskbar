@@ -123,7 +123,10 @@ fn appsfolder_pins_bypass_filesystem_exists_checks() {
             r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
         )
         .unwrap();
-    assert_eq!(settings.name, "Settings");
+    // The shell's localized display name ("Settings", "Ayarlar", ...) wins;
+    // the package-name fallback must never leak through.
+    assert_ne!(settings.name.trim(), "");
+    assert!(!settings.name.contains("immersivecontrolpanel"));
     assert_eq!(
         settings.aumid.as_deref(),
         Some("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel")

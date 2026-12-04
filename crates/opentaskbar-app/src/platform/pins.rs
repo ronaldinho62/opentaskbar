@@ -21,7 +21,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SLGP_RAWPATH,
+    ShellLink,
+};
 use windows::core::{GUID, HSTRING, Interface};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
@@ -563,6 +566,25 @@ fn manifest_application(xml: &str, app_id: &str) -> Option<(Option<String>, Opti
     Some((display, executable))
 }
 
+/// Localized name Explorer shows for a shell item: honours the pin folder's
+/// `desktop.ini` `LocalizedFileNames` (`File Explorer.lnk` -> "Dosya Gezgini")
+/// and resolves the `ms-resource:` display name of a packaged app.
+fn shell_display_name(parsing_name: &str) -> Option<String> {
+    let _com = super::com::ComApartment::sta();
+    // SAFETY: COM is initialized on this thread above; the display-name buffer
+    // is allocated by the shell and released with `CoTaskMemFree`.
+    let name = unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None).ok()?;
+        let raw = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let name = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0.cast_const().cast()));
+        name?
+    };
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 fn is_resource_reference(value: &str) -> bool {
     value
         .trim_start()
@@ -858,7 +880,12 @@ pub fn resolve_packaged_app(aumid: &str) -> Option<PinnedApp> {
         return None;
     }
     let (family, app) = aumid.split_once('!')?;
-    let mut name = fallback_packaged_name(family, app);
+    // The shell resolves the localized `ms-resource:` display name; the
+    // manifest literal and the package-name fallback only cover a shell miss.
+    let shell_name = shell_display_name(&launch_path);
+    let mut name = shell_name
+        .clone()
+        .unwrap_or_else(|| fallback_packaged_name(family, app));
     let mut target_exe = None;
     for root in package_install_roots(family) {
         let Ok(xml) = fs::read_to_string(root.join("AppxManifest.xml")) else {
@@ -867,7 +894,9 @@ pub fn resolve_packaged_app(aumid: &str) -> Option<PinnedApp> {
         let Some((display, executable)) = manifest_application(&xml, app) else {
             continue;
         };
-        if let Some(display) = display.filter(|s| !is_resource_reference(s)) {
+        if shell_name.is_none()
+            && let Some(display) = display.filter(|s| !is_resource_reference(s))
+        {
             name = display;
         }
         target_exe = executable.map(|exe| {
@@ -1028,7 +1057,7 @@ fn pin_from_shortcut(name: String, launch_path: &str) -> PinnedApp {
             .unwrap_or_else(|| launch_path.to_owned())
     };
     PinnedApp {
-        name,
+        name: shell_display_name(launch_path).unwrap_or(name),
         launch_path: launch_path.to_owned(),
         target_exe: meta.target_exe,
         aumid,
