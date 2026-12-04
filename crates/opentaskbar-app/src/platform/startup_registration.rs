@@ -24,6 +24,7 @@ use windows_sys::Win32::System::Registry::{
 use opentaskbar_core::log;
 
 use super::app_identity::{self, StartupPolicy};
+use super::logon_task;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_RUN_KEY: &str =
@@ -591,8 +592,10 @@ pub fn set_enabled(enabled: bool) -> Option<&'static str> {
             }
             if enabled {
                 reenable_startup_approved_if_disabled();
+                logon_task::register(&normalized);
             } else {
                 delete_startup_approved_entry();
+                logon_task::delete();
             }
             None
         }
@@ -607,6 +610,7 @@ fn remove_stale_unpackaged_run_entry() {
         delete_startup_approved_entry();
         log::info("Removed stale unpackaged startup Run registration for packaged OpenTaskbar.");
     }
+    logon_task::delete();
 }
 
 fn sync_unpackaged_run_entry(normalized: &str) {
@@ -709,8 +713,35 @@ pub fn sync_all() -> Option<&'static str> {
             {
                 sync_startup_folder_shortcuts(&folder, &normalized);
             }
+            sync_logon_task();
             result
         }
+    }
+}
+
+/// Mirrors the Run registration into the logon task: the task exists, pointing
+/// at the registered executable, exactly while the Run entry is active.
+fn sync_logon_task() {
+    let command = open_key(RUN_KEY, false).and_then(|key| {
+        let command = read_string(key, VALUE_NAME);
+        // SAFETY: key handle closed before returning.
+        unsafe { RegCloseKey(key) };
+        command
+    });
+    let approved = open_key(STARTUP_APPROVED_RUN_KEY, false).and_then(|key| {
+        let data = read_binary(key, VALUE_NAME);
+        // SAFETY: key handle closed before returning.
+        unsafe { RegCloseKey(key) };
+        data
+    });
+    let registered = is_registered_and_active(command.as_deref(), approved.as_deref())
+        .then(|| command.as_deref().map(parse_run_command))
+        .flatten()
+        .and_then(|(exe, _)| exe)
+        .and_then(|exe| try_normalize_path(&expand_environment_variables(&exe)));
+    match registered {
+        Some(executable) => logon_task::register(&executable),
+        None => logon_task::delete(),
     }
 }
 
@@ -811,12 +842,24 @@ pub fn sync_startup_folder_shortcuts(folder: &Path, current_executable: &str) ->
     updated
 }
 
-/// Called on every normal startup (dev/inspection modes are skipped).
+/// Called on every normal startup (dev/inspection modes are skipped). The
+/// registry, shortcut and Task Scheduler repair runs off the UI thread so it
+/// never delays the first dock frame.
 pub fn sync_on_startup(is_dev: bool, is_inspection: bool) {
     if is_dev || is_inspection {
         return;
     }
-    let _ = sync_all();
+    let spawned = std::thread::Builder::new()
+        .name("startup-registration-sync".to_owned())
+        .spawn(|| {
+            let _ = sync_all();
+        });
+    if let Err(error) = spawned {
+        log::warn(format!(
+            "Startup registration sync thread failed to start ({error}); syncing inline."
+        ));
+        let _ = sync_all();
+    }
 }
 
 /// Repairs a stale portable Run target whose executable is missing or older.

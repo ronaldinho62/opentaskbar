@@ -16,6 +16,7 @@ pub mod icon_cache;
 pub mod icon_pack;
 pub mod json_ext;
 pub mod jumplist;
+pub mod logon_task;
 pub mod notification_listener;
 pub mod pins;
 pub mod privacy_dots;

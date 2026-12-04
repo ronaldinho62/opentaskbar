@@ -113,6 +113,29 @@ pub fn create_data(hwnd: usize) -> APPBARDATA {
     data
 }
 
+/// Bounded (250 ms) liveness probe of a validated Explorer taskbar window.
+fn responds(taskbar: native_tray::TaskbarLease) -> bool {
+    // SAFETY: a validated live Explorer window; the probe is bounded and read-only.
+    let probe = unsafe {
+        SendMessageTimeoutW(
+            taskbar.hwnd as HWND,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            EXPLORER_PROBE_TIMEOUT_MS,
+            std::ptr::null_mut(),
+        )
+    };
+    probe != 0
+}
+
+/// True when Explorer's real taskbar exists and answers the same probe that
+/// gates every AppBar message, i.e. an AppBar takeover can be attempted now.
+pub fn is_explorer_taskbar_ready() -> bool {
+    native_tray::try_acquire().is_some_and(responds)
+}
+
 /// Sends an AppBar message with a hung-Explorer probe, bounded telemetry and
 /// reentrancy suppression. Returns 0 when no real Explorer taskbar exists or
 /// when it failed to answer the 250 ms probe.
@@ -129,19 +152,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
         return 0;
     };
 
-    // SAFETY: a validated live Explorer window; the probe is bounded and read-only.
-    let probe = unsafe {
-        SendMessageTimeoutW(
-            taskbar.hwnd as HWND,
-            WM_NULL,
-            0,
-            0,
-            SMTO_ABORTIFHUNG,
-            EXPLORER_PROBE_TIMEOUT_MS,
-            std::ptr::null_mut(),
-        )
-    };
-    if probe == 0 {
+    if !responds(taskbar) {
         log::event(
             "AppBarSkipped",
             &[
