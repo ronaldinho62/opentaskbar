@@ -686,6 +686,23 @@ pub fn gh_cli_token() -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
+/// Milliseconds since the Unix epoch, the unit of Claude's `expiresAt`.
+pub(crate) fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// True when a Claude OAuth `expiresAt` (ms) has passed or ends within a minute.
+/// The CLI only refreshes its token while it runs, so the stored one goes stale.
+pub(crate) fn claude_oauth_expired(auth: &serde_json::Value, now_ms: i64) -> bool {
+    auth.get("expiresAt")
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|expires_ms| expires_ms <= now_ms.saturating_add(60_000))
+}
+
 /// Exchanges a Claude OAuth refresh token for a fresh access token. The refreshed token is
 /// written back to the credentials file for the next fetch (never logged or sent anywhere else).
 pub fn refresh_claude_oauth(path: &std::path::Path, auth: &serde_json::Value) -> Option<String> {
@@ -698,7 +715,7 @@ pub fn refresh_claude_oauth(path: &std::path::Path, auth: &serde_json::Value) ->
     let body = serde_json::json!({
         "grant_type": "refresh_token",
         "refresh_token": refresh,
-        "client_id": "9d1c249d-4e93-4932-ac16-d721a2e2640c",
+        "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
     })
     .to_string();
     let (status, response, _) = winhttp_json(
@@ -731,6 +748,16 @@ pub fn refresh_claude_oauth(path: &std::path::Path, auth: &serde_json::Value) ->
             target.insert("accessToken".to_owned(), serde_json::json!(token));
             if let Some(new_refresh) = root.get("refresh_token").and_then(|v| v.as_str()) {
                 target.insert("refreshToken".to_owned(), serde_json::json!(new_refresh));
+            }
+            // Keep `expiresAt` in step with the new token, or every reader
+            // (the CLI included) would still see the old, expired deadline.
+            if let Some(expires_in) = root.get("expires_in").and_then(serde_json::Value::as_i64) {
+                target.insert(
+                    "expiresAt".to_owned(),
+                    serde_json::json!(
+                        unix_now_ms().saturating_add(expires_in.saturating_mul(1000))
+                    ),
+                );
             }
             let _ = std::fs::write(
                 path,
@@ -778,7 +805,7 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                if tok.is_empty()
+                if (tok.is_empty() || claude_oauth_expired(&auth, unix_now_ms()))
                     && let Some(refreshed) = refresh_claude_oauth(&path, &auth)
                 {
                     tok = refreshed;

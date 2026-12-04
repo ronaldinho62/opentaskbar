@@ -118,6 +118,17 @@ fn ai_reset_countdown_handles_epoch_seconds() {
 }
 
 #[test]
+fn claude_oauth_token_expiry_includes_a_one_minute_margin() {
+    let now = 1_800_000_000_000;
+    let auth = |expires: i64| serde_json::json!({ "expiresAt": expires });
+    assert!(claude_oauth_expired(&auth(now - 1), now));
+    assert!(claude_oauth_expired(&auth(now + 30_000), now));
+    assert!(!claude_oauth_expired(&auth(now + 3_600_000), now));
+    // No deadline recorded: trust the token until the server rejects it.
+    assert!(!claude_oauth_expired(&serde_json::json!({}), now));
+}
+
+#[test]
 fn day_progress_respects_leap_year_and_first_day_of_week() {
     // 2024 is a leap year (366 days). Dec 31 noon = (365 + 0.5) / 366.
     let (day, _, year_leap, left) = day_progress_for(2024, 12, 31, 2, 12, 0, 1);
