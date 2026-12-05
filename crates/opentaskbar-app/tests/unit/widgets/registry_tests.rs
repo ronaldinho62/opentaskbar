@@ -169,3 +169,23 @@ fn prayer_descriptor_has_expected_category_inline_settings_and_search() {
     assert!(opt.matches_search("prayer"));
     assert_eq!(canonical_widget_id("Prayer"), "prayer");
 }
+
+#[test]
+fn bluetooth_tooltip_tile_matches_the_painted_tile() {
+    let width = bluetooth_width_dips(2);
+    let (second_left, tile_w) = bluetooth_tile_span(width, 2, 1);
+    assert_eq!(bluetooth_tile_at(second_left - 1.0, width, 2), Some(0));
+    assert_eq!(bluetooth_tile_at(second_left + 1.0, width, 2), Some(1));
+    // Chip padding on either edge belongs to the nearest tile, never to a missing one.
+    assert_eq!(bluetooth_tile_at(0.0, width, 2), Some(0));
+    assert_eq!(
+        bluetooth_tile_at(second_left + tile_w + 5.0, width, 2),
+        Some(1)
+    );
+    // Only three tiles are drawn however many devices report.
+    assert_eq!(
+        bluetooth_tile_at(width, bluetooth_width_dips(5), 5),
+        Some(2)
+    );
+    assert_eq!(bluetooth_tile_at(10.0, width, 0), None);
+}

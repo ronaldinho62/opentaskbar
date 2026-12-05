@@ -376,6 +376,13 @@ impl DockState {
                 // Three toggles plus the Control Center chevron (`3`).
                 "quicksettings" => Some(layout::quick_settings_zone(rel_x, w)),
                 "focus" | "stopwatch" | "countdown" => Some(if rel_x >= w - 36.0 { 1 } else { 0 }),
+                "bluetoothbattery" => crate::widgets::bluetooth_tile_at(
+                    rel_x,
+                    w,
+                    self.widget_runtime
+                        .shown_bluetooth_device_names(&self.settings)
+                        .len(),
+                ),
                 _ => None,
             }
         });

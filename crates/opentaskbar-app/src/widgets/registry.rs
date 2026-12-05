@@ -716,6 +716,30 @@ pub fn bluetooth_width_dips(visible_device_count: usize) -> f32 {
     }
 }
 
+/// Device tiles the BluetoothBattery chip shows at most.
+pub const BLUETOOTH_MAX_TILES: usize = 3;
+/// Horizontal inset of the first BluetoothBattery tile inside the chip.
+const BLUETOOTH_TILE_INSET: f32 = 6.0;
+
+/// Left edge and width of BluetoothBattery tile `index` in a `width`-DIP chip showing `count`
+/// devices. The chip painter and the hover hit test share it so a tooltip always names the
+/// tile under the pointer.
+pub fn bluetooth_tile_span(width: f32, count: usize, index: usize) -> (f32, f32) {
+    let tile_w = (width - BLUETOOTH_TILE_INSET * 2.0) / count.clamp(1, BLUETOOTH_MAX_TILES) as f32;
+    (BLUETOOTH_TILE_INSET + index as f32 * tile_w, tile_w)
+}
+
+/// BluetoothBattery tile under `rel_x` (chip-relative DIPs), clamped to the shown tiles.
+pub fn bluetooth_tile_at(rel_x: f32, width: f32, count: usize) -> Option<u8> {
+    let shown = count.min(BLUETOOTH_MAX_TILES);
+    if shown == 0 {
+        return None;
+    }
+    let (start, tile_w) = bluetooth_tile_span(width, shown, 0);
+    let index = ((rel_x - start) / tile_w.max(1.0)).floor().max(0.0) as usize;
+    u8::try_from(index.min(shown - 1)).ok()
+}
+
 /// Dynamic SystemStats chip width matching visible stat columns (`1..=4`).
 pub fn stats_width_dips(col_count: u8) -> f32 {
     match col_count {

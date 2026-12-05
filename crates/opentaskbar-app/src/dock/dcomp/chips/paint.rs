@@ -1591,11 +1591,13 @@ impl DcompEngine {
                         draw_glyph("\u{E702}", rect(sx, cy - 7.5, sx + 14.0, cy + 7.5), 13.5, pal.text_secondary, 0.72)?;
                         draw_text("—", &fmt_11_b_l, rect(sx + 16.0, 0.0, width_dips - 6.0, height_dips), &s_brush);
                     } else {
-                        let tile_w = (width_dips - 12.0) / devices.len().min(3) as f32;
+                        let count = devices.len();
                         let em = if is_dark { (0x34, 0xd3, 0x99) } else { (0x05, 0x96, 0x69) };
                         let bar_y = (height_dips - 6.0).max(height_dips * 0.78);
-                        for (i, (kind, pct, low, charging)) in devices.iter().take(3).enumerate() {
-                            let tx = 6.0 + i as f32 * tile_w;
+                        for (i, (kind, pct, low, charging)) in
+                            devices.iter().take(crate::widgets::BLUETOOTH_MAX_TILES).enumerate()
+                        {
+                            let (tx, tile_w) = crate::widgets::bluetooth_tile_span(width_dips, count, i);
                             if i > 0 {
                                 draw_vdiv(tx - 1.5, 18.0);
                             }

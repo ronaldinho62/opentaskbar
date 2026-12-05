@@ -83,8 +83,9 @@ pub use media_ext::{
 };
 #[allow(unused_imports)]
 pub use registry::{
-    WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDensity, WidgetDescriptor, WidgetLayout, WidgetOption,
-    active_widgets, bluetooth_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key,
+    BLUETOOTH_MAX_TILES, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDensity, WidgetDescriptor,
+    WidgetLayout, WidgetOption, active_widgets, bluetooth_tile_at, bluetooth_tile_span,
+    bluetooth_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key,
     clock_width_dips, descriptor_for, descriptor_has_settings, hardware_available,
     netspeed_width_dips, prayer_width_dips, stats_width_dips, storage_width_dips,
     storage_width_dips_for, weather_width_dips, widget_descriptor, widget_has_flyout,
