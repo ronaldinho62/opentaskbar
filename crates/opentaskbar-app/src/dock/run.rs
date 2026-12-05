@@ -69,6 +69,8 @@ pub(crate) const WM_APP_AUDIO_ENDPOINT_CHANGED: u32 = WM_APP + 0x28;
 pub(crate) const WM_APP_OVERLAY_ICONS: u32 = WM_APP + 0x29;
 /// Another window became the foreground window (`post_foreground_changed`).
 pub(crate) const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 0x2A;
+/// The pointer moved off dock content into the headroom (`sync_input_region`).
+pub(crate) const WM_APP_INPUT_REGION: u32 = WM_APP + 0x2B;
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
 pub(crate) const VOLUME_KEY_UP: usize = 1;
 pub(crate) const VOLUME_KEY_DOWN: usize = 2;

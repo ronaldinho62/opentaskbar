@@ -252,7 +252,18 @@ pub unsafe extern "system" fn wnd_proc(
             let mx = pt.x as f32 / state.dpi;
             let my = pt.y as f32 / state.dpi;
             let right_capture = RBUTTON_CAPTURE_OWNER.with(|owner| owner.get() == hwnd as usize);
-            nchit_for_dock(state.hit_test_dips(mx, my), right_capture) as LRESULT
+            let over_dock = state.hit_test_dips(mx, my);
+            if !over_dock && state.pointer_over_content {
+                // An HTTRANSPARENT point gets no WM_MOUSEMOVE or reliable leave, so this
+                // is the only notice that the pointer left the dock for the headroom.
+                // The region changes outside hit testing.
+                state.pointer_over_content = false;
+                // SAFETY: posting to this dock's own window.
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_APP_INPUT_REGION, 0, 0);
+                }
+            }
+            nchit_for_dock(over_dock, right_capture) as LRESULT
         }
         WM_SETCURSOR => {
             let cursor_id = if state.hovered_resize.is_some() || state.resize_drag.is_some() {
@@ -629,6 +640,10 @@ pub unsafe extern "system" fn wnd_proc(
             if !state.is_suspended() {
                 state.update_visuals();
             }
+            0
+        }
+        WM_APP_INPUT_REGION => {
+            state.sync_input_region();
             0
         }
         WM_APP_FOREGROUND_CHANGED => {
