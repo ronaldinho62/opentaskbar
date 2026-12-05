@@ -39,8 +39,8 @@ impl WidgetVisual {
         {
             if !self.pulsing {
                 self.node.set_opacity(opacity * self.expand);
+                summary_node.set_opacity(opacity * (1.0 - self.expand));
             }
-            summary_node.set_opacity(opacity * (1.0 - self.expand));
         } else if !self.pulsing {
             self.node.set_opacity(opacity);
         }
@@ -597,6 +597,16 @@ pub struct WidgetDragState {
     pub(crate) from_index: usize,
 }
 
+/// Press on the background-apps group (pinned tray icons + tray button),
+/// armed until the pointer travels past the drag threshold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrayDragState {
+    pub(crate) origin_x: f32,
+    pub(crate) current_x: f32,
+    pub(crate) grab_offset_x: f32,
+    pub(crate) active: bool,
+}
+
 /// Pointer-owned seek on the Media chip's timeline row, mapped in dock client coordinates so
 /// the drag keeps tracking the pointer when it leaves the chip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -610,16 +620,6 @@ impl MediaScrubState {
     pub(crate) fn ratio_at(self, mx: f32) -> f32 {
         self.bar.ratio_at((mx - self.chip_left) / self.fit)
     }
-}
-
-/// Press on the background-apps group (pinned tray icons + tray button),
-/// armed until the pointer travels past the drag threshold.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrayDragState {
-    pub(crate) origin_x: f32,
-    pub(crate) current_x: f32,
-    pub(crate) grab_offset_x: f32,
-    pub(crate) active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -789,6 +789,8 @@ pub struct DockState {
     /// Sanitized once per settings snapshot; animation frames only read this copy.
     pub(crate) icon_animations: opentaskbar_core::settings::IconAnimationSettings,
     pub(super) genie: Option<super::genie::Transition>,
+    /// Per-window snapshots for the restore genie (bounded to a few entries).
+    pub(super) genie_cache: Vec<super::genie::CachedImage>,
     /// Cached WS-1 effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,
     pub(crate) pins: Vec<PinnedApp>,
@@ -950,8 +952,8 @@ pub struct DockState {
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
     pub(crate) widget_drag: Option<WidgetDragState>,
-    pub(crate) media_scrub: Option<MediaScrubState>,
     pub(crate) tray_drag: Option<TrayDragState>,
+    pub(crate) media_scrub: Option<MediaScrubState>,
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
     pub(crate) resize_drag: Option<ResizeDragState>,
@@ -999,7 +1001,7 @@ pub struct DockState {
     pub(crate) shell_hook_registered: bool,
     /// Window and time of the latest `HSHELL_FLASH`, to tell the redraw between two
     /// flashes apart from an ordinary title or icon redraw.
-    pub(crate) last_attention_flash: Option<(usize, Instant)>,
+    pub(crate) attention_flashes: Vec<(usize, Instant)>,
     /// 450 ms drag-hover bring-to-front gesture.
     pub(crate) drag_hover_started: Option<Instant>,
     /// Smart auto-hide rescans only on a genuine shell/foreground change, never
@@ -1396,6 +1398,7 @@ impl DockState {
             settings_unreadable: None,
             icon_animations,
             genie: None,
+            genie_cache: Vec::new(),
             effective,
             pins,
             slots: initial_slots,
@@ -1510,8 +1513,8 @@ impl DockState {
             pressed_scroll: None,
             drag: None,
             widget_drag: None,
-            media_scrub: None,
             tray_drag: None,
+            media_scrub: None,
             stack_drag: None,
             content_order_drag: None,
             resize_drag: None,
@@ -1540,7 +1543,7 @@ impl DockState {
             session_locked: false,
             display_off: false,
             shell_hook_registered: false,
-            last_attention_flash: None,
+            attention_flashes: Vec::new(),
             drag_hover_started: None,
             overlap_dirty: true,
             last_overlap_scan: None,

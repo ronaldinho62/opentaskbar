@@ -3,6 +3,8 @@ resolver = "3"
 members = [
   "crates/opentaskbar-core",
   "crates/opentaskbar-shell",
+  "crates/opentaskbar-platform",
+  "crates/opentaskbar-widgets",
   "crates/opentaskbar-app",
   "tools/xtask",
 ]
@@ -28,82 +30,16 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 serde_json = { version = "1", features = ["preserve_order"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-windows = { version = "0.62", features = [
-  # WS-B: WinRT Start-menu/MSIX identity (Windows.ApplicationModel). Radio
-  # toggles use raw WinRT activation in platform/radio.rs, so Devices_Radios is
-  # intentionally not enabled. Keep this list to the bindings the code uses:
-  # every feature grows the generated module and the compile time.
-  "ApplicationModel",
-  "Data_Xml_Dom",
-  "Devices_Bluetooth",
-  "Devices_Bluetooth_GenericAttributeProfile",
-  "Devices_Enumeration",
-  "Foundation",
-  "Graphics",
-  "Graphics_DirectX",
-  "Graphics_Effects",
-  "Media_Control",
-  "Storage_Streams",
-  "System",
-  "UI",
-  "UI_Composition",
-  "UI_Composition_Desktop",
-  "UI_Composition_Effects",
-  "UI_Notifications",
-  "UI_Notifications_Management",
-  "Win32_Devices_Display",
-  "Win32_Foundation",
-  "Win32_Graphics_Direct2D",
-  "Win32_Graphics_Direct2D_Common",
-  "Win32_Graphics_Direct3D",
-  "Win32_Graphics_Direct3D11",
-  "Win32_Graphics_DirectComposition",
-  "Win32_Graphics_DirectWrite",
-  "Win32_Graphics_Dxgi",
-  "Win32_Graphics_Dxgi_Common",
-  "Win32_Graphics_Gdi",
-  "Win32_Media_Audio",
-  "Win32_Media_Audio_Endpoints",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Com",
-  "Win32_System_Com_StructuredStorage",
-  "Win32_System_Ole",
-  "Win32_System_TaskScheduler",
-  "Win32_System_Variant",
-  "Win32_System_WinRT",
-  "Win32_System_WinRT_Composition",
-  "Win32_System_WinRT_Graphics_Direct2D",
-  "Win32_UI_Shell",
-  "Win32_UI_Shell_Common",
-  "Win32_UI_Shell_PropertiesSystem",
-] }
+# Each workspace member enables only the Win32/WinRT namespaces it uses so
+# standalone builds of `opentaskbar-core` and `opentaskbar-shell` do not
+# compile app-only bindings. Radio toggles use raw WinRT activation in
+# `platform/radio.rs` (`Devices_Radios` is intentionally omitted).
+# See `docs/development/windows-features.md` for the complete feature map.
+windows = "0.62"
 # Keep these versions aligned with the types and macros used by windows 0.62.
 windows-core = "0.62"
 windows-numerics = "0.3"
-windows-sys = { version = "0.61", features = [
-  "Win32_Foundation",
-  "Win32_Globalization",
-  "Win32_Graphics_Dwm",
-  "Win32_Graphics_Gdi",
-  "Win32_NetworkManagement_IpHelper",
-  "Win32_NetworkManagement_Ndis",
-  "Win32_Networking_WinHttp",
-  "Win32_Security_Cryptography",
-  "Win32_Storage_FileSystem",
-  "Win32_System_LibraryLoader",
-  "Win32_System_Memory",
-  "Win32_System_Power",
-  "Win32_System_ProcessStatus",
-  "Win32_System_Registry",
-  "Win32_System_SystemInformation",
-  "Win32_System_Threading",
-  "Win32_UI_Controls",
-  "Win32_UI_Accessibility",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_Shell",
-  "Win32_UI_WindowsAndMessaging",
-] }
+windows-sys = "0.61"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -157,8 +93,34 @@ unused_self = "allow"
 used_underscore_binding = "allow"
 no_effect_underscore_binding = "allow"
 
+# Local dev/test builds keep line tables (file:line in panic backtraces) for
+# workspace crates and no debug info for dependencies. `profile.test` inherits
+# these settings. Use `cargo build --profile debugging` for a full debugger
+# session. See https://doc.rust-lang.org/cargo/guide/build-performance.html
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
+
 [profile.release]
 opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Keep release LTO and size optimization while parallelizing the large app crate.
+[profile.release.package.opentaskbar-app]
+codegen-units = 16
+
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16

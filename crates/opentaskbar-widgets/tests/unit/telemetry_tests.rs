@@ -1,0 +1,655 @@
+use super::*;
+use std::time::Duration;
+
+#[test]
+fn recycle_bin_ttl_throttles_repeated_queries() {
+    // No query yet: the first refresh_widgets call must be allowed to spawn one.
+    assert!(recycle_bin_query_due(0, 10_000));
+    // Within 5 s of the last completed query the cached bool is reused: no spawn.
+    assert!(!recycle_bin_query_due(10_000, 12_500));
+    assert!(!recycle_bin_query_due(10_000, 14_999));
+    // At/after the TTL boundary a fresh query is due again.
+    assert!(recycle_bin_query_due(10_000, 15_000));
+    assert!(recycle_bin_query_due(10_000, 60_000));
+}
+
+#[test]
+fn smtc_empty_session_backoff_grows_and_resets() {
+    // Live cadence, then exponential growth after consecutive empty polls, capped at 30 s.
+    assert_eq!(smtc_poll_interval_secs(0), 3);
+    assert_eq!(smtc_poll_interval_secs(1), 10);
+    assert_eq!(smtc_poll_interval_secs(2), 30);
+    assert_eq!(smtc_poll_interval_secs(9), 30);
+    // Publishing an empty snapshot grows the streak; any live session resets it.
+    let mut snapshot = MediaSessionSnapshot::default();
+    snapshot.publish(MediaSessionSnapshot::default());
+    assert_eq!(snapshot.empty_poll_streak, 1);
+    snapshot.publish(MediaSessionSnapshot::default());
+    assert_eq!(snapshot.empty_poll_streak, 2);
+    snapshot.publish(MediaSessionSnapshot {
+        title: "Track".into(),
+        ..MediaSessionSnapshot::default()
+    });
+    assert_eq!(snapshot.empty_poll_streak, 0);
+}
+
+#[test]
+fn uptime_string_is_cached_per_minute() {
+    // The formatter derives identical d/h/m from minutes as the old code did from seconds.
+    let secs_based = |secs: u64| {
+        let (d, h, m) = (secs / 86_400, (secs % 86_400) / 3600, (secs % 3600) / 60);
+        (d, h, m)
+    };
+    for minutes in [0u64, 59, 60, 90, 1_439, 1_440, 100_000] {
+        let (d, h, m) = secs_based(minutes * 60);
+        assert_eq!(
+            format_system_uptime(minutes),
+            if d > 0 {
+                loc::t_fmt(
+                    "StatsUptimeDaysFormat",
+                    &[&d.to_string(), &h.to_string(), &m.to_string()],
+                )
+            } else if h > 0 {
+                loc::t_fmt("StatsUptimeHoursFormat", &[&h.to_string(), &m.to_string()])
+            } else {
+                loc::t_fmt("StatsUptimeMinutesFormat", &[&m.to_string()])
+            }
+        );
+    }
+}
+
+#[test]
+fn bluetooth_summary_revision_only_tracks_visible_fields() {
+    let mut cache = BluetoothBatteryCache::default();
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        1,
+        vec![bt_row("bt:A", 41)]
+    ));
+    let first = cache.revision;
+    // Same id/name/percent on a later refresh: revision must not move even though
+    // `sampled_at` differs.
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        2,
+        vec![bt_row("bt:A", 41)]
+    ));
+    assert_eq!(cache.revision, first);
+    // A changed level is a real visible change.
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        3,
+        vec![bt_row("bt:A", 40)]
+    ));
+    assert_ne!(cache.revision, first);
+    // Error path marks rows stale: visible change, revision moves.
+    let before_error = cache.revision;
+    assert!(apply_bluetooth_error(&mut cache, 3));
+    assert_ne!(cache.revision, before_error);
+}
+
+#[test]
+fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+
+    assert_eq!(sampler.apply_sample(None, start), None);
+    assert_eq!(sampler.apply_sample(reading(1000, 500), start), None);
+    assert_eq!(sampler.rx_bps, None);
+    assert_eq!(sampler.session_rx, None);
+    assert_eq!(
+        sampler.apply_sample(reading(1000, 700), start + Duration::from_secs(2)),
+        Some((0, 100))
+    );
+    assert_eq!(sampler.session_rx, Some(0));
+    assert_eq!(sampler.session_tx, Some(200));
+
+    assert_eq!(
+        sampler.apply_sample(None, start + Duration::from_secs(3)),
+        None
+    );
+    assert_eq!(sampler.rx_bps, None);
+    assert_eq!(
+        sampler.apply_sample(reading(1200, 900), start + Duration::from_secs(4)),
+        Some((100, 100))
+    );
+    assert_eq!(sampler.session_rx, Some(200));
+    assert_eq!(sampler.session_tx, Some(400));
+
+    assert_eq!(
+        sampler.apply_sample(reading(20, 30), start + Duration::from_secs(5)),
+        None
+    );
+    assert_eq!(sampler.session_rx, None);
+    assert_eq!(sampler.session_tx, None);
+    assert_eq!(
+        sampler.apply_sample(reading(30, 40), start + Duration::from_secs(6)),
+        Some((10, 10))
+    );
+    assert_eq!(sampler.session_rx, None);
+}
+
+fn bt_row(id: &str, percent: u32) -> BluetoothBatteryDevice {
+    BluetoothBatteryDevice::new(
+        id.to_owned(),
+        "Headset".to_owned(),
+        percent,
+        BluetoothDeviceKind::Headphones,
+    )
+}
+
+#[test]
+fn late_fallback_generation_never_reverts_a_fresh_reading() {
+    let mut cache = BluetoothBatteryCache::default();
+    // Generation 1 started first (slow PowerShell fallback), generation 2 is the
+    // forced manual refresh that finished first with the fresh native reading.
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        2,
+        vec![bt_row("bt:A", 41)]
+    ));
+    assert!(!apply_bluetooth_snapshot(
+        &mut cache,
+        1,
+        vec![bt_row("bt:A", 88)]
+    ));
+    assert_eq!(cache.generation, 2);
+    assert_eq!(cache.devices.len(), 1);
+    assert_eq!(cache.devices[0].percent, 41);
+    // A newer generation still applies (including an honest empty result).
+    assert!(apply_bluetooth_snapshot(&mut cache, 3, Vec::new()));
+    assert!(cache.devices.is_empty());
+}
+
+#[test]
+fn powershell_fallback_keys_by_instance_and_requires_a_live_link() {
+    let text = "Buds Pro Hands-Free AG|BTHENUM\\{0000111E}_X\\7&1&0&A0B1C2D3E4F5_C00000000|True|80\n\
+                    Buds Pro Hands-Free AG|BTHENUM\\{0000111E}_X\\7&1&0&112233445566_C00000000|True|35\n\
+                    Old Headset|BTHENUM\\{0000111E}_X\\7&1&0&665544332211_C00000000|False|90\n\
+                    Broken|BTHENUM\\X|True|abc";
+    let rows = parse_bluetooth_powershell_lines(text);
+    assert_eq!(
+        rows.len(),
+        2,
+        "same-name devices stay separate; offline is skipped"
+    );
+    assert_eq!(rows[0].percent, 80);
+    assert_eq!(rows[1].percent, 35);
+    assert_ne!(rows[0].id, rows[1].id);
+    assert!(rows.iter().all(BluetoothBatteryDevice::is_live));
+    assert!(rows[0].matches_ignore_entry(&rows[0].id.to_ascii_lowercase()));
+    assert!(!rows[1].matches_ignore_entry(&rows[0].id));
+    assert_eq!(rows[0].id, "bt:A0B1C2D3E4F5");
+    assert_eq!(rows[1].id, "bt:112233445566");
+    // DEV_<12 hex> also canonicalizes to bt:<MAC12_UPPER>; non-MAC instances keep bt-pnp:.
+    let extra = "BLE Mouse|BTHLE\\DEV_aabbccddeeff\\7&1&0|True|64\n\
+                     HFP Audio|BTHHFENUM\\BthHFPAudio\\8&3A2B&0&97|True|50";
+    let extra_rows = parse_bluetooth_powershell_lines(extra);
+    assert_eq!(extra_rows.len(), 2);
+    assert_eq!(extra_rows[0].id, "bt:AABBCCDDEEFF");
+    assert!(extra_rows[0].matches_ignore_entry("bt-pnp:BTHLE\\DEV_AABBCCDDEEFF\\7&1&0"));
+    assert_eq!(
+        extra_rows[1].id,
+        "bt-pnp:BTHHFENUM\\BTHHFPAUDIO\\8&3A2B&0&97"
+    );
+}
+
+#[test]
+fn bluetooth_error_path_respects_generation_and_clears_charging() {
+    let mut cache = BluetoothBatteryCache::default();
+    let mut dev = BluetoothBatteryDevice::new(
+        "bt:AABBCCDDEEFF".to_owned(),
+        "Headset".to_owned(),
+        80,
+        BluetoothDeviceKind::Headphones,
+    );
+    dev.charging = true;
+    assert!(apply_bluetooth_snapshot(&mut cache, 2, vec![dev]));
+    // Stale error from an older generation must be ignored.
+    assert!(!apply_bluetooth_error(&mut cache, 1));
+    assert!(cache.devices[0].is_live());
+    assert!(cache.devices[0].charging);
+    // Error from the current or newer generation marks stale, disconnected, not charging.
+    assert!(apply_bluetooth_error(&mut cache, 2));
+    assert!(cache.devices[0].stale);
+    assert!(!cache.devices[0].connected);
+    assert!(!cache.devices[0].charging);
+}
+
+#[test]
+fn ai_secrets_live_in_the_shared_secrets_folder() {
+    let path = secret_file_path("api-key:deepseek").expect("secret key must resolve");
+    assert_eq!(
+        path,
+        opentaskbar_core::paths::secrets_dir().join("api-key_deepseek.bin")
+    );
+    assert_eq!(
+        opentaskbar_core::paths::secrets_dir(),
+        opentaskbar_core::paths::shared_app_data_dir().join("secrets")
+    );
+    assert!(secret_file_path("   ").is_none());
+}
+
+#[test]
+fn ai_secret_entropy_matches_reference_ai_secret_store() {
+    assert_eq!(AI_SECRET_ENTROPY, b"OpenTaskbar.AiSecretStore.v1");
+    assert_eq!(AI_SECRET_ENTROPY.len(), 28);
+    // 64 KiB guard, same as `AiSecretStore.MaxSecretFileBytes`.
+    assert_eq!(1_usize << 16, 65_536);
+}
+
+#[test]
+fn ai_secret_tmp_name_matches_reference_guid_convention() {
+    let path = Path::new("secret").join("api-key_deepseek.bin");
+    let tmp = guid_tmp_path(&path);
+    let name = tmp.file_name().unwrap().to_str().unwrap();
+    let token = name
+        .strip_prefix("api-key_deepseek.bin.")
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .expect("reference-style .<guid>.tmp suffix");
+    assert_eq!(token.len(), 32);
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(guid_tmp_path(&path), tmp);
+}
+
+#[test]
+fn gpu_engine_name_is_extracted_from_pdh_instance() {
+    let instance = "pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D";
+    assert_eq!(gpu_engine_name(instance), Some("3D"));
+    assert_eq!(gpu_engine_name("NVIDIA GeForce RTX 4070"), None);
+    assert_eq!(gpu_engine_name("pid_1_luid_0x0_0x1_eng_0_engtype_"), None);
+}
+
+#[test]
+fn reverse_geocode_payload_yields_geo_match() {
+    let body = r#"{"city":"İstanbul","principalSubdivision":"İstanbul","countryName":"Turkey","countryCode":"TR","latitude":41.0,"longitude":29.0}"#;
+    let geo = parse_reverse_geocode(body, 41.008, 28.978).expect("city must parse");
+    assert_eq!(geo.name, "İstanbul");
+    assert_eq!(geo.setting_value(), "İstanbul, Turkey");
+    assert_eq!(geo.latitude, 41.008);
+    // Locality / subdivision fallback keeps a usable label when `city` is absent.
+    let body = r#"{"locality":"","principalSubdivision":"Ankara","countryName":"Turkey"}"#;
+    assert_eq!(
+        parse_reverse_geocode(body, 39.9, 32.8).map(|g| g.name),
+        Some("Ankara".to_owned())
+    );
+    assert!(parse_reverse_geocode("{}", 0.0, 0.0).is_none());
+}
+
+#[test]
+fn weather_refresh_resets_loading_on_spawn_failure_and_keeps_loading_on_success() {
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+
+    // Spawn failure must clear `loading` so future refreshes are not wedged.
+    let mut attempts = 0usize;
+    refresh_weather_with_spawner(&cache, "Ankara", false, |name, _work| {
+        assert_eq!(name, "opentaskbar-weather");
+        attempts += 1;
+        Err(std::io::Error::other("simulated thread spawn failure"))
+    });
+    assert_eq!(attempts, 1);
+    let (loading, requested_city) = {
+        let g = cache.lock().unwrap();
+        (g.loading, g.requested_city.clone())
+    };
+    assert!(!loading);
+    assert_eq!(requested_city, "Ankara");
+
+    // Subsequent retry after spawn failure must be allowed and keep `loading == true` while in flight.
+    refresh_weather_with_spawner(&cache, "Ankara", false, |_name, _work| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+    assert!(cache.lock().unwrap().loading);
+
+    // While in flight, a concurrent call must be coalesced without spawning another worker.
+    refresh_weather_with_spawner(&cache, "Ankara", true, |_name, _work| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+}
+
+#[test]
+fn ai_provider_refresh_resets_loading_with_cooldown_on_spawn_failure() {
+    let cache = Arc::new(Mutex::new(AiUsageCache::default()));
+    let provider = "aiusage_claude";
+
+    let mut attempts = 0usize;
+    refresh_ai_provider_with_spawner(&cache, provider, false, |name, _work| {
+        assert_eq!(name, "otb-aiusage_claude");
+        attempts += 1;
+        Err(std::io::Error::other("simulated thread spawn failure"))
+    });
+    assert_eq!(attempts, 1);
+    let entry = cache
+        .lock()
+        .unwrap()
+        .providers
+        .get(provider)
+        .cloned()
+        .expect("provider entry created");
+    assert!(!entry.loading);
+    assert!(entry.last_fetch.is_some());
+
+    // Automatic non-forced polling respects the 300 s cooldown instead of tight-looping.
+    refresh_ai_provider_with_spawner(&cache, provider, false, |_name, _work| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 1);
+
+    // Explicit forced refresh retries immediately and keeps `loading == true` on spawn success.
+    refresh_ai_provider_with_spawner(&cache, provider, true, |_name, _work| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+    assert!(cache.lock().unwrap().providers[provider].loading);
+
+    // Concurrent refresh while in flight must not spawn a second worker.
+    refresh_ai_provider_with_spawner(&cache, provider, true, |_name, _work| {
+        attempts += 1;
+        Ok(())
+    });
+    assert_eq!(attempts, 2);
+}
+
+#[test]
+fn recycle_bin_query_handles_spawn_failure_completion_and_ttl() {
+    static FULL: AtomicBool = AtomicBool::new(true);
+    static QUERYING: AtomicBool = AtomicBool::new(false);
+    static LAST_QUERY_MS: AtomicU64 = AtomicU64::new(0);
+
+    FULL.store(true, Ordering::Release);
+    QUERYING.store(false, Ordering::Release);
+    LAST_QUERY_MS.store(0, Ordering::Release);
+
+    let mut attempts = 0usize;
+    let cached = is_recycle_bin_non_empty_with(
+        10_000,
+        &FULL,
+        &QUERYING,
+        &LAST_QUERY_MS,
+        || (false, 10_005),
+        |name, _work| {
+            assert_eq!(name, "opentaskbar-bin-query");
+            attempts += 1;
+            Err(std::io::Error::other("simulated thread spawn failure"))
+        },
+    );
+    assert!(cached);
+    assert_eq!(attempts, 1);
+    assert!(!QUERYING.load(Ordering::Acquire));
+    assert_eq!(LAST_QUERY_MS.load(Ordering::Acquire), 10_000);
+
+    // Within the 5 s TTL cooldown, another call must not retry spawning.
+    let _ = is_recycle_bin_non_empty_with(
+        12_000,
+        &FULL,
+        &QUERYING,
+        &LAST_QUERY_MS,
+        || (false, 12_005),
+        |_name, _work| {
+            attempts += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(attempts, 1);
+
+    // Once the TTL expires, a new spawn succeeds and holds `querying == true` until completion.
+    let mut deferred_work: Option<Box<dyn FnOnce() + Send + 'static>> = None;
+    let _ = is_recycle_bin_non_empty_with(
+        15_000,
+        &FULL,
+        &QUERYING,
+        &LAST_QUERY_MS,
+        || (false, 15_020),
+        |_name, work| {
+            attempts += 1;
+            deferred_work = Some(work);
+            Ok(())
+        },
+    );
+    assert_eq!(attempts, 2);
+    assert!(QUERYING.load(Ordering::Acquire));
+
+    // Concurrent call while in flight must not spawn a duplicate worker.
+    let _ = is_recycle_bin_non_empty_with(
+        25_000,
+        &FULL,
+        &QUERYING,
+        &LAST_QUERY_MS,
+        || (true, 25_020),
+        |_name, _work| {
+            attempts += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(attempts, 2);
+
+    // Running the spawned worker closure must update the injected state and release `querying`.
+    deferred_work.expect("worker closure captured")();
+    assert!(!FULL.load(Ordering::Acquire));
+    assert!(!QUERYING.load(Ordering::Acquire));
+    assert_eq!(LAST_QUERY_MS.load(Ordering::Acquire), 15_020);
+
+    // Within 5 s of completion, the refreshed value is returned without spawning.
+    let refreshed = is_recycle_bin_non_empty_with(
+        19_000,
+        &FULL,
+        &QUERYING,
+        &LAST_QUERY_MS,
+        || (true, 19_010),
+        |_name, _work| {
+            attempts += 1;
+            Ok(())
+        },
+    );
+    assert!(!refreshed);
+    assert_eq!(attempts, 2);
+}
+
+#[test]
+fn recycle_bin_query_concurrent_callers_recheck_ttl_after_gate() {
+    use std::sync::Barrier;
+    use std::sync::atomic::AtomicUsize;
+
+    static FULL: AtomicBool = AtomicBool::new(false);
+    static QUERYING: AtomicBool = AtomicBool::new(false);
+    static LAST_QUERY_MS: AtomicU64 = AtomicU64::new(0);
+    static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    FULL.store(false, Ordering::Release);
+    QUERYING.store(false, Ordering::Release);
+    LAST_QUERY_MS.store(0, Ordering::Release);
+    SPAWN_COUNT.store(0, Ordering::Release);
+
+    let threads = 8usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+    for _ in 0..threads {
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            is_recycle_bin_non_empty_with(
+                50_000,
+                &FULL,
+                &QUERYING,
+                &LAST_QUERY_MS,
+                || (true, 50_005),
+                |_name, work| {
+                    SPAWN_COUNT.fetch_add(1, Ordering::AcqRel);
+                    // Complete synchronously so waiting threads could otherwise pass the
+                    // initial TTL check before observing the updated `LAST_QUERY_MS`.
+                    work();
+                    Ok(())
+                },
+            )
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread must not panic");
+    }
+
+    assert_eq!(SPAWN_COUNT.load(Ordering::Acquire), 1);
+    assert!(FULL.load(Ordering::Acquire));
+    assert!(!QUERYING.load(Ordering::Acquire));
+    assert_eq!(LAST_QUERY_MS.load(Ordering::Acquire), 50_005);
+}
+
+fn claude_window(label: &str, used: f32, reset_unix_ms: Option<i64>) -> AiWindowData {
+    AiWindowData {
+        label: label.to_owned(),
+        used,
+        reset_text: "1h".to_owned(),
+        reset_unix_ms,
+    }
+}
+
+#[test]
+fn failed_ai_fetch_keeps_recent_readings_until_their_window_resets() {
+    let now_ms = 1_000_000;
+    let previous = AiUsageSnapshot {
+        windows: vec![
+            claude_window("5h", 0.4, Some(now_ms - 1)),
+            claude_window("7d", 0.2, Some(now_ms + 60_000)),
+        ],
+        last_fetch: Some(Instant::now()),
+        data_at: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+    // A rate-limited fetch returns credentials but no readings.
+    let failed = AiUsageSnapshot {
+        last_fetch: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+
+    let merged = merge_ai_snapshot(Some(&previous), failed.clone(), now_ms);
+    // The 5h window already reset, so only the still-current 7d reading survives.
+    assert_eq!(merged.windows.len(), 1);
+    assert_eq!(merged.windows[0].label, "7d");
+    assert_eq!(merged.data_at, previous.data_at);
+
+    // Signed out: never show the previous account's readings.
+    let signed_out = AiUsageSnapshot {
+        has_cred: false,
+        ..failed.clone()
+    };
+    assert!(
+        merge_ai_snapshot(Some(&previous), signed_out, now_ms)
+            .windows
+            .is_empty()
+    );
+
+    // Readings older than the bounded TTL are dropped instead of shown indefinitely.
+    let old = AiUsageSnapshot {
+        data_at: Instant::now().checked_sub(Duration::from_mins(31)),
+        ..previous.clone()
+    };
+    assert!(
+        merge_ai_snapshot(Some(&old), failed, now_ms)
+            .windows
+            .is_empty()
+    );
+}
+
+#[test]
+fn successful_ai_fetch_replaces_previous_readings() {
+    let previous = AiUsageSnapshot {
+        windows: vec![claude_window("5h", 0.9, None)],
+        data_at: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+    let fetched_at = Instant::now();
+    let next = AiUsageSnapshot {
+        windows: vec![claude_window("5h", 0.1, None)],
+        last_fetch: Some(fetched_at),
+        has_cred: true,
+        ..Default::default()
+    };
+    let merged = merge_ai_snapshot(Some(&previous), next, 0);
+    assert!((merged.windows[0].used - 0.1).abs() < f32::EPSILON);
+    assert_eq!(merged.data_at, Some(fetched_at));
+}
+
+#[test]
+fn failed_full_ai_fetch_backs_off_instead_of_polling_every_tick() {
+    assert_eq!(ai_full_retry_delay(None), Duration::from_mins(5));
+    assert_eq!(ai_full_retry_delay(Some(5)), Duration::from_mins(1));
+    assert_eq!(ai_full_retry_delay(Some(900)), Duration::from_mins(15));
+    assert_eq!(ai_full_retry_delay(Some(86_400)), Duration::from_mins(30));
+}
+
+/// Builds a HWiNFO shared-memory snapshot with `(type, label, unit, value)` readings.
+fn hwinfo_snapshot(signature: &[u8; 4], readings: &[(u32, &str, &str, f64)]) -> Vec<u8> {
+    const OFFSET: usize = 48;
+    const SIZE: usize = 460;
+    let mut bytes = vec![0u8; OFFSET + readings.len() * SIZE];
+    bytes[0..4].copy_from_slice(signature);
+    bytes[32..36].copy_from_slice(&(OFFSET as u32).to_le_bytes());
+    bytes[36..40].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    bytes[40..44].copy_from_slice(&(readings.len() as u32).to_le_bytes());
+    for (index, (kind, label, unit, value)) in readings.iter().enumerate() {
+        let base = OFFSET + index * SIZE;
+        bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
+        bytes[base + 12..base + 12 + label.len()].copy_from_slice(label.as_bytes());
+        bytes[base + 268..base + 268 + unit.len()].copy_from_slice(unit.as_bytes());
+        bytes[base + 284..base + 292].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn hwinfo_cpu_temperature_prefers_the_package_control_sensor() {
+    let snapshot = hwinfo_snapshot(
+        b"HWiS",
+        &[
+            (1, "Core0 (CCD1)", "C", 41.9),
+            (2, "CPU (Tctl/Tdie)", "V", 1.2),
+            (1, "CPU Package", "C", 60.0),
+            (1, "CPU (Tctl/Tdie)", "C", 60.9),
+        ],
+    );
+    assert_eq!(parse_cpu_temperature(&snapshot), Some(60.9));
+
+    let intel = hwinfo_snapshot(b"HWiS", &[(1, "CPU Package", "F", 140.0)]);
+    let celsius = parse_cpu_temperature(&intel).unwrap_or_default();
+    assert!((celsius - 60.0).abs() < 0.01, "{celsius}");
+}
+
+#[test]
+fn hwinfo_cpu_temperature_is_absent_without_live_sensor_data() {
+    let reading = [(1, "CPU (Tctl/Tdie)", "C", 60.9)];
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(b"DEAD", &reading)),
+        None
+    );
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(
+            b"HWiS",
+            &[(1, "GPU Temperature", "C", 50.0)]
+        )),
+        None
+    );
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(
+            b"HWiS",
+            &[(1, "CPU Package", "C", f64::NAN)]
+        )),
+        None
+    );
+    assert_eq!(parse_cpu_temperature(&[]), None);
+
+    // A header that claims more readings than the mapping holds stops at the last whole one.
+    let mut truncated = hwinfo_snapshot(b"HWiS", &reading);
+    truncated[40..44].copy_from_slice(&1000u32.to_le_bytes());
+    assert_eq!(parse_cpu_temperature(&truncated), Some(60.9));
+    truncated.truncate(48 + 100);
+    assert_eq!(parse_cpu_temperature(&truncated), None);
+}

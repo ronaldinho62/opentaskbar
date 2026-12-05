@@ -493,5 +493,4 @@ pub unsafe fn draw_path_data_logo(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/brand_paths_tests.rs"]
 mod tests;

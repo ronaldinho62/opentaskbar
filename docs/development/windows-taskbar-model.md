@@ -85,7 +85,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 
 | Windows mekanizması | Rust koddaki yeri | Davranış |
 | :--- | :--- | :--- |
-| Komut satırı modları | `crates/opentaskbar-app/src/main.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`; tek örnek kilidi |
+| Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`; tek örnek kilidi |
 | Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok, başarısızlıkta journal'dan güvenli restore; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
 | Kurtarma journal'ı | `crates/opentaskbar-shell/src/journal.rs` | `taskbar-state.txt`, yalnızca `ABS_AUTOHIDE \| ABS_ALWAYSONTOP` bitleri, bozuk/eski değer reddi, atomic `*.tmp` yazımı |
 | Flyout journal'ı | `crates/opentaskbar-shell/src/flyout_journal.rs`, `flyout_reposition.rs`, `flyout_writer.rs` | Start/Search/Control Center konumları, generation counter, HWND/PID doğrulaması, `native_flyout_reposition` tek anahtarı |
@@ -147,7 +147,7 @@ etrafında toplanmıştır.
 
 ### Kurtarma (P0)
 
-- **Başlangıç:** `main.rs`, tek örnek kilidini aldıktan sonra bekleyen journal'ı onarır; watchdog arm edilir,
+- **Başlangıç:** `lib.rs`, tek örnek kilidini aldıktan sonra bekleyen journal'ı onarır; watchdog arm edilir,
   dock `catch_unwind` ile çalıştırılır; panik halinde journal'dan restore yapılır.
 - **Journal:** `journal.rs::effective_state` bozuk değeri reddeder, görünür taskbar'da eski journal'ı
   yok sayar ve yalnızca desteklenen bitleri uygular. `taskbar-state.txt` atomic `*.tmp` + rename ile yazılır.

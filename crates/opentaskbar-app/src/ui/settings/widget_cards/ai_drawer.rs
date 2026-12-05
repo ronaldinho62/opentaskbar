@@ -564,6 +564,10 @@ impl SettingsView {
         if widgets::telemetry::AI_SESSION_PROVIDERS.contains(&wid) {
             let claude = wid == "aiusage_claude";
             use widgets::telemetry::AiPercentMode;
+            let percent_key = widgets::telemetry::provider_setting_key(
+                widgets::telemetry::AI_SHOW_PERCENT_SETTING,
+                wid,
+            );
             let percent_dropdown = self.enum_dropdown(
                 format!("ai-percent-{wid}"),
                 t,
@@ -572,11 +576,11 @@ impl SettingsView {
                     (loc::t("AiUsagePercentRemaining"), AiPercentMode::Remaining),
                     (loc::t("AiUsagePercentUsed"), AiPercentMode::Used),
                 ],
-                AiPercentMode::from_settings(&self.settings),
-                |this, mode: AiPercentMode, cx| {
+                AiPercentMode::for_provider(&self.settings, wid),
+                move |this, mode: AiPercentMode, cx| {
                     widgets::set_setting(
                         &mut this.settings,
-                        widgets::telemetry::AI_SHOW_PERCENT_SETTING,
+                        &percent_key,
                         serde_json::Value::String(mode.setting_value().to_owned()),
                     );
                     this.auto_save(cx);
@@ -618,13 +622,19 @@ impl SettingsView {
                 ),
             ];
             for (id, glyph, key, label, desc) in toggles {
+                let checked = if key == widgets::telemetry::AI_RESET_NOTIFY_SETTING {
+                    widgets::telemetry::ai_reset_notify_enabled(&self.settings, wid)
+                } else {
+                    widgets::telemetry::ai_reset_blink_enabled(&self.settings, wid)
+                };
+                let key = widgets::telemetry::provider_setting_key(key, wid);
                 rows.push(
                     setting_row_desc(
                         t,
                         Some(glyph),
                         loc::t(label),
                         loc::t(desc),
-                        self.extra_bool_switch(id, t, key, false, cx),
+                        self.extra_bool_switch_checked(id, t, key, checked, cx),
                     )
                     .into_any_element(),
                 );

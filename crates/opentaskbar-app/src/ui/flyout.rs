@@ -111,5 +111,4 @@ pub use self::render::*;
 pub use self::spec::*;
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/flyout_tests.rs"]
 mod tests;

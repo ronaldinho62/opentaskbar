@@ -4,6 +4,7 @@
 #![allow(clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
+use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::ui::flyout::*;
 
 impl FlyoutState<'_> {
@@ -30,7 +31,15 @@ impl FlyoutState<'_> {
         let right_pad = pad;
         let card_r = sf(10.0);
         let pill_r = sf(8.0);
-        let is_dark = self.is_dark;
+        let clock_or_weather = matches!(
+            self.spec.atmosphere,
+            Some(SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::Weather(..))
+        );
+        let true_black = clock_or_weather
+            && design::theme::ThemeManager::get_surface(design::theme::SurfaceKind::Widget)
+                .background
+                == opentaskbar_core::settings::SurfaceBackground::TrueBlack;
+        let is_dark = self.is_dark || true_black;
         let border = self.border;
         let use_spatial_glass = self.dcomp_fg.is_some() && border.glass_config.enabled;
         let focused_id = self
@@ -57,7 +66,23 @@ impl FlyoutState<'_> {
         // the stock theme keeps the neutral white veils below.
         let themed = design::theme::has_active_theme_customization();
         let border_w = (border.width_dips * dpi).clamp(1.0, 2.0);
-        let surface_c = if use_spatial_glass {
+        let system_colors = spec
+            .atmosphere
+            .and_then(|_| crate::platform::win32::forced_window_colors());
+        let surface_c = if let Some((_, base)) = system_colors {
+            d2d_rgba(base, 1.0)
+        } else if true_black {
+            d2d_rgba((0, 0, 0), 1.0)
+        } else if clock_or_weather && border.glass_mode {
+            d2d_rgba(
+                if themed {
+                    pal.surface
+                } else {
+                    SurfaceAtmosphere::glass_base(is_dark)
+                },
+                SurfaceAtmosphere::GLASS_BASE_ALPHA,
+            )
+        } else if use_spatial_glass {
             if themed {
                 d2d_rgba(pal.surface, if is_dark { 0.24 } else { 0.12 })
             } else {
@@ -75,7 +100,9 @@ impl FlyoutState<'_> {
         } else {
             d2d_rgba(pal.surface, 1.0)
         };
-        let card_bg = if border.glass_mode {
+        let card_bg = if let Some((_, base)) = system_colors {
+            d2d_rgba(base, 1.0)
+        } else if border.glass_mode {
             if themed {
                 d2d_rgba(pal.elevated, if is_dark { 0.42 } else { 0.62 })
             } else if is_dark {
@@ -86,7 +113,9 @@ impl FlyoutState<'_> {
         } else {
             d2d_rgba(pal.elevated, 1.0)
         };
-        let hover_bg = if border.glass_mode {
+        let hover_bg = if let Some((ink, _)) = system_colors {
+            d2d_rgba(ink, 0.14)
+        } else if border.glass_mode {
             if themed {
                 d2d_rgba(pal.hover, if is_dark { 0.62 } else { 0.80 })
             } else if is_dark {
@@ -123,25 +152,30 @@ impl FlyoutState<'_> {
         } else {
             d2d_rgba((0xff, 0xff, 0xff), 1.0)
         };
+        let system_ink = system_colors.map(|(ink, _)| ink);
         let atmosphere = spec
             .atmosphere
-            .filter(|_| !crate::platform::win32::forced_colors_enabled())
-            .map(|p| {
-                (
-                    p,
-                    crate::dock::dynamic_island::prayer_ambient_palette(p, is_dark),
-                )
-            });
-        let ink = atmosphere.map(|_| {
-            if is_dark {
-                (255, 255, 255)
-            } else {
-                (18, 18, 18)
-            }
-        });
+            .filter(|_| system_ink.is_none())
+            .map(|p| (p, p.palette(is_dark)));
+        let header_ink = system_ink.or_else(|| atmosphere.map(|_| SurfaceAtmosphere::ink(is_dark)));
+        // Preserve theme-pack text pairs on calendar cells, tiles and forecast rows.
+        let ink = if matches!(spec.atmosphere, Some(SurfaceAtmosphere::Prayer(_)))
+            || (clock_or_weather && !themed)
+        {
+            header_ink
+        } else {
+            system_ink
+        };
         let text_fg = d2d_rgba(ink.unwrap_or(pal.text_primary), 1.0);
         let muted_fg = d2d_rgba(ink.unwrap_or(pal.text_secondary), 1.0);
-        let dim_fg = if is_dark {
+        let dim_fg = if matches!(spec.atmosphere, Some(SurfaceAtmosphere::Clock(_))) {
+            let dim = if border.glass_mode && !themed {
+                SurfaceAtmosphere::secondary_glass_ink(is_dark, pal.text_secondary)
+            } else {
+                pal.text_secondary
+            };
+            d2d_rgba(system_ink.unwrap_or(dim), 1.0)
+        } else if is_dark {
             d2d_rgba((0x5c, 0x62, 0x70), 1.0)
         } else {
             d2d_rgba((0xae, 0xb4, 0xbe), 1.0)
@@ -175,10 +209,10 @@ impl FlyoutState<'_> {
                 d2d.clear(surface_c);
             }
 
-            if let Some((period, sky)) = atmosphere {
+            if let Some((scene, sky)) = atmosphere {
                 // SAFETY: all brushes and the temporary layer belong to the current DC render target.
                 unsafe {
-                    let _painted = paint_prayer_header(d2d, wf, dpi, period, sky, is_dark);
+                    let _painted = paint_atmosphere_header(d2d, wf, dpi, scene, sky, is_dark);
                 }
             }
             // Crisp top specular highlight along the upper flyout rim.
@@ -252,6 +286,29 @@ impl FlyoutState<'_> {
                 );
             }
 
+            // Reserve a pocket beside (and scrolling with) the first hero's right-hand value.
+            let hero_motif = |d2d: &DcD2d, right: f32, center_y: f32| {
+                if let Some((
+                    scene @ (SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::Weather(..)),
+                    sky,
+                )) = atmosphere
+                    && content_wf >= sf(250.0)
+                {
+                    let _painted = draw_header_motif(
+                        d2d,
+                        (right - sf(18.0), center_y),
+                        sf(1.4),
+                        scene,
+                        sky,
+                        is_dark,
+                    );
+                    sf(36.0)
+                } else {
+                    0.0
+                }
+            };
+            let hero_fg = d2d_rgba(header_ink.unwrap_or(pal.text_primary), 1.0);
+            let hero_sub = d2d_rgba(header_ink.unwrap_or(pal.text_secondary), 1.0);
             let mut y = content_top_px - scroll_y;
             for block in &spec.blocks {
                 let block_h = block_height_px_for_width(block, dpi, content_w);
@@ -280,13 +337,15 @@ impl FlyoutState<'_> {
                         } else {
                             pad_f + content_wf
                         };
+                        let right_limit =
+                            right_limit - hero_motif(d2d, right_limit, yf + val_h as f32 * 0.5);
                         d2d.draw_text(
                             value,
                             d2d_rect(pad_f, yf, right_limit, yf + val_h as f32),
                             sf(pt),
                             DWRITE_FONT_WEIGHT_BOLD,
                             align,
-                            text_fg,
+                            hero_fg,
                             true,
                         );
                         if let Some(meta) = right_meta {
@@ -310,7 +369,7 @@ impl FlyoutState<'_> {
                                 sf(10.5),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Center,
-                                muted_fg,
+                                hero_sub,
                                 true,
                             );
                         }
@@ -326,7 +385,7 @@ impl FlyoutState<'_> {
                                 sf(12.0),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 align,
-                                muted_fg,
+                                hero_sub,
                                 false,
                             );
                             y += val_h + s(22.0);
@@ -342,8 +401,9 @@ impl FlyoutState<'_> {
                         right_value,
                     } => {
                         let well = sf(44.0);
-                        let well_fill = d2d_rgba(*glyph_color, if is_dark { 0.16 } else { 0.13 });
-                        let well_stroke = d2d_rgba(*glyph_color, if is_dark { 0.34 } else { 0.28 });
+                        let icon_rgb = system_ink.unwrap_or(*glyph_color);
+                        let well_fill = d2d_rgba(icon_rgb, if is_dark { 0.16 } else { 0.13 });
+                        let well_stroke = d2d_rgba(icon_rgb, if is_dark { 0.34 } else { 0.28 });
                         d2d.fill_rrect_bordered(
                             pad_f,
                             yf,
@@ -359,12 +419,14 @@ impl FlyoutState<'_> {
                             ch,
                             d2d_rect(pad_f, yf, pad_f + well, yf + well),
                             sf(22.0),
-                            d2d_rgba(*glyph_color, 1.0),
+                            d2d_rgba(icon_rgb, 1.0),
                         );
 
                         let right_w = if right_value.is_some() { sf(82.0) } else { 0.0 };
                         let text_l = pad_f + well + sf(12.0);
                         let text_r = (pad_f + content_wf - right_w).max(text_l + sf(40.0));
+                        let value_l = text_r;
+                        let text_r = text_r - hero_motif(d2d, text_r, yf + well * 0.5);
                         if let Some(sub) = subtitle {
                             d2d.draw_text(
                                 title,
@@ -372,7 +434,7 @@ impl FlyoutState<'_> {
                                 sf(15.0),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Left,
-                                text_fg,
+                                hero_fg,
                                 false,
                             );
                             d2d.draw_text(
@@ -381,7 +443,7 @@ impl FlyoutState<'_> {
                                 sf(12.0),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Left,
-                                muted_fg,
+                                hero_sub,
                                 false,
                             );
                         } else {
@@ -391,18 +453,18 @@ impl FlyoutState<'_> {
                                 sf(15.0),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Left,
-                                text_fg,
+                                hero_fg,
                                 false,
                             );
                         }
                         if let Some(rv) = right_value {
                             d2d.draw_text(
                                 rv,
-                                d2d_rect(text_r, yf, pad_f + content_wf, yf + well),
+                                d2d_rect(value_l, yf, pad_f + content_wf, yf + well),
                                 sf(26.0),
                                 DWRITE_FONT_WEIGHT_BOLD,
                                 TextAlign::Right,
-                                text_fg,
+                                hero_fg,
                                 true,
                             );
                         }
@@ -1241,20 +1303,21 @@ impl FlyoutState<'_> {
                         } else {
                             let well_sz = sf(22.0);
                             let wt = yf + (hf - well_sz) * 0.5;
+                            let icon_rgb = system_ink.unwrap_or(*glyph_color);
                             d2d.fill_rrect(
                                 pad_f,
                                 wt,
                                 pad_f + well_sz,
                                 wt + well_sz,
                                 sf(6.0),
-                                d2d_rgba(*glyph_color, if is_dark { 0.15 } else { 0.12 }),
+                                d2d_rgba(icon_rgb, if is_dark { 0.15 } else { 0.12 }),
                             );
                             let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
                             d2d.draw_glyph(
                                 ch,
                                 d2d_rect(pad_f, wt, pad_f + well_sz, wt + well_sz),
                                 sf(12.0),
-                                d2d_rgba(*glyph_color, 1.0),
+                                d2d_rgba(icon_rgb, 1.0),
                             );
                         }
                         let text_l = pad_f + sf(22.0) + sf(9.0);
@@ -1988,7 +2051,19 @@ impl FlyoutState<'_> {
                         );
                         if let Some(decoded) = pixels.as_deref() {
                             let (w, h, bgra) = decoded;
-                            d2d.draw_bgra_bitmap(*w, *h, bgra, dst);
+                            // SMTC artwork is decoded premultiplied; do not premultiply
+                            // twice. Letterbox non-square thumbnails instead of stretching.
+                            let dst = if *w > 0 && *h > 0 {
+                                let (wf, hf) = (*w as f32, *h as f32);
+                                let scale = (szf / wf).min(szf / hf);
+                                let (dw, dh) = (wf * scale, hf * scale);
+                                let cx = left + (szf - dw) * 0.5;
+                                let cy = yf + (szf - dh) * 0.5;
+                                d2d_rect(cx, cy, cx + dw, cy + dh)
+                            } else {
+                                dst
+                            };
+                            d2d.draw_premultiplied_bgra_bitmap(*w, *h, bgra, dst);
                         } else if let Some(path) = path.as_deref().filter(|p| !p.is_empty()) {
                             d2d.draw_cover_image(path, dst);
                         } else {
@@ -2130,11 +2205,11 @@ impl FlyoutState<'_> {
     }
 }
 
-unsafe fn paint_prayer_header(
+unsafe fn paint_atmosphere_header(
     d2d: &DcD2d,
     width: f32,
     dpi: f32,
-    period: crate::widgets::telemetry::PrayerPeriod,
+    scene: SurfaceAtmosphere,
     sky: crate::widgets::media_ambient::AmbientPalette,
     dark: bool,
 ) -> windows::core::Result<()> {
@@ -2200,22 +2275,48 @@ unsafe fn paint_prayer_header(
         target.FillRectangle(&bounds, &wash);
         target.PopLayer();
         std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        if matches!(scene, SurfaceAtmosphere::Prayer(_)) {
+            draw_header_motif(
+                d2d,
+                (width - 48.0 * dpi, 48.0 * dpi),
+                2.0 * dpi,
+                scene,
+                sky,
+                dark,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn draw_header_motif(
+    d2d: &DcD2d,
+    (x, y): (f32, f32),
+    scale: f32,
+    scene: SurfaceAtmosphere,
+    sky: crate::widgets::media_ambient::AmbientPalette,
+    dark: bool,
+) -> windows::core::Result<()> {
+    use windows_numerics::Matrix3x2;
+    let target = d2d.target();
+    // SAFETY: the bound render target outlives its temporary transform, restored even on failure.
+    unsafe {
         let mut previous = Matrix3x2::default();
         target.GetTransform(&mut previous);
-        let scale = 2.0 * dpi;
+
         target.SetTransform(&Matrix3x2 {
             M11: scale,
             M22: scale,
-            M31: width - 48.0 * dpi,
-            M32: 48.0 * dpi,
+            M31: x,
+            M32: y,
             ..Default::default()
         });
-        let motif = crate::dock::dcomp::draw_prayer_chip_motif(
+        let motif = crate::dock::dcomp::draw_atmosphere_motif(
             d2d.factory(),
             target,
             0.0,
             0.0,
-            period,
+            scene,
             sky,
             dark,
             0.26,

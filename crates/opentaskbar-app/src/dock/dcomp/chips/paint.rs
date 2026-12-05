@@ -5,6 +5,7 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::dcomp::*;
+use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::widgets::{
     STOPWATCH_TEXT_GAP_DIPS, STOPWATCH_TEXT_LEFT_DIPS, TIMED_CHIP_BUTTON_INSET_DIPS,
     TIMED_CHIP_BUTTON_MAX_DIPS,
@@ -125,6 +126,29 @@ impl DcompEngine {
         };
         let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
         let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let sky = spec.atmosphere();
+        let has_sky_chrome = matches!(
+            spec,
+            WidgetChipSpec::Prayer { .. }
+                | WidgetChipSpec::Clock { .. }
+                | WidgetChipSpec::Weather { .. }
+        );
+        let system_colors = has_sky_chrome
+            .then(crate::platform::win32::forced_window_colors)
+            .flatten();
+        let forced_colors = system_colors.is_some();
+        let dark_sky = is_dark || card_style.surface.background == SurfaceBackground::TrueBlack;
+        let atmosphere = sky
+            .filter(|scene| {
+                chrome != ChipChrome::Bare
+                    && !forced_colors
+                    && (matches!(scene, SurfaceAtmosphere::Prayer(_))
+                        || card_style.surface.background != SurfaceBackground::None)
+            })
+            .map(|scene| (scene, scene.palette(dark_sky)));
+        let surface_ink = system_colors
+            .map(|(ink, _)| ink)
+            .or_else(|| atmosphere.map(|_| SurfaceAtmosphere::ink(dark_sky)));
         let fg_p = color_rgba(
             pal.text_primary.0,
             pal.text_primary.1,
@@ -137,6 +161,9 @@ impl DcompEngine {
             pal.text_secondary.2,
             0.90,
         );
+        let opaque_ink = surface_ink.map(|(r, g, b)| color_rgba(r, g, b, 1.0));
+        let fg_p = opaque_ink.unwrap_or(fg_p);
+        let fg_s = opaque_ink.unwrap_or(fg_s);
         let track_c = if is_dark {
             color_rgba(0xff, 0xff, 0xff, 0.14)
         } else {
@@ -200,7 +227,8 @@ impl DcompEngine {
                 )
             };
             let draw_glyph = |glyph: &str, r: D2D_RECT_F, sz: f32, col: Rgb, a: f32| {
-                draw_fluent_str_d2d(self, dc, glyph, r, sz, col, a)
+                let (col, alpha) = system_colors.map_or((col, a), |(ink, _)| (ink, 1.0));
+                draw_fluent_str_d2d(self, dc, glyph, r, sz, col, alpha)
             };
             let draw_brand = |id: &str, r: D2D_RECT_F, col: Rgb| {
                 design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, 0.98)
@@ -364,11 +392,23 @@ impl DcompEngine {
                     brand_color,
                     rows,
                     percent,
+                    ..
                 } => {
                     draw_brand(provider_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_color.unwrap_or(pal.text_primary))?;
                     draw_vdiv(32.0, 18.0);
                     let rx = 38.0;
-                    let (lbl_r, bl, bw, reset_span) = ai_dual_row_geometry(width_dips);
+                    let (lbl_r, bl, bw, reset_span) = {
+                        // Reserve room for the longest measured localised label.
+                        let label_font = design::fonts::scaled_size(10.0);
+                        let label_w = rows
+                            .iter()
+                            .map(|(lbl, _, _, _)| {
+                                crate::ui::menu::estimate_text_width_dips(lbl, label_font)
+                            })
+                            .fold(0.0_f32, f32::max)
+                            + 2.0;
+                        ai_dual_row_geometry_with_label(width_dips, label_w)
+                    };
                     let muted_tr = dc.CreateSolidColorBrush(
                         &if is_dark {
                             color_rgba(0x7c, 0x86, 0x98, 0.35)
@@ -551,16 +591,86 @@ impl DcompEngine {
                 return Ok(());
             }
 
+            if has_sky_chrome && chrome != ChipChrome::Bare {
+                draw_card(border_rgb)?;
+                let radius = match chrome {
+                    ChipChrome::FrostedPill => height_dips.min(width_dips) * 0.5,
+                    ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5),
+                    _ => card_style.radius(height_dips),
+                };
+                let bounds = rrect(1.0, 1.0, width_dips - 1.0, height_dips - 1.0, radius);
+                if let Some((_, (r, g, b))) = system_colors {
+                    let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
+                    dc.FillRoundedRectangle(&bounds, &brush);
+                }
+                if let Some((scene, sky)) = atmosphere {
+                    let tint = if card_style.surface.background == SurfaceBackground::TrueBlack {
+                        Some(((0, 0, 0), 1.0))
+                    } else if matches!(scene, SurfaceAtmosphere::Prayer(_)) {
+                        None
+                    } else {
+                        // Glass and frosted shell chrome can be translucent even when the
+                        // widget requests a solid surface. Keep its ink readable on wallpaper.
+                        match card_style.surface.background {
+                            SurfaceBackground::Solid
+                                if chrome == ChipChrome::Card
+                                    && card_style.surface.opacity >= 1.0 =>
+                            {
+                                None
+                            }
+                            _ => Some((
+                                SurfaceAtmosphere::glass_base(dark_sky),
+                                SurfaceAtmosphere::GLASS_BASE_ALPHA,
+                            )),
+                        }
+                    };
+                    if let Some(((r, g, b), alpha)) = tint {
+                        let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
+                        dc.FillRoundedRectangle(&bounds, &brush);
+                    }
+                    draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, border_rgb)?;
+                }
+            } else if has_sky_chrome
+                && !matches!(spec, WidgetChipSpec::Prayer { .. })
+                && width_dips < 180.0
+            {
+                draw_card(None)?;
+            }
+            let reserve_motif = |content_end: f32| -> Result<f32> {
+                if let Some((scene, sky)) = atmosphere
+                    && chip_motif_fits(width_dips, content_end, chrome)
+                    && height_dips >= 22.0
+                {
+                    dc.PushAxisAlignedClip(
+                        &rect(0.0, 0.0, width_dips, height_dips),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    let motif = draw_atmosphere_motif(
+                        &self.d2d_factory,
+                        dc,
+                        width_dips - 15.0,
+                        cy,
+                        scene,
+                        sky,
+                        dark_sky,
+                        0.22,
+                    );
+                    dc.PopAxisAlignedClip();
+                    motif?;
+                    Ok(width_dips - 28.0)
+                } else {
+                    Ok(width_dips)
+                }
+            };
             match spec {
                 WidgetChipSpec::Clock {
                     time,
                     date,
                     weekday,
+                    ..
                 } => {
                     let is_island_bare = chrome == ChipChrome::Bare && width_dips >= 180.0;
-                    if !is_island_bare {
-                        draw_card(border_rgb)?;
-                    }
+
                     let show_wd = !crate::widgets::clock_weekday_is_redundant(date, weekday);
                     let clock_glyph = icons::named_glyph("Clock").unwrap_or("\u{E823}");
                     if is_island_bare {
@@ -604,17 +714,19 @@ impl DcompEngine {
                             );
                         }
                     } else {
+                    let clock_icon_col = surface_ink.unwrap_or(pal.text_secondary);
                     let below = crate::widgets::chip_clock_below()
                         || (!date.is_empty() && width_dips < 126.0);
                     if date.is_empty() {
                         // Hidden date style: centered clock icon + crisp tabular time.
                         let time_w = measure_text_w(time, &fmt_15_b_l);
+                        let width_dips = reserve_motif(26.0 + time_w)?;
                         let start_x = ((width_dips - (18.0 + time_w)) * 0.5).max(8.0);
                         draw_glyph(
                             clock_glyph,
                             rect(start_x, cy - 8.0, start_x + 15.0, cy + 8.0),
                             14.0,
-                            pal.text_secondary,
+                            clock_icon_col,
                             0.90,
                         )?;
                         draw_text(
@@ -631,12 +743,16 @@ impl DcompEngine {
                         } else {
                             date.clone()
                         };
-                        let (l, r, t_fmt, s_fmt) = if width_dips >= 106.0 {
+                        let show_icon = width_dips >= 106.0;
+                        let text_width = measure_text_w(time, &fmt_14_b_l)
+                            .max(measure_text_w(&sub_line, &fmt_10_l));
+                        let width_dips = reserve_motif(29.0 + text_width)?;
+                        let (l, r, t_fmt, s_fmt) = if show_icon {
                             draw_glyph(
                                 clock_glyph,
                                 rect(9.0, cy - 8.0, 24.0, cy + 8.0),
                                 14.0,
-                                pal.text_secondary,
+                                clock_icon_col,
                                 0.88,
                             )?;
                             (29.0, width_dips - 8.0, &fmt_14_b_l, &fmt_10_l)
@@ -656,7 +772,7 @@ impl DcompEngine {
                             clock_glyph,
                             rect(9.0, cy - 8.0, 24.0, cy + 8.0),
                             14.0,
-                            pal.text_secondary,
+                            clock_icon_col,
                             0.90,
                         )?;
                         let time_fmt = if time.len() > 6 && width_dips < 168.0 {
@@ -671,6 +787,9 @@ impl DcompEngine {
                         let div_x = time_r + 5.0;
                         draw_vdiv(div_x, 18.0);
                         let dx = div_x + 7.0;
+                        let weekday_width = if show_wd { measure_text_w(weekday, &fmt_10_l) } else { 0.0 };
+                        let label_w = measure_text_w(date, &fmt_11_b_l).max(weekday_width);
+                        let width_dips = reserve_motif(dx + label_w)?;
                         let mid = height_dips * 0.51;
                         if show_wd {
                             draw_text(
@@ -709,11 +828,8 @@ impl DcompEngine {
                     place,
                     condition,
                     today_range,
+                    ..
                 } => {
-                    let is_island_bare = chrome == ChipChrome::Bare && width_dips >= 180.0;
-                    if !is_island_bare {
-                        draw_card(border_rgb)?;
-                    }
                     if !*available {
                         let txt_w = measure_text_w(condition, &fmt_11_l);
                         let total = (18.0 + txt_w).min(width_dips - 16.0);
@@ -738,6 +854,7 @@ impl DcompEngine {
                             crate::widgets::WeatherKind::Snow => "\u{E9CA}",
                             crate::widgets::WeatherKind::Rain => "\u{EB42}",
                             crate::widgets::WeatherKind::Cloudy => "\u{E753}",
+                            crate::widgets::WeatherKind::Clear if sky.is_some_and(SurfaceAtmosphere::is_clear_night) && chrome != ChipChrome::Bare => "\u{E708}",
                             crate::widgets::WeatherKind::Clear => "\u{E706}",
                         };
                         if chrome == ChipChrome::Bare && width_dips >= 180.0 {
@@ -805,16 +922,21 @@ impl DcompEngine {
                                 );
                             }
                         } else {
+                        let weather_col = if dark_sky != is_dark {
+                            crate::widgets::weather_icon_color(*kind, dark_sky)
+                        } else {
+                            *icon_color
+                        };
                         let well_sz = 26.0_f32.min(height_dips - 8.0).max(20.0);
                         let well_l = 8.0;
                         let well_t = cy - well_sz * 0.5;
                         let well_rect = rect(well_l, well_t, well_l + well_sz, well_t + well_sz);
                         let well_b = dc.CreateSolidColorBrush(
                             &color_rgba(
-                                icon_color.0,
-                                icon_color.1,
-                                icon_color.2,
-                                if is_dark { 0.18 } else { 0.13 },
+                                weather_col.0,
+                                weather_col.1,
+                                weather_col.2,
+                                if dark_sky { 0.18 } else { 0.13 },
                             ),
                             None,
                         )?;
@@ -826,7 +948,7 @@ impl DcompEngine {
                             },
                             &well_b,
                         );
-                        draw_glyph(glyph, well_rect, 15.0, *icon_color, 0.98)?;
+                        draw_glyph(glyph, well_rect, 15.0, weather_col, 0.98)?;
                         let temp_fmt = if width_dips >= 184.0 {
                             &fmt_18_b_l
                         } else {
@@ -842,6 +964,8 @@ impl DcompEngine {
                         );
                         let px = temp_l + temp_w + 5.0;
                         let show_range = today_range.is_some() && width_dips >= 184.0;
+                        let label_w = measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l));
+                        let width_dips = reserve_motif(px + label_w + if show_range { 58.0 } else { 0.0 })?;
                         let pr = if show_range {
                             width_dips - 58.0
                         } else {
@@ -2173,106 +2297,9 @@ impl DcompEngine {
                     city,
                     status,
                 } => {
-                    if chrome != ChipChrome::Bare { draw_card(border_rgb)?; }
-                    // Opaque foreground ink per the reviewed contrast rule: hierarchy is
-                    // expressed through weight and size only, never through alpha, so
-                    // every period wash keeps >= 4.5:1 text contrast.
-                    let ink = if is_dark { (0xff, 0xff, 0xff) } else { (0x12, 0x12, 0x12) };
-                    let ink_c = color_rgba(ink.0, ink.1, ink.2, 1.0);
-                    let ink_brush = dc.CreateSolidColorBrush(&ink_c, None)?;
-                    // Atmospheric dock chrome: never in the frameless island chrome (the
-                    // island paints its own full-width sky), never while unconfigured or
-                    // unavailable, never under system Forced Colors.
-                    let period = period.filter(|_| *available);
-                    let forced_colors = crate::platform::win32::forced_colors_enabled();
-                    let atmosphere = chrome != ChipChrome::Bare && period.is_some() && !forced_colors;
-                    let pal6 = atmosphere
-                        .then(|| {
-                            period.map(|p| {
-                                crate::dock::dynamic_island::prayer_ambient_palette(
-                                    p, is_dark,
-                                )
-                            })
-                        })
-                        .flatten();
-                    if let Some(pal6) = pal6 {
-                        // Period gradient wash: the exact three sRGB stops as a diagonal
-                        // 0% -> 52% -> 100% mesh at restrained dock opacity (+hover/press).
-                        let boost = match interaction {
-                            WidgetInteraction::Idle => 0.0,
-                            WidgetInteraction::Hovered(_) => 0.06,
-                            WidgetInteraction::Pressed(_) => 0.10,
-                        };
-                        let wash_a = if is_dark { 0.38 + boost } else { 0.24 + boost };
-                        let stops = [
-                            D2D1_GRADIENT_STOP {
-                                position: 0.0,
-                                color: color_rgba(
-                                    pal6.colors[0].0,
-                                    pal6.colors[0].1,
-                                    pal6.colors[0].2,
-                                    wash_a,
-                                ),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 0.52,
-                                color: color_rgba(
-                                    pal6.colors[1].0,
-                                    pal6.colors[1].1,
-                                    pal6.colors[1].2,
-                                    wash_a,
-                                ),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 1.0,
-                                color: color_rgba(
-                                    pal6.colors[2].0,
-                                    pal6.colors[2].1,
-                                    pal6.colors[2].2,
-                                    wash_a,
-                                ),
-                            },
-                        ];
-                        let radius = card_style.radius(height_dips);
-                        let gradient = dc.CreateGradientStopCollection(
-                            &stops,
-                            D2D1_COLOR_SPACE_SRGB,
-                            D2D1_COLOR_SPACE_SRGB,
-                            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                            D2D1_EXTEND_MODE_CLAMP,
-                            D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-                        )?;
-                        let wash = dc.CreateLinearGradientBrush(
-                            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: Vector2 { X: 0.0, Y: 0.0 },
-                                endPoint: Vector2 {
-                                    X: width_dips,
-                                    Y: height_dips,
-                                },
-                            },
-                            None,
-                            &gradient,
-                        )?;
-                        dc.FillRoundedRectangle(
-                            &rrect(0.0, 0.0, width_dips, height_dips, radius),
-                            &wash,
-                        );
-                        // Accent hairline rim (an explicit custom border color wins).
-                        let rim_col = border_rgb.unwrap_or(pal6.accent);
-                        let rim_a = match interaction {
-                            WidgetInteraction::Idle => 0.30,
-                            WidgetInteraction::Hovered(_) => 0.48,
-                            WidgetInteraction::Pressed(_) => 0.62,
-                        };
-                        let rim =
-                            dc.CreateSolidColorBrush(&color_rgba(rim_col.0, rim_col.1, rim_col.2, rim_a), None)?;
-                        dc.DrawRoundedRectangle(
-                            &rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, radius),
-                            &rim,
-                            1.0,
-                            None,
-                        );
-                    }
+                    let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
+                    let ink_brush = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    let pal6 = atmosphere.map(|(_, sky)| sky);
                     if !*available {
                         // Neutral standard chrome: status line (CTA, fetching, failure).
                         let line = status.as_deref().unwrap_or("");
@@ -2299,7 +2326,7 @@ impl DcompEngine {
                         let crescent_a = if forced_colors {
                             1.0
                         } else if pal6.is_some() {
-                            if is_dark { 0.92 } else { 0.78 }
+                            if dark_sky { 0.92 } else { 0.78 }
                         } else {
                             0.80
                         };
@@ -2411,14 +2438,14 @@ impl DcompEngine {
                                 &rect(0.0, 0.0, width_dips, height_dips),
                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                             );
-                            let motif_res = draw_prayer_chip_motif(
+                            let motif_res = draw_atmosphere_motif(
                                 &self.d2d_factory,
                                 dc,
                                 width_dips - 18.0,
                                 height_dips * 0.5,
-                                period,
+                                SurfaceAtmosphere::Prayer(*period),
                                 *pal6,
-                                is_dark,
+                                dark_sky,
                                 0.22,
                             );
                             dc.PopAxisAlignedClip();
@@ -2488,21 +2515,66 @@ impl DcompEngine {
     }
 }
 
-/// Static trailing micro-celestial motif for the atmospheric Prayer dock chip (Full
-/// density only): one 22 DIP accent halo plus a miniature of the period's photometric
-/// geometry at restrained chip alpha. Entirely static - cached with the chip surface.
+fn draw_atmospheric_chip_backdrop(
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+    (width_dips, height_dips): (f32, f32),
+    radius: f32,
+    sky: crate::widgets::media_ambient::AmbientPalette,
+    dark_sky: bool,
+    interaction: WidgetInteraction,
+    border_rgb: Option<Rgb>,
+) -> Result<()> {
+    // SAFETY: all device-dependent brushes are local to this chip's device context.
+    unsafe {
+        // Period gradient wash: the exact three sRGB stops as a diagonal
+        // 0% -> 52% -> 100% mesh at restrained dock opacity (+hover/press).
+        let boost = match interaction {
+            WidgetInteraction::Idle => 0.0,
+            WidgetInteraction::Hovered(_) => 0.06,
+            WidgetInteraction::Pressed(_) => 0.10,
+        };
+        let wash_a = if dark_sky { 0.38 + boost } else { 0.24 + boost };
+        let [a, b, c] = sky.colors.map(|(r, g, b)| color_rgba(r, g, b, wash_a));
+        let wash = linear_grad_brush(
+            dc,
+            (0.0, 0.0),
+            (width_dips, height_dips),
+            &[(0.0, a), (0.52, b), (1.0, c)],
+        )?;
+        dc.FillRoundedRectangle(&rrect(0.0, 0.0, width_dips, height_dips, radius), &wash);
+        // Accent hairline rim (an explicit custom border color wins).
+        let rim_col = border_rgb.unwrap_or(sky.accent);
+        let rim_a = match interaction {
+            WidgetInteraction::Idle => 0.30,
+            WidgetInteraction::Hovered(_) => 0.48,
+            WidgetInteraction::Pressed(_) => 0.62,
+        };
+        let rim =
+            dc.CreateSolidColorBrush(&color_rgba(rim_col.0, rim_col.1, rim_col.2, rim_a), None)?;
+        dc.DrawRoundedRectangle(
+            &rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, radius),
+            &rim,
+            1.0,
+            None,
+        );
+    }
+    Ok(())
+}
+
+/// A static 22 DIP halo and weather or celestial silhouette, shared by chips and flyout heroes.
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn draw_prayer_chip_motif(
+pub(crate) unsafe fn draw_atmosphere_motif(
     factory: &ID2D1Factory1,
     dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     cx: f32,
     cy: f32,
-    period: crate::widgets::telemetry::PrayerPeriod,
+    scene: SurfaceAtmosphere,
     pal: crate::widgets::media_ambient::AmbientPalette,
     is_dark: bool,
     halo_alpha: f32,
 ) -> Result<()> {
-    use crate::widgets::telemetry::PrayerPeriod;
+    use crate::widgets::{WeatherKind, telemetry::PrayerPeriod};
+    // SAFETY: all brushes and geometry are used on the caller's live render target.
     unsafe {
         let body_a = if is_dark { 0.55 } else { 0.45 };
         // Soft accent halo (22 DIP wide on chip / 44 DIP on flyout when scaled 2x).
@@ -2614,6 +2686,67 @@ pub(crate) unsafe fn draw_prayer_chip_motif(
                 &brush,
             );
             Ok(())
+        };
+        // Clock and clear weather reuse the six established celestial silhouettes.
+        let period = match scene {
+            SurfaceAtmosphere::Prayer(period) => period,
+            SurfaceAtmosphere::Clock(time) => match time.minutes() {
+                300..390 => PrayerPeriod::Fajr,
+                390..495 => PrayerPeriod::Sunrise,
+                495..960 => PrayerPeriod::Dhuhr,
+                960..1065 => PrayerPeriod::Asr,
+                1065..1200 => PrayerPeriod::Maghrib,
+                1200..1290 => PrayerPeriod::Fajr,
+                _ => PrayerPeriod::Isha,
+            },
+            SurfaceAtmosphere::Weather(WeatherKind::Clear, time) => {
+                if crate::dock::dynamic_island::clear_weather_is_night(time.minutes()) {
+                    PrayerPeriod::Isha
+                } else {
+                    PrayerPeriod::Dhuhr
+                }
+            }
+            SurfaceAtmosphere::Weather(kind, _) => {
+                let ink = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a),
+                    None,
+                )?;
+                let line = |x, y, x2, y2, brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
+                    dc.DrawLine(Vector2 { X: cx + x, Y: cy + y }, Vector2 { X: cx + x2, Y: cy + y2 }, brush, 0.9, None);
+                };
+                if kind == WeatherKind::Snow {
+                    for (x, y, r) in [(-3.0, -2.0, 3.2), (3.5, 3.0, 2.3)] {
+                        for (dx, dy) in [(0.0, r), (0.866 * r, 0.5 * r), (0.866 * r, -0.5 * r)] {
+                            line(x - dx, y - dy, x + dx, y + dy, &ink);
+                        }
+                    }
+                } else {
+                    for (x, y, rx, ry) in [
+                        (-3.5, -0.5, 4.0, 3.1),
+                        (0.0, -2.3, 4.8, 4.3),
+                        (4.0, -0.7, 3.8, 2.8),
+                    ] {
+                        draw_mini_band(cx + x, cy + y, rx, ry)?;
+                    }
+                    if matches!(kind, WeatherKind::Rain | WeatherKind::Storm) {
+                        for x in [-4.0, 0.0, 4.0] {
+                            line(x, 2.2, x - 1.5, 5.5, &ink);
+                        }
+                    }
+                    if kind == WeatherKind::Storm {
+                        let flash =
+                            dc.CreateSolidColorBrush(&color_rgba(255, 202, 104, 0.85), None)?;
+                        for (x, y, x2, y2) in [
+                            (2.0, -3.0, -0.5, 0.8),
+                            (-0.5, 0.8, 1.8, 0.8),
+                            (1.8, 0.8, -1.0, 4.6),
+                        ] {
+                            line(x, y, x2, y2, &flash);
+                        }
+                    }
+                }
+                return Ok(());
+            }
         };
         match period {
             PrayerPeriod::Fajr => {

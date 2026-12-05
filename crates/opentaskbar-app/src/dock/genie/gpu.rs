@@ -108,17 +108,27 @@ impl Gpu {
         })
     }
 
+    pub(super) fn warm_capture() {
+        let _ = GraphicsCaptureSession::IsSupported();
+        let _ = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+    }
+
     fn context(&self) -> Result<MutexGuard<'_, ID3D11DeviceContext>> {
-        // Capture and drawing use the same immediate context from different threads.
-        self.context
+        // Capture and drawing use the same immediate context from different
+        // threads. A poisoned lock only means a previous holder panicked; the
+        // device is still usable, so recover instead of disabling Genie forever.
+        Ok(self
+            .context
             .lock()
-            .map_err(|_| Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 }
 
 pub(super) struct Capture {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
+    /// Sub-rectangle of the captured surface to copy into the snapshot.
+    crop: RECT,
 }
 
 impl Capture {
@@ -132,6 +142,68 @@ impl Capture {
                 CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?,
             )
         };
+        let size = item.Size()?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size,
+        )?;
+        let capture = Self {
+            session: pool.CreateCaptureSession(&item)?,
+            pool,
+            crop: RECT {
+                left: 0,
+                top: 0,
+                right: size.Width,
+                bottom: size.Height,
+            },
+        };
+        capture.session.SetIsCursorCaptureEnabled(false)?;
+        capture.session.StartCapture()?;
+        Ok(capture)
+    }
+
+    /// Monitor capture fallback used for windows that `CreateForWindow` cannot
+    /// capture reliably (UWP `ApplicationFrameWindow`, elevated or custom-hosted
+    /// windows). The foreground window is on top, so cropping its screen rect out
+    /// of the monitor frame yields exactly what the user sees.
+    pub(super) fn start_monitor(gpu: &Gpu, hwnd: HWND, rect: RECT) -> Result<Self> {
+        use windows::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        };
+        // SAFETY: read-only monitor queries; the output struct is initialised.
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a correctly sized MONITORINFO.
+        let monitor_ok = unsafe { GetMonitorInfoW(hmon, &raw mut info) }.as_bool();
+        if !monitor_ok {
+            return Err(Error::from_thread());
+        }
+        let monitor = info.rcMonitor;
+        let crop = RECT {
+            left: (rect.left - monitor.left).max(0),
+            top: (rect.top - monitor.top).max(0),
+            right: (rect.right - monitor.left).min(monitor.right - monitor.left),
+            bottom: (rect.bottom - monitor.top).min(monitor.bottom - monitor.top),
+        };
+        if crop.right <= crop.left || crop.bottom <= crop.top {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_INVALIDARG,
+            ));
+        }
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let dxgi: IDXGIDevice = gpu.device.cast()?;
+        // SAFETY: the monitor handle is live and the DXGI device belongs to `gpu`.
+        let (item, device): (GraphicsCaptureItem, IDirect3DDevice) = unsafe {
+            (
+                interop.CreateForMonitor(hmon)?,
+                CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?,
+            )
+        };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -141,6 +213,7 @@ impl Capture {
         let capture = Self {
             session: pool.CreateCaptureSession(&item)?,
             pool,
+            crop,
         };
         capture.session.SetIsCursorCaptureEnabled(false)?;
         capture.session.StartCapture()?;
@@ -169,19 +242,41 @@ impl Capture {
             {
                 return Ok(None);
             }
-            desc.Width = size.Width as u32;
-            desc.Height = size.Height as u32;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
-            desc.MiscFlags = 0;
+            // Crop the captured surface down to the window rectangle. For a
+            // monitor capture this is the window sub-rect; for a window capture
+            // it is the whole item.
+            let left = self.crop.left.clamp(0, size.Width.saturating_sub(1));
+            let top = self.crop.top.clamp(0, size.Height.saturating_sub(1));
+            let right = self.crop.right.clamp(left + 1, size.Width);
+            let bottom = self.crop.bottom.clamp(top + 1, size.Height);
+            let width = (right - left) as u32;
+            let height = (bottom - top) as u32;
+            let copy_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
             let mut texture = None;
             gpu.device
-                .CreateTexture2D(&raw const desc, None, Some(&raw mut texture))?;
+                .CreateTexture2D(&raw const copy_desc, None, Some(&raw mut texture))?;
             let texture = missing(texture)?;
             let crop = D3D11_BOX {
-                right: desc.Width,
-                bottom: desc.Height,
+                left: left as u32,
+                top: top as u32,
+                right: left as u32 + width,
+                bottom: top as u32 + height,
+                front: 0,
                 back: 1,
-                ..Default::default()
             };
             gpu.context()?.CopySubresourceRegion(
                 &texture,
@@ -193,12 +288,14 @@ impl Capture {
                 0,
                 Some(&raw const crop),
             );
+            drop(source);
+            let _ = frame.Close();
             let mut view = None;
             gpu.device
                 .CreateShaderResourceView(&texture, None, Some(&raw mut view))?;
             Ok(Some(Snapshot {
                 view: missing(view)?,
-                size: (size.Width, size.Height),
+                size: (width as i32, height as i32),
             }))
         }
     }
@@ -215,6 +312,7 @@ impl Drop for Capture {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Snapshot {
     view: ID3D11ShaderResourceView,
     pub(super) size: (i32, i32),
@@ -232,9 +330,9 @@ impl Drop for OverlayWindow {
 }
 
 pub(super) struct Overlay {
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
-    _composition: IDCompositionDevice,
+    target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    composition: IDCompositionDevice,
     window: OverlayWindow,
     swap_chain: IDXGISwapChain1,
     target_view: ID3D11RenderTargetView,
@@ -243,8 +341,26 @@ pub(super) struct Overlay {
     bounds: RECT,
 }
 
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        // Detach and commit before `OverlayWindow` runs `DestroyWindow` so rapid
+        // back-to-back transitions never leave stale DWM composition targets queued.
+        // SAFETY: all COM objects live on this owning UI thread until `drop` ends.
+        unsafe {
+            let _ = self.visual.SetContent(None);
+            let _ = self.target.SetRoot(None);
+            let _ = self.composition.Commit();
+        }
+    }
+}
+
 impl Overlay {
     pub(super) fn new(gpu: &Gpu, bounds: RECT) -> Result<Self> {
+        if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_INVALIDARG,
+            ));
+        }
         let width = (bounds.right - bounds.left) as u32;
         let height = (bounds.bottom - bounds.top) as u32;
         // SAFETY: this method owns the window and all graphics objects on the dock thread.
@@ -336,9 +452,9 @@ impl Overlay {
                 window,
                 swap_chain,
                 bounds,
-                _target: target,
-                _visual: visual,
-                _composition: composition,
+                target,
+                visual,
+                composition,
                 target_view: missing(target_view)?,
                 sampler: missing(sampler)?,
                 constants: missing(constants)?,
@@ -354,6 +470,35 @@ impl Overlay {
         target: (i32, i32),
         edge: DockEdge,
         progress: f32,
+    ) -> Result<bool> {
+        self.draw_impl(gpu, snapshot, rect, target, edge, progress, false)
+    }
+
+    /// First frame of a transition: present without vsync so the overlay is
+    /// guaranteed ready before the window is minimized. A
+    /// `DXGI_ERROR_WAS_STILL_DRAWING` here would otherwise skip the animation.
+    pub(super) fn draw_first(
+        &self,
+        gpu: &Gpu,
+        snapshot: &Snapshot,
+        rect: RECT,
+        target: (i32, i32),
+        edge: DockEdge,
+        progress: f32,
+    ) -> Result<bool> {
+        self.draw_impl(gpu, snapshot, rect, target, edge, progress, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_impl(
+        &self,
+        gpu: &Gpu,
+        snapshot: &Snapshot,
+        rect: RECT,
+        target: (i32, i32),
+        edge: DockEdge,
+        progress: f32,
+        first: bool,
     ) -> Result<bool> {
         let x = |value: i32| (value - self.bounds.left) as f32;
         let y = |value: i32| (value - self.bounds.top) as f32;
@@ -399,7 +544,16 @@ impl Overlay {
         }
         drop(context);
         // SAFETY: all commands for this buffer were submitted and the overlay owns the swap chain.
-        let status = unsafe { self.swap_chain.Present(1, DXGI_PRESENT_DO_NOT_WAIT) };
+        // Composition swap chains are already presented tear-free on DWM VSync, and our
+        // dock tick loop is VSync-paced (`DwmFlush`). SyncInterval=0 avoids beat-frequency
+        // `DXGI_ERROR_WAS_STILL_DRAWING` drops when ticks arrive slightly ahead of VSync.
+        let status = unsafe {
+            if first {
+                self.swap_chain.Present(0, DXGI_PRESENT(0))
+            } else {
+                self.swap_chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT)
+            }
+        };
         if status == DXGI_ERROR_WAS_STILL_DRAWING {
             return Ok(false);
         }

@@ -19,6 +19,16 @@ Thank you for your interest in contributing to OpenTaskbar!
 cargo build --workspace
 ```
 
+For local release testing, build the app with more codegen units and without thin LTO:
+
+```pwsh
+cargo build --profile release-fast -p opentaskbar-app
+```
+
+The executable is written to `artifacts/cargo/release-fast/OpenTaskBar.exe`. Release packaging uses the size-optimized `release` profile.
+
+The release profile keeps thin LTO and size optimization. `opentaskbar-app` uses 16 codegen units in that profile to compile its large crate in parallel; other workspace packages keep the profile's default codegen setting.
+
 Cargo writes compiler output to `artifacts/cargo` (`.cargo/config.toml`). List that directory by profile, then delete only stale profiles. `clean` prints a plan unless `--yes` is present, and it does not run as part of the build. `debug` and `release` stay until you name them. See [docs/development/cargo-target.md](../docs/development/cargo-target.md).
 
 ```pwsh
@@ -26,6 +36,24 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 cargo xtask target clean --yes
 ```
+
+#### Debug information and the `debugging` profile
+
+The root `Cargo.toml` keeps the `dev` profile (and `test`, which inherits from it) light, following the [Cargo Book build-performance guide](https://doc.rust-lang.org/cargo/guide/build-performance.html):
+
+| Profile | Workspace crates | Dependencies | Use it for |
+| --- | --- | --- | --- |
+| `dev` / `test` (default) | `debug = "line-tables-only"` | `debug = false` | `cargo build`, `cargo run`, `cargo test` |
+| `debugging` | `debug = true` (full) | `debug = true` (full) | Stepping, breakpoints and inspecting variables in a debugger |
+
+Optimization level, debug assertions and overflow checks are unchanged. Line tables keep file and line numbers in panic backtraces (`RUST_BACKTRACE=1`) and in debugger call stacks, but local variables and types are not available. Generic dependency code instantiated by a workspace crate (for example `serde_json::from_str::<T>`) keeps its file and line numbers too; frames inside non-generic dependency code show only the function name. When you need more, build the full-debug profile:
+
+```pwsh
+cargo build --profile debugging          # artifacts/cargo/debugging/OpenTaskBar.exe + .pdb
+cargo test --workspace --profile debugging
+```
+
+The `debugging` profile uses its own output directory, so switching between it and `dev` does not invalidate either build. CI already sets `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0`, so it is not affected by these defaults.
 
 To produce a portable EXE and verify it:
 ```pwsh

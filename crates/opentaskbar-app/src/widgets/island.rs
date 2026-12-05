@@ -41,20 +41,7 @@ pub fn apps_folder_aumid_from_spec(spec: &str) -> Option<&str> {
     None
 }
 
-pub fn prettify_app_stem(stem: &str) -> String {
-    let mut chars = stem.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    if first.is_ascii_lowercase() && !stem.chars().any(|c| c.is_ascii_uppercase()) {
-        let mut out = String::with_capacity(stem.len());
-        out.push(first.to_ascii_uppercase());
-        out.push_str(chars.as_str());
-        out
-    } else {
-        stem.to_owned()
-    }
-}
+pub use opentaskbar_widgets::prettify_app_stem;
 
 pub fn app_group_member_title(member_path: &str) -> String {
     let trimmed = member_path.trim();

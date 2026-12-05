@@ -137,6 +137,23 @@ impl DynamicIslandWindow {
         );
         self.flyout_open = true;
         self.pause_modal_timers();
+        // Remember the app to switch before the flyout itself takes foreground;
+        // keyboard-layout rows must target that app, not our popup.
+        let foreground =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as HWND;
+        if !foreground.is_null() && foreground as usize != self.hwnd {
+            let mut pid = 0u32;
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    foreground, &mut pid,
+                );
+            }
+            if pid != 0 && pid != std::process::id() {
+                self.runtime
+                    .get()
+                    .set_keyboard_target_hwnd(foreground as usize);
+            }
+        }
         // Dispatches to the real `widgets::WidgetRuntime::open_widget_flyout_on_edge`
         // implementation (calendar, mixer, stats, AI quotas, custom widgets, ...).
         // `FlyoutEdge::Top` opens the popup downward, directly below the island.

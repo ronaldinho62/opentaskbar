@@ -357,5 +357,4 @@ pub fn drain() -> Vec<CaptureEvent> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/hotkey_capture_tests.rs"]
 mod tests;

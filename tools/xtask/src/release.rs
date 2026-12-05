@@ -134,10 +134,8 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
     if !status.success() {
         return Err(format!("Cargo build failed: {status}"));
     }
-    let source = root
-        .join("artifacts/cargo")
-        .join(target)
-        .join("release/OpenTaskBar.exe");
+    let target_dir = crate::target_dir::locate_target_dir_from(&root, &root)?;
+    let source = target_dir.join(target).join("release/OpenTaskBar.exe");
     validate(&source, machine)?;
     let output = root.join("artifacts/release");
     std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
@@ -280,5 +278,60 @@ mod tests {
         bytes[64..68].copy_from_slice(b"PE\0\0");
         bytes[68..70].copy_from_slice(&0x8664_u16.to_le_bytes());
         assert_eq!(pe_machine(&bytes), Some(0x8664));
+    }
+
+    #[test]
+    fn resolves_release_target_dir_env_variants() {
+        let root = std::env::temp_dir().join(format!(
+            "opentaskbar-release-target-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cargo_dir = root.join(".cargo");
+        std::fs::create_dir_all(&cargo_dir).expect("create .cargo dir");
+        std::fs::write(
+            cargo_dir.join("config.toml"),
+            "[build]\ntarget-dir = \"artifacts/cargo\"\n",
+        )
+        .expect("write config.toml");
+
+        #[cfg(windows)]
+        let absolute_env = Path::new(r"E:\ci-target-x86");
+        #[cfg(not(windows))]
+        let absolute_env = Path::new("/tmp/ci-target-x86");
+
+        assert_eq!(
+            crate::target_dir::locate_target_dir_with_env(&root, &root, None).expect("unset env"),
+            root.join("artifacts/cargo")
+        );
+        assert_eq!(
+            crate::target_dir::locate_target_dir_with_env(
+                &root,
+                &root,
+                Some(std::ffi::OsStr::new(""))
+            )
+            .expect("empty env"),
+            root.join("artifacts/cargo")
+        );
+        assert_eq!(
+            crate::target_dir::locate_target_dir_with_env(
+                &root,
+                &root,
+                Some(std::ffi::OsStr::new("artifacts/cargo-x86"))
+            )
+            .expect("relative env"),
+            root.join("artifacts/cargo-x86")
+        );
+        assert_eq!(
+            crate::target_dir::locate_target_dir_with_env(
+                &root,
+                &root,
+                Some(absolute_env.as_os_str())
+            )
+            .expect("absolute env"),
+            absolute_env
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

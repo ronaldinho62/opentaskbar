@@ -234,5 +234,4 @@ impl Drop for VolumeWatcher {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/volume_watch_tests.rs"]
 mod tests;

@@ -14,16 +14,24 @@ use crate::dock::*;
 /// lit phase. Windows flashes at the caret blink rate (530 ms by default).
 const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
 
-/// Whether an `HSHELL_REDRAW` of `hwnd` at `now` is the unlit phase of the flash
-/// recorded in `last_flash` rather than a title or icon change.
-fn redraw_ends_flash_phase(
-    last_flash: Option<(usize, Instant)>,
-    hwnd: usize,
-    now: Instant,
-) -> bool {
-    last_flash.is_some_and(|(flashed, at)| {
-        flashed == hwnd && now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
-    })
+/// Records a flash for `hwnd` (replacing any earlier entry) and bounds the list
+/// so several apps flashing at once cannot misattribute each other's redraws.
+fn record_attention_flash(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now: Instant) {
+    flashes.retain(|(seen, _)| *seen != hwnd);
+    flashes.push((hwnd, now));
+    if flashes.len() > 8 {
+        flashes.remove(0);
+    }
+}
+
+/// Whether an `HSHELL_REDRAW` of `hwnd` at `now` is the unlit phase of that
+/// window's last flash rather than a title or icon change.
+fn redraw_ends_flash_phase(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now: Instant) -> bool {
+    let Some(pos) = flashes.iter().position(|(seen, _)| *seen == hwnd) else {
+        return false;
+    };
+    let at = flashes.remove(pos).1;
+    now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
 }
 
 /// True while the one-shot Escape click latch (swallowing the release after a
@@ -126,7 +134,7 @@ impl DockState {
                     slot.attention_dimmed = false;
                     slot.attention_started = if animate { Some(Instant::now()) } else { None };
                 }
-                self.last_attention_flash = Some((target_hwnd, Instant::now()));
+                record_attention_flash(&mut self.attention_flashes, target_hwnd, Instant::now());
                 if !self.is_suspended() {
                     self.ensure_animation();
                     self.update_visuals();
@@ -207,7 +215,7 @@ impl DockState {
     /// ignored.
     fn dim_attention_between_flashes(&mut self, hwnd: usize) {
         if self.animations_effective()
-            || !redraw_ends_flash_phase(self.last_attention_flash, hwnd, Instant::now())
+            || !redraw_ends_flash_phase(&mut self.attention_flashes, hwnd, Instant::now())
         {
             return;
         }
@@ -579,5 +587,4 @@ impl DockState {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/dock/hooks_tests.rs"]
 mod tests;

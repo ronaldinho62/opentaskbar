@@ -518,11 +518,7 @@ impl DockState {
             self.cached_fullscreen_any_monitor = false;
             return;
         }
-        let interaction_locked = self.drag.is_some()
-            || self.stack_drag.is_some()
-            || self.widget_drag.is_some()
-            || self.resize_drag.is_some()
-            || self.scroll_pan.is_some();
+        let interaction_locked = self.interaction_locked();
         let undecided = !self.target_hidden || interaction_locked || self.hide_progress < 0.99;
         if undecided {
             // The dock is visible or interactive: focus must stay per monitor,
@@ -558,9 +554,7 @@ impl DockState {
             self.refresh_fullscreen_state(now);
         }
         let pointer_busy = self.tracking_mouse
-            || self.drag.is_some()
-            || self.stack_drag.is_some()
-            || self.widget_drag.is_some()
+            || self.any_drag_active()
             || self
                 .preview
                 .as_deref()
@@ -634,11 +628,7 @@ impl DockState {
         // If the shell's reposition attempt finished without anchoring Start,
         // hiding the dock is the only way to guarantee no overlap remains.
         // While the attempt is pending the dock must stay put (no ~800 ms flicker).
-        let interaction_locked = self.drag.is_some()
-            || self.stack_drag.is_some()
-            || self.widget_drag.is_some()
-            || self.resize_drag.is_some()
-            || self.scroll_pan.is_some();
+        let interaction_locked = self.interaction_locked();
         let start_fallback = start_menu_hide_fallback(
             start_menu_open_on_own_monitor,
             anchored,
@@ -746,11 +736,7 @@ pub(crate) unsafe fn apply_hwnd_hidden(hwnd: HWND, hide: bool) -> bool {
 
 impl DockState {
     pub(crate) fn desired_native_visibility(&self) -> NativeDockVisibility {
-        let interaction_locked = self.drag.is_some()
-            || self.stack_drag.is_some()
-            || self.widget_drag.is_some()
-            || self.resize_drag.is_some()
-            || self.scroll_pan.is_some();
+        let interaction_locked = self.interaction_locked();
         native_dock_visibility(
             self.target_hidden,
             self.fullscreen_on_own_monitor,
@@ -836,6 +822,12 @@ impl DockState {
             },
         );
         self.native_window = native;
+        let now_hidden = self.native_window.visibility == NativeDockVisibility::Hidden;
+        if was_hidden != now_hidden {
+            // Re-arm or disarm the seconds clock only on a real hide/show
+            // transition; re-arming on every sync would reset the tick phase.
+            self.sync_clock_second_timer();
+        }
         if was_hidden && self.native_window.visibility == NativeDockVisibility::Interactive {
             // Revealing from `SW_HIDE` over a fullscreen app, a maximized window
             // or the Start menu: re-assert the topmost band right away so the
@@ -1014,6 +1006,9 @@ pub(crate) struct FullscreenWatch {
 
 impl FullscreenWatch {
     fn start(pid: u32) -> Option<Self> {
+        // A new watched app starts with a fresh covering set; stale HWNDs from
+        // the previous app must not suppress its first fullscreen report.
+        COVERING_WINDOWS.with(|set| set.borrow_mut().clear());
         // SAFETY: out-of-context hook delivered on this UI thread; the callback is a
         // plain function that only posts messages.
         let hook = unsafe {
@@ -1045,19 +1040,31 @@ fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -
     window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
 }
 
-/// Whether `hwnd` covering its monitor or not is news after `last`, the latest
-/// observation. A window seen for the first time is news only when it covers.
-fn monitor_cover_changed(last: Option<(usize, bool)>, hwnd: usize, covering: bool) -> bool {
-    match last {
-        Some((seen, was_covering)) if seen == hwnd => was_covering != covering,
-        _ => covering,
+/// Updates the set of monitor-covering windows and reports whether any window
+/// entered or left fullscreen. Tracking the set instead of one slot keeps an
+/// exit visible when another window of the same app emitted a non-covering move
+/// in between; the dock recomputes the real state on the posted recheck.
+fn update_monitor_cover(covering: &mut Vec<usize>, hwnd: usize, covers: bool) -> bool {
+    let present = covering.contains(&hwnd);
+    if covers && !present {
+        covering.push(hwnd);
+        // Bound the set; destroyed windows may never report an exit.
+        if covering.len() > 32 {
+            covering.remove(0);
+        }
+        true
+    } else if !covers && present {
+        covering.retain(|&seen| seen != hwnd);
+        true
+    } else {
+        false
     }
 }
 
 thread_local! {
-    /// Latest `(window, covers its monitor)` seen by `fullscreen_window_moved`.
-    static LAST_MONITOR_COVER: std::cell::Cell<Option<(usize, bool)>> =
-        const { std::cell::Cell::new(None) };
+    /// Windows currently seen as covering their monitor.
+    static COVERING_WINDOWS: std::cell::RefCell<Vec<usize>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A top-level window of the watched app moved or resized. Moving or resizing an
@@ -1101,11 +1108,8 @@ unsafe extern "system" fn fullscreen_window_moved(
         (monitor.left, monitor.top, monitor.right, monitor.bottom),
     );
     let key = hwnd as usize;
-    let changed = LAST_MONITOR_COVER.with(|last| {
-        let changed = monitor_cover_changed(last.get(), key, covering);
-        last.set(Some((key, covering)));
-        changed
-    });
+    let changed =
+        COVERING_WINDOWS.with(|set| update_monitor_cover(&mut set.borrow_mut(), key, covering));
     if changed {
         crate::dock::run::post_fullscreen_recheck();
     }
@@ -1126,13 +1130,18 @@ mod tests {
 
     #[test]
     fn only_entering_or_leaving_monitor_cover_is_news() {
-        assert!(!monitor_cover_changed(None, 1, false));
-        assert!(monitor_cover_changed(None, 1, true));
-        assert!(!monitor_cover_changed(Some((1, false)), 1, false));
-        assert!(monitor_cover_changed(Some((1, false)), 1, true));
-        assert!(monitor_cover_changed(Some((1, true)), 1, false));
-        assert!(!monitor_cover_changed(Some((1, true)), 2, false));
-        assert!(monitor_cover_changed(Some((1, false)), 2, true));
+        let mut set = Vec::new();
+        assert!(!update_monitor_cover(&mut set, 1, false));
+        assert!(update_monitor_cover(&mut set, 1, true));
+        assert!(!update_monitor_cover(&mut set, 1, true));
+        // A non-covering move from another window is not news and must not
+        // erase the covering window, so its later exit is still reported.
+        assert!(!update_monitor_cover(&mut set, 2, false));
+        assert!(update_monitor_cover(&mut set, 2, true));
+        assert!(!update_monitor_cover(&mut set, 1, true));
+        assert!(update_monitor_cover(&mut set, 1, false));
+        assert!(update_monitor_cover(&mut set, 2, false));
+        assert!(!update_monitor_cover(&mut set, 2, false));
     }
 
     fn monitor(handle: usize, left: i32, top: i32, right: i32, bottom: i32) -> MonitorInfo {

@@ -111,5 +111,4 @@ pub use self::surfaces::*;
 pub use self::text::*;
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/dcomp_tests.rs"]
 mod tests;

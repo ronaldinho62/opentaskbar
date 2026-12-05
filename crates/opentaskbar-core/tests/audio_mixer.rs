@@ -194,15 +194,15 @@ fn production_mixer_surface_and_wheel_setting_match_the_reference() {
     assert!(back.wheel_volume_enabled);
 
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/media_ext.rs",
+        "crates/opentaskbar-widgets/src/media_ext.rs",
         &["pub fn list_app_sessions() -> Vec<AudioAppSession>"],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/diagnostics.rs",
+        "crates/opentaskbar-widgets/src/diagnostics.rs",
         &["pub fn set_app_volume(", "pub fn set_app_mute("],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/media_ext.rs",
+        "crates/opentaskbar-widgets/src/media_ext.rs",
         &["pub fn volume_from_wheel("],
     );
     // The reference must not regress to a plain 120-delta notch.
@@ -223,11 +223,11 @@ fn production_app_session_matching_matches_the_reference_scores() {
     let other = session(7, "msedge helper", "C:\\other.exe", 80.0);
     assert!(score_session(&foreground, 42, "msedge") > score_session(&other, 42, "msedge"));
     common::assert_source_has(
-        "crates/opentaskbar-app/src/platform/core_audio.rs",
+        "crates/opentaskbar-platform/src/core_audio.rs",
         &["pub fn list_app_sessions() -> Vec<AppAudioSession>"],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/media_ext.rs",
+        "crates/opentaskbar-widgets/src/media_ext.rs",
         &["list_app_sessions"],
     );
 }

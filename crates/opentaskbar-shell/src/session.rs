@@ -669,6 +669,16 @@ pub fn run_hide_retry_step() -> HideRetryStep {
 /// Starts the bounded hide timer (250/500 ms initial delay). Idempotent: a
 /// second trigger while the worker is running only refreshes the config.
 pub fn start_hide_retry(require_stable_settle: bool) {
+    start_hide_retry_with_delay(require_stable_settle, None);
+}
+
+/// Same worker, but its first hide observation runs immediately. Used for a
+/// same-instance tray SHOW so the WinEvent hook thread never blocks on Win32.
+fn start_hide_retry_now(require_stable_settle: bool) {
+    start_hide_retry_with_delay(require_stable_settle, Some(0));
+}
+
+fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Option<u32>) {
     if !replacement_active() {
         return;
     }
@@ -683,8 +693,9 @@ pub fn start_hide_retry(require_stable_settle: bool) {
     }
     if thread::Builder::new()
         .name("opentaskbar-hide-retry".into())
-        .spawn(|| {
-            let initial = hide_retry_initial_delay_ms(runtime().hide_stable_settle);
+        .spawn(move || {
+            let initial = initial_override
+                .unwrap_or_else(|| hide_retry_initial_delay_ms(runtime().hide_stable_settle));
             let mut active = sleep_while_active(u64::from(initial));
             while active {
                 let step = run_hide_retry_step();
@@ -839,10 +850,13 @@ fn on_shell_tray_change() {
     } else {
         let stable = runtime().hide_stable_settle;
         if hide_shown_tray_immediately(stable) {
-            let _ = taskbar::ensure_hidden();
+            // Hide off the hook thread: the retry worker runs its first hide
+            // observation immediately instead of the hook blocking on Win32.
+            start_hide_retry_now(stable);
+        } else {
+            start_hide_retry(stable);
         }
         // The retry worker still confirms the tray stays hidden.
-        start_hide_retry(stable);
     }
 }
 

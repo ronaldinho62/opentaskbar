@@ -18,6 +18,34 @@ pub(crate) fn weather_picker_selection(settings: &DockSettings) -> (String, Vec<
     (country, cities, index)
 }
 
+/// Effective country displayed by the Weather country dropdown when no country
+/// has been picked yet: matches `searchable_dropdown`'s fallback to the first
+/// option so the city list loads immediately without forcing a country change.
+pub(crate) fn effective_weather_country(
+    selected_country: &str,
+    countries: &[(String, String)],
+) -> String {
+    let trimmed = selected_country.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    countries
+        .first()
+        .map(|(_, name)| name.clone())
+        .unwrap_or_default()
+}
+
+/// Returns `true` when it is safe to adopt the country dropdown's displayed
+/// default into `weather_country`: only when neither a country nor a bare
+/// saved city is configured yet (so a bare unresolved city like `"London"` is
+/// never rewritten into `"London, Turkey"`).
+pub(crate) fn should_adopt_default_weather_country(
+    selected_country: &str,
+    saved_city: &str,
+) -> bool {
+    selected_country.trim().is_empty() && saved_city.trim().is_empty()
+}
+
 fn select_weather_city(cities: &mut Vec<String>, city: &str) -> usize {
     if let Some(index) = cities.iter().position(|c| c.eq_ignore_ascii_case(city)) {
         index
@@ -45,7 +73,31 @@ impl SettingsView {
         }
         self.country_picker.clear();
         self.city_picker.clear();
-        self.refresh_weather_cities(cx);
+        self.ensure_weather_cities_loaded(cx);
+    }
+
+    /// Ensures the city list for the active (or displayed default) weather country
+    /// is populated from the offline/disk cache and refreshed from the API when needed.
+    pub(crate) fn ensure_weather_cities_loaded(&mut self, cx: &mut Context<Self>) {
+        if should_adopt_default_weather_country(&self.weather_country, &self.settings.weather_city)
+        {
+            let countries = country_city::countries();
+            let effective = effective_weather_country(&self.weather_country, &countries);
+            if !effective.is_empty() {
+                self.weather_country = effective;
+            }
+        }
+        if self.weather_country.trim().is_empty() {
+            return;
+        }
+        if self.weather_cities.is_empty() {
+            self.weather_cities = city_list(&self.weather_country);
+        }
+        if self.weather_cities.len() <= 1
+            || !country_city::has_full_city_list(&self.weather_country)
+        {
+            self.refresh_weather_cities(cx);
+        }
     }
 
     /// Persists `"City, Country"` as soon as a picker selection changes.
@@ -103,8 +155,10 @@ impl SettingsView {
                 .background_executor()
                 .spawn(async { country_city::fetch_countries() })
                 .await;
-            let _ = this.update(cx, |_, cx| {
+            let _ = this.update(cx, |view, cx| {
                 if !countries.is_empty() {
+                    view.ensure_weather_cities_loaded(cx);
+                    view.ensure_prayer_cities_loaded(cx);
                     cx.notify();
                 }
             });
@@ -148,23 +202,38 @@ impl SettingsView {
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let cities = &self.weather_cities;
-        let mut label = cities.get(self.weather_city_index).map_or_else(
-            || loc::t("WeatherCityHint"),
-            |city| {
-                if self.weather_country.is_empty() {
-                    city.clone()
-                } else {
-                    format!("{city}, {}", self.weather_country)
-                }
-            },
-        );
+        let countries = country_city::countries();
+        let effective_country = effective_weather_country(&self.weather_country, &countries);
+        let fallback_cities = if self.weather_cities.is_empty() && !effective_country.is_empty() {
+            city_list(&effective_country)
+        } else {
+            Vec::new()
+        };
+        let using_fallback_cities = self.weather_cities.is_empty();
+        let cities = if using_fallback_cities {
+            &fallback_cities
+        } else {
+            &self.weather_cities
+        };
+        let mut label = self
+            .weather_cities
+            .get(self.weather_city_index)
+            .map_or_else(
+                || loc::t("WeatherCityHint"),
+                |city| {
+                    if self.weather_country.is_empty() {
+                        city.clone()
+                    } else {
+                        format!("{city}, {}", self.weather_country)
+                    }
+                },
+            );
         if self.weather_auto_applied {
             label.push_str(" · ");
             label.push_str(&loc::t("WeatherLocationUsed"));
         }
 
-        let country_opts: Vec<DropdownOption> = country_city::countries()
+        let country_opts: Vec<DropdownOption> = countries
             .into_iter()
             .map(|(code, name)| {
                 let entity = cx.entity().downgrade();
@@ -195,15 +264,28 @@ impl SettingsView {
             .enumerate()
             .map(|(idx, c)| {
                 let entity = cx.entity().downgrade();
+                let city_name = c.clone();
+                let country_fallback = effective_country.clone();
+                let selected = !self.weather_cities.is_empty() && self.weather_city_index == idx;
                 DropdownOption {
                     label: SharedString::from(c.clone()),
                     flag_path: None,
                     glyph: None,
-                    selected: self.weather_city_index == idx,
+                    selected,
                     on_select: std::rc::Rc::new(move |_win, app| {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
-                            this.weather_city_index = idx;
+                            if using_fallback_cities
+                                && this.weather_country.trim().is_empty()
+                                && !country_fallback.is_empty()
+                            {
+                                this.weather_country = country_fallback.clone();
+                            }
+                            if this.weather_cities.is_empty() && !this.weather_country.is_empty() {
+                                this.weather_cities = city_list(&this.weather_country);
+                            }
+                            this.weather_city_index =
+                                select_weather_city(&mut this.weather_cities, &city_name);
                             this.weather_auto_applied = false;
                             this.apply_weather_location(cx);
                             cx.notify();
@@ -333,5 +415,23 @@ mod tests {
         assert_eq!(country, "");
         assert_eq!(cities, [] as [String; 0]);
         assert_eq!(index, usize::MAX);
+    }
+
+    #[test]
+    fn effective_weather_country_uses_displayed_default_when_unselected() {
+        let countries = vec![
+            ("TR".to_owned(), "Turkey".to_owned()),
+            ("DE".to_owned(), "Germany".to_owned()),
+        ];
+        assert_eq!(effective_weather_country("", &countries), "Turkey");
+        assert_eq!(effective_weather_country("  ", &countries), "Turkey");
+        assert_eq!(effective_weather_country("Germany", &countries), "Germany");
+        assert_eq!(effective_weather_country("", &[]), "");
+        // Fresh unconfigured settings adopt the displayed default country, while a
+        // bare unresolved saved city (`"London"`) must never be paired with it.
+        assert!(should_adopt_default_weather_country("", ""));
+        assert!(should_adopt_default_weather_country("  ", "   "));
+        assert!(!should_adopt_default_weather_country("", "London"));
+        assert!(!should_adopt_default_weather_country("Germany", ""));
     }
 }

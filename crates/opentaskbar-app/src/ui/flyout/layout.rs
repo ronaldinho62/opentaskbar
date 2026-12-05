@@ -146,10 +146,10 @@ fn audio_slider_ratio(spec: &FlyoutSpec, id: u32) -> Option<f32> {
     })
 }
 
-/// New ratio for an opted-in wheel slider after `wheel_delta` (`WHEEL_DELTA` = 120 per detent),
-/// or `None` when `id` is not an `AudioSliderSection` or the value would not change.
-pub fn wheel_slider_ratio(spec: &FlyoutSpec, id: u32, step: f32, wheel_delta: i16) -> Option<f32> {
-    let current = audio_slider_ratio(spec, id).filter(|r| r.is_finite())?;
+/// Next ratio after a wheel step from a live current ratio, or `None` when the
+/// value would not change (clamped at the ends).
+pub fn wheel_next_ratio(current: f32, step: f32, wheel_delta: i16) -> Option<f32> {
+    let current = current.clamp(0.0, 1.0);
     let next = (current + step * f32::from(wheel_delta) / 120.0).clamp(0.0, 1.0);
     (next.is_finite() && (next - current).abs() > f32::EPSILON).then_some(next)
 }

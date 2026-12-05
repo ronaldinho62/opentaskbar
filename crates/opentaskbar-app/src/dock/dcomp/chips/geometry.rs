@@ -159,3 +159,8 @@ pub struct IslandDetailRender<'a> {
     pub clock: Option<&'a IslandClockDetail>,
     pub weather: Option<&'a IslandWeatherDetail>,
 }
+
+/// Reserve 28 DIPs for the 22 DIP halo and retain eight DIPs of text padding.
+pub(crate) fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool {
+    chrome != ChipChrome::Bare && width >= 120.0 && content_end + 36.0 <= width
+}

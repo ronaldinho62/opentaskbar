@@ -348,5 +348,4 @@ pub fn build_ai_flyout(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/ai_flyout_tests.rs"]
 mod tests;

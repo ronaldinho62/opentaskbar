@@ -602,7 +602,6 @@ pub fn delete_theme(root: &Path, id: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/theme_packs_tests.rs"]
 mod tests;
 
 // ---- reference theme-pack parity (WS-F) ----
@@ -641,7 +640,7 @@ pub struct ThemePackManifest {
 }
 
 impl ThemePackManifest {
-    pub fn from_str(text: &str) -> Result<Self, String> {
+    pub(crate) fn from_str(text: &str) -> Result<Self, String> {
         let value = crate::design::widget_pack::parse_json_lenient(text)?;
         let Some(object) = value.as_object() else {
             return Err("theme.json must be an object".into());
@@ -1233,5 +1232,4 @@ pub fn plate_icon(icon: &RgbaImage, is_dark: bool) -> RgbaImage {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/theme_packs_parity_tests.rs"]
 mod parity_tests;

@@ -1,0 +1,455 @@
+use super::{
+    ContextAction, MENU_CONTROL_CENTER, MENU_EXIT, MENU_FOCUS_MODE, MENU_NOTIFICATION_CENTER,
+    MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM,
+    MENU_TASKMGR, MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, MonitorInfo,
+    STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION,
+    WS_THICKFRAME, WidgetContextAction, build_dock_menu_entries, dock_menu_entries,
+    folder_stack_menu_entries, fullscreen_scan_verdict, fullscreen_suppresses_dock,
+    is_borderless_fullscreen_candidate, map_context_action, map_widget_context_action,
+    monitor_from_raw, order_monitors, widget_menu_entries,
+};
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+
+#[test]
+fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
+    // Left-of-primary monitor: the virtual desktop origin is negative.
+    let secondary = monitor_from_raw(
+        7,
+        r"\\.\DISPLAY2".to_owned(),
+        (-1920, -120, 0, 960),
+        192,
+        false,
+    );
+    let primary = monitor_from_raw(9, r"\\.\DISPLAY1".to_owned(), (0, 0, 2560, 1440), 96, true);
+    assert_eq!((secondary.left, secondary.right), (-1920, 0));
+    assert_eq!((secondary.top, secondary.bottom), (-120, 960));
+    assert_eq!(secondary.width(), 1920);
+    assert_eq!(secondary.height(), 1080);
+    assert_eq!(secondary.dpi_scale, 2.0);
+    assert_eq!(primary.dpi_scale, 1.0);
+    assert_eq!(primary.display_label(), "DISPLAY1");
+    assert_eq!(secondary.left + secondary.width(), 0, "no gap at origin");
+
+    // A zero DPI reading must not divide by zero or invert the scale.
+    let fallback = monitor_from_raw(0, String::new(), (0, 0, 1366, 768), 0, true);
+    assert_eq!(fallback.dpi_scale, 1.0);
+    assert_eq!(fallback.display_label(), "Display");
+}
+
+#[test]
+fn enumerate_monitors_seam_orders_primary_first_without_a_display() {
+    let secondary = MonitorInfo {
+        handle: 7,
+        device_name: "DISPLAY2".to_owned(),
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: false,
+    };
+    let primary = MonitorInfo {
+        handle: 9,
+        device_name: "DISPLAY1".to_owned(),
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let ordered = order_monitors(vec![secondary.clone(), primary.clone()]);
+    assert_eq!(ordered[0], primary);
+    assert_eq!(ordered[1], secondary);
+    assert_eq!(
+        order_monitors(Vec::new()),
+        [] as [crate::platform::win32::MonitorInfo; 0]
+    );
+}
+
+#[test]
+fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
+    let settings = DockSettings::default();
+    let extra_one_id = 9001;
+    let extra_two_id = 9002;
+    let entries = build_dock_menu_entries(
+        &settings,
+        vec![
+            MenuEntry::item(extra_one_id, MenuIcon::Monitor, "Quick action"),
+            MenuEntry::item(extra_two_id, MenuIcon::Folder, "Files"),
+        ],
+    );
+
+    // MENU_EXIT must always be the very last entry, isolated by a separator.
+    assert!(
+        matches!(
+            entries.last(),
+            Some(MenuEntry::Item {
+                id,
+                icon: MenuIcon::Power,
+                destructive: true,
+                ..
+            }) if *id == MENU_EXIT
+        ),
+        "expected destructive MENU_EXIT last"
+    );
+    assert!(
+        matches!(entries.get(entries.len() - 2), Some(MenuEntry::Separator)),
+        "expected separator immediately before MENU_EXIT"
+    );
+
+    let extra_one_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == extra_one_id))
+        .expect("first extra entry");
+    let extra_two_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == extra_two_id))
+        .expect("second extra entry");
+    let profiles_idx = entries
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                MenuEntry::Submenu {
+                    icon: MenuIcon::Layers,
+                    label,
+                    ..
+                } if *label == loc::t("Profiles")
+            )
+        })
+        .expect("profiles submenu");
+    let settings_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_SETTINGS))
+        .expect("settings entry");
+    let search_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_SEARCH))
+        .expect("search entry");
+    let notif_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_NOTIFICATION_CENTER))
+        .expect("notification center entry");
+    let first_sep_idx = entries
+        .iter()
+        .position(|e| matches!(e, MenuEntry::Separator))
+        .expect("extra separator");
+
+    // Extra entries lead before the first separator; Dock & Workspace (Profiles, FolderStacks,
+    // FocusMode, Settings) come above Quick System Access (Search, Control Center, Notifications).
+    assert_eq!(extra_one_idx, 0);
+    assert_eq!(extra_two_idx, 1);
+    assert!(extra_two_idx < first_sep_idx);
+    assert!(first_sep_idx < profiles_idx);
+    assert!(profiles_idx < settings_idx);
+    assert!(settings_idx < search_idx);
+    assert!(search_idx < notif_idx);
+
+    // 4 separators when extra entries are present (3 in base menu).
+    let sep_count = entries
+        .iter()
+        .filter(|e| matches!(e, MenuEntry::Separator))
+        .count();
+    assert_eq!(sep_count, 4);
+
+    // MENU_RESTORE uses the dedicated RestoreWindowsTaskbar key, and base menu also keeps Exit last.
+    let restore_label = entries
+        .iter()
+        .find_map(|e| match e {
+            MenuEntry::Item { id, label, .. } if *id == MENU_RESTORE => Some(label.as_str()),
+            _ => None,
+        })
+        .expect("restore taskbar entry");
+    assert_eq!(restore_label, loc::t("RestoreWindowsTaskbar"));
+
+    let base = dock_menu_entries(&settings);
+    assert!(matches!(
+        base.last(),
+        Some(MenuEntry::Item {
+            id,
+            destructive: true,
+            ..
+        }) if *id == MENU_EXIT
+    ));
+    assert!(matches!(
+        base.get(base.len() - 2),
+        Some(MenuEntry::Separator)
+    ));
+}
+
+#[test]
+fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles() {
+    let entries = dock_menu_entries(&DockSettings::default());
+    let icon_for_id = |target: u32| -> MenuIcon {
+        entries
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Item { id, icon, .. } if *id == target => Some(*icon),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing menu item {target}"))
+    };
+    let notif_icon = icon_for_id(MENU_NOTIFICATION_CENTER);
+    let taskmgr_icon = icon_for_id(MENU_TASKMGR);
+    let focus_icon = icon_for_id(MENU_FOCUS_MODE);
+    let profiles_icon = entries
+        .iter()
+        .find_map(|e| match e {
+            MenuEntry::Submenu { icon, label, .. } if *label == loc::t("Profiles") => Some(*icon),
+            _ => None,
+        })
+        .expect("profiles submenu");
+
+    assert_eq!(notif_icon, MenuIcon::Bell);
+    assert_eq!(taskmgr_icon, MenuIcon::Activity);
+    assert_eq!(focus_icon, MenuIcon::Focus);
+    assert_eq!(profiles_icon, MenuIcon::Layers);
+
+    let icons = [notif_icon, taskmgr_icon, focus_icon, profiles_icon];
+    for i in 0..icons.len() {
+        for j in (i + 1)..icons.len() {
+            assert_ne!(icons[i], icons[j], "duplicate menu icon at ({i}, {j})");
+        }
+    }
+
+    // Only Task Manager uses MenuIcon::Activity in the dock menu.
+    let activity_ids: Vec<u32> = entries
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item {
+                id,
+                icon: MenuIcon::Activity,
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(activity_ids, vec![MENU_TASKMGR]);
+
+    assert_eq!(
+        map_context_action(MENU_CONTROL_CENTER),
+        ContextAction::ControlCenter
+    );
+    assert_eq!(
+        map_context_action(MENU_NOTIFICATION_CENTER),
+        ContextAction::Notifications
+    );
+
+    // Sanity-check key items across groups exist in order.
+    let ordered_ids: Vec<u32> = entries
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ordered_ids,
+        vec![
+            MENU_FOCUS_MODE,
+            MENU_SETTINGS,
+            MENU_SEARCH,
+            MENU_CONTROL_CENTER,
+            MENU_NOTIFICATION_CENTER,
+            MENU_TASKMGR,
+            MENU_SHOW_DESKTOP,
+            MENU_RESTORE,
+            MENU_EXIT,
+        ]
+    );
+}
+
+#[test]
+fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove() {
+    assert_eq!(
+        map_context_action(MENU_STACK_ADD_CUSTOM),
+        ContextAction::AddCustomFolderStack
+    );
+    let entries = dock_menu_entries(&DockSettings::default());
+    let stack_submenu = entries
+        .iter()
+        .find_map(|e| match e {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t("FolderStacks") => {
+                Some(items)
+            }
+            _ => None,
+        })
+        .expect("FolderStacks submenu");
+    assert!(stack_submenu.iter().any(|e| matches!(
+        e,
+        MenuEntry::Item {
+            id,
+            icon: MenuIcon::Plus,
+            ..
+        } if *id == MENU_STACK_ADD_CUSTOM
+    )));
+
+    let stack_menu = folder_stack_menu_entries("Projects");
+    assert!(matches!(
+        stack_menu.first(),
+        Some(MenuEntry::Item {
+            id,
+            icon: MenuIcon::Folder,
+            label,
+            ..
+        }) if *id == STACK_MENU_OPEN && label.contains("Projects")
+    ));
+    assert!(stack_menu.iter().any(|e| matches!(
+        e,
+        MenuEntry::Item {
+            id,
+            icon: MenuIcon::Plus,
+            ..
+        } if *id == STACK_MENU_ADD
+    )));
+    assert!(stack_menu.iter().any(|e| matches!(
+        e,
+        MenuEntry::Item {
+            id,
+            icon: MenuIcon::Settings,
+            ..
+        } if *id == STACK_MENU_MANAGE
+    )));
+    assert!(matches!(
+        stack_menu.last(),
+        Some(MenuEntry::Item {
+            id,
+            icon: MenuIcon::Trash,
+            destructive: true,
+            ..
+        }) if *id == STACK_MENU_REMOVE
+    ));
+    assert!(matches!(
+        stack_menu.get(stack_menu.len() - 2),
+        Some(MenuEntry::Separator)
+    ));
+}
+
+#[test]
+fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() {
+    let mon = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let full_rect = (0, 0, 1920, 1080);
+
+    // Normal maximized captioned/resizable window covers rcMonitor when auto-hide
+    // removes the AppBar work-area reservation, so it must NOT count as fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION | WS_THICKFRAME,
+        true,
+        false,
+        full_rect,
+        &mon,
+    ));
+    // Maximized frameless window that still keeps WS_THICKFRAME is not fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_THICKFRAME,
+        true,
+        false,
+        full_rect,
+        &mon,
+    ));
+    // Cloaked UWP app on another virtual desktop is never fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        0, false, true, full_rect, &mon,
+    ));
+    // Genuine borderless/exclusive fullscreen (game, video, F11) qualifies.
+    assert!(is_borderless_fullscreen_candidate(
+        0, false, false, full_rect, &mon,
+    ));
+    // Non-covering borderless window does not qualify.
+    assert!(!is_borderless_fullscreen_candidate(
+        0,
+        false,
+        false,
+        (0, 0, 1280, 720),
+        &mon,
+    ));
+}
+
+#[test]
+fn fullscreen_hides_only_while_it_is_the_top_window_on_its_monitor() {
+    // Each entry is one application window on the monitor, top of the z-order
+    // first: (is borderless fullscreen, is always-on-top).
+    let top_is_fullscreen = |windows: &[(bool, bool)]| {
+        windows
+            .iter()
+            .find_map(|&(fullscreen, topmost)| fullscreen_scan_verdict(fullscreen, topmost))
+            .unwrap_or(false)
+    };
+    // The game is in front.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // Alt-tab to a browser while the game keeps running behind it.
+    assert!(!top_is_fullscreen(&[(false, false), (true, false)]));
+    // Back to the game.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // A small always-on-top window (picture-in-picture, overlay) over the game.
+    assert!(top_is_fullscreen(&[(false, true), (true, false)]));
+    // An always-on-top fullscreen app counts too.
+    assert!(top_is_fullscreen(&[(true, true)]));
+    // No fullscreen window on this monitor, or none at all.
+    assert!(!top_is_fullscreen(&[(false, true), (false, false)]));
+    assert!(!top_is_fullscreen(&[]));
+}
+
+#[test]
+fn fullscreen_hides_the_dock_only_while_it_owns_the_foreground() {
+    const GAME: u32 = 4242;
+    const OTHER: u32 = 9001;
+    // Game in front: suppress the dock.
+    assert!(fullscreen_suppresses_dock(GAME, GAME));
+    // Alt-tabbed to another app (or to the desktop/start menu): keep it visible.
+    assert!(!fullscreen_suppresses_dock(GAME, OTHER));
+    // No fullscreen window was found, or the foreground is unknown.
+    assert!(!fullscreen_suppresses_dock(0, OTHER));
+    assert!(!fullscreen_suppresses_dock(GAME, 0));
+}
+
+#[test]
+fn widget_context_menu_exposes_open_settings_above_remove() {
+    let settings = DockSettings::default();
+    let entries = widget_menu_entries("clock", None, &[], false, false, false, &settings);
+
+    let settings_idx = entries
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                MenuEntry::Item {
+                    id,
+                    icon: MenuIcon::Settings,
+                    ..
+                } if *id == MENU_WIDGET_SETTINGS
+            )
+        })
+        .expect("widget settings menu item");
+    let remove_idx = entries
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                MenuEntry::Item {
+                    id,
+                    destructive: true,
+                    ..
+                } if *id == MENU_WIDGET_REMOVE
+            )
+        })
+        .expect("remove widget menu item");
+
+    assert_eq!(settings_idx, 0, "widget settings should appear at the top");
+    assert!(settings_idx < remove_idx);
+    assert_eq!(
+        map_widget_context_action(MENU_WIDGET_SETTINGS),
+        WidgetContextAction::OpenSettings
+    );
+}

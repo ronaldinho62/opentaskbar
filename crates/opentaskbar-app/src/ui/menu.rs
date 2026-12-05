@@ -766,5 +766,4 @@ pub use self::model::*;
 pub use self::paint::*;
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/menu_tests.rs"]
 mod tests;

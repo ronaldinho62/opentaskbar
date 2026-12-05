@@ -207,5 +207,4 @@ pub fn clamp_numeric(buffer: &mut String, min: f64, max: f64) {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/text_input_tests.rs"]
 mod tests;

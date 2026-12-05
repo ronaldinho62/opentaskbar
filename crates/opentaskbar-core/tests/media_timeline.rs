@@ -197,7 +197,7 @@ fn pause_freezes_the_clock_and_seek_replaces_the_position() {
 /// source-level bridge is enough to detect drift without a circular dependency.
 #[test]
 fn production_media_helpers_keep_the_reference_guards() {
-    const MEDIA_EXT: &str = "crates/opentaskbar-app/src/widgets/media_ext.rs";
+    const MEDIA_EXT: &str = "crates/opentaskbar-widgets/src/media_ext.rs";
     let source = common::source(MEDIA_EXT);
     assert!(source.contains("pub fn format_time(secs: u64)"));
     assert!(source.contains("pub fn seek_ratio(position: u64, duration: u64)"));
@@ -216,7 +216,7 @@ fn production_media_helpers_keep_the_reference_guards() {
 #[test]
 fn production_librewolf_timeline_and_confirm_seek_contract() {
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/media_ext.rs",
+        "crates/opentaskbar-widgets/src/media_ext.rs",
         &[
             "pub fn librewolf_timeline(source_app_id: &str, title: &str)",
             "pub fn confirm_seek(",

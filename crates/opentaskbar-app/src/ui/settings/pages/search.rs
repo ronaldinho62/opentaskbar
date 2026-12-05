@@ -23,6 +23,11 @@ impl SettingsView {
         }
         if let Some(expand) = entry.expand_widget {
             self.expanded_widget = Some(expand);
+            match expand {
+                "weather" => self.ensure_weather_cities_loaded(cx),
+                "prayer" => self.ensure_prayer_cities_loaded(cx),
+                _ => {}
+            }
         }
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
         // A fresh anchor is attached to the target row on the next render. Prepaint records

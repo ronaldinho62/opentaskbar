@@ -21,6 +21,11 @@ jobs:
   authorize:
     name: Authorize repository owner
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.release_info.outputs.tag_name }}
+      is_prerelease: ${{ steps.release_info.outputs.is_prerelease }}
     steps:
       - name: Require repository owner
         shell: bash
@@ -38,30 +43,14 @@ jobs:
             exit 1
           fi
 
-  build:
-    needs: authorize
-    name: Build, verify and package
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    outputs:
-      tag_name: ${{ steps.release_info.outputs.tag_name }}
-      version: ${{ steps.release_info.outputs.version }}
-      is_prerelease: ${{ steps.release_info.outputs.is_prerelease }}
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Rust toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
-      # The version gate runs as soon as the Rust toolchain is available and
-      # before any build: tag <-> Cargo workspace version <-> Rust MSIX.
       - name: Determine release tag
         id: release_info
         env:
@@ -75,7 +64,6 @@ jobs:
             echo "Invalid release tag: $tag" >&2
             exit 1
           fi
-          version="${BASH_REMATCH[1]}"
           channel="${BASH_REMATCH[2]}"
           cargo xtask gate version --tag "$tag"
           printf "Selected release tag: %s\n" "$tag"
@@ -83,31 +71,88 @@ jobs:
           if [[ "$channel" != stable || "$INPUT_PRERELEASE" == true ]]; then
             is_pre=true
           fi
-          printf 'tag_name=%s\nversion=%s\nis_prerelease=%s\n' "$tag" "$version" "$is_pre" >> "$GITHUB_OUTPUT"
+          printf 'tag_name=%s\nis_prerelease=%s\n' "$tag" "$is_pre" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: authorize
+    name: Build and verify ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    permissions:
+      contents: read
+    env:
+      ARCH: ${{ matrix.arch }}
+      CARGO_TARGET_DIR: artifacts/cargo-${{ matrix.arch }}
+      RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
 
       - name: Run Rust workspace tests
+        if: matrix.arch == 'x64'
         shell: bash
         run: cargo test --locked --workspace
 
-      - name: Build and package both architectures
+      - name: Build and verify release packages
         shell: bash
-        env:
-          RELEASE_TAG: ${{ steps.release_info.outputs.tag_name }}
-          PRERELEASE: ${{ steps.release_info.outputs.is_prerelease }}
         run: |
-          args=(--tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --install-tool --skip-target-install)
-          if [[ "$PRERELEASE" == true ]]; then args+=(--prerelease); fi
-          cargo xtask release all "${args[@]}"
+          cargo xtask release build --arch "$ARCH" --tag "$RELEASE_TAG" --skip-target-install
+          cargo xtask release msi --arch "$ARCH" --tag "$RELEASE_TAG" --install-tool
+          cargo xtask release msix --arch "$ARCH" --tag "$RELEASE_TAG"
+          cargo xtask gate portable --output-dir artifacts/release --executable-name "OpenTaskbar-$ARCH.exe" --architecture "$ARCH"
+          cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$RELEASE_TAG-win-$ARCH.msi" --architecture "$ARCH" --smoke-install --transform ":1055"
 
-      - name: Verify portable and MSI contracts
+      - name: Upload architecture inputs for assembly
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: package-${{ matrix.arch }}
+          path: |
+            artifacts/release/OpenTaskbar-${{ matrix.arch }}.exe
+            artifacts/msi-rust/*-win-${{ matrix.arch }}.msi
+            artifacts/msix-rust/*_${{ matrix.arch }}.msix
+            artifacts/release-provenance/*.json
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    needs: [authorize, build]
+    name: Assemble release inventory
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Restore both architectures and their provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Package and verify the complete release
         shell: bash
         env:
-          RELEASE_TAG: ${{ steps.release_info.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
+          PRERELEASE: ${{ needs.authorize.outputs.is_prerelease }}
         run: |
-          for arch in x64 x86; do
-            cargo xtask gate portable --output-dir artifacts/release --executable-name "OpenTaskbar-$arch.exe" --architecture "$arch"
-            cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$RELEASE_TAG-win-$arch.msi" --architecture "$arch" --smoke-install --transform ":1055"
-          done
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          args=(--complete --tag "$RELEASE_TAG" --commit "$GITHUB_SHA")
+          if [[ "$PRERELEASE" == true ]]; then args+=(--prerelease); fi
+          cargo xtask release package "${args[@]}"
           cargo xtask release verify --complete --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"
 
       - name: Upload release assets
@@ -129,7 +174,7 @@ jobs:
 
   publish:
     name: Attest and publish GitHub Release
-    needs: build
+    needs: [authorize, assemble]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -156,7 +201,7 @@ jobs:
       - name: Verify downloaded inventory before attestation
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.build.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
@@ -187,7 +232,7 @@ jobs:
       - name: Refuse a tag pointing to a different commit
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.build.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
         run: |
           refs=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")
           if [[ -n "$refs" ]]; then
@@ -200,10 +245,10 @@ jobs:
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
-          tag_name: ${{ needs.build.outputs.tag_name }}
+          tag_name: ${{ needs.authorize.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
           draft: false
-          prerelease: ${{ needs.build.outputs.is_prerelease == 'true' }}
+          prerelease: ${{ needs.authorize.outputs.is_prerelease == 'true' }}
           body_path: artifacts/release/release-notes.md
           generate_release_notes: false
           overwrite_files: true
@@ -222,7 +267,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.build.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
         run: |
           release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" | jq -s add > "$RUNNER_TEMP/release-assets.json"

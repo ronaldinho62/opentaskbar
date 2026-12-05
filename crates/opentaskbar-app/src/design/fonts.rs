@@ -289,7 +289,6 @@ pub fn control_min_height(base_height: f32, text_base_size: f32, vertical_inset:
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/fonts_tests.rs"]
 mod tests;
 
 // ---- Bundled assets (WS-F) ----
@@ -778,5 +777,4 @@ impl AssetSource for EmbeddedAssets {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/fonts_asset_tests.rs"]
 mod asset_tests;

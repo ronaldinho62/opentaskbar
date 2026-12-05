@@ -2467,7 +2467,6 @@ pub(crate) use imp::{
 };
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/spatial_glass_tests.rs"]
 mod tests;
 
 #[cfg(test)]

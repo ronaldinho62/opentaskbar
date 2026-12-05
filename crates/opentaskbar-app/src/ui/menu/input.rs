@@ -32,6 +32,16 @@ pub fn menu_key_action(msg: u32, wparam: WPARAM) -> MenuKeyAction {
     }
 }
 
+/// True when the window that just took focus is a screen-capture overlay, so
+/// the open menu must stay visible and be part of the screenshot
+/// (Win+Shift+S / Snipping Tool, ShareX, Lightshot, Greenshot, Flameshot,
+/// Snipaste). A null/foreign window closes the menu as before.
+#[must_use]
+fn screen_capture_keeps_menu_open(hwnd: HWND) -> bool {
+    crate::platform::privacy_dots::is_screen_capture_window(hwnd)
+        || crate::platform::win32::is_screen_capture_overlay_active_foreground()
+}
+
 pub fn menu_row_emphasis(
     index: usize,
     pointer_hover: Option<usize>,
@@ -765,7 +775,7 @@ unsafe extern "system" fn menu_wnd_proc(
                         .as_ref()
                         .is_some_and(|sub| sub.hwnd == other)
                 };
-                if !is_own_sub {
+                if !is_own_sub && !screen_capture_keeps_menu_open(other) {
                     unsafe {
                         (*session_ptr).done.store(true, Ordering::Release);
                     }
@@ -782,7 +792,7 @@ unsafe extern "system" fn menu_wnd_proc(
                         .as_ref()
                         .is_some_and(|sub| sub.hwnd == other)
                 };
-                if !is_own_sub {
+                if !is_own_sub && !screen_capture_keeps_menu_open(other) {
                     unsafe {
                         (*session_ptr).done.store(true, Ordering::Release);
                     }

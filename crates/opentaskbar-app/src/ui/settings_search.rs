@@ -899,7 +899,6 @@ fn normalize(value: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/settings_search_tests.rs"]
 mod tests;
 
 // --- Dynamic search catalogue (reference SettingsWindow.Search.cs parity) ---
@@ -1192,5 +1191,4 @@ impl SearchCatalog {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/settings_search_dynamic_tests.rs"]
 mod dynamic_tests;

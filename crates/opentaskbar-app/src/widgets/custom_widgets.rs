@@ -1792,5 +1792,4 @@ pub fn icon_for(chip: &CustomChip, id: &str, settings: &DockSettings) -> WidgetI
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/custom_widgets_tests.rs"]
 mod tests;

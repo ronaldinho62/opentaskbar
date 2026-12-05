@@ -1636,8 +1636,7 @@ impl DockState {
         // A hidden dock is fully transparent to input: no bottom HTCLIENT band.
         // Reveal is driven by the WH_MOUSE_LL hook (WM_APP_EDGE_REVEAL), not by
         // this window receiving a mouse message at the screen edge.
-        let any_drag =
-            self.drag.is_some() || self.stack_drag.is_some() || self.widget_drag.is_some();
+        let any_drag = self.any_drag_active();
         if crate::dock::autohide::dock_input_transparent(
             self.target_hidden,
             any_drag,
@@ -1872,9 +1871,12 @@ fn resting_input_band(
 
 impl DockState {
     /// Keeps the window region in step with what may draw in the headroom: the whole
-    /// window while the pointer is over dock content, a gesture runs or anything
-    /// animates; only the resting input band otherwise, so apps under the empty
-    /// headroom receive their clicks. Win32 is touched only on a change.
+    /// window while the pointer is over dock content or a gesture runs; only the
+    /// resting input band otherwise, so apps under the empty headroom receive their
+    /// clicks. Animation alone must not keep the headroom: hover magnification and
+    /// tooltips need it only while the pointer is over content, and a stale full
+    /// region would silently block the app behind it. Win32 is touched only on a
+    /// change.
     pub(crate) fn sync_input_region(&mut self) {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
@@ -1888,8 +1890,7 @@ impl DockState {
             || self.stack_drag.is_some()
             || self.widget_drag.is_some()
             || self.resize_drag.is_some()
-            || self.scroll_pan.is_some()
-            || self.is_animating();
+            || self.scroll_pan.is_some();
         let band = if busy {
             None
         } else {

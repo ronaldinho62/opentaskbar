@@ -572,7 +572,7 @@ impl DynamicIslandWindow {
         let rt = runtime.get();
         self.page_ids
             .iter()
-            .map(|id| sanitize_width(rt.widget_width_dips(id)))
+            .map(|id| sanitize_width(rt.widget_width_dips_with_settings(id, &self.settings)))
             .collect()
     }
 

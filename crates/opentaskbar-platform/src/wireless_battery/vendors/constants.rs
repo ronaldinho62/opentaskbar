@@ -1,0 +1,9 @@
+use crate::wireless_battery::vendors::*;
+
+pub const HIDPP_SHORT_REPORT: u8 = 0x10;
+pub const HIDPP_LONG_REPORT: u8 = 0x11;
+pub const HIDPP_SOFTWARE_ID: u8 = 0x0A;
+pub const HIDPP_FEATURE_BATTERY_STATUS: u16 = 0x1000;
+pub const HIDPP_FEATURE_BATTERY_VOLTAGE: u16 = 0x1001;
+pub const HIDPP_FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
+pub const HIDPP_FEATURE_DEVICE_NAME: u16 = 0x0005;

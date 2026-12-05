@@ -67,10 +67,12 @@ pub(crate) const WM_APP_VOLUME_CHANGED: u32 = WM_APP + 0x27;
 pub(crate) const WM_APP_AUDIO_ENDPOINT_CHANGED: u32 = WM_APP + 0x28;
 /// An app set, changed or cleared its taskbar overlay badge (`taskbar_overlay`).
 pub(crate) const WM_APP_OVERLAY_ICONS: u32 = WM_APP + 0x29;
-/// A dock must rescan for a fullscreen app on its monitor (`post_fullscreen_recheck`).
-pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
 /// The pointer moved off dock content into the headroom (`sync_input_region`).
 pub(crate) const WM_APP_INPUT_REGION: u32 = WM_APP + 0x2B;
+/// A dock must rescan for a fullscreen app on its monitor (`post_fullscreen_recheck`).
+pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
+/// The window picker activated another app; re-read the external foreground.
+pub(crate) const WM_APP_EXTERNAL_FOREGROUND: u32 = WM_APP + 0x2C;
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
 pub(crate) const VOLUME_KEY_UP: usize = 1;
 pub(crate) const VOLUME_KEY_DOWN: usize = 2;
@@ -595,6 +597,9 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         // Volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD). Injected keys are
         // included: keyboard volume knobs are often driven by vendor software that injects
         // them, and OpenTaskbar itself never injects volume keys, so this cannot loop.
+        // Trade-off: a tool that changes the endpoint through Core Audio *and* injects the
+        // key as a notification gets one extra step from us. Skipping injected keys instead
+        // would drop the HUD for vendor knobs, which is the delay this hook exists to fix.
         if is_key_down && REPLACE_VOLUME_OSD.load(Ordering::Relaxed) {
             let volume_action = match info.vk_code {
                 VK_VOLUME_MUTE_CODE => Some(VOLUME_KEY_MUTE),
@@ -835,6 +840,22 @@ pub(crate) fn post_fullscreen_recheck() {
     }
 }
 
+/// Tells every dock that another app was activated by the window picker, so the
+/// dock records it for the click-to-toggle bridge.
+pub(crate) fn post_external_foreground_changed() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: posting to a dock window; a destroyed window only makes it fail.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_EXTERNAL_FOREGROUND, 0, 0);
+        }
+    }
+}
 pub fn install_notification_alert_hook() -> HANDLE {
     unsafe {
         SetWinEventHook(
@@ -1123,13 +1144,14 @@ pub fn run(mut settings: DockSettings) {
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
+
         for (mut monitor, is_main) in target_monitors {
-            let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             // The user's per-display dock size lays the dock out as if the display had that DPI.
             monitor.dpi_scale *= settings.display_dock_scale(&monitor.device_name) as f32;
             let dpi_scale = monitor.dpi_scale;
             let mon_handle = monitor.handle;
             let monitor_is_primary = monitor.is_primary;
+            let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             let light_strip = dock_layout == layout::SecondaryLayout::LightStrip;
             let initial_count = if light_strip { 0 } else { initial_slots.len() };
             let monitor_effective = EffectiveMetrics::for_monitor(

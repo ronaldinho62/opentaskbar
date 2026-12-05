@@ -265,7 +265,7 @@ fn production_pinned_group_tokens_match_the_reference() {
     assert!(source.contains("pub fn apply_pinned_groups("));
     assert!(source.contains("PINNED_LEAD_TOKENS"));
     assert!(
-        common::source("crates/opentaskbar-app/tests/unit/dock/layout_tests.rs")
+        common::source("crates/opentaskbar-app/src/dock/layout/tests.rs")
             .contains("reference_pinned_group_vectors_call_the_production_function"),
         "the reference vectors must call the real app-side function"
     );

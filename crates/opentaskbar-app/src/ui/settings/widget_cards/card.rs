@@ -269,6 +269,11 @@ impl SettingsView {
                     this.expanded_widget = if this.expanded_widget == Some(wid) {
                         None
                     } else {
+                        match wid {
+                            "weather" => this.ensure_weather_cities_loaded(cx),
+                            "prayer" => this.ensure_prayer_cities_loaded(cx),
+                            _ => {}
+                        }
                         Some(wid)
                     };
                     cx.notify();

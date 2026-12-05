@@ -860,5 +860,4 @@ pub fn open_folder(title: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/prompt_tests.rs"]
 mod tests;

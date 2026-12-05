@@ -174,5 +174,4 @@ pub fn parse_hex(text: &str) -> Option<Rgba> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/brush_tests.rs"]
 mod tests;

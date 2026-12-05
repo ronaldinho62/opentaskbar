@@ -673,7 +673,18 @@ pub fn netspeed_width_dips(compact: bool) -> f32 {
 
 /// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).
 pub fn prayer_width_dips(compact: bool) -> f32 {
-    if compact { 90.0 } else { 152.0 }
+    prayer_width_dips_for(compact, false)
+}
+
+/// Prayer chip width; the localized hours+minutes countdown needs extra room.
+pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
+    if compact {
+        90.0
+    } else if hours {
+        176.0
+    } else {
+        152.0
+    }
 }
 
 /// Dynamic Storage chip width from fixed drives only + compact mode (`primary_only`).
@@ -857,5 +868,4 @@ pub fn hardware_install_allowed(id: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/registry_tests.rs"]
 mod tests;

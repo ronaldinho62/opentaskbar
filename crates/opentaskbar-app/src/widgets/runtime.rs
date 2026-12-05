@@ -692,6 +692,7 @@ impl WidgetRuntime {
             // measurement window for a chip nobody can see.
             self.speedtest.cancel();
             self.speedtest_started_at = None;
+            self.net_monitor.release();
         }
         if released & REL_STORAGE != 0 {
             set_chip_storage_ratios(HashMap::new());
@@ -880,7 +881,8 @@ impl WidgetRuntime {
         let prayer_compact = setting_bool(settings, "PrayerCompactMode", false)
             || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                 == WidgetDensityMode::Compact;
-        self.prayer_width = prayer_width_dips(prayer_compact);
+        let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
+        self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
         self.netspeed_width =
             netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false));
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
@@ -1009,6 +1011,7 @@ impl WidgetRuntime {
                 self.net_up_history.clear();
             }
             self.poll_speedtest(now);
+            self.net_monitor.poll(now);
         }
         if settings.is_widget_enabled("weather") {
             if !self
@@ -1309,7 +1312,9 @@ impl WidgetRuntime {
                 let compact = setting_bool(settings, "PrayerCompactMode", false)
                     || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                         == WidgetDensityMode::Compact;
-                prayer_width_dips(compact)
+                let hours =
+                    setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
+                prayer_width_dips_for(compact, hours)
             }
             "netspeed" => netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false)),
             "stats" => stats_width_dips(self.stats_col_count),
@@ -1335,7 +1340,7 @@ impl WidgetRuntime {
                 bluetooth_width_dips(visible_count)
             }
             "aiusage_claude" | "aiusage_codex"
-                if telemetry::AiPercentMode::from_settings(settings)
+                if telemetry::AiPercentMode::for_provider(settings, canonical)
                     != telemetry::AiPercentMode::Off =>
             {
                 widget_descriptor(canonical).map_or(96.0, |d| d.width_dips)

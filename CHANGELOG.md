@@ -31,6 +31,7 @@ gated against it by `cargo xtask gate version`.
 
 - Flattened the Rust workspace into the repository root: `Cargo.toml`, `Cargo.lock`, `crates/` and the merged README now live at the top level; bundled data lives in `resources/fonts/`, `resources/assets/` and `resources/themes/`. CI path filters, packaging scripts, docs and test helpers resolve paths from the new root.
 - MSIX packaging uses `packaging/msix/AppxManifest.Rust.xml`; the release workflow builds x64/x86 Rust EXEs, ZIPs and MSI installers from the same portable payload.
+- Local `dev` and `test` builds now keep only line tables for workspace crates and drop debug info for dependencies, which shrinks the debug PDB and target directory. Full debug info is available with `cargo build --profile debugging`; see `.github/CONTRIBUTING.md`.
 
 ### Behavior and UI
 

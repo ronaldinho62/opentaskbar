@@ -815,8 +815,16 @@ impl DockState {
                     wv.pulsing = pulse;
                     if pulse {
                         self.dcomp.pulse_node_opacity(&wv.node, 0.25, 1.2);
+                        // A collapsed chip draws its summary node, so pulse the
+                        // visible surface too instead of the clipped full chip.
+                        if let Some(summary) = &wv.summary_node {
+                            self.dcomp.pulse_node_opacity(summary, 0.25, 1.2);
+                        }
                     } else {
                         wv.node.set_opacity(1.0);
+                        if let Some(summary) = &wv.summary_node {
+                            summary.set_opacity(1.0);
+                        }
                     }
                 }
                 wv.set_chip_opacity(1.0);

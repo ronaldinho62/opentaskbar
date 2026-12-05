@@ -1,8 +1,131 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
+use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
+use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
+use opentaskbar_platform::net_monitor::setup::SetupAction;
 
 impl WidgetRuntime {
+    pub(crate) fn weather_spec(
+        snap: &telemetry::WeatherCache,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let dash_or = |s: &str| {
+            if s.is_empty() {
+                "—".to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let city = if snap.city.is_empty() {
+            settings.weather_city.clone()
+        } else {
+            snap.city.clone()
+        };
+        // Chip, flyout and tooltip all use the same effective unit / formatting.
+        let (temp, feels, today_range) = weather_display(snap, settings);
+        let unit = weather_unit(settings);
+        let wind = snap.formatted_wind(unit);
+        let atmosphere = (!snap.temp_c.is_empty()).then(|| {
+            SurfaceAtmosphere::Weather(
+                snap.kind,
+                SkyTime::from_minutes(telemetry::local_minutes_of_day()),
+            )
+        });
+        let dark_icon = is_dark
+            || (atmosphere.is_some()
+                && settings.widget_background
+                    == opentaskbar_core::settings::SurfaceBackground::TrueBlack);
+        let mut blocks = vec![
+            FlyoutBlock::HeroHeader {
+                glyph: if atmosphere.is_some_and(SurfaceAtmosphere::is_clear_night) {
+                    0xe708
+                } else {
+                    weather_icon_glyph(snap.kind)
+                },
+                glyph_color: weather_icon_color(snap.kind, dark_icon),
+                title: if city.is_empty() {
+                    loc::t("WidgetWeather")
+                } else {
+                    city.clone()
+                },
+                subtitle: Some(if snap.condition.is_empty() {
+                    loc::t("WidgetWeather")
+                } else {
+                    snap.condition.clone()
+                }),
+                right_value: Some(if snap.temp_c.is_empty() {
+                    "—".to_owned()
+                } else {
+                    temp
+                }),
+            },
+            // Balanced 2×2 metric grid (Feels Like, Humidity, Wind, Today Hi/Lo).
+            FlyoutBlock::MetricTiles(vec![
+                (
+                    loc::t("FeelsLikeLabel"),
+                    if snap.feels_like.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        feels
+                    },
+                ),
+                (loc::t("WeatherHumidity"), dash_or(&snap.humidity)),
+                (loc::t("WeatherWind"), dash_or(&wind)),
+                (loc::t("WeatherToday"), dash_or(&today_range)),
+            ]),
+            FlyoutBlock::StatRow {
+                label: loc::t("WeatherSource"),
+                value: "Open-Meteo".to_owned(),
+            },
+        ];
+        if !snap.forecast_days.is_empty() {
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("WeatherForecast3Days"),
+                value: String::new(),
+            });
+            for (i, (day, condition, high_low)) in snap.forecast_days.iter().take(3).enumerate() {
+                let value = if let Some((Some(hi), Some(lo))) = snap.forecast_hi_lo_c.get(i) {
+                    format!(
+                        "{} / {}",
+                        telemetry::format_temperature(*hi, unit),
+                        telemetry::format_temperature(*lo, unit)
+                    )
+                } else {
+                    high_low.clone()
+                };
+                let kind = snap
+                    .forecast_kinds
+                    .get(i)
+                    .copied()
+                    .unwrap_or(WeatherKind::Cloudy);
+                blocks.push(FlyoutBlock::GlyphStatRow {
+                    glyph: weather_icon_glyph(kind),
+                    glyph_color: weather_icon_color(kind, dark_icon),
+                    icon: None,
+                    label: day.clone(),
+                    detail: Some(condition.clone()),
+                    value,
+                });
+            }
+        }
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            1,
+            loc::t("AiUsageRefresh"),
+            false,
+        )]));
+        FlyoutSpec {
+            atmosphere,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 312.0,
+            blocks,
+        }
+    }
+
     pub(crate) fn prayer_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
         let mut blocks = Vec::new();
         let mut buttons = Vec::new();
@@ -75,7 +198,7 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
-            atmosphere: self.prayer_period(settings),
+            atmosphere: self.prayer_period(settings).map(SurfaceAtmosphere::Prayer),
             title: widget_name("prayer"),
             subtitle: Some(settings.prayer_city.clone()),
             width_dips: 320.0,
@@ -144,7 +267,9 @@ impl WidgetRuntime {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
+                info.hour * 60 + info.minute,
+            ))),
             title: String::new(),
             subtitle: None,
             width_dips: 316.0,
@@ -826,5 +951,126 @@ impl WidgetRuntime {
     /// do so (on the dock UI thread that chain blocks the WH_MOUSE_LL hook owner).
     pub(crate) fn flyout_settings_changed(id: &str, live_change: bool) -> bool {
         live_change && matches!(id, "quicksettings" | "bluetoothbattery" | "media")
+    }
+}
+
+/// NetSpeed flyout click ids of the per-application section (the speed test
+/// owns 1..=4 and Network Settings 5).
+pub(crate) const NET_APPS_NOW_ID: u32 = 20;
+pub(crate) const NET_APPS_LAST_HOUR_ID: u32 = 21;
+pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
+pub(crate) const NET_APPS_DISABLE_ID: u32 = 23;
+/// Applications listed in the NetSpeed flyout.
+const NET_APPS_LIMIT: usize = 5;
+
+impl WidgetRuntime {
+    /// Per-application section of the NetSpeed flyout: the busiest apps while
+    /// the network monitor runs, otherwise what it is doing or the way to turn
+    /// it on.
+    pub(crate) fn net_apps_blocks(&self, is_dark: bool) -> Vec<FlyoutBlock> {
+        let pal = design::palette(is_dark);
+        let monitor = &self.net_monitor;
+        let status = monitor.status();
+        let rows = monitor.rows(NET_APPS_LIMIT);
+        let (status_label, status_color) = match status {
+            NetMonitorStatus::Running => (
+                loc::t_fmt("NetworkAppsActive", &[&rows.len().to_string()]),
+                pal.success,
+            ),
+            NetMonitorStatus::Idle
+            | NetMonitorStatus::Checking
+            | NetMonitorStatus::Starting
+            | NetMonitorStatus::Configuring(SetupAction::Install) => {
+                (loc::t("NetworkAppsStarting"), pal.text_secondary)
+            }
+            NetMonitorStatus::Configuring(SetupAction::Uninstall) => {
+                (loc::t("NetworkAppsTurningOff"), pal.text_secondary)
+            }
+            NetMonitorStatus::NotInstalled => (loc::t("WidgetDetailOff"), pal.text_secondary),
+            NetMonitorStatus::NeedsUpdate => (loc::t("NetworkAppsNeedsUpdate"), pal.warning),
+            NetMonitorStatus::Failed => (loc::t("NetworkAppsFailed"), pal.danger),
+        };
+        let installed = matches!(
+            status,
+            NetMonitorStatus::Starting
+                | NetMonitorStatus::Running
+                | NetMonitorStatus::NeedsUpdate
+                | NetMonitorStatus::Failed
+        );
+        let mut blocks = vec![FlyoutBlock::StatusHeader {
+            title: loc::t("NetworkAppsTitle"),
+            status_label,
+            status_color,
+            action_id: installed.then_some(NET_APPS_DISABLE_ID),
+            action_label: installed.then(|| loc::t("NetworkAppsTurnOff")),
+        }];
+        match status {
+            NetMonitorStatus::Running => {
+                let window = monitor.window();
+                blocks.push(FlyoutBlock::ButtonBar(vec![
+                    (
+                        NET_APPS_NOW_ID,
+                        loc::t("NetworkAppsNow"),
+                        window == TrafficWindow::Now,
+                    ),
+                    (
+                        NET_APPS_LAST_HOUR_ID,
+                        loc::t("NetworkAppsLastHour"),
+                        window == TrafficWindow::LastHour,
+                    ),
+                ]));
+                if rows.is_empty() {
+                    blocks.push(FlyoutBlock::Note(loc::t(match window {
+                        TrafficWindow::Now => "NetworkAppsIdleNow",
+                        TrafficWindow::LastHour => "NetworkAppsIdleHour",
+                    })));
+                }
+                for row in rows {
+                    let (received, sent) = match window {
+                        TrafficWindow::Now => (
+                            telemetry::format_speed(row.received.round() as u64),
+                            telemetry::format_speed(row.sent.round() as u64),
+                        ),
+                        TrafficWindow::LastHour => (
+                            telemetry::format_bytes(row.received.round() as u64),
+                            telemetry::format_bytes(row.sent.round() as u64),
+                        ),
+                    };
+                    blocks.push(FlyoutBlock::GlyphStatRow {
+                        glyph: 0xE7FC,
+                        glyph_color: pal.accent,
+                        icon: row
+                            .exe_path
+                            .as_deref()
+                            .and_then(crate::platform::icon_cache::process_flyout_icon),
+                        label: row.name,
+                        detail: None,
+                        value: loc::t_fmt("NetworkAppTraffic", &[&received, &sent]),
+                    });
+                }
+            }
+            NetMonitorStatus::NotInstalled | NetMonitorStatus::Failed => {
+                blocks.push(FlyoutBlock::GlyphActionRow {
+                    id: NET_APPS_ENABLE_ID,
+                    glyph: 0xE774,
+                    glyph_color: pal.accent,
+                    title: loc::t("NetworkAppsEnable"),
+                    subtitle: Some(loc::t("NetworkAppsAdminOnce")),
+                    badge: None,
+                });
+            }
+            NetMonitorStatus::NeedsUpdate => {
+                blocks.push(FlyoutBlock::GlyphActionRow {
+                    id: NET_APPS_ENABLE_ID,
+                    glyph: 0xE777,
+                    glyph_color: pal.warning,
+                    title: loc::t("NetworkAppsUpdate"),
+                    subtitle: Some(loc::t("NetworkAppsAdminOnce")),
+                    badge: None,
+                });
+            }
+            _ => {}
+        }
+        blocks
     }
 }

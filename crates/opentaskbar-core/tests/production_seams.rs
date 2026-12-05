@@ -67,7 +67,7 @@ fn single_instance_mutex_is_windows_only() {
 
 #[test]
 fn production_radio_set_exposes_the_completion_wait_seam() {
-    const RADIO: &str = "crates/opentaskbar-app/src/platform/radio.rs";
+    const RADIO: &str = "crates/opentaskbar-platform/src/radio.rs";
     let source = common::source(RADIO);
     assert!(source.contains("pub fn set(kind: &str, on: bool) -> bool"));
     assert!(source.contains("fn wait_async_completed("));
@@ -81,8 +81,7 @@ fn production_radio_set_exposes_the_completion_wait_seam() {
 /// void Set action. Check the shipped bodies, not a local copy of the old seam.
 #[test]
 fn production_radio_set_spawns_a_detached_worker_and_polls_completion() {
-    let source =
-        common::source("crates/opentaskbar-app/src/platform/radio.rs").replace("\r\n", "\n");
+    let source = common::source("crates/opentaskbar-platform/src/radio.rs").replace("\r\n", "\n");
     let body_of = |marker: &str| -> &str {
         let at = source.find(marker).expect("production function must exist");
         let body = &source[at..];
@@ -177,7 +176,7 @@ fn night_light_blob(envelope: &[u8], payload: &[u8], bond: &[u8], on: bool) -> V
 
 #[test]
 fn night_light_payload_vectors_use_the_production_constants() {
-    const TELEMETRY: &str = "crates/opentaskbar-app/src/widgets/telemetry/night_light.rs";
+    const TELEMETRY: &str = "crates/opentaskbar-widgets/src/telemetry/night_light.rs";
     let source = common::source(TELEMETRY);
     let envelope = common::byte_array_const(&source, "ENVELOPE_PREFIX")
         .expect("ENVELOPE_PREFIX must be a byte array");
@@ -237,22 +236,22 @@ fn night_light_payload_vectors_use_the_production_constants() {
 #[test]
 fn production_night_light_round_trips_the_encoded_payload() {
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/telemetry.rs",
+        "crates/opentaskbar-widgets/src/telemetry.rs",
         &["mod night_light_tests"],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/widgets/telemetry/night_light.rs",
+        "crates/opentaskbar-widgets/src/telemetry/night_light.rs",
         &["fn encode_night_light_toggle(", "fn decode_night_light_on("],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/tests/unit/widgets/telemetry_night_light_tests.rs",
+        "crates/opentaskbar-widgets/tests/unit/telemetry_night_light_tests.rs",
         &[
             "night_light_encode_decode_round_trip",
             "encode_night_light_toggle(&[], on)",
             "decode_night_light_on(&encoded)",
         ],
     );
-    let source = common::source("crates/opentaskbar-app/src/widgets/telemetry/night_light.rs");
+    let source = common::source("crates/opentaskbar-widgets/src/telemetry/night_light.rs");
     let envelope = common::byte_array_const(&source, "ENVELOPE_PREFIX").unwrap();
     let payload = common::byte_array_const(&source, "PAYLOAD_PREFIX").unwrap();
     let bond = common::byte_array_const(&source, "BOND_HEADER").unwrap();
@@ -384,7 +383,7 @@ fn production_enumerate_monitors_matches_the_seam() {
         ],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/tests/unit/platform/win32_tests.rs",
+        "crates/opentaskbar-app/src/platform/win32/tests.rs",
         &[
             "enumerate_monitors_seam_handles_negative_origins_and_dpi",
             "enumerate_monitors_seam_orders_primary_first_without_a_display",

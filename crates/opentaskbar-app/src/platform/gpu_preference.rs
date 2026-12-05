@@ -23,5 +23,4 @@ const _: u32 = NvOptimusEnablement;
 const _: i32 = AmdPowerXpressRequestHighPerformance;
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/gpu_preference_tests.rs"]
 mod tests;

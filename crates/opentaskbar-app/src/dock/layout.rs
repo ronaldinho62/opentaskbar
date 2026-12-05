@@ -27,5 +27,4 @@ pub use self::helpers::*;
 pub use self::policy::*;
 pub use self::sizing::*;
 #[cfg(test)]
-#[path = "../../tests/unit/dock/layout_tests.rs"]
 mod tests;

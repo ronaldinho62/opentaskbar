@@ -1361,5 +1361,4 @@ pub(crate) fn theme_test_guard() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/theme_tests.rs"]
 mod tests;

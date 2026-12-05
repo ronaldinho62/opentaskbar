@@ -58,6 +58,11 @@ impl DockState {
             .stack_size(256 * 1024)
             .spawn(move || {
                 let (lock, cvar) = &*signal;
+                // Last time a VSync tick was actually posted. If `tick_pending`
+                // stays set without the window processing it (a modal message
+                // loop removed it, or the post was lost), the producer would
+                // otherwise stall forever and freeze every animation.
+                let mut last_post = Instant::now();
                 loop {
                     {
                         let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -97,6 +102,21 @@ impl DockState {
                         let posted = unsafe { PostMessageW(hwnd_val as HWND, WM_APP_VSYNC, 0, 0) };
                         if posted == 0 {
                             tick_pending.store(false, Ordering::Release);
+                        } else {
+                            last_post = Instant::now();
+                        }
+                    } else if last_post.elapsed() > Duration::from_millis(120) {
+                        // The pending tick never reached the window. Force a new
+                        // one so a lost message cannot freeze the animation loop.
+                        tick_pending.store(false, Ordering::Release);
+                        if !tick_pending.swap(true, Ordering::AcqRel) {
+                            let posted =
+                                unsafe { PostMessageW(hwnd_val as HWND, WM_APP_VSYNC, 0, 0) };
+                            if posted == 0 {
+                                tick_pending.store(false, Ordering::Release);
+                            } else {
+                                last_post = Instant::now();
+                            }
                         }
                     }
                 }
@@ -182,6 +202,8 @@ impl DockState {
 
     pub(crate) fn pause_for_suspension(&mut self) {
         self.cancel_genie(false);
+        // Cached snapshots live in GPU memory and may not survive a display loss.
+        self.genie_cache.clear();
         self.set_animating(false);
         self.last_frame = None;
         self.last_animation_request = None;
@@ -212,6 +234,9 @@ impl DockState {
     }
 
     pub(crate) fn resume_from_suspension(&mut self) {
+        // A display-off transition can invalidate the D3D device silently;
+        // rebuild the Genie renderer so it does not stay half-dead.
+        super::genie::reset_renderer(&self.settings);
         unsafe {
             let hwnd = self.hwnd as HWND;
             SetTimer(hwnd, TIMER_POLL, 800, None);
@@ -296,6 +321,9 @@ impl DockState {
     }
 
     pub(crate) fn has_pending_motion(&self, now: Instant) -> bool {
+        if self.genie.is_some() {
+            return true;
+        }
         if self.has_pending_hover_effect(now) {
             return true;
         }
@@ -1178,10 +1206,14 @@ impl DockState {
 
     /// Arms `TIMER_CLOCK_SECOND` for just after the next wall-clock second, so
     /// a seconds clock ticks in step with the system clock; disarms it when no
-    /// seconds clock is shown.
+    /// seconds clock is shown or the dock is not visible.
     pub(crate) fn sync_clock_second_timer(&self) {
         let hwnd = self.hwnd as HWND;
-        if self.is_suspended() || self.seconds_clock_index().is_none() {
+        if self.is_suspended()
+            || self.target_hidden
+            || self.fullscreen_on_own_monitor
+            || self.seconds_clock_index().is_none()
+        {
             // SAFETY: killing a timer of this window; a missing timer is a no-op.
             let _ = unsafe { KillTimer(hwnd, TIMER_CLOCK_SECOND) };
             return;
@@ -1199,23 +1231,36 @@ impl DockState {
     /// quota window resets. Returns `true` when the blinking set changed.
     pub(crate) fn check_ai_quota_resets(&mut self) -> bool {
         use crate::widgets::telemetry::{
-            AI_RESET_BLINK_SETTING, AI_RESET_NOTIFY_SETTING, AI_SESSION_PROVIDERS,
-            ai_provider_meta, unix_now_ms,
+            AI_SESSION_PROVIDERS, ai_provider_meta, ai_reset_blink_enabled,
+            ai_reset_notify_enabled, unix_now_ms,
         };
-        let notify = widgets::setting_bool(&self.settings, AI_RESET_NOTIFY_SETTING, false);
-        let blink = widgets::setting_bool(&self.settings, AI_RESET_BLINK_SETTING, false);
         let alerts_before = self.ai_reset_alerts.len();
-        if !blink {
-            self.ai_reset_alerts.clear();
+        // Per-widget overrides: a disabled provider neither fires nor keeps a
+        // stale blink, while the others keep working.
+        let mut providers = Vec::with_capacity(AI_SESSION_PROVIDERS.len());
+        let mut any_enabled = false;
+        for provider in AI_SESSION_PROVIDERS {
+            let enabled = self.settings.is_widget_enabled(provider);
+            let notify = enabled && ai_reset_notify_enabled(&self.settings, provider);
+            let blink = enabled && ai_reset_blink_enabled(&self.settings, provider);
+            if !blink {
+                self.ai_reset_alerts.retain(|id| *id != provider);
+            }
+            // A disabled provider (or one with both alerts off) must not keep a
+            // pending watch, or re-enabling it would fire a stale reset alert.
+            if !enabled || (!notify && !blink) {
+                self.ai_reset_watches.retain(|(id, _)| *id != provider);
+            }
+            any_enabled |= notify || blink;
+            providers.push((provider, notify, blink));
         }
-        if !notify && !blink {
+        if !any_enabled {
             self.ai_reset_watches.clear();
             return self.ai_reset_alerts.len() != alerts_before;
         }
         let now_ms = unix_now_ms();
-        for provider in AI_SESSION_PROVIDERS {
-            if !self.settings.is_widget_enabled(provider) {
-                self.ai_reset_alerts.retain(|id| *id != provider);
+        for (provider, notify, blink) in providers {
+            if !notify && !blink {
                 continue;
             }
             let reset_ms = self.widget_runtime.ai_session_reset_ms(provider);

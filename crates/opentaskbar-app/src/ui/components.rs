@@ -684,5 +684,4 @@ pub use self::search::*;
 pub use self::text::*;
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/components_tests.rs"]
 mod tests;

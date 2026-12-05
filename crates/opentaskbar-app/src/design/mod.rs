@@ -318,9 +318,8 @@ pub fn widget_fit_scale(pill_h_dips: f32) -> f32 {
 
 /// Convert a provider's consumed quota into the remaining presentation ratio.
 pub fn remaining_quota_ratio(used: f32) -> f32 {
-    (1.0 - used).clamp(0.0, 1.0)
+    opentaskbar_widgets::telemetry::remaining_quota_ratio(used)
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/mod_tests.rs"]
 mod tests;

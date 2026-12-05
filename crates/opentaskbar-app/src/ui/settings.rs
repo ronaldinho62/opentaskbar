@@ -189,7 +189,6 @@ pub fn run_settings_window() {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/ui/settings_tests.rs"]
 mod tests;
 
 #[cfg(test)]

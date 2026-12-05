@@ -923,5 +923,4 @@ unsafe extern "system" fn preview_wnd_proc(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/preview_tests.rs"]
 mod tests;

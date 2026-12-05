@@ -1,41 +1,46 @@
 //! Windows platform interop, app pin discovery, background icon extraction,
 //! update checks, notifications and vendor integrations.
 //!
-//! Shared helpers live in [`com`], [`http`], [`json_ext`] and
-//! [`win32_helpers`]; modules that own a specific API keep their own plumbing.
+//! Core Win32/WinRT platform modules live in the standalone `opentaskbar-platform`
+//! crate (zero `gpui` dependency) and are re-exported here alongside the small
+//! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
-pub mod app_identity;
-pub mod com;
-pub mod core_audio;
-pub mod country_city;
-pub mod cursor_auth;
+pub use opentaskbar_platform::{
+    core_audio, cursor_auth, http, hud_monitor, icon_pack, json_ext, jumplist, logon_task,
+    notification_listener, pins, privacy_dots, radio, render_mode, shell_files, shell_shortcuts_ex,
+    start_menu_state, startup_registration, taskbar_overlay, taskbar_pin_monitor, toast, tray_host,
+    win32_ex, win32_helpers, wireless_battery,
+};
+
 pub mod gpu_preference;
-pub mod http;
-pub mod hud_monitor;
-pub mod icon_cache;
-pub mod icon_pack;
-pub mod json_ext;
-pub mod jumplist;
-pub mod logon_task;
-pub mod notification_listener;
-pub mod pins;
-pub mod privacy_dots;
-pub mod radio;
-pub mod render_mode;
-pub mod shell_files;
-pub mod shell_shortcuts_ex;
-pub mod start_menu_state;
-pub mod startup_registration;
-pub mod taskbar_overlay;
-pub mod taskbar_pin_monitor;
+
+pub mod country_city {
+    pub use opentaskbar_platform::country_city::*;
+
+    /// Best-effort Windows geolocation wired to the telemetry reverse geocoder.
+    pub fn geolocate() -> Option<(String, String)> {
+        opentaskbar_platform::country_city::geolocate_with(|lat, lon, lang| {
+            crate::widgets::telemetry::reverse_geocode(lat, lon, lang)
+                .map(|geo| (geo.country, geo.name))
+        })
+    }
+}
+
+pub mod icon_cache {
+    pub use opentaskbar_platform::icon_cache::*;
+
+    /// Converts a cached process executable icon directly into a `FlyoutIcon`.
+    pub fn process_flyout_icon(exe_path: &str) -> Option<crate::ui::flyout::FlyoutIcon> {
+        let raw = opentaskbar_platform::icon_cache::extract_process_icon_cached(exe_path)?;
+        Some(crate::ui::flyout::FlyoutIcon {
+            width: raw.width,
+            height: raw.height,
+            bgra: raw.pixels.to_vec(),
+        })
+    }
+}
+
 pub mod theme_packs;
-pub mod toast;
-pub mod tray_host;
-pub mod tray_icon_host;
 pub mod update;
 pub mod volume_watch;
 pub mod win32;
-pub mod win32_ex;
-pub mod win32_helpers;
-pub mod wireless_battery;
-pub mod wireless_vendors_ext;

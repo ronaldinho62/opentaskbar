@@ -11,6 +11,12 @@
 //!
 //! Folder Stacks and App Groups are dock-only helpers; Show Desktop is a shell action.
 //! User-created widgets are loaded dynamically and are not part of these built-in counts.
+//!
+//! Core widget telemetry providers, media/lyrics state machines, diagnostics,
+//! raw UIA helpers, bounded artwork decoding, hover coordination, ambient
+//! palette extraction, and poll snapshot caching live in the standalone
+//! `opentaskbar-widgets` crate (zero `gpui` dependency) and are re-exported
+//! here alongside the registry/catalog metadata and dock/flyout adapters.
 
 // Public API is re-exported for the dock and UI layers. Most of those re-exports are used by
 // other crates / test harnesses only, so silence `dead_code` at the re-export sites below.
@@ -20,19 +26,48 @@
 pub mod ai_flyout;
 pub mod catalog_ops;
 pub mod custom_widgets;
-pub mod diagnostics;
 pub mod focus_break;
-pub mod hover;
-pub mod lyrics;
-pub mod media_ambient;
-pub mod media_ext;
+mod media_flyout;
 pub mod registry;
 pub mod speedtest;
-pub mod telemetry;
-pub mod uia_raw;
 pub mod widget_icons;
 pub mod widget_screenshot;
-pub mod widget_snapshot;
+
+pub use opentaskbar_widgets::{
+    diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
+};
+
+pub mod media_ext {
+    pub use super::media_flyout::build_media_flyout;
+    pub use opentaskbar_widgets::media_ext::*;
+}
+
+pub mod telemetry {
+    pub use opentaskbar_widgets::telemetry::*;
+
+    /// Spawns the single background prayer-time transaction and wakes `live_update`
+    /// when the refresh completes.
+    pub fn request_prayer_refresh(
+        state: &std::sync::Arc<std::sync::Mutex<PrayerRuntime>>,
+        key: PrayerRefreshKey,
+        manual: bool,
+        live_update: &std::sync::Arc<std::sync::Mutex<Option<crate::ui::flyout::LiveUpdateHandle>>>,
+    ) {
+        let live_update = std::sync::Arc::clone(live_update);
+        opentaskbar_widgets::telemetry::request_prayer_refresh_with(
+            state,
+            key,
+            manual,
+            move || {
+                if let Ok(slot) = live_update.lock()
+                    && let Some(handle) = slot.as_ref()
+                {
+                    handle.notify();
+                }
+            },
+        );
+    }
+}
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -82,14 +117,16 @@ pub use media_ext::{
     volume_from_wheel, volume_from_wheel_step,
 };
 #[allow(unused_imports)]
+pub use opentaskbar_widgets::{MediaTimelineRowLayout, media_timeline_row_layout};
+#[allow(unused_imports)]
 pub use registry::{
     BLUETOOTH_MAX_TILES, STATS_MAX_COLUMNS, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDensity,
     WidgetDescriptor, WidgetLayout, WidgetOption, active_widgets, bluetooth_tile_at,
     bluetooth_tile_span, bluetooth_width_dips, canonical_widget_id, catalog_widgets,
     category_i18n_key, clock_width_dips, descriptor_for, descriptor_has_settings,
-    hardware_available, netspeed_width_dips, prayer_width_dips, stats_width_dips,
-    storage_width_dips, storage_width_dips_for, weather_width_dips, widget_descriptor,
-    widget_has_flyout, widget_has_inline_settings, widget_layout, widget_name,
+    hardware_available, netspeed_width_dips, prayer_width_dips, prayer_width_dips_for,
+    stats_width_dips, storage_width_dips, storage_width_dips_for, weather_width_dips,
+    widget_descriptor, widget_has_flyout, widget_has_inline_settings, widget_layout, widget_name,
 };
 #[allow(unused_imports)]
 pub use speedtest::{STREAM_COUNT, SpeedTestController, SpeedTestResult, SpeedTestState};
@@ -108,6 +145,7 @@ mod flyout_detail;
 mod format;
 mod island;
 mod model;
+mod net_monitor_client;
 mod runtime;
 
 pub use self::chips::*;
@@ -115,9 +153,9 @@ pub use self::flyout_detail::*;
 pub use self::format::*;
 pub use self::island::*;
 pub use self::model::*;
+pub use self::net_monitor_client::*;
 pub use self::runtime::*;
 pub use self::widget_screenshot::on_click_screenshot;
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/mod_tests.rs"]
 mod tests;

@@ -399,5 +399,4 @@ mod tab_cycling_tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/window_picker_tests.rs"]
 mod tests;

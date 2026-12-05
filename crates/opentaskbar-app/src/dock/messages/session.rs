@@ -33,6 +33,9 @@ impl DockState {
         self.stack_drag = None;
         self.widget_drag = None;
         self.tray_drag = None;
+        if self.media_scrub.take().is_some() {
+            self.widget_runtime.cancel_media_drag();
+        }
         self.cancel_content_order_drag();
         self.resize_drag = None;
         self.scroll_pan = None;

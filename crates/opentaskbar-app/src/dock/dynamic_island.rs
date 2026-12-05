@@ -109,5 +109,4 @@ pub use self::render::*;
 pub use self::strip::*;
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/dynamic_island_tests.rs"]
 mod tests;

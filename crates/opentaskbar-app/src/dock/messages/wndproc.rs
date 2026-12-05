@@ -299,6 +299,19 @@ pub unsafe extern "system" fn wnd_proc(
                 }
                 state.sync_window_bounds();
                 state.update_visuals();
+            } else {
+                // `CS_DBLCLKS` is registered solely so double-clicking a resize edge
+                // resets custom dock width. Rapid clicks elsewhere on the dock (within
+                // Windows's double-click window, e.g. back-to-back app / Genie toggles)
+                // must still press like `WM_LBUTTONDOWN` instead of dropping before up.
+                if escape_click_latch_pending() {
+                    clear_escape_click_latch();
+                    return 0;
+                }
+                state.handle_lbutton_down(mx, my);
+                if crate::platform::start_menu_state::is_open() {
+                    crate::platform::start_menu_state::on_dock_activated();
+                }
             }
             0
         }
@@ -499,20 +512,26 @@ pub unsafe extern "system" fn wnd_proc(
                 return 0;
             }
             let now = Instant::now();
-            if !state.is_animating() && !state.has_pending_motion(now) {
+            if state.genie.is_none() && !state.is_animating() && !state.has_pending_motion(now) {
                 return 0;
             }
             let moving = state.step_animations(now);
+            if state.genie.is_some() {
+                state.tick_genie();
+            }
             let effective = effective_animations_enabled(
                 state.settings.animations_enabled,
                 state.settings.focus_mode,
             );
-            if !vsync_tick_allowed(effective, moving) {
+            if !vsync_tick_allowed(effective, moving || state.genie.is_some()) {
                 // Park BEFORE submitting the final snapped frame so `sync_rect_quantized`
                 // sees `is_animating() == false` and snaps glass surfaces cleanly once.
                 state.set_animating(false);
             }
             state.update_visuals();
+            // Re-evaluate the input region after a frame so the headroom stops
+            // blocking the app behind it as soon as animations settle.
+            state.sync_input_region();
             0
         }
         WM_APP_DOCK_ESCAPE => {
@@ -644,6 +663,10 @@ pub unsafe extern "system" fn wnd_proc(
         }
         WM_APP_INPUT_REGION => {
             state.sync_input_region();
+            0
+        }
+        WM_APP_EXTERNAL_FOREGROUND => {
+            state.note_external_foreground();
             0
         }
         WM_APP_FULLSCREEN_RECHECK => {
@@ -793,10 +816,6 @@ pub unsafe extern "system" fn wnd_proc(
                 state.resync_foreground_after_session();
                 state.update_suspension_state(false, state.display_off);
             }
-            0
-        }
-        WM_TIMER if wparam == super::super::genie::TIMER => {
-            state.tick_genie();
             0
         }
         WM_TIMER if wparam == TIMER_HOTKEY_CAPTURE => {
@@ -1207,6 +1226,25 @@ impl DockState {
                 edge: base.edge,
             });
         }
+        let (tray_rc, _, _) = self.right_widget_rects_dips();
+        if let Some(index) = self.hit_tray_pin(tray_rc, mx, my)
+            && let Some(tray) = tray_rc
+        {
+            let cell = tray_pin_cell(self.size_profile().cell);
+            let count = self.tray_pin_visuals.len();
+            let (left, _, right, _) =
+                tray_pin_rect(tray, cell, widget_gap(&self.settings), count, index);
+            let (pill_left, _, _, _) = self.live_pill_geometry();
+            return Some(crate::ui::menu::MenuAnchor {
+                visible_rect: windows::Win32::Foundation::RECT {
+                    left: pill.left + ((left - pill_left) * self.dpi).round() as i32,
+                    top: pill.top,
+                    right: pill.left + ((right - pill_left) * self.dpi).round() as i32,
+                    bottom: pill.bottom,
+                },
+                edge: base.edge,
+            });
+        }
         let idx = self.app_slot_at(mx, my)?;
         let (pill_left, _, _, _) = self.live_pill_geometry();
         let center = self.live_slot_center_x(idx);
@@ -1259,14 +1297,21 @@ impl DockState {
             self.show_stack_context_menu(index);
             return;
         }
-        if let Some(index) = self.hit_tray_pin(tray_rc, mx, my) {
-            let path = self.settings.user_pinned_background_apps[index].clone();
+        if let Some(index) = self.hit_tray_pin(tray_rc, mx, my)
+            && let Some(path) = self
+                .settings
+                .user_pinned_background_apps
+                .get(index)
+                .cloned()
+        {
+            let click_point = self.click_screen_point(mx, my);
             self.hover_flyout_open = true;
             let unpin = tray::show_pinned_app_menu(
                 self.hwnd,
                 self.is_dark,
                 &self.settings,
                 &path,
+                click_point,
                 self.dock_menu_anchor(),
             );
             self.reassert_taskbar_hidden_after_modal();
@@ -1537,6 +1582,7 @@ impl DockState {
                     {
                         pins::launch_app(slot.launch_path, window, false);
                     }
+                    self.note_external_foreground();
                 }
                 AppContextAction::NewWindow => pins::launch_app(slot.launch_path, window, false),
                 AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
@@ -1924,9 +1970,12 @@ impl DockState {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         } else if hwnds.len() > 1 && is_foreground {
             tracker::cycle_windows(&hwnds, false);
-        } else if !tracker::activate_or_toggle_verified(&identities, self.keyboard_target_hwnd) {
+        } else if !self.activate_dock_windows(idx, &identities) {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         }
+        // Remember the activated app so a second hotkey press toggles it even
+        // while `GetForegroundWindow` briefly reports no window.
+        self.note_external_foreground();
     }
 
     /// Handles intercepted hardware volume keys (`VK_VOLUME_UP/DOWN/MUTE`) via Core Audio
@@ -1968,6 +2017,9 @@ impl DockState {
         self.widget_runtime.audio_vol = u32::from(level.pct);
         self.widget_runtime.audio_muted = level.muted;
         self.widget_runtime.tooltip_text = None;
+        // The audio widget and its tooltip must follow the new device now, not
+        // on the next 2 s poll.
+        self.update_visuals();
     }
 
     fn show_volume_change(&mut self, vol: u32, muted: bool) {

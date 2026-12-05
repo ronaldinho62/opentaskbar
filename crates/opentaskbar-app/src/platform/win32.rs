@@ -49,13 +49,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HTCAPTION, HWND_TOPMOST, IsIconic, IsWindowVisible,
-    IsZoomed, PostMessageW, SC_MOVE, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, HWND_TOPMOST,
+    IsIconic, IsWindowVisible, IsZoomed, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    PostMessageW, SC_MOVE, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
     SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, SystemParametersInfoW, WM_SYSCOMMAND, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+    SetForegroundWindow, SetWindowPos, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx, WM_SYSCOMMAND,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
 
@@ -93,6 +95,20 @@ pub fn forced_colors_enabled() -> bool {
         )
     };
     hc.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+/// Opaque text/background pair selected by the current Windows contrast theme.
+pub fn forced_window_colors() -> Option<(crate::design::Rgb, crate::design::Rgb)> {
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor};
+    if !forced_colors_enabled() {
+        return None;
+    }
+    let rgb = |index| {
+        // SAFETY: both callers supply valid system color indices, with no pointer arguments.
+        let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+        (r, g, b)
+    };
+    Some((rgb(COLOR_WINDOWTEXT), rgb(COLOR_WINDOW)))
 }
 
 const MENU_SEARCH: u32 = 999;
@@ -742,8 +758,17 @@ pub(crate) fn fullscreen_scan_verdict(fullscreen: bool, topmost: bool) -> Option
     }
 }
 
-/// True when the top-most application window on `monitor` is fullscreen, so a
-/// fullscreen app left running behind another window no longer hides the dock.
+/// The dock hides for a fullscreen app only while that app owns the foreground.
+/// A game or video left running behind another window (or on the desktop) must
+/// not keep the dock hidden: switching away should bring it back.
+#[must_use]
+pub(crate) const fn fullscreen_suppresses_dock(fullscreen_pid: u32, foreground_pid: u32) -> bool {
+    fullscreen_pid != 0 && foreground_pid == fullscreen_pid
+}
+
+/// True when the top-most application window on `monitor` is fullscreen **and**
+/// belongs to the foreground process, so a fullscreen app left running behind
+/// another window no longer hides the dock.
 pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
     if monitor.handle == 0 {
         return false;
@@ -752,6 +777,7 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
         monitor: MonitorInfo,
         own_pid: u32,
         found: bool,
+        found_pid: u32,
     }
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
@@ -828,6 +854,9 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
             match fullscreen_scan_verdict(fullscreen, (ex & WS_EX_TOPMOST) != 0) {
                 Some(found) => {
                     scan.found = found;
+                    if found {
+                        scan.found_pid = pid;
+                    }
                     0
                 }
                 None => 1,
@@ -839,19 +868,36 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
         monitor: monitor.clone(),
         own_pid: unsafe { GetCurrentProcessId() },
         found: false,
+        found_pid: 0,
     };
     unsafe {
         EnumWindows(Some(enum_cb), (&mut scan as *mut FullscreenScan) as LPARAM);
     }
-    scan.found
+    if !scan.found {
+        return false;
+    }
+    let mut foreground_pid = 0u32;
+    // SAFETY: read-only foreground query; the PID is only used when non-zero.
+    let foreground = unsafe { GetForegroundWindow() };
+    if !foreground.is_null() {
+        unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
+    }
+    fullscreen_suppresses_dock(scan.found_pid, foreground_pid)
 }
 
-/// True when `exe_path` belongs to a dedicated Windows screen-capture overlay host
-/// (such as `ScreenClippingHost.exe` for `Win+Shift+S`).
+/// True when `exe_path` belongs to a Windows screen-capture overlay host
+/// (`ScreenClippingHost.exe` for `Win+Shift+S`, the Snipping Tool surface, or
+/// the legacy ScreenSketch app).
 #[must_use]
 pub fn is_screen_capture_exe(exe_path: &str) -> bool {
     let file = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);
-    file.eq_ignore_ascii_case("screenclippinghost.exe")
+    [
+        "ScreenClippingHost.exe",
+        "SnippingTool.exe",
+        "ScreenSketch.exe",
+    ]
+    .iter()
+    .any(|known| file.eq_ignore_ascii_case(known))
 }
 
 /// True when a foreground window is a topmost borderless overlay covering `monitor`
@@ -977,6 +1023,25 @@ pub fn is_screen_capture_overlay_active(monitor: &MonitorInfo) -> bool {
             monitor,
         )
     }
+}
+
+/// Convenience wrapper over [`is_screen_capture_overlay_active`] for callers
+/// that only have the foreground HWND: resolves the monitor the foreground
+/// window covers and applies the same overlay rules.
+#[must_use]
+pub fn is_screen_capture_overlay_active_foreground() -> bool {
+    // SAFETY: read-only Win32 queries on the current foreground HWND.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut rc: RECT = RECT::default();
+    let monitor = if unsafe { GetWindowRect(hwnd, &mut rc) } != 0 {
+        monitor_for_point_px((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2)
+    } else {
+        monitor_for_point_px(0, 0)
+    };
+    is_screen_capture_overlay_active(&monitor)
 }
 
 /// Reads Windows' `AppsUseLightTheme` registry value (returns `true` for Dark mode, fixing Issue #88).
@@ -1481,6 +1546,183 @@ pub fn show_dock_context_menu_with_entries(
     (chosen, map_context_action(chosen))
 }
 
+/// Outcome of [`show_app_jump_list_menu`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JumpListMenuOutcome {
+    /// The menu was shown (the app published at least one Jump List entry).
+    pub shown: bool,
+    /// The user picked the shell-style "Close window" item.
+    pub close_window: bool,
+    /// The user picked the shell-style "Pin/Unpin" item.
+    pub toggle_pin: bool,
+}
+
+/// Ids for the shell-added footer items (the app's own commands use small ids).
+const JUMP_MENU_CLOSE: u32 = 0xFF00;
+const JUMP_MENU_PIN: u32 = 0xFF01;
+
+/// Shows the application's own Windows Jump List as a native Win32 menu at
+/// `click_point`, followed by the shell-style footer items Windows adds to the
+/// taskbar menu (Pin/Unpin, Close window), and invokes the selected command.
+///
+/// The menu is drawn by Win32 (no dock design). `outcome.shown` is `false` when
+/// the app publishes no displayable Jump List, so the caller can fall back.
+pub fn show_app_jump_list_menu(
+    owner_hwnd: usize,
+    app_window: Option<usize>,
+    app_launch_path: &str,
+    click_point: POINT,
+    pinned: bool,
+) -> JumpListMenuOutcome {
+    show_app_jump_list_menu_at(
+        owner_hwnd,
+        app_window,
+        app_launch_path,
+        click_point,
+        pinned,
+        false,
+        false,
+    )
+}
+
+/// Like [`show_app_jump_list_menu`], with explicit alignment so menus anchored
+/// to a bottom or right dock pill open cleanly away from the pill.
+#[allow(clippy::too_many_arguments)]
+pub fn show_app_jump_list_menu_at(
+    owner_hwnd: usize,
+    app_window: Option<usize>,
+    app_launch_path: &str,
+    click_point: POINT,
+    pinned: bool,
+    align_bottom: bool,
+    align_right: bool,
+) -> JumpListMenuOutcome {
+    use crate::platform::jumplist;
+    let mut outcome = JumpListMenuOutcome::default();
+    let window = app_window.unwrap_or(0);
+    let launch_path = app_launch_path.to_owned();
+    // `read_jump_list` is documented to run on a worker STA. The dock UI thread
+    // can be initialized with a different apartment, which makes the private
+    // shell interfaces silently return an empty list; read off-thread instead.
+    let list = std::thread::spawn(move || jumplist::read_jump_list(window, Some(&launch_path)))
+        .join()
+        .ok()
+        .flatten();
+    let Some(list) = list else {
+        return outcome;
+    };
+    if list.groups.iter().all(|group| group.entries.is_empty()) {
+        jumplist::release_session(list.session_id);
+        return outcome;
+    }
+    // SAFETY: standard Win32 menu construction; the handle is destroyed below.
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        jumplist::release_session(list.session_id);
+        return outcome;
+    }
+    let mut commands: Vec<(u32, i32)> = Vec::new();
+    let mut next_id = 1u32;
+    for group in &list.groups {
+        let header: Vec<u16> = group.title.encode_utf16().chain(Some(0)).collect();
+        // Grey, disabled section label, like the shell's Pinned/Recent headings.
+        // SAFETY: `header` is NUL-terminated and outlives the call.
+        unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_DISABLED | MF_GRAYED,
+                0,
+                header.as_ptr(),
+            )
+        };
+        for entry in &group.entries {
+            if entry.is_separator {
+                // SAFETY: separator has no text payload.
+                unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
+                continue;
+            }
+            let label: Vec<u16> = entry.title.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `label` is NUL-terminated and outlives the call.
+            unsafe { AppendMenuW(menu, MF_STRING, next_id as usize, label.as_ptr()) };
+            commands.push((next_id, entry.command_id));
+            next_id += 1;
+        }
+        // SAFETY: separator has no text payload.
+        unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
+    }
+    // Shell-style footer: Windows adds Pin/Unpin and Close window to the taskbar
+    // menu on top of the app's Jump List.
+    // SAFETY: separator has no text payload.
+    unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
+    let pin_label = if pinned {
+        loc::t("Unpin")
+    } else {
+        loc::t("PinApplication")
+    };
+    let pin_label: Vec<u16> = pin_label.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `pin_label` is NUL-terminated and outlives the call.
+    unsafe { AppendMenuW(menu, MF_STRING, JUMP_MENU_PIN as usize, pin_label.as_ptr()) };
+    if app_window.is_some() {
+        let close_label: Vec<u16> = loc::t("CloseWindow")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: `close_label` is NUL-terminated and outlives the call.
+        unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                JUMP_MENU_CLOSE as usize,
+                close_label.as_ptr(),
+            )
+        };
+    }
+    // The native menu dismisses on an outside click only while its owner is the
+    // foreground window; the taskbar-button flow relies on the same contract.
+    // SAFETY: `owner_hwnd` is the live dock window.
+    unsafe { SetForegroundWindow(owner_hwnd as HWND) };
+    // SAFETY: `menu` is a live popup menu owned by this function; the owner HWND
+    // belongs to the dock and the coordinates are screen-space.
+    let halign = if align_right {
+        TPM_RIGHTALIGN
+    } else {
+        TPM_LEFTALIGN
+    };
+    let valign = if align_bottom {
+        TPM_BOTTOMALIGN
+    } else {
+        TPM_TOPALIGN
+    };
+    let chosen = unsafe {
+        TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | halign | valign,
+            click_point.x,
+            click_point.y,
+            owner_hwnd as HWND,
+            std::ptr::null(),
+        )
+    };
+    // SAFETY: wake the dock loop after the modal menu so hover/capture state
+    // recovers; WM_NULL (0) is the documented no-op companion to TrackPopupMenu.
+    unsafe { PostMessageW(owner_hwnd as HWND, 0, 0, 0) };
+    // SAFETY: `menu` was created above and is no longer used.
+    unsafe { DestroyMenu(menu) };
+    match chosen as u32 {
+        JUMP_MENU_PIN => outcome.toggle_pin = true,
+        JUMP_MENU_CLOSE => outcome.close_window = true,
+        id if id != 0 => {
+            if let Some((_, command)) = commands.iter().find(|(cmd, _)| *cmd == id) {
+                jumplist::invoke_command(list.session_id, *command, owner_hwnd);
+            }
+        }
+        _ => {}
+    }
+    jumplist::release_session(list.session_id);
+    outcome.shown = true;
+    outcome
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_app_context_menu(
     hwnd: usize,
@@ -1836,5 +2078,4 @@ pub fn trim_working_set() {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/win32_tests.rs"]
 mod tests;

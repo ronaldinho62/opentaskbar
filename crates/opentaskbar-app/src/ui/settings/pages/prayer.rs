@@ -39,7 +39,61 @@ pub fn suggest_prayer_location_from_weather(weather_city: &str) -> Option<(Strin
     Some((code, trimmed.to_owned()))
 }
 
+/// Effective `(ISO alpha-2 code, display name)` for the Prayer picker: matches
+/// the saved code or country name, or falls back to the locked transient UI
+/// default (or first country displayed by `searchable_dropdown`) so the city
+/// list loads without forcing a country change or flipping mid-session.
+pub(crate) fn effective_prayer_country(
+    saved_country: &str,
+    default_code: Option<&str>,
+    countries: &[(String, String)],
+) -> Option<(String, String)> {
+    let trimmed = saved_country.trim();
+    if !trimmed.is_empty() {
+        return countries
+            .iter()
+            .find(|(code, name)| {
+                code.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(trimmed)
+            })
+            .cloned();
+    }
+    if let Some(fallback) = default_code.map(str::trim).filter(|code| !code.is_empty())
+        && let Some(found) = countries
+            .iter()
+            .find(|(code, name)| {
+                code.eq_ignore_ascii_case(fallback) || name.eq_ignore_ascii_case(fallback)
+            })
+            .cloned()
+    {
+        return Some(found);
+    }
+    countries.first().cloned()
+}
+
 impl SettingsView {
+    /// Ensures the active (or displayed default) Prayer country's cities are
+    /// loaded from the API whenever the local offline/disk cache is incomplete.
+    pub(crate) fn ensure_prayer_cities_loaded(&mut self, cx: &mut Context<Self>) {
+        let countries = country_city::countries();
+        let Some((code, name)) = effective_prayer_country(
+            &self.settings.prayer_country,
+            self.prayer_default_country.as_deref(),
+            &countries,
+        ) else {
+            return;
+        };
+        if self.settings.prayer_country.trim().is_empty() {
+            if self.prayer_default_country.is_none() {
+                self.prayer_default_country = Some(code.clone());
+            }
+        } else {
+            self.prayer_default_country = None;
+        }
+        if country_city::cities(&name).is_empty() || !country_city::has_full_city_list(&name) {
+            self.refresh_prayer_cities(code, name, cx);
+        }
+    }
+
     /// Refreshes the Prayer city list off the UI thread, discarding delayed responses
     /// if the selected country or reload generation changed in the meantime.
     pub(crate) fn refresh_prayer_cities(
@@ -59,12 +113,15 @@ impl SettingsView {
                 .spawn(async move { country_city::fetch_cities(&country_name) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                let current_code = effective_prayer_country(
+                    &view.settings.prayer_country,
+                    view.prayer_default_country.as_deref(),
+                    &country_city::countries(),
+                )
+                .map(|(code, _)| code);
                 if !fetched.is_empty()
                     && view.prayer_reload_generation == generation
-                    && view
-                        .settings
-                        .prayer_country
-                        .eq_ignore_ascii_case(&country_code)
+                    && current_code.is_some_and(|code| code.eq_ignore_ascii_case(&country_code))
                 {
                     cx.notify();
                 }
@@ -79,11 +136,19 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let countries = country_city::countries();
-        let selected_country_idx = countries
-            .iter()
-            .position(|(code, _)| code.eq_ignore_ascii_case(&self.settings.prayer_country));
-        let country_name = selected_country_idx
-            .map(|i| countries[i].1.clone())
+        let saved_country = self.settings.prayer_country.trim();
+        let effective_country = effective_prayer_country(
+            saved_country,
+            self.prayer_default_country.as_deref(),
+            &countries,
+        );
+        let effective_code = effective_country
+            .as_ref()
+            .map(|(code, _)| code.clone())
+            .unwrap_or_default();
+        let country_name = effective_country
+            .as_ref()
+            .map(|(_, name)| name.clone())
             .unwrap_or_default();
 
         let country_opts: Vec<DropdownOption> = countries
@@ -92,7 +157,12 @@ impl SettingsView {
                 let entity = cx.entity().downgrade();
                 let code_val = code.clone();
                 let name_val = name.clone();
-                let selected = self.settings.prayer_country.eq_ignore_ascii_case(&code_val);
+                let selected = if saved_country.is_empty() {
+                    !effective_code.is_empty() && effective_code.eq_ignore_ascii_case(&code_val)
+                } else {
+                    saved_country.eq_ignore_ascii_case(&code_val)
+                        || saved_country.eq_ignore_ascii_case(&name_val)
+                };
                 DropdownOption {
                     label: SharedString::from(name.clone()),
                     flag_path: country_flag_path(name).or_else(|| country_flag_path(code)),
@@ -103,7 +173,13 @@ impl SettingsView {
                             this.open_dropdown = None;
                             this.prayer_country_picker.clear();
                             this.prayer_city_picker.clear();
-                            if !this.settings.prayer_country.eq_ignore_ascii_case(&code_val) {
+                            this.prayer_default_country = None;
+                            if !this
+                                .settings
+                                .prayer_country
+                                .trim()
+                                .eq_ignore_ascii_case(&code_val)
+                            {
                                 // Country change clears dependent city selection atomically.
                                 this.settings.prayer_country.clone_from(&code_val);
                                 this.settings.prayer_city.clear();
@@ -141,6 +217,7 @@ impl SettingsView {
                 let entity = cx.entity().downgrade();
                 let selected = !saved_city.is_empty() && city.eq_ignore_ascii_case(saved_city);
                 let city_val = city.clone();
+                let code_fallback = effective_code.clone();
                 DropdownOption {
                     label: SharedString::from(city),
                     flag_path: None,
@@ -150,6 +227,12 @@ impl SettingsView {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
                             this.prayer_city_picker.clear();
+                            if this.settings.prayer_country.trim().is_empty()
+                                && !code_fallback.is_empty()
+                            {
+                                this.settings.prayer_country.clone_from(&code_fallback);
+                                this.prayer_default_country = None;
+                            }
                             this.settings.prayer_city.clone_from(&city_val);
                             this.auto_save(cx);
                             cx.notify();
@@ -216,6 +299,7 @@ impl SettingsView {
                         cx.listener(move |this, _, _, cx| {
                             this.settings.prayer_country.clone_from(&code_for_apply);
                             this.settings.prayer_city.clone_from(&city_for_apply);
+                            this.prayer_default_country = None;
                             this.auto_save(cx);
                             this.refresh_prayer_cities(
                                 code_for_apply.clone(),
@@ -355,5 +439,37 @@ mod tests {
             suggest_prayer_location_from_weather("UnresolvedBareTownXYZ"),
             None
         );
+    }
+
+    #[test]
+    fn effective_prayer_country_falls_back_to_displayed_default_when_unconfigured() {
+        let offline = vec![
+            ("TR".to_owned(), "Turkey".to_owned()),
+            ("DE".to_owned(), "Germany".to_owned()),
+        ];
+        let fetched = vec![
+            ("AF".to_owned(), "Afghanistan".to_owned()),
+            ("DE".to_owned(), "Germany".to_owned()),
+            ("TR".to_owned(), "Turkey".to_owned()),
+        ];
+        assert_eq!(
+            effective_prayer_country("", None, &offline),
+            Some(("TR".to_owned(), "Turkey".to_owned()))
+        );
+        // Once the UI locks the initial default ("TR"), re-ordering by API fetch must
+        // keep Turkey selected instead of flipping mid-session to Afghanistan.
+        assert_eq!(
+            effective_prayer_country("", Some("TR"), &fetched),
+            Some(("TR".to_owned(), "Turkey".to_owned()))
+        );
+        assert_eq!(
+            effective_prayer_country(" de ", Some("TR"), &fetched),
+            Some(("DE".to_owned(), "Germany".to_owned()))
+        );
+        assert_eq!(
+            effective_prayer_country("Germany", Some("TR"), &fetched),
+            Some(("DE".to_owned(), "Germany".to_owned()))
+        );
+        assert_eq!(effective_prayer_country("ZZ", Some("TR"), &fetched), None);
     }
 }

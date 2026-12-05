@@ -183,5 +183,4 @@ pub fn lucide_names() -> impl Iterator<Item = &'static str> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/icons_tests.rs"]
 mod tests;

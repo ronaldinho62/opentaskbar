@@ -199,6 +199,7 @@ impl SettingsView {
             prayer_country_picker_focus: cx.focus_handle(),
             prayer_city_picker_focus: cx.focus_handle(),
             prayer_reload_generation: 0,
+            prayer_default_country: None,
             theme_category: 0,
             token_name: "AccentBrush".to_owned(),
             token_apply_status: loc::t("TokenApplyHint"),
@@ -225,10 +226,12 @@ impl SettingsView {
             selected_display: None,
             island_drag_grab_offset: None,
         };
-        // Populate countries and the selected country's cities in the background; flags are
-        // bundled, so the picker needs no network for images.
+        // Populate countries and the selected (or displayed default) country's
+        // cities in the background; flags are bundled, so the picker needs no
+        // network for images.
         view.refresh_weather_countries(cx);
-        view.refresh_weather_cities(cx);
+        view.ensure_weather_cities_loaded(cx);
+        view.ensure_prayer_cities_loaded(cx);
         if detect_weather_location {
             view.auto_detect_location(cx);
         }
@@ -288,11 +291,16 @@ impl SettingsView {
             let weather_changed = self.settings.weather_city != merged.weather_city
                 || self.settings.active_profile != merged.active_profile
                 || self.settings.language != merged.language;
+            let prayer_changed = self.settings.prayer_country != merged.prayer_country
+                || self.settings.active_profile != merged.active_profile;
             self.saved_settings = latest;
             self.settings = merged;
             self.apply_reloaded_settings();
             if weather_changed {
                 self.sync_weather_picker(cx);
+            }
+            if prayer_changed {
+                self.ensure_prayer_cities_loaded(cx);
             }
             cx.notify();
         }
@@ -682,6 +690,8 @@ impl SettingsView {
         let weather_changed = self.settings.weather_city != saved.weather_city
             || self.settings.active_profile != saved.active_profile
             || self.settings.language != saved.language;
+        let prayer_changed = self.settings.prayer_country != saved.prayer_country
+            || self.settings.active_profile != saved.active_profile;
         let settings_changed = self.settings != saved;
         self.saved_settings = saved.clone();
         self.settings = saved;
@@ -692,6 +702,9 @@ impl SettingsView {
         }
         if replaced || weather_changed {
             self.sync_weather_picker(cx);
+        }
+        if replaced || prayer_changed {
+            self.ensure_prayer_cities_loaded(cx);
         }
         self.save_error = None;
         notify_docks_reload();

@@ -1121,5 +1121,4 @@ pub fn resolve_layered<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a Tok
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/tokens_tests.rs"]
 mod tests;

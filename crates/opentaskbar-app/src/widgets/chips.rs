@@ -7,6 +7,7 @@
     clippy::redundant_closure_for_method_calls,
     clippy::single_match_else
 )]
+use crate::dock::dynamic_island::SkyTime;
 use crate::widgets::*;
 
 /// CPU package temperatures that tint the stats chip amber and red.
@@ -18,81 +19,6 @@ pub(crate) const STOPWATCH_TEXT_LEFT_DIPS: f32 = 28.0;
 pub(crate) const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub(crate) const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub(crate) const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
-
-/// Visual rendering hints shared between `WidgetRuntime::chip_spec` and `dock/dcomp.rs`
-/// so enhanced chip visuals (Media art/progress/playing, Focus ring/phase, Countdown bar,
-/// Storage drive bars, Clock Below layout, OpenRouter credit bar) stay in sync with cache keys
-/// without breaking the public `WidgetChipSpec` enum layout consumed by `ui/settings.rs`.
-/// Shared, DPI-independent geometry for the media chip's bottom timeline row (`elapsed | bar | duration`).
-/// Both time labels share the exact same vertical band (`text_top..text_bottom`), eliminating the
-/// legacy 3 DIP vertical misalignment, and adapt dynamically to long `h:mm:ss` durations.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MediaTimelineRowLayout {
-    pub elapsed_left: f32,
-    pub elapsed_right: f32,
-    pub duration_left: f32,
-    pub duration_right: f32,
-    pub text_top: f32,
-    pub text_bottom: f32,
-    pub bar_left: f32,
-    pub bar_top: f32,
-    pub bar_width: f32,
-    pub bar_height: f32,
-}
-
-pub fn media_timeline_row_layout(
-    width_dips: f32,
-    height_dips: f32,
-    measured_elapsed_w: f32,
-    measured_duration_w: f32,
-) -> MediaTimelineRowLayout {
-    const PAD_X: f32 = 8.0;
-    const GAP_X: f32 = 5.0;
-    const MIN_BAR_W: f32 = 16.0;
-    const BAR_H: f32 = 2.5;
-
-    let inner_w = (width_dips - PAD_X * 2.0).max(12.0);
-    // Reserve room for the bar + two gaps when possible; allow long `h:mm:ss` labels up to 54 DIP
-    // each instead of clamping at 34 DIP, scaling down proportionally only on very narrow chips.
-    let raw_elapsed = measured_elapsed_w.clamp(16.0, 56.0);
-    let raw_duration = measured_duration_w.clamp(16.0, 56.0);
-    let max_labels_w = (inner_w - MIN_BAR_W - GAP_X * 2.0).max(24.0);
-    let sum_labels = raw_elapsed + raw_duration;
-    let (elapsed_w, duration_w) = if sum_labels > max_labels_w && sum_labels > 0.0 {
-        let scale = max_labels_w / sum_labels;
-        (
-            (raw_elapsed * scale).max(12.0),
-            (raw_duration * scale).max(12.0),
-        )
-    } else {
-        (raw_elapsed, raw_duration)
-    };
-
-    let elapsed_left = PAD_X;
-    let elapsed_right = elapsed_left + elapsed_w;
-    let duration_right = (width_dips - PAD_X).max(elapsed_right + 8.0);
-    let duration_left = (duration_right - duration_w).max(elapsed_right + 4.0);
-    let bar_left = elapsed_right + GAP_X;
-    let bar_width = (duration_left - GAP_X - bar_left).max(0.0);
-
-    let row_h = 11.5_f32.min((height_dips * 0.28).max(9.5));
-    let text_bottom = (height_dips - 2.0).max(row_h);
-    let text_top = (text_bottom - row_h).max(0.0);
-    let bar_top = (text_top + text_bottom - BAR_H) * 0.5;
-
-    MediaTimelineRowLayout {
-        elapsed_left,
-        elapsed_right,
-        duration_left,
-        duration_right,
-        text_top,
-        text_bottom,
-        bar_left,
-        bar_top,
-        bar_width,
-        bar_height: BAR_H,
-    }
-}
 
 /// Horizontal span of the dock Media chip's seek bar, in chip-relative DIP.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,8 +45,6 @@ pub fn media_chip_seek_bar(
     rel_x: f32,
     rel_y: f32,
 ) -> Option<MediaSeekBar> {
-    // Touch slop above the thin row; the transport buttons sit in the band above it.
-    const ROW_SLOP_DIPS: f32 = 3.0;
     let font = design::fonts::scaled_size(9.0);
     let row = media_timeline_row_layout(
         width_dips,
@@ -128,14 +52,19 @@ pub fn media_chip_seek_bar(
         crate::ui::menu::estimate_text_width_dips(elapsed_text, font),
         crate::ui::menu::estimate_text_width_dips(duration_text, font),
     );
-    let in_row = rel_y >= row.text_top - ROW_SLOP_DIPS
-        && (row.elapsed_left..=row.duration_right).contains(&rel_x);
+    // The row starts at the text band; the transport buttons sit above it, so
+    // no upward slop may intercept their lower edge as a seek.
+    let in_row = rel_y >= row.text_top && (row.elapsed_left..=row.duration_right).contains(&rel_x);
     (in_row && row.bar_width > 4.0).then_some(MediaSeekBar {
         left: row.bar_left,
         width: row.bar_width,
     })
 }
 
+/// Visual rendering hints shared between `WidgetRuntime::chip_spec` and `dock/dcomp.rs`
+/// so enhanced chip visuals (Media art/progress/playing, Focus ring/phase, Countdown bar,
+/// Storage drive bars, Clock Below layout, OpenRouter credit bar) stay in sync with cache keys
+/// without breaking the public `WidgetChipSpec` enum layout consumed by `ui/settings.rs`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaChipHint {
     pub playing: bool,
@@ -348,18 +277,18 @@ impl WidgetRuntime {
                         w_used.map_or(pal.text_secondary, bar_accent),
                         reset(w_win),
                     );
-                    let rows = match ring {
-                        AiUsageRing::Session => vec![s_row, w_row],
-                        AiUsageRing::Weekly => vec![w_row, s_row],
+                    let (rows, session_row) = match ring {
+                        AiUsageRing::Session => (vec![s_row, w_row], 0),
+                        AiUsageRing::Weekly => (vec![w_row, s_row], 1),
                         AiUsageRing::Highest => {
                             if match (w_used, s_used) {
                                 (Some(w), Some(s)) => w > s,
                                 (Some(_), None) => true,
                                 _ => false,
                             } {
-                                vec![w_row, s_row]
+                                (vec![w_row, s_row], 1)
                             } else {
-                                vec![s_row, w_row]
+                                (vec![s_row, w_row], 0)
                             }
                         }
                     };
@@ -367,7 +296,8 @@ impl WidgetRuntime {
                         provider_id: ai.id,
                         brand_color: Some(ai_provider_color_for_theme(ai.id, is_dark)),
                         rows,
-                        percent: telemetry::AiPercentMode::from_settings(settings),
+                        session_row,
+                        percent: telemetry::AiPercentMode::for_provider(settings, ai.id),
                     }
                 }
                 "aiusage_cursor" => {
@@ -388,6 +318,7 @@ impl WidgetRuntime {
                             used.map_or(pal.text_secondary, bar_accent),
                             win.map_or_else(|| "—".to_owned(), |w| w.reset_text.clone()),
                         )],
+                        session_row: 0,
                         percent: telemetry::AiPercentMode::Off,
                     }
                 }
@@ -472,6 +403,7 @@ impl WidgetRuntime {
                     provider_id: ai.id,
                     brand_color: Some(ai_provider_color_for_theme(ai.id, is_dark)),
                     rows: vec![("5h".to_owned(), None, pal.text_secondary, "—".to_owned())],
+                    session_row: 0,
                     percent: telemetry::AiPercentMode::Off,
                 },
             };
@@ -488,6 +420,7 @@ impl WidgetRuntime {
                     info.weekday_short
                 };
                 WidgetChipSpec::Clock {
+                    sky_time: SkyTime::from_minutes(info.hour * 60 + info.minute),
                     time,
                     date,
                     weekday,
@@ -516,6 +449,11 @@ impl WidgetRuntime {
                 };
                 let icon_color = weather_icon_color(snap.kind, is_dark);
                 WidgetChipSpec::Weather {
+                    sky_time: if available {
+                        SkyTime::from_minutes(telemetry::local_minutes_of_day())
+                    } else {
+                        SkyTime::default()
+                    },
                     available,
                     icon_color,
                     kind: snap.kind,

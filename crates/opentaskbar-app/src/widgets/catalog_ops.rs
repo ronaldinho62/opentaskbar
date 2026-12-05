@@ -135,7 +135,14 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "islandtogglehotkey"
             | "ocrhotkey"
             | "screenshothotkey"
-            | "clipboardhotkey" => return None,
+            | "clipboardhotkey"
+            | "dockcontentedgepad"
+            | "audiowheelvolume"
+            | "volumewheelstep"
+            | "quicksettingswheelvolume"
+            | "quicksettingskeyboardlayout"
+            | "mediaplayerflyout"
+            | "mediahidewhenidle" => return None,
             // Hot typed fields accessed by widget chip/flyout/layout renderers.
             "weatherunit" => {
                 let name = match settings.weather_unit {
@@ -214,24 +221,22 @@ pub fn audio_wheel_volume_enabled(settings: &DockSettings) -> bool {
     setting_bool(settings, AUDIO_WHEEL_VOLUME_SETTING, true)
 }
 
-/// Settings key of the opt-in player flyout opened by clicking the Media widget body.
-pub const MEDIA_PLAYER_FLYOUT_SETTING: &str = "MediaPlayerFlyout";
+/// Settings key of the volume change per mouse-wheel detent over the Audio widget.
+pub const VOLUME_WHEEL_STEP_SETTING: &str = "VolumeWheelStep";
+pub const VOLUME_WHEEL_STEP_DEFAULT: u32 = 5;
+pub const VOLUME_WHEEL_STEP_MAX: u32 = 10;
 
-/// Whether clicking the Media widget outside its transport buttons opens the player flyout
-/// (off by default: the chip stays a click-through mini player).
-pub fn media_player_flyout_enabled(settings: &DockSettings) -> bool {
-    setting_bool(settings, MEDIA_PLAYER_FLYOUT_SETTING, false)
+/// Volume percent per wheel detent, clamped to `1..=VOLUME_WHEEL_STEP_MAX`.
+pub fn volume_wheel_step(settings: &DockSettings) -> u32 {
+    let step = setting_i64(
+        settings,
+        VOLUME_WHEEL_STEP_SETTING,
+        i64::from(VOLUME_WHEEL_STEP_DEFAULT),
+    )
+    .clamp(1, i64::from(VOLUME_WHEEL_STEP_MAX));
+    u32::try_from(step).unwrap_or(VOLUME_WHEEL_STEP_DEFAULT)
 }
 
-/// Settings key of the opt-in "hide the Media widget while nothing is playing or paused".
-pub const MEDIA_HIDE_WHEN_IDLE_SETTING: &str = "MediaHideWhenIdle";
-
-/// Whether the dock hides the Media widget while no player has a playing or paused item.
-pub fn media_hide_when_idle(settings: &DockSettings) -> bool {
-    setting_bool(settings, MEDIA_HIDE_WHEN_IDLE_SETTING, false)
-}
-
-/// Settings key of the opt-in volume wheel over the Quick Settings volume readout.
 pub const QUICK_SETTINGS_WHEEL_VOLUME_SETTING: &str = "QuickSettingsWheelVolume";
 /// Fine-grained step for the Quick Settings wheel, in volume percent per detent.
 pub const QUICK_SETTINGS_WHEEL_STEP: u32 = 1;
@@ -250,20 +255,21 @@ pub fn quick_settings_keyboard_layout_enabled(settings: &DockSettings) -> bool {
     setting_bool(settings, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, true)
 }
 
-/// Settings key of the volume change per mouse-wheel detent over the Audio widget.
-pub const VOLUME_WHEEL_STEP_SETTING: &str = "VolumeWheelStep";
-pub const VOLUME_WHEEL_STEP_DEFAULT: u32 = 5;
-pub const VOLUME_WHEEL_STEP_MAX: u32 = 10;
+/// Settings key of the opt-in player flyout opened by clicking the Media widget body.
+pub const MEDIA_PLAYER_FLYOUT_SETTING: &str = "MediaPlayerFlyout";
 
-/// Volume percent per wheel detent, clamped to `1..=VOLUME_WHEEL_STEP_MAX`.
-pub fn volume_wheel_step(settings: &DockSettings) -> u32 {
-    let step = setting_i64(
-        settings,
-        VOLUME_WHEEL_STEP_SETTING,
-        i64::from(VOLUME_WHEEL_STEP_DEFAULT),
-    )
-    .clamp(1, i64::from(VOLUME_WHEEL_STEP_MAX));
-    u32::try_from(step).unwrap_or(VOLUME_WHEEL_STEP_DEFAULT)
+/// Whether clicking the Media widget outside its transport buttons opens the player flyout
+/// (off by default: the chip stays a click-through mini player).
+pub fn media_player_flyout_enabled(settings: &DockSettings) -> bool {
+    setting_bool(settings, MEDIA_PLAYER_FLYOUT_SETTING, false)
+}
+
+/// Settings key of the opt-in "hide the Media widget while nothing is playing or paused".
+pub const MEDIA_HIDE_WHEN_IDLE_SETTING: &str = "MediaHideWhenIdle";
+
+/// Whether the dock hides the Media widget while no player has a playing or paused item.
+pub fn media_hide_when_idle(settings: &DockSettings) -> bool {
+    setting_bool(settings, MEDIA_HIDE_WHEN_IDLE_SETTING, false)
 }
 
 pub fn setting_f64(settings: &DockSettings, key: &str, default: f64) -> f64 {
@@ -319,5 +325,4 @@ pub fn is_widget_installed(id: &str, settings: &DockSettings) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/catalog_ops_tests.rs"]
 mod tests;

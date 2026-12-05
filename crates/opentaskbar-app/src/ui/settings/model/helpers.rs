@@ -840,6 +840,10 @@ pub struct SettingsView {
     pub prayer_country_picker_focus: FocusHandle,
     pub prayer_city_picker_focus: FocusHandle,
     pub prayer_reload_generation: u64,
+    /// Transient UI-only default country code locked for an unconfigured Prayer
+    /// picker so background country-list refreshes never flip the displayed country
+    /// mid-session (never persisted to `settings.prayer_country` without user action).
+    pub prayer_default_country: Option<String>,
     pub theme_category: usize,
     pub token_name: String,
     pub token_apply_status: String,

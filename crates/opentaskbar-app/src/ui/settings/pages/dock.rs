@@ -711,22 +711,6 @@ impl SettingsView {
                             cx,
                         ),
                     ),
-                    // Right-click source for the tray apps button: OpenTaskBar's own menu (ON)
-                    // or each background app's native tray context menu (OFF).
-                    self.target_row_desc(
-                        "TrayUseCustomMenu",
-                        t,
-                        Some("\u{E700}"),
-                        loc::t("TrayUseCustomMenu"),
-                        loc::t("SettingDescTrayUseCustomMenu"),
-                        self.extra_bool_switch(
-                            "sw-tray-custom-menu",
-                            t,
-                            "TrayUseCustomMenu",
-                            false,
-                            cx,
-                        ),
-                    ),
                     // Pinned background apps: icons beside the tray button (OFF)
                     // or only at the top of the tray flyout (ON).
                     self.target_row_desc(

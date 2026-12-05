@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 
 use crate::repo_root;
 
+fn is_unit_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
+}
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -14,7 +20,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+        } else if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
             out.push(path);
         }
     }
@@ -40,7 +46,7 @@ fn read(root: &Path, relative: &str) -> Result<String, Vec<String>> {
 
 /// Every ISO code in the catalogue must have a bundled flag file and an embedded asset entry.
 fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>> {
-    let catalogue = read(root, "crates/opentaskbar-app/src/platform/country_city.rs")?;
+    let catalogue = read(root, "crates/opentaskbar-platform/src/country_city.rs")?;
     let assets = read(root, "crates/opentaskbar-app/src/design/fonts.rs")?;
     let mut count = 0usize;
     for line in catalogue.lines() {
@@ -77,7 +83,13 @@ fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>>
 /// for cargo directives in build scripts. Paths come from the shared `paths` contract.
 fn check_source_rules(root: &Path, errors: &mut Vec<String>) {
     let mut files = Vec::new();
-    for crate_name in ["opentaskbar-core", "opentaskbar-shell", "opentaskbar-app"] {
+    for crate_name in [
+        "opentaskbar-core",
+        "opentaskbar-shell",
+        "opentaskbar-platform",
+        "opentaskbar-widgets",
+        "opentaskbar-app",
+    ] {
         rust_files(
             &root.join("crates").join(crate_name).join("src"),
             &mut files,

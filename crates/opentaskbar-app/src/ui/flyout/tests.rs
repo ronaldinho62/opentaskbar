@@ -1,0 +1,999 @@
+// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
+#![allow(clippy::unchecked_time_subtraction, clippy::undocumented_unsafe_blocks)]
+// Legacy lint debt in this module; new code must satisfy the workspace lints.
+#![allow(clippy::unreadable_literal)]
+use super::{
+    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, Duration, FLYOUT_CLASS_NAME,
+    FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant, LiveEvent,
+    LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, POINT, RECT,
+    REOPEN_SUPPRESSION_WINDOW, WM_APP_MENU_CANDIDATE, WmCloseAction, anim_interval_for_fps,
+    app_row_targets, blend_rgb, calendar_leading_blanks, calendar_weekday_order, draw_gdi_text,
+    flyout_available_height, flyout_origin, format_clock, is_native_menu_class, layout_flyout,
+    live_tick_allowed, live_tick_tag, pack_point, post_menu_candidate,
+    preserve_calendar_navigation, pt_in_rect, record_closed, resolve_live_outcome,
+    should_suppress_reopen, stays_open_for_external_menu, suppression_window_hit, unpack_point,
+    weekday_short_label, wm_close_action,
+};
+use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_KEYDOWN, WM_PAINT};
+
+#[test]
+fn keyboard_actions_respect_target_type_and_live_slider_values() {
+    use super::{
+        HitTarget, KeyboardTargetAction, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+        keyboard_target_action, matching_target_index, next_keyboard_target,
+    };
+
+    let rect = RECT::default();
+    let button = HitTarget::click(1, rect);
+    let input = HitTarget::text(2, rect);
+    let volume = HitTarget::slider(3, rect, false);
+    let seek = HitTarget::slider(4, rect, true);
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 240.0,
+        blocks: vec![
+            FlyoutBlock::AudioSliderSection {
+                label: String::new(),
+                device_name: String::new(),
+                value_text: String::new(),
+                ratio: 0.5,
+                muted: false,
+                mute_id: 5,
+                slider_id: 3,
+                icon: None,
+                compact: false,
+            },
+            FlyoutBlock::SeekSlider {
+                id: 4,
+                label: String::new(),
+                position_secs: 0,
+                duration_secs: 1,
+                ratio: 0.99,
+            },
+        ],
+    };
+    assert_eq!(
+        keyboard_target_action(button, VK_RETURN, &spec, true),
+        Some(KeyboardTargetAction::Activate(1))
+    );
+    assert_eq!(
+        keyboard_target_action(input, VK_RETURN, &spec, true),
+        Some(KeyboardTargetAction::Edit(2))
+    );
+    assert_eq!(keyboard_target_action(input, VK_SPACE, &spec, true), None);
+    assert_eq!(keyboard_target_action(volume, VK_RETURN, &spec, true), None);
+    assert_eq!(
+        keyboard_target_action(volume, VK_LEFT, &spec, true),
+        Some(KeyboardTargetAction::Adjust {
+            id: 3,
+            ratio: 0.45,
+            seek: false
+        })
+    );
+    assert_eq!(keyboard_target_action(volume, VK_RIGHT, &spec, false), None);
+    assert_eq!(
+        keyboard_target_action(seek, VK_RIGHT, &spec, true),
+        Some(KeyboardTargetAction::Adjust {
+            id: 4,
+            ratio: 1.0,
+            seek: true
+        })
+    );
+    assert_eq!(
+        matching_target_index(&[seek, button, volume], volume),
+        Some(2)
+    );
+    assert_eq!(matching_target_index(&[seek, button], volume), None);
+    assert_eq!(
+        matching_target_index(&[HitTarget::text(3, rect)], volume),
+        None
+    );
+    let targets = [button, volume, input];
+    assert_eq!(
+        next_keyboard_target(&targets, Some(0), false, false),
+        Some(2)
+    );
+    assert_eq!(
+        next_keyboard_target(&targets, Some(2), true, false),
+        Some(0)
+    );
+    assert_eq!(
+        next_keyboard_target(&targets, Some(0), false, true),
+        Some(1)
+    );
+    assert_eq!(next_keyboard_target(&[volume], None, false, false), None);
+    assert_eq!(next_keyboard_target(&[], None, false, true), None);
+}
+
+#[test]
+fn audio_slider_section_emits_draggable_slider_targets() {
+    // Regression: the per-application volume sliders must remain hit-testable in
+    // both the compact and full Audio flyout layouts. Removing these targets makes
+    // the sliders unpaintable/unadjustable while the data model still supplies ratios.
+    let block = |compact: bool, slider_id: u32| FlyoutBlock::AudioSliderSection {
+        label: "Volume".to_owned(),
+        device_name: "Speakers".to_owned(),
+        value_text: "50%".to_owned(),
+        ratio: 0.5,
+        muted: false,
+        mute_id: slider_id - 1,
+        slider_id,
+        icon: None,
+        compact,
+    };
+    for (compact, slider_id) in [(true, 101u32), (false, 103u32)] {
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 320.0,
+            blocks: vec![block(compact, slider_id)],
+        };
+        let (_, _, targets) = layout_flyout(&spec, 320, 1.0);
+        assert!(
+            targets.iter().any(|t| {
+                t.id == slider_id && t.is_slider && !t.is_seek && t.rect.right > t.rect.left
+            }),
+            "compact={compact}: missing non-seek slider hit target {slider_id}"
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.id == slider_id - 1 && !t.is_slider),
+            "compact={compact}: missing mute hit target"
+        );
+    }
+}
+
+#[test]
+fn draw_gdi_text_ignores_empty_strings_without_crashing() {
+    unsafe {
+        let hdc = CreateCompatibleDC(std::ptr::null_mut());
+        assert!(!hdc.is_null());
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 120,
+            bottom: 24,
+        };
+        draw_gdi_text(
+            hdc,
+            "",
+            &mut rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        draw_gdi_text(
+            hdc,
+            "Today",
+            &mut rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        DeleteDC(hdc);
+    }
+}
+
+#[test]
+fn background_app_targets_do_not_overlap_at_supported_scales() {
+    for dpi in [1.0, 1.25, 1.5, 2.0] {
+        let right = (300.0 * dpi) as i32;
+        let [app, pin, stop, close] = app_row_targets(12, right, 40, dpi);
+
+        assert!(pt_in_rect(&app, pin.left - 1, 40));
+        assert!(!pt_in_rect(&app, pin.left, 40));
+        assert!(pt_in_rect(&pin, pin.left, 40));
+        assert!(!pt_in_rect(&pin, stop.left, 40));
+        assert!(pt_in_rect(&stop, stop.left, 40));
+        assert!(!pt_in_rect(&stop, close.left, 40));
+        assert!(pt_in_rect(&close, close.left, 40));
+        assert!(!pt_in_rect(&close, right, 40));
+        assert!(!pt_in_rect(&close, close.left, close.bottom));
+    }
+}
+
+/// C2 field names/types are part of the WS-E↔WS-C contract; keep them constructible.
+#[test]
+fn c2_blocks_have_the_agreed_field_signatures() {
+    let blocks = vec![
+        FlyoutBlock::SeekSlider {
+            id: 11,
+            label: "Position".to_owned(),
+            position_secs: 42,
+            duration_secs: 180,
+            ratio: 42.0 / 180.0,
+        },
+        FlyoutBlock::TextInput {
+            id: 12,
+            label: "Minutes".to_owned(),
+            value: "5".to_owned(),
+            numeric: true,
+            min: 1.0,
+            max: 1440.0,
+        },
+        FlyoutBlock::Chart {
+            label: "Network".to_owned(),
+            series: vec![("Down".to_owned(), vec![0.2, 0.7, 0.4])],
+            accent: (0x2d, 0xd4, 0xbf),
+        },
+        FlyoutBlock::Image {
+            glyph: 0xE9C4,
+            path: None,
+            pixels: None,
+            size_dips: 48.0,
+            centered: false,
+        },
+        FlyoutBlock::IconBar {
+            buttons: vec![(13, "Reset".to_owned(), 0xE72C, false)],
+        },
+    ];
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "C2".to_owned(),
+        subtitle: None,
+        width_dips: 320.0,
+        blocks,
+    };
+    let (top, height, targets) = layout_flyout(&spec, 320, 1.0);
+    assert!(top > 0 && height > 0);
+    // SeekSlider is draggable, TextInput focusable, IconBar has one button.
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.id == 11 && t.is_slider && t.is_seek)
+    );
+    assert!(targets.iter().any(|t| t.id == 12 && t.is_text));
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.id == 13 && !t.is_slider && !t.is_text)
+    );
+
+    // LiveEvent owns text, so the enum cannot be Copy.
+    let event = LiveEvent::TextCommit {
+        id: 12,
+        text: "30".to_owned(),
+    };
+    match event {
+        LiveEvent::TextCommit { id, text } => {
+            assert_eq!(id, 12);
+            assert_eq!(text, "30");
+        }
+        _ => panic!("wrong event"),
+    }
+    assert_eq!(format_clock(125), "2:05");
+}
+
+#[test]
+fn flyout_class_has_no_rectangular_drop_shadow() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CS_DROPSHADOW;
+    assert_eq!(FLYOUT_CLASS_STYLE & CS_DROPSHADOW, 0);
+    assert_eq!(FLYOUT_CLASS_NAME, "OpenTaskBarFlyout");
+    let code = concat!(
+        include_str!("input.rs"),
+        include_str!("layout.rs"),
+        include_str!("model.rs"),
+        include_str!("render.rs"),
+        include_str!("render/helpers.rs"),
+        include_str!("render/methods.rs"),
+        include_str!("render/paint.rs"),
+        include_str!("spec.rs"),
+        include_str!("../flyout.rs"),
+    );
+    let register = code
+        .find("let wc = WNDCLASSEXW {")
+        .expect("flyout class registration");
+    let window: String = code[register..].chars().take(400).collect();
+    assert!(window.contains("style: FLYOUT_CLASS_STYLE"));
+}
+
+#[test]
+fn flyout_options_defaults_match_the_shared_dock_flyout() {
+    let options = FlyoutOptions::default();
+    assert!(!options.stays_open);
+    assert!(!options.retain_for_external_context_menu);
+    assert_eq!(options.edge, FlyoutEdge::Bottom);
+    assert_eq!(options.shadow_rings, 4);
+    // Presets for the WS-6 tray / folder-stack call sites.
+    assert!(super::FlyoutOptions::tray().retain_for_external_context_menu);
+    assert!(!super::FlyoutOptions::tray().stays_open);
+    assert!(!super::FlyoutOptions::stack().stays_open);
+    assert_eq!(
+        super::FlyoutOptions::default()
+            .with_edge(FlyoutEdge::Left)
+            .edge,
+        FlyoutEdge::Left
+    );
+    // Only an explicit edge anchor overrides a journaled position.
+    assert!(!options.uses_anchor_position());
+    assert!(!super::FlyoutOptions::tray().uses_anchor_position());
+    let top = super::FlyoutOptions::tray().with_edge(FlyoutEdge::Top);
+    assert_eq!(top.edge, FlyoutEdge::Top);
+    assert!(top.uses_anchor_position());
+    assert!(top.retain_for_external_context_menu);
+    assert_eq!(blend_rgb(0x000000, 0xffffff, 0.5), 0x808080);
+}
+
+#[test]
+fn flyout_placement_stays_inside_the_work_area() {
+    // 1920x1080 monitor whose taskbar reserves the bottom 48 px.
+    let work = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1032,
+    };
+    let margin = 10;
+
+    // Top edge (Dynamic Island): opens directly below the anchor.
+    let h = flyout_available_height(FlyoutEdge::Top, true, &work, 60, margin, 160);
+    assert_eq!(h, 1032 - margin - 60);
+    assert_eq!(
+        flyout_origin(FlyoutEdge::Top, &work, 960, 60, 300, 400, margin),
+        (810, 60)
+    );
+
+    // Bottom edge, anchored: only the room above the anchor is usable.
+    let h = flyout_available_height(FlyoutEdge::Bottom, true, &work, 700, margin, 160);
+    assert_eq!(h, 700 - margin);
+    let (_, y) = flyout_origin(FlyoutEdge::Bottom, &work, 960, 700, 300, h, margin);
+    assert_eq!(y + h, 700);
+
+    // Unanchored: the whole work area, and the bottom edge never passes rcWork.
+    let h = flyout_available_height(FlyoutEdge::Bottom, false, &work, 1080, margin, 160);
+    assert_eq!(h, 1032 - 2 * margin);
+    let (x, y) = flyout_origin(FlyoutEdge::Bottom, &work, 1910, 1080, 300, h, margin);
+    assert!(y + h <= work.bottom - margin, "{y}+{h}");
+    assert!(x + 300 <= work.right - margin);
+
+    // A wrong-side anchor keeps a usable minimum instead of a 1 px popup.
+    assert_eq!(
+        flyout_available_height(FlyoutEdge::Top, true, &work, 1030, margin, 160),
+        160
+    );
+
+    // Negative virtual-desktop origin (monitor left of the primary).
+    let left_work = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1032,
+    };
+    let (x, _) = flyout_origin(FlyoutEdge::Bottom, &left_work, -5, 1000, 300, 200, margin);
+    assert_eq!(x, -300 - margin);
+}
+
+#[test]
+fn default_anim_interval_is_16ms() {
+    // Auto mode: 16 ms ticks (~60 Hz) rather than 8 ms (125 Hz).
+    assert_eq!(anim_interval_for_fps(0), 16);
+    assert_eq!(anim_interval_for_fps(60), 16);
+    assert_eq!(anim_interval_for_fps(120), 8);
+    assert_eq!(anim_interval_for_fps(15), 66);
+    assert_eq!(anim_interval_for_fps(1), 66); // clamped to 15 FPS
+}
+
+#[test]
+fn deferred_menu_candidate_carries_exact_screen_point() {
+    for (x, y) in [(0, 0), (1920, 1080), (-12, 34), (i32::MIN, i32::MAX)] {
+        let (wparam, lparam) = pack_point(x, y);
+        assert_eq!(unpack_point(wparam, lparam), (x, y));
+    }
+
+    let mut calls = Vec::new();
+    post_menu_candidate(0x1234, POINT { x: -12, y: 34 }, |hwnd, msg, x, y| {
+        calls.push((hwnd, msg, unpack_point(x, y)));
+    });
+    assert_eq!(
+        calls,
+        vec![(0x1234 as super::HWND, WM_APP_MENU_CANDIDATE, (-12, 34))]
+    );
+    assert_ne!(WM_APP_MENU_CANDIDATE, 0x8001); // distinct from retired MENU_DONE
+    assert_ne!(WM_APP_MENU_CANDIDATE, 0x8002); // distinct from dock WM_APP_ICONS
+
+    calls.clear();
+    post_menu_candidate(0, POINT { x: 5, y: 6 }, |hwnd, msg, x, y| {
+        calls.push((hwnd, msg, unpack_point(x, y)));
+    });
+    assert_eq!(calls, [] as [(*mut std::ffi::c_void, u32, (i32, i32)); 0]);
+}
+
+#[test]
+fn native_menu_class_check_keeps_hash_32768_discrimination() {
+    let menu: Vec<u16> = "#32768".encode_utf16().collect();
+    let menu_variant: Vec<u16> = "#32768-NativeMenu".encode_utf16().collect();
+    let tray: Vec<u16> = "Shell_TrayWnd".encode_utf16().collect();
+    let flyout: Vec<u16> = "OpenTaskBarFlyout".encode_utf16().collect();
+    assert!(is_native_menu_class(&menu));
+    assert!(is_native_menu_class(&menu_variant));
+    assert!(!is_native_menu_class(&tray));
+    assert!(!is_native_menu_class(&flyout));
+    assert!(!is_native_menu_class(&[]));
+}
+
+#[test]
+fn menu_class_probe_expires_after_one_animation_frame() {
+    let point = POINT { x: 42, y: 84 };
+    let now = std::time::Instant::now();
+    let fresh = MenuClassProbe {
+        point,
+        is_menu: true,
+        at: Some(now),
+    };
+    assert!(fresh.is_fresh(point, now + MENU_CLASS_CACHE_TTL / 2));
+    assert!(!fresh.is_fresh(point, now + MENU_CLASS_CACHE_TTL * 2));
+    assert!(!fresh.is_fresh(POINT { x: 43, y: 84 }, now + MENU_CLASS_CACHE_TTL / 2));
+    assert!(!MenuClassProbe::empty().is_fresh(point, now));
+    MENU_CLASS_PROBE.with(|cell| *cell.borrow_mut() = fresh);
+    assert!(MENU_CLASS_PROBE.with(|cell| {
+        cell.borrow()
+            .is_fresh(point, now + MENU_CLASS_CACHE_TTL / 2)
+    }));
+}
+
+#[test]
+fn hover_safe_zone_covers_flyout_anchor_and_corridor() {
+    let flyout = RECT {
+        left: 400,
+        top: 600,
+        right: 700,
+        bottom: 920,
+    };
+    let anchor = RECT {
+        left: 500,
+        top: 940,
+        right: 600,
+        bottom: 990,
+    };
+    // Inside flyout, inside anchor, and in the vertical corridor between them.
+    assert!(super::point_in_hover_safe_zone(
+        POINT { x: 550, y: 750 },
+        flyout,
+        anchor,
+        8
+    ));
+    assert!(super::point_in_hover_safe_zone(
+        POINT { x: 550, y: 960 },
+        flyout,
+        anchor,
+        8
+    ));
+    assert!(super::point_in_hover_safe_zone(
+        POINT { x: 550, y: 930 },
+        flyout,
+        anchor,
+        8
+    ));
+    // Clearly outside triggers hover-leave dismissal.
+    assert!(!super::point_in_hover_safe_zone(
+        POINT { x: 100, y: 500 },
+        flyout,
+        anchor,
+        8
+    ));
+}
+
+#[test]
+fn wm_close_commits_and_begins_close_but_is_not_double_applied() {
+    assert_eq!(wm_close_action(WM_CLOSE, false), WmCloseAction::BeginClose);
+    assert_eq!(wm_close_action(WM_CLOSE, true), WmCloseAction::Ignore);
+    assert_eq!(wm_close_action(WM_PAINT, false), WmCloseAction::Ignore);
+    assert_eq!(wm_close_action(WM_KEYDOWN, false), WmCloseAction::Ignore);
+}
+
+#[test]
+fn suppression_window_is_350ms_and_one_shot_per_target() {
+    let now = Instant::now();
+    assert!(suppression_window_hit(
+        Some(now - REOPEN_SUPPRESSION_WINDOW / 2),
+        now
+    ));
+    assert!(!suppression_window_hit(
+        Some(now - REOPEN_SUPPRESSION_WINDOW - Duration::from_millis(1)),
+        now
+    ));
+    assert!(!suppression_window_hit(None, now));
+
+    let a = "sweep-flyout-suppress-a";
+    let b = "sweep-flyout-suppress-b";
+    assert!(!should_suppress_reopen(a));
+    record_closed(a);
+    assert!(
+        should_suppress_reopen(a),
+        "first close suppresses same target"
+    );
+    assert!(!should_suppress_reopen(a), "entry is consumed exactly once");
+    assert!(!should_suppress_reopen(b), "other target is unaffected");
+    record_closed(b);
+    assert!(should_suppress_reopen(b));
+    assert!(!should_suppress_reopen(a));
+}
+
+#[test]
+fn external_menu_holds_flyout_open_until_it_closes() {
+    assert!(stays_open_for_external_menu(true, false));
+    assert!(stays_open_for_external_menu(true, true));
+    assert!(stays_open_for_external_menu(false, true));
+    assert!(!stays_open_for_external_menu(false, false));
+}
+
+#[test]
+fn stack_flyout_allows_outside_dismiss_and_suppresses_immediate_reopen() {
+    let stack_opts = FlyoutOptions::stack();
+    assert!(!stack_opts.stays_open);
+    assert!(!stays_open_for_external_menu(false, stack_opts.stays_open));
+
+    let tag = "stack-toggle-close-test";
+    assert!(!should_suppress_reopen(tag));
+    record_closed(tag);
+    assert!(
+        should_suppress_reopen(tag),
+        "closing a stack flyout must immediately suppress reopen for the same tag"
+    );
+    assert!(!should_suppress_reopen(tag));
+}
+
+#[test]
+fn redesigned_flyout_blocks_layout_without_truncation() {
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "Redesign".to_owned(),
+        subtitle: Some("Sub".to_owned()),
+        width_dips: 332.0,
+        blocks: vec![
+            FlyoutBlock::HeroHeader {
+                glyph: 0xE706,
+                glyph_color: (0xfb, 0xbf, 0x24),
+                title: "Istanbul".to_owned(),
+                subtitle: Some("Clear".to_owned()),
+                right_value: Some("21°C".to_owned()),
+            },
+            FlyoutBlock::IconToggleGrid(vec![
+                (1, 0xE701, "Wi-Fi".to_owned(), "On".to_owned(), true),
+                (2, 0xE702, "Bluetooth".to_owned(), "Off".to_owned(), false),
+            ]),
+            FlyoutBlock::GlyphStatRow {
+                glyph: 0xE753,
+                glyph_color: (0xa2, 0xc0, 0xff),
+                icon: None,
+                label: "Tomorrow".to_owned(),
+                detail: Some("Cloudy".to_owned()),
+                value: "18° / 11°".to_owned(),
+            },
+            FlyoutBlock::GlyphActionRow {
+                id: 50,
+                glyph: 0xE8B7,
+                glyph_color: (0xfb, 0xbf, 0x24),
+                title: "Downloads".to_owned(),
+                subtitle: Some("C:\\Users\\Downloads".to_owned()),
+                badge: None,
+            },
+            FlyoutBlock::IconBar {
+                buttons: (100..108)
+                    .map(|id| (id, format!("Btn {id}"), 0xE713, false))
+                    .collect(),
+            },
+        ],
+    };
+    let (top, height, targets) = layout_flyout(&spec, 332, 1.0);
+    assert!(top > 0 && height > 200);
+    // All 8 IconBar buttons must have hit targets across 2 rows of 4 (zero truncation).
+    for id in 100..108 {
+        assert!(
+            targets.iter().any(|t| t.id == id),
+            "missing IconBar target {id}"
+        );
+    }
+    assert!(targets.iter().any(|t| t.id == 1));
+    assert!(targets.iter().any(|t| t.id == 2));
+    assert!(targets.iter().any(|t| t.id == 50));
+    assert_eq!(super::is_single_pua_glyph("\u{E7F5}"), Some('\u{E7F5}'));
+    assert_eq!(super::is_single_pua_glyph("TR"), None);
+}
+
+#[test]
+fn live_timer_is_separate_from_animation_and_dismiss() {
+    assert_ne!(super::TIMER_LIVE, super::TIMER_ANIM);
+    assert_ne!(super::TIMER_LIVE, super::TIMER_DISMISS);
+    assert_eq!(super::LIVE_TICK_MS, 1000);
+    // A live flyout ticks; a plain flyout and a closing flyout never do.
+    assert!(live_tick_allowed(false, true));
+    assert!(!live_tick_allowed(true, true));
+    assert!(!live_tick_allowed(false, false));
+    for tag in [
+        "clock",
+        "stats",
+        "focus",
+        "stopwatch",
+        "countdown",
+        "netspeed",
+        "media",
+    ] {
+        assert!(live_tick_tag(tag), "{tag} must tick");
+    }
+    // Audio/quick-settings callbacks close on unknown events: ticking
+    // them would dismiss the flyout after one second.
+    for tag in ["audio", "quicksettings", "bluetoothbattery", "tray"] {
+        assert!(!live_tick_tag(tag), "{tag} must not tick");
+    }
+
+    // Behavioural check of the exact path the timer drives: an Update
+    // outcome produces a new spec, Close produces none.
+    let base = FlyoutSpec {
+        atmosphere: None,
+        title: "clock".to_owned(),
+        subtitle: None,
+        width_dips: 300.0,
+        blocks: Vec::new(),
+    };
+    let rebuilt = FlyoutSpec {
+        atmosphere: None,
+        title: "clock".to_owned(),
+        subtitle: None,
+        width_dips: 300.0,
+        blocks: vec![FlyoutBlock::Hero {
+            value: "12:00".to_owned(),
+            caption: None,
+            centered: false,
+            large: false,
+            right_meta: None,
+        }],
+    };
+    let outcome = resolve_live_outcome(&base, LiveOutcome::Update(rebuilt), true);
+    assert!(
+        outcome.is_some_and(|spec| matches!(spec.blocks.first(), Some(FlyoutBlock::Hero { .. })))
+    );
+    assert!(resolve_live_outcome(&base, LiveOutcome::Close, true).is_none());
+}
+
+#[test]
+fn live_update_event_rebuilds_the_widget_spec() {
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "clock".to_owned(),
+        subtitle: None,
+        width_dips: 300.0,
+        blocks: vec![FlyoutBlock::Hero {
+            value: "12:34:56".to_owned(),
+            caption: None,
+            centered: false,
+            large: false,
+            right_meta: None,
+        }],
+    };
+    let next = spec.clone();
+    let respond = |event: LiveEvent| match event {
+        LiveEvent::Update => LiveOutcome::Update(next.clone()),
+        _ => LiveOutcome::Close,
+    };
+    match respond(LiveEvent::Update) {
+        LiveOutcome::Update(rebuilt) => assert_eq!(rebuilt.title, "clock"),
+        LiveOutcome::Close => panic!("live tick must request a spec update"),
+    }
+}
+
+#[test]
+fn live_tick_keeps_the_navigated_calendar_month() {
+    let calendar =
+        |year: i32, month: u32, selected: Option<(i32, u32, u32)>| FlyoutBlock::CalendarGrid {
+            year,
+            month,
+            today: (2026, 11, 27),
+            selected,
+            prev_year_id: 1,
+            prev_month_id: 2,
+            title_id: 3,
+            next_month_id: 4,
+            next_year_id: 5,
+            day_id_base: 100,
+        };
+    let current = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 316.0,
+        blocks: vec![calendar(2025, 3, Some((2025, 3, 14)))],
+    };
+    let mut next = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 316.0,
+        blocks: vec![calendar(2026, 11, None)],
+    };
+    preserve_calendar_navigation(&current, &mut next);
+    let FlyoutBlock::CalendarGrid {
+        year,
+        month,
+        selected,
+        ..
+    } = &next.blocks[0]
+    else {
+        panic!("calendar block missing");
+    };
+    assert_eq!((*year, *month, *selected), (2025, 3, Some((2025, 3, 14))));
+}
+
+#[test]
+fn calendar_headers_and_leading_blanks_follow_the_culture() {
+    assert_eq!(calendar_weekday_order(0), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(calendar_weekday_order(1), [1, 2, 3, 4, 5, 6, 0]);
+    assert_eq!(calendar_weekday_order(6), [6, 0, 1, 2, 3, 4, 5]);
+    // 2024-01-01 was a Monday (.NET index 1).
+    assert_eq!(calendar_leading_blanks(1, 1), 0);
+    assert_eq!(calendar_leading_blanks(0, 1), 1);
+    assert_eq!(calendar_leading_blanks(6, 1), 2);
+    assert_ne!(weekday_short_label(1), "");
+    assert!(weekday_short_label(1).chars().count() <= 3);
+
+    // The culture setting actually reaches the header order and labels.
+    let first = super::telemetry::first_day_of_week();
+    assert!(first < 7);
+    let order = calendar_weekday_order(first);
+    assert_eq!(order[0], first);
+    assert_eq!(order[6], (first + 6) % 7);
+    let expected = super::telemetry::weekday_short_name(first);
+    assert_eq!(weekday_short_label(first), expected);
+}
+
+#[test]
+fn turkish_weekday_short_labels_are_distinct() {
+    let labels: Vec<String> = (0..7)
+        .map(|day| super::weekday_short_label_for_lang(day, "tr-TR"))
+        .collect();
+    assert_eq!(labels, ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"]);
+    let unique: std::collections::HashSet<&str> = labels.iter().map(String::as_str).collect();
+    assert_eq!(unique.len(), 7);
+}
+
+#[test]
+fn viewport_culling_skips_offscreen_rows_and_keeps_visible_rows() {
+    // Clip viewport spans [100, 300).
+    let (clip_top, clip_bottom) = (100, 300);
+    // Completely above viewport (including exact touch at bottom == clip_top).
+    assert!(!super::block_intersects_viewport(
+        0,
+        60,
+        clip_top,
+        clip_bottom
+    ));
+    assert!(!super::block_intersects_viewport(
+        60,
+        100,
+        clip_top,
+        clip_bottom
+    ));
+    // Completely below viewport (including exact touch at top == clip_bottom).
+    assert!(!super::block_intersects_viewport(
+        300,
+        340,
+        clip_top,
+        clip_bottom
+    ));
+    assert!(!super::block_intersects_viewport(
+        350,
+        400,
+        clip_top,
+        clip_bottom
+    ));
+    // Partially overlapping top, fully inside, and partially overlapping bottom.
+    assert!(super::block_intersects_viewport(
+        80,
+        110,
+        clip_top,
+        clip_bottom
+    ));
+    assert!(super::block_intersects_viewport(
+        120,
+        160,
+        clip_top,
+        clip_bottom
+    ));
+    assert!(super::block_intersects_viewport(
+        280,
+        320,
+        clip_top,
+        clip_bottom
+    ));
+    // Spanning the entire viewport.
+    assert!(super::block_intersects_viewport(
+        50,
+        350,
+        clip_top,
+        clip_bottom
+    ));
+
+    // Verify `block_height_px` stays in exact lockstep with `layout_flyout` across a
+    // 40-row scrollable folder stack and that culling skips offscreen rows cleanly.
+    let blocks: Vec<FlyoutBlock> = (0..40u32)
+        .map(|i| FlyoutBlock::ActionRow {
+            id: 100 + i,
+            title: format!("Item {i}"),
+            subtitle: (i < 5).then(|| "Folder".to_owned()),
+            badge: None,
+            icon: None,
+            destructive: false,
+        })
+        .collect();
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "Downloads".to_owned(),
+        subtitle: Some(r"C:\Users\Me\Downloads".to_owned()),
+        width_dips: 320.0,
+        blocks,
+    };
+    let (content_top, content_h, _) = layout_flyout(&spec, 320, 1.0);
+    let summed_h: i32 = spec
+        .blocks
+        .iter()
+        .map(|b| super::block_height_px(b, 1.0))
+        .sum();
+    assert_eq!(summed_h, content_h);
+
+    let viewport_h = 300;
+    let scroll_y = 400;
+    let mut y = content_top - scroll_y;
+    let mut visible = 0usize;
+    for block in &spec.blocks {
+        let h = super::block_height_px(block, 1.0);
+        if super::block_intersects_viewport(y, y + h, content_top, content_top + viewport_h) {
+            visible += 1;
+        }
+        y += h;
+    }
+    assert!(
+        visible > 0 && visible < 12,
+        "expected ~8-10 visible rows, got {visible}"
+    );
+}
+
+#[test]
+fn toggle_grid_layout_drops_to_single_column_on_narrow_flyouts() {
+    for content_w in [120, 148, 160, 167] {
+        let (cols, tw) = super::toggle_grid_layout(content_w, 8, 80);
+        assert_eq!(cols, 1, "content_w={content_w}");
+        assert_eq!(tw, content_w);
+    }
+    for content_w in [168, 208, 348] {
+        let (cols, tw) = super::toggle_grid_layout(content_w, 8, 80);
+        assert_eq!(cols, 2, "content_w={content_w}");
+        assert!(tw * 2 + 8 <= content_w);
+    }
+}
+
+#[test]
+fn action_row_badge_width_fits_localized_labels_and_clamps() {
+    let content_wf = 288.0;
+    let dpi = 1.0;
+    let short = super::action_row_badge_width("2", content_wf, dpi);
+    assert!(
+        (short - 52.0).abs() < 0.01,
+        "short badges clamp to minimum 52 DIP, got {short}"
+    );
+
+    let tr = super::action_row_badge_width("2 uygulama", content_wf, dpi);
+    assert!(
+        tr >= 68.0 && tr <= content_wf * 0.44,
+        "Turkish badge must fit without ellipsis within 44% cap, got {tr}"
+    );
+
+    let fr = super::action_row_badge_width("2 applications", content_wf, dpi);
+    assert!(
+        fr > tr && fr <= content_wf * 0.44,
+        "French badge must grow beyond Turkish width and stay within 44% cap, got {fr}"
+    );
+
+    let huge = super::action_row_badge_width(
+        "999 localized background applications running",
+        content_wf,
+        dpi,
+    );
+    assert!(
+        (huge - content_wf * 0.44).abs() < 0.01,
+        "oversized badge must clamp to 44% of content width, got {huge}"
+    );
+}
+
+// --- BUG-04: shared thumb geometry, animated hover, pointer-owned ratio ---
+
+#[test]
+fn thumb_geometry_matches_fill_and_clamps_at_both_ends() {
+    use super::{hover_radius_px, slider_ratio_at, thumb_geometry, thumb_radius_px};
+    let dpi = 1.5_f32;
+    let width = 300.0_f32;
+    let radius = thumb_radius_px(1.0, dpi);
+    let left = thumb_geometry(0.0, width, radius);
+    assert!(
+        (left.center - radius).abs() < 1e-6,
+        "left end inset by radius"
+    );
+    let right = thumb_geometry(1.0, width, radius);
+    assert!((right.center - (width - radius)).abs() < 1e-6);
+    let mid = thumb_geometry(0.5, width, radius);
+    assert!(
+        (mid.center - width * 0.5).abs() < 1e-6,
+        "midpoint is the fill edge"
+    );
+    // Out-of-range ratios clamp to the ends instead of leaving the track.
+    assert_eq!(thumb_geometry(2.0, width, radius).center, right.center);
+    assert_eq!(thumb_geometry(-1.0, width, radius).center, left.center);
+    // Degenerate tracks collapse to the midpoint with a bounded radius.
+    let tiny = thumb_geometry(0.3, 4.0, radius);
+    assert!((tiny.center - 2.0).abs() < 1e-6);
+    assert!(tiny.radius <= 2.0);
+    // Hit-testing is the inverse of the paint geometry (same inset).
+    assert_eq!(slider_ratio_at(left.center, width, radius), 0.0);
+    assert_eq!(slider_ratio_at(right.center, width, radius), 1.0);
+    assert!((slider_ratio_at(mid.center, width, radius) - 0.5).abs() < 1e-6);
+    assert_eq!(hover_radius_px(dpi), root_radius(dpi));
+}
+
+fn root_radius(dpi: f32) -> f32 {
+    super::thumb_radius_px(0.0, dpi)
+}
+
+#[test]
+fn hover_progress_interpolates_monotonically_and_stays_bounded() {
+    use super::hover_progress;
+    // Growing from rest: monotonic, bounded, and exactly 1 after HOVER_MS.
+    let mut previous = 0.0_f32;
+    for step in 0..=12 {
+        let t = hover_progress(true, 0.0, step as f32 * 10.0, 120);
+        assert!(t >= previous - 1e-6 && (0.0..=1.0).contains(&t));
+        previous = t;
+    }
+    assert_eq!(previous, 1.0);
+    // Shrinking continues from a mid value and settles at 0.
+    assert!((hover_progress(false, 0.5, 60.0, 120) - 0.0).abs() < 1e-6);
+    assert!((hover_progress(false, 0.5, 30.0, 120) - 0.25).abs() < 1e-6);
+    // Reduced motion collapses instantly.
+    assert_eq!(hover_progress(true, 0.0, 0.0, 0), 1.0);
+    assert_eq!(hover_progress(false, 0.9, 1.0, 0), 0.0);
+    // Non-finite easing input settles on the target instead of producing NaN.
+    assert_eq!(hover_progress(true, f32::NAN, f32::NAN, 120), 1.0);
+    assert_eq!(hover_progress(false, f32::NAN, f32::NAN, 120), 0.0);
+}
+
+#[test]
+fn seek_drag_uses_start_and_end_events_for_the_media_timeline() {
+    // The widget owns the position between SeekStart and SeekEnd; the drag ratio feeds the
+    // same clamped seek target the provider receives on release.
+    let start = LiveEvent::SeekStart { id: 50, ratio: 0.2 };
+    let release = LiveEvent::SeekEnd {
+        id: 50,
+        ratio: Some(1.4),
+    };
+    match (start, release) {
+        (LiveEvent::SeekStart { id: a, ratio }, LiveEvent::SeekEnd { id: b, ratio: end }) => {
+            assert_eq!((a, b), (50, 50));
+            let end = end.expect("a button-up always carries the release ratio");
+            assert!(ratio.is_finite() && end.is_finite());
+            let target = crate::widgets::media_ext::seek_position_secs(end, 200.0);
+            assert!((target - 200.0).abs() < 1e-6, "release clamps to the end");
+        }
+        _ => panic!("unexpected events"),
+    }
+}
+
+#[test]
+fn wheel_stepping_clamps_and_ignores_no_op_moves() {
+    use super::wheel_next_ratio;
+
+    let up = wheel_next_ratio(0.37, 0.01, 120).expect("one detent up");
+    assert!((up - 0.38).abs() < 1e-4);
+    let down = wheel_next_ratio(0.37, 0.01, -240).expect("two detents down");
+    assert!((down - 0.35).abs() < 1e-4);
+    // Clamped at the ends, and no event when the value cannot move.
+    assert_eq!(wheel_next_ratio(0.995, 0.01, 120), Some(1.0));
+    assert_eq!(wheel_next_ratio(1.0, 0.01, 120), None);
+    assert_eq!(wheel_next_ratio(0.0, 0.01, -120), None);
+    assert_eq!(wheel_next_ratio(f32::NAN, 0.01, 120), None);
+    assert_eq!(
+        FlyoutOptions::default()
+            .with_wheel_slider(10, 0.01)
+            .wheel_slider,
+        Some((10, 0.01))
+    );
+    assert_eq!(FlyoutOptions::default().wheel_slider, None);
+}

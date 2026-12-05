@@ -574,5 +574,4 @@ pub fn featured_shell_presets() -> impl Iterator<Item = &'static ShellPreset> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/shell_style_tests.rs"]
 mod tests;

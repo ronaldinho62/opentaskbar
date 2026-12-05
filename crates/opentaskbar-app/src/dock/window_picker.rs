@@ -722,6 +722,9 @@ fn select_window(state: &mut PickerState) {
     state.activating = true;
     close(state);
     let _ = tracker::activate_or_toggle_verified(&identity, 0);
+    // The picker owns a separate window/state; ask the dock to record the
+    // activated app so the next dock click toggles it instead of re-activating.
+    crate::dock::run::post_external_foreground_changed();
 }
 
 fn apply_action(state: &mut PickerState, action: PickerAction) {
@@ -1294,5 +1297,4 @@ pub fn show(monitor: usize, windows: Vec<RunningWindow>, anchor: (i32, i32, i32,
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/window_picker_tests.rs"]
 mod tests;

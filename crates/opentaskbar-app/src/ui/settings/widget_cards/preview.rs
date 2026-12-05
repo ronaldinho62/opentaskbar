@@ -51,6 +51,7 @@ impl SettingsView {
                 place,
                 condition,
                 today_range,
+                ..
             } if !*available => {
                 sample = true;
                 *available = true;
@@ -219,6 +220,24 @@ impl SettingsView {
         } else {
             chip_width
         };
+        let dark_sky = is_dark || widget_surface.background == SurfaceBackground::TrueBlack;
+        let system_colors = matches!(
+            spec,
+            WidgetChipSpec::Clock { .. } | WidgetChipSpec::Weather { .. }
+        )
+        .then(crate::platform::win32::forced_window_colors)
+        .flatten();
+        let scene = spec.atmosphere();
+        let sky = scene
+            .filter(|_| {
+                matches!(
+                    spec,
+                    WidgetChipSpec::Clock { .. } | WidgetChipSpec::Weather { .. }
+                ) && !sample
+                    && widget_surface.background != SurfaceBackground::None
+                    && system_colors.is_none()
+            })
+            .map(|scene| scene.palette(dark_sky));
         let chip = |inner: gpui::Div| -> AnyElement {
             let content = div()
                 .w(px(chip_width))
@@ -231,6 +250,38 @@ impl SettingsView {
                     widget_surface.background != SurfaceBackground::None,
                     |card| card.border_1().border_color(rgba(chip_bd)),
                 )
+                .when_some(system_colors, |card, (ink, base)| {
+                    card.bg(c_rgba(base, 255)).border_color(c_rgba(ink, 255))
+                })
+                .when_some(sky, |card, sky| {
+                    let border = self
+                        .settings
+                        .widget_border_color
+                        .as_deref()
+                        .and_then(crate::design::parse_hex_rgb)
+                        .unwrap_or(sky.accent);
+                    let base = if widget_surface.background == SurfaceBackground::TrueBlack {
+                        (0, 0, 0)
+                    } else {
+                        crate::dock::dynamic_island::SurfaceAtmosphere::glass_base(dark_sky)
+                    };
+                    let stop = |rgb| {
+                        c_rgba(
+                            crate::widgets::media_ambient::composite_over(
+                                rgb,
+                                if dark_sky { 0.38 } else { 0.24 },
+                                base,
+                            ),
+                            255,
+                        )
+                    };
+                    card.border_color(c_rgba(border, 0x70))
+                        .bg(gpui::linear_gradient(
+                            120.0,
+                            gpui::linear_color_stop(stop(sky.colors[0]), 0.0),
+                            gpui::linear_color_stop(stop(sky.colors[2]), 1.0),
+                        ))
+                })
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -293,13 +344,18 @@ impl SettingsView {
         };
         let hrow = |gap: f32| div().flex().items_center().gap(px(gap));
         let vcol = |gap: f32| div().flex().flex_col().gap(px(gap));
-        let fg = t.dock_preview_fg;
-        let sub = t.dock_preview_sub;
+        let ink = system_colors
+            .map(|(ink, _)| ink)
+            .or_else(|| sky.map(|_| crate::dock::dynamic_island::SurfaceAtmosphere::ink(dark_sky)))
+            .map(|rgb| crate::design::gpui_rgba(rgb, 255));
+        let fg = ink.unwrap_or(t.dock_preview_fg);
+        let sub = ink.unwrap_or(t.dock_preview_sub);
         let preview = match spec {
             WidgetChipSpec::Clock {
                 time,
                 date,
                 weekday,
+                ..
             } => {
                 let show_weekday = !clock_weekday_is_redundant(&date, &weekday);
                 chip(
@@ -321,6 +377,7 @@ impl SettingsView {
                 place,
                 condition,
                 today_range,
+                ..
             } => {
                 if !available {
                     chip(txt(11.0, sub, condition))
@@ -332,10 +389,23 @@ impl SettingsView {
                                 crate::widgets::WeatherKind::Snow => "\u{E9CA}",
                                 crate::widgets::WeatherKind::Rain => "\u{EB42}",
                                 crate::widgets::WeatherKind::Cloudy => "\u{E753}",
+                                crate::widgets::WeatherKind::Clear if !sample && scene.is_some_and(crate::dock::dynamic_island::SurfaceAtmosphere::is_clear_night) => "\u{E708}",
                                 crate::widgets::WeatherKind::Clear => "\u{E706}",
                             },
                             15.0,
-                            crate::design::gpui_rgba(icon_color, 0xff),
+                            crate::design::gpui_rgba(
+                                system_colors.map_or_else(
+                                    || {
+                                        if dark_sky != is_dark {
+                                            crate::widgets::weather_icon_color(kind, dark_sky)
+                                        } else {
+                                            icon_color
+                                        }
+                                    },
+                                    |(ink, _)| ink,
+                                ),
+                                0xff,
+                            ),
                         ))
                         .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, temp))
                         .child(

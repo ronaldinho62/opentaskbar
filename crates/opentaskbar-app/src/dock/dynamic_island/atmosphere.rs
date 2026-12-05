@@ -56,6 +56,77 @@ impl AtmosphereScene {
     }
 }
 
+/// Local solar time for cached static surfaces. Only the quarter hour enters surface keys.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct SkyTime(u8);
+
+impl SkyTime {
+    pub fn from_minutes(minutes: u32) -> Self {
+        Self(((minutes % 1440) / 15) as u8)
+    }
+
+    pub fn minutes(self) -> u32 {
+        u32::from(self.0) * 15
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SurfaceAtmosphere {
+    Prayer(crate::widgets::telemetry::PrayerPeriod),
+    Clock(SkyTime),
+    Weather(WeatherKind, SkyTime),
+}
+
+impl SurfaceAtmosphere {
+    pub fn is_clear_night(self) -> bool {
+        matches!(self, Self::Weather(WeatherKind::Clear, time) if clear_weather_is_night(time.minutes()))
+    }
+
+    pub fn ink(dark: bool) -> Rgb {
+        if dark { (255, 255, 255) } else { (18, 18, 18) }
+    }
+
+    /// Out-of-month dates still need AA contrast inside a hovered glass cell while
+    /// staying visibly softer than in-month primary ink in both themes.
+    pub fn secondary_glass_ink(dark: bool, secondary: Rgb) -> Rgb {
+        lerp_rgb(secondary, Self::ink(dark), if dark { 0.70 } else { 0.35 })
+    }
+
+    /// A translucent neutral base sets a contrast floor over arbitrary wallpaper.
+    /// The actual sky and interactive accent rim are composited above this tint.
+    pub fn glass_base(dark: bool) -> Rgb {
+        if dark { (18, 20, 26) } else { (248, 247, 250) }
+    }
+
+    pub const GLASS_BASE_ALPHA: f32 = 0.78;
+
+    pub fn palette(self, dark: bool) -> AmbientPalette {
+        let mut sky = match self {
+            Self::Prayer(period) => return prayer_ambient_palette(period, dark),
+            Self::Clock(time) => clock_sky_palette(time.minutes()),
+            Self::Weather(kind, time) => {
+                let mut sky = weather_ambient_palette(kind, time.minutes());
+                if kind != WeatherKind::Clear {
+                    let daylight = clock_sky_palette(time.minutes());
+                    for (stop, tint) in sky.colors.iter_mut().zip(daylight.colors) {
+                        *stop = lerp_rgb(*stop, tint, 0.22);
+                    }
+                }
+                sky
+            }
+        };
+        // Preserve hue and the optical accent while keeping every stop on the
+        // same side of the ink luminance threshold, including bright midday ice.
+        if dark {
+            sky.colors = sky.colors.map(|rgb| lerp_rgb(rgb, (10, 15, 28), 0.46));
+        } else {
+            sky.colors = sky.colors.map(|rgb| lerp_rgb(rgb, (255, 249, 245), 0.61));
+            sky.accent = lerp_rgb(sky.accent, (30, 38, 64), 0.38);
+        }
+        sky
+    }
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -83,12 +154,15 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     }
 }
 
+pub(crate) fn clear_weather_is_night(minutes_of_day: u32) -> bool {
+    !(324..1212).contains(&(minutes_of_day % 1440))
+}
+
 /// Returns the 3-layer GPU mesh gradient palette for the Weather widget, adapting
 /// Clear skies cleanly between daylight azure and clear-night indigo.
 #[must_use]
 pub fn weather_ambient_palette(kind: WeatherKind, minutes_of_day: u32) -> AmbientPalette {
-    let hour = (minutes_of_day % 1440) as f32 / 60.0;
-    let is_night = !(5.4..20.2).contains(&hour);
+    let is_night = clear_weather_is_night(minutes_of_day);
     match kind {
         WeatherKind::Clear if is_night => AmbientPalette {
             colors: [(0x16, 0x1b, 0x4c), (0x31, 0x2e, 0x81), (0x0f, 0x17, 0x2a)],

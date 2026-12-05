@@ -12,6 +12,9 @@ pub const TIMER_DISMISS: usize = 2;
 /// Live widget tick. Deliberately distinct from animation/dismiss so a data
 /// refresh can never start (or cancel) the close animation.
 pub const TIMER_LIVE: usize = 3;
+/// Deferred focus-loss close: gives a Win+Shift+S / Snipping Tool overlay time
+/// to become the foreground window so the flyout stays visible in the capture.
+pub const TIMER_BLUR_CLOSE: usize = 4;
 /// One second matches the clock's second hand, the stopwatch/countdown display,
 /// stats sampling and the network speed-test progress (no sub-second repaint).
 pub const LIVE_TICK_MS: u32 = 1000;
@@ -81,6 +84,15 @@ pub fn flyout_anim_interval_ms() -> u32 {
 
 pub fn external_context_menu_active() -> bool {
     EXTERNAL_MENU_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Keeps a flyout open while an externally drawn tray menu (Qt/Electron/walk)
+/// owns the foreground. Such a menu opens asynchronously in the target
+/// process, after the right-click callback has returned, so the short
+/// suppression used for the dock's own menus cannot cover it. The existing
+/// menu-candidate hook clears this on the next outside click.
+pub fn hold_external_context_menu() {
+    EXTERNAL_MENU_ACTIVE.store(true, Ordering::Release);
 }
 
 /// Physical work area (`rcWork`) of the monitor nearest to `(x, y)`, plus that
@@ -360,6 +372,14 @@ pub enum LiveEvent {
         id: u32,
         ratio: f32,
     },
+    /// Mouse wheel over an opted-in slider. `step` is the ratio per `WHEEL_DELTA`
+    /// detent and `delta` the raw wheel delta, so the widget applies it to its
+    /// live state instead of the (possibly stale) spec ratio.
+    Wheel {
+        id: u32,
+        step: f32,
+        delta: i16,
+    },
     /// Media timeline scrubbing — `ratio` is in `0.0..=1.0`.
     Seek {
         id: u32,
@@ -575,7 +595,7 @@ pub enum FlyoutBlock {
         series: Vec<(String, Vec<f32>)>,
         accent: Rgb,
     },
-    /// Cover art / country flag. `pixels` (straight-alpha BGRA, e.g. SMTC artwork) wins over
+    /// Cover art / country flag. `pixels` (premultiplied BGRA, e.g. SMTC artwork) wins over
     /// `path`; `glyph` is a Segoe Fluent Icons code point used when neither can be drawn.
     /// `size_dips` is the square size; `centered` places it in the middle of the content width.
     Image {
@@ -596,7 +616,7 @@ pub enum FlyoutBlock {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlyoutSpec {
-    pub atmosphere: Option<crate::widgets::telemetry::PrayerPeriod>,
+    pub atmosphere: Option<crate::dock::dynamic_island::SurfaceAtmosphere>,
     pub title: String,
     pub subtitle: Option<String>,
     pub width_dips: f32,

@@ -226,12 +226,14 @@ pub struct SystemStatColumn {
 pub enum WidgetChipSpec {
     /// `ClockWidget.xaml`: `[ClockIcon 15px] [15px Bold Time] [11.5px Date / 10.5px Weekday]`
     Clock {
+        sky_time: crate::dock::dynamic_island::SkyTime,
         time: String,
         date: String,
         weekday: String,
     },
     /// `WeatherWidget.cs`: `[Icon 20px] [18px Bold Temp] [Place / Condition] | [Today / High/Low]` or unavailable text
     Weather {
+        sky_time: crate::dock::dynamic_island::SkyTime,
         available: bool,
         icon_color: Rgb,
         kind: crate::widgets::WeatherKind,
@@ -320,6 +322,8 @@ pub enum WidgetChipSpec {
         brand_color: Option<Rgb>,
         /// `(short_label, used_01, bar_color, reset_text)`
         rows: Vec<AiQuotaRow>,
+        /// Index of the 5-hour session row inside `rows`; the compact chip shows it.
+        session_row: usize,
         /// Percent column drawn beside each bar.
         percent: crate::widgets::telemetry::AiPercentMode,
     },
@@ -377,6 +381,25 @@ pub struct ChipCollapse<'a> {
 }
 
 impl WidgetChipSpec {
+    pub fn atmosphere(&self) -> Option<crate::dock::dynamic_island::SurfaceAtmosphere> {
+        use crate::dock::dynamic_island::SurfaceAtmosphere;
+        match self {
+            Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
+            Self::Weather {
+                available: true,
+                kind,
+                sky_time,
+                ..
+            } => Some(SurfaceAtmosphere::Weather(*kind, *sky_time)),
+            Self::Prayer {
+                available: true,
+                period,
+                ..
+            } => period.map(SurfaceAtmosphere::Prayer),
+            _ => None,
+        }
+    }
+
     pub(crate) fn write_dock_surface_key(
         &self,
         out: &mut String,
@@ -387,6 +410,13 @@ impl WidgetChipSpec {
         chrome: ChipChrome,
     ) {
         self.write_cache_key(out);
+        if matches!(
+            self,
+            Self::Clock { .. } | Self::Weather { .. } | Self::Prayer { .. }
+        ) && let Some(colors) = crate::platform::win32::forced_window_colors()
+        {
+            let _ = write!(out, "|hc={colors:?}");
+        }
         let _ = write!(
             out,
             "|{width:.1}|{height:.1}|{is_dark}|{border_rgb:?}|{border_width}|{interaction:?}|{chrome:?}",
@@ -471,6 +501,7 @@ impl WidgetChipSpec {
                 time,
                 date,
                 weekday,
+                ..
             } => vec![
                 line("WidgetDetailTime", time.clone()),
                 line("WidgetDate", date.clone()),
@@ -979,10 +1010,19 @@ pub fn ai_dual_percent_dips() -> f32 {
 /// Non-overlapping horizontal layout for one `AiDual` row: `(lbl_r, bar_l, bar_w, reset_rect)`.
 /// Never produces negative widths or right-edge overflow even on narrow chips.
 pub fn ai_dual_row_geometry(width_dips: f32) -> (f32, f32, f32, Option<(f32, f32)>) {
+    ai_dual_row_geometry_with_label(width_dips, 21.0)
+}
+
+/// Same as [`ai_dual_row_geometry`], but reserves room for the measured short
+/// label so localized `5 Std.` / `5 godz.` / `5時間` labels are not clipped.
+pub fn ai_dual_row_geometry_with_label(
+    width_dips: f32,
+    label_w_dips: f32,
+) -> (f32, f32, f32, Option<(f32, f32)>) {
     let rx = 38.0_f32;
     let right_edge = (width_dips - 7.0).max(rx + 4.0);
     let avail = (right_edge - rx).max(4.0);
-    let lbl_w = 21.0_f32.min(avail * 0.35);
+    let lbl_w = label_w_dips.max(21.0).min(avail * 0.35);
     let bar_l = rx + lbl_w + 3.0;
     let rem = (right_edge - bar_l).max(0.0);
     let want_reset = (avail * 0.42).clamp(26.0, 56.0);

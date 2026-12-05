@@ -100,8 +100,9 @@ cd opentaskbar
 cargo run --bin OpenTaskBar                 # start the dock
 cargo run --bin OpenTaskBar -- --settings   # open Settings only
 
-# `cargo run` builds are optimized too (see `[profile.dev]`): the dock redraws on
-# the UI thread once per display refresh and stutters when unoptimized.
+# Dev and test builds keep only line tables for workspace crates and no debug
+# info for dependencies (see `[profile.dev]`). For a full debugger session use:
+cargo build --profile debugging              # output: artifacts/cargo/debugging/
 
 # Same gates as CI
 cargo check --workspace

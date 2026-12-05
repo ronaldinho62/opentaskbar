@@ -234,5 +234,4 @@ impl RadiusManager {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/radius_tests.rs"]
 mod tests;

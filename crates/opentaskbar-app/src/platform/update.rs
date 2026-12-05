@@ -346,7 +346,6 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/update_tests.rs"]
 mod tests;
 
 // ---- reference update-checker parity (WS-F) ----
@@ -1189,5 +1188,4 @@ pub fn sha256(data: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/platform/update_parity_tests.rs"]
 mod parity_tests;

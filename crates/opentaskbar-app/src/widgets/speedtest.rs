@@ -380,5 +380,4 @@ pub fn build_speedtest_flyout(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/speedtest_tests.rs"]
 mod tests;

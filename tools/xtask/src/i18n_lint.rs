@@ -96,6 +96,12 @@ fn shell_title_dependencies(source: &str, detector: bool) -> impl Iterator<Item 
     })
 }
 
+fn is_unit_test_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
+}
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -104,7 +110,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+        } else if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
             out.push(path);
         }
     }
@@ -539,7 +545,12 @@ pub fn run() -> Result<String, Vec<String>> {
     }
 
     let mut files = Vec::new();
-    for crate_name in ["opentaskbar-core", "opentaskbar-app"] {
+    for crate_name in [
+        "opentaskbar-core",
+        "opentaskbar-platform",
+        "opentaskbar-widgets",
+        "opentaskbar-app",
+    ] {
         rust_files(
             &root.join("crates").join(crate_name).join("src"),
             &mut files,
@@ -590,7 +601,12 @@ pub fn run() -> Result<String, Vec<String>> {
     }
 
     let mut shell_sources = Vec::new();
-    for crate_name in ["opentaskbar-app", "opentaskbar-shell"] {
+    for crate_name in [
+        "opentaskbar-app",
+        "opentaskbar-platform",
+        "opentaskbar-shell",
+        "opentaskbar-widgets",
+    ] {
         rust_files(
             &root.join("crates").join(crate_name).join("src"),
             &mut shell_sources,
@@ -598,7 +614,7 @@ pub fn run() -> Result<String, Vec<String>> {
     }
     for path in shell_sources {
         let detector = path.ends_with("flyout_reposition/discovery.rs")
-            || path.ends_with("platform/start_menu_state.rs");
+            || path.ends_with("opentaskbar-platform/src/start_menu_state.rs");
         if let Ok(source) = fs::read_to_string(&path) {
             for line in shell_title_dependencies(&source, detector) {
                 errors.push(format!(

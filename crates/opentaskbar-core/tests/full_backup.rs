@@ -499,7 +499,7 @@ fn production_import_cleans_staging_directory() {
         ],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/tests/unit/ui/settings_tests.rs",
+        "crates/opentaskbar-app/src/ui/settings/tests.rs",
         &[
             "import_backup_stages_themes_and_cleans_staging_on_success",
             "import_backup_cleans_staging_when_commit_fails",

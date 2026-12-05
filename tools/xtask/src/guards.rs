@@ -12,6 +12,12 @@ mod tests {
 
     use crate::repo_root;
 
+    fn is_unit_test_file(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
+    }
+
     fn rust_files(dir: &Path) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let Ok(entries) = fs::read_dir(dir) else {
@@ -21,7 +27,7 @@ mod tests {
             let path = entry.path();
             if path.is_dir() {
                 files.extend(rust_files(&path));
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
                 files.push(path);
             }
         }
@@ -40,7 +46,7 @@ mod tests {
             let mut files = Vec::new();
             for entry in fs::read_dir(&source_dir).expect("module directory") {
                 let path = entry.expect("directory entry").path();
-                if path.extension().is_some_and(|ext| ext == "rs") {
+                if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
                     files.push(path);
                 }
             }
@@ -55,10 +61,11 @@ mod tests {
             let relative = file
                 .strip_prefix(&source_dir)
                 .expect("file lives under source_dir");
-            let needle = format!("{prefix}{}", relative.to_string_lossy().replace('\\', "/"));
+            let include_arg = format!("{prefix}{}", relative.to_string_lossy().replace('\\', "/"));
+            let needle = format!("include_str!(\"{include_arg}\")");
             assert!(
                 test_text.contains(&needle),
-                "{test_rel} is missing include_str!(\"{needle}\"); update the concat! list"
+                "{test_rel} is missing {needle}; update the concat! list"
             );
         }
     }
@@ -66,15 +73,15 @@ mod tests {
     #[test]
     fn settings_concat_lists_cover_every_settings_module() {
         assert_concat_covers(
-            "crates/opentaskbar-app/tests/unit/ui/settings_tests.rs",
+            "crates/opentaskbar-app/src/ui/settings/tests.rs",
             "crates/opentaskbar-app/src/ui/settings",
-            "../../../src/ui/settings/",
+            "",
             true,
         );
         assert_concat_covers(
-            "crates/opentaskbar-app/tests/unit/verification_suite.rs",
+            "crates/opentaskbar-app/tests/verification_suite.rs",
             "crates/opentaskbar-app/src/ui/settings",
-            "../../src/ui/settings/",
+            "../src/ui/settings/",
             true,
         );
     }
@@ -82,15 +89,15 @@ mod tests {
     #[test]
     fn dock_concat_lists_cover_every_dock_module() {
         assert_concat_covers(
-            "crates/opentaskbar-app/tests/unit/dock/mod_tests.rs",
+            "crates/opentaskbar-app/src/dock/tests.rs",
             "crates/opentaskbar-app/src/dock",
-            "../../../src/dock/",
+            "",
             true,
         );
         assert_concat_covers(
-            "crates/opentaskbar-app/tests/unit/dock/dynamic_island_tests.rs",
+            "crates/opentaskbar-app/src/dock/dynamic_island/tests.rs",
             "crates/opentaskbar-app/src/dock/dynamic_island",
-            "../../../src/dock/dynamic_island/",
+            "",
             false,
         );
     }
@@ -98,9 +105,9 @@ mod tests {
     #[test]
     fn flyout_concat_lists_cover_every_flyout_module() {
         assert_concat_covers(
-            "crates/opentaskbar-app/tests/unit/ui/flyout_tests.rs",
+            "crates/opentaskbar-app/src/ui/flyout/tests.rs",
             "crates/opentaskbar-app/src/ui/flyout",
-            "../../../src/ui/flyout/",
+            "",
             true,
         );
     }

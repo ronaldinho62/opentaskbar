@@ -612,6 +612,31 @@ mod dc_renderer {
             }
         }
 
+        /// Draws an already-premultiplied BGRA32 buffer (e.g. decoded SMTC artwork)
+        /// into `dst` without premultiplying it a second time.
+        pub fn draw_premultiplied_bgra_bitmap(
+            &self,
+            width: u32,
+            height: u32,
+            premultiplied_bgra: &[u8],
+            dst: D2D_RECT_F,
+        ) {
+            let Some(expected) = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+            else {
+                return;
+            };
+            if width == 0 || height == 0 || premultiplied_bgra.len() < expected {
+                return;
+            }
+            if let Some(bitmap) =
+                self.create_premul_bitmap(width, height, &premultiplied_bgra[..expected])
+            {
+                self.draw_bitmap(&bitmap, dst);
+            }
+        }
+
         /// Loads an album cover from disk and premultiplies it for D2D. Returns the
         /// bitmap together with its `w * h * 4` byte size so the caller can budget it.
         fn load_cover_bitmap(&self, path: &str) -> Option<(ID2D1Bitmap, usize)> {
@@ -1042,5 +1067,4 @@ mod dc_renderer {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/d2d_tests.rs"]
 mod tests;

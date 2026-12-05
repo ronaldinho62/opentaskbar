@@ -573,5 +573,4 @@ unsafe extern "system" {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/mod_tests.rs"]
 mod tests;

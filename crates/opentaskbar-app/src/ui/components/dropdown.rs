@@ -27,9 +27,19 @@ fn dropdown_scroll_shell(
     handle: &gpui::ScrollHandle,
     count: usize,
 ) -> gpui::Stateful<Div> {
-    let content =
+    // Prefer the measured scroll extent once the menu has laid out: wrapped
+    // two-line options make the single-line estimate too short, which drew an
+    // oversized, mispositioned thumb. The estimate is only a first-frame
+    // fallback before `max_offset` is populated.
+    let estimate =
         count as f32 * (fonts::control_min_height(30.0, CONTROL_FONT_SIZE, 4.0) + 2.0) + 8.0;
     let viewport = POPOVER_MAX_H;
+    let measured: f32 = handle.max_offset().height.into();
+    let content = if measured > 0.0 {
+        viewport + measured
+    } else {
+        estimate
+    };
     let mut shell = div()
         .id(SharedString::from(format!("scroll-shell-{id}")))
         .relative()

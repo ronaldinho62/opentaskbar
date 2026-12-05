@@ -18,17 +18,18 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
     TerminateProcess,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowExW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW,
-    PostMessageW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_USER,
-    WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWLP_USERDATA,
+    GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
 use crate::platform::tray_host::{self, TrayIconInfo};
@@ -513,14 +514,6 @@ fn filter_and_deduplicate_live_apps(
 }
 
 /// Returns `true` when the user opted into OpenTaskBar's custom tray context menu
-/// (`extra["TrayUseCustomMenu"] == true`). Defaults to `false`: right-clicking a
-/// background-app row shows only the target's own `GetMenu` / `GetSystemMenu`
-/// menu and opens nothing when the app has no such menu.
-#[must_use]
-pub(crate) fn tray_use_custom_menu(settings: &DockSettings) -> bool {
-    extra_flag(settings, "TrayUseCustomMenu")
-}
-
 /// Returns `true` when pinned background apps live only at the top of the
 /// tray flyout (`extra["TrayPinsInFlyoutOnly"] == true`) instead of as icons
 /// beside the tray button. Defaults to `false`.
@@ -546,20 +539,14 @@ fn extra_flag(settings: &DockSettings, key: &str) -> bool {
 enum AppRowMenu {
     /// The target's own `GetMenu` / `GetSystemMenu` entries.
     Native,
-    /// OpenTaskBar's menu (explicit `TrayUseCustomMenu` opt-in only).
-    Custom,
-    /// The target exposes no Win32 menu: open nothing instead of our own menu.
+    /// The target exposes no Win32 menu: open nothing (never our own menu).
     None,
 }
 
-/// Pure policy for the row context menu. Background apps that draw their own
-/// tray popup expose no `GetMenu` commands, so waiting for native entries and
-/// silently falling back to our menu is what users see as "our menu shows up".
+/// Pure policy for the row context menu: only the target's own Win32 menu.
 #[must_use]
-fn app_row_menu(settings: &DockSettings, has_native_menu: bool) -> AppRowMenu {
-    if tray_use_custom_menu(settings) {
-        AppRowMenu::Custom
-    } else if has_native_menu {
+fn app_row_menu(has_native_menu: bool) -> AppRowMenu {
+    if has_native_menu {
         AppRowMenu::Native
     } else {
         AppRowMenu::None
@@ -865,45 +852,219 @@ pub(super) fn close_pinned_app(owner_hwnd: usize, pin_key: &str) {
     }
 }
 
+/// Pure match of a dock-pinned tray key (path or `guid:` registry key) against
+/// the live background-app snapshot.
+#[must_use]
+fn match_pinned_app<'a>(apps: &'a [BackgroundApp], pin_key: &str) -> Option<&'a BackgroundApp> {
+    apps.iter().find(|app| {
+        tray_host::pin_key_matches_path(pin_key, &app.exe_path)
+            || app
+                .key
+                .as_deref()
+                .is_some_and(|key| tray_host::pin_keys_equal(pin_key, key))
+    })
+}
+
+/// Placement for native Win32/external menus anchored to a pinned dock tray icon.
+#[derive(Clone, Copy)]
+struct PinnedMenuPlacement {
+    point: POINT,
+    align_bottom: bool,
+    align_right: bool,
+}
+
+/// Resolves the screen point and alignment for a pinned tray icon's native menu:
+/// bottom dock menus anchor to the pill's top edge with `TPM_BOTTOMALIGN`, and
+/// right-edge dock menus anchor to the pill's left edge with `TPM_RIGHTALIGN`.
+#[must_use]
+fn pinned_menu_anchor_point(
+    click_point: POINT,
+    anchor: Option<menu::MenuAnchor>,
+) -> PinnedMenuPlacement {
+    let Some(menu::MenuAnchor {
+        visible_rect,
+        edge: Some(edge),
+    }) = anchor
+    else {
+        return PinnedMenuPlacement {
+            point: click_point,
+            align_bottom: false,
+            align_right: false,
+        };
+    };
+    match edge {
+        menu::MenuEdge::Bottom => PinnedMenuPlacement {
+            point: POINT {
+                x: click_point.x,
+                y: visible_rect.top,
+            },
+            align_bottom: true,
+            align_right: false,
+        },
+        menu::MenuEdge::Top => PinnedMenuPlacement {
+            point: POINT {
+                x: click_point.x,
+                y: visible_rect.bottom,
+            },
+            align_bottom: false,
+            align_right: false,
+        },
+        menu::MenuEdge::Left => PinnedMenuPlacement {
+            point: POINT {
+                x: visible_rect.right,
+                y: click_point.y,
+            },
+            align_bottom: false,
+            align_right: false,
+        },
+        menu::MenuEdge::Right => PinnedMenuPlacement {
+            point: POINT {
+                x: visible_rect.left,
+                y: click_point.y,
+            },
+            align_bottom: false,
+            align_right: true,
+        },
+    }
+}
+
+/// Packs physical screen coordinates into a `NOTIFYICON_VERSION_4` `wParam`
+/// (`MAKEWPARAM(x, y)`) so Qt tray callbacks position their menu at the icon.
+#[must_use]
+fn pack_point_wparam(point: POINT) -> usize {
+    let x = usize::from(point.x as i16 as u16);
+    let y = usize::from(point.y as i16 as u16);
+    (y << 16) | x
+}
+
+/// Fallback menu for a pinned background icon on the dock when the app exposes
+/// no Jump List, Win32 window menu, or Walk/Qt/Electron tray callback.
+#[must_use]
+fn build_pinned_fallback_entries(has_window: bool, can_terminate: bool) -> Vec<MenuEntry> {
+    let mut entries = vec![MenuEntry::item(1, MenuIcon::Play, loc::t("Open"))];
+    if has_window {
+        entries.push(MenuEntry::item(3, MenuIcon::Close, loc::t("CloseWindow")));
+    }
+    if can_terminate {
+        entries.push(MenuEntry::destructive(
+            4,
+            MenuIcon::Close,
+            loc::t("Terminate"),
+        ));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::item(2, MenuIcon::Pin, loc::t("UnpinTrayIcon")));
+    entries
+}
+
 pub(super) fn show_pinned_app_menu(
     owner_hwnd: usize,
     is_dark: bool,
     settings: &DockSettings,
     pin_key: &str,
+    click_point: POINT,
     anchor: Option<menu::MenuAnchor>,
 ) -> bool {
-    let path = tray_host::resolve_pin_path(pin_key).unwrap_or_else(|| pin_key.trim().to_owned());
-    let use_custom = tray_use_custom_menu(settings);
-    let live_hwnd = if use_custom {
-        0
-    } else {
-        enumerate_background_apps()
+    let apps = enumerate_background_apps();
+    let app = match_pinned_app(&apps, pin_key).cloned();
+    let exe_path = app
+        .as_ref()
+        .map(|app| app.exe_path.clone())
+        .or_else(|| tray_host::resolve_pin_path(pin_key))
+        .unwrap_or_else(|| pin_key.trim().to_owned());
+    let mut live_hwnd = app.as_ref().map_or(0, |app| app.hwnd);
+    let mut pid = app.as_ref().map_or(0, |app| app.pid);
+    let mut hwnd_pid = if live_hwnd != 0 { pid } else { 0 };
+    if (live_hwnd == 0 || pid == 0) && !exe_path.is_empty() {
+        if let Some(win) = tracker::enumerate_windows()
             .into_iter()
-            .find(|app| tray_host::pin_key_matches_path(pin_key, &app.exe_path))
-            .map_or(0, |app| app.hwnd)
-    };
-    let (native_commands, native_items) = if !use_custom && live_hwnd != 0 {
+            .find(|win| win.exe_path.eq_ignore_ascii_case(&exe_path))
+        {
+            if live_hwnd == 0 {
+                live_hwnd = win.hwnd;
+                hwnd_pid = win.pid;
+            }
+            if pid == 0 {
+                pid = win.pid;
+            }
+        }
+        if pid == 0 {
+            let (resolved_pid, _) = RunningProcessMap::capture().resolve_live_pid(&exe_path);
+            pid = resolved_pid;
+        }
+        if live_hwnd == 0 && pid != 0 {
+            live_hwnd = tracker::find_app_window(pid).unwrap_or(0);
+            if live_hwnd != 0 {
+                hwnd_pid = pid;
+            }
+        }
+    }
+
+    let placement = pinned_menu_anchor_point(click_point, anchor);
+
+    // 1) App's native Windows Jump List + shell footer (Unpin / Close window).
+    if !exe_path.is_empty() {
+        let outcome = crate::platform::win32::show_app_jump_list_menu_at(
+            owner_hwnd,
+            (live_hwnd != 0).then_some(live_hwnd),
+            &exe_path,
+            placement.point,
+            true,
+            placement.align_bottom,
+            placement.align_right,
+        );
+        if outcome.shown {
+            if outcome.close_window && live_hwnd != 0 {
+                let _ = close_window_if_matching(live_hwnd, hwnd_pid, &exe_path);
+            }
+            return outcome.toggle_pin;
+        }
+    }
+
+    // 2) Target window's own Win32 menu + Unpin.
+    let (native_commands, native_items) = if live_hwnd != 0 {
         remap_native_menu_entries(menu::native_app_menu_entries(live_hwnd))
     } else {
         (Vec::new(), Vec::new())
     };
-    let entries = if !use_custom && !native_items.is_empty() {
-        let mut items = native_items;
-        items.push(MenuEntry::Separator);
-        items.push(MenuEntry::item(2, MenuIcon::Pin, loc::t("UnpinTrayIcon")));
-        items
-    } else {
-        vec![
-            MenuEntry::item(
-                1,
-                MenuIcon::Play,
-                format!("{} · {}", loc::t("Open"), friendly_name(&path)),
-            ),
-            MenuEntry::item(2, MenuIcon::Pin, loc::t("UnpinTrayIcon")),
-        ]
-    };
-    // The pinned icon lives on the dock pill: anchor the menu to the visible
-    // pill so it opens beside the dock instead of at the raw cursor position.
+    if !native_items.is_empty() {
+        let mut entries = native_items;
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::item(2, MenuIcon::Pin, loc::t("UnpinTrayIcon")));
+        match menu::show_popup_menu_with_anchor(
+            owner_hwnd,
+            is_dark,
+            &entries,
+            BorderStyle::from_menu_settings(is_dark, settings),
+            anchor,
+        ) {
+            Some(2) => return true,
+            Some(id) => {
+                if let Some((_, command)) = native_commands.iter().find(|(item, _)| *item == id) {
+                    menu::invoke_native_app_command(live_hwnd, *command);
+                }
+            }
+            None => {}
+        }
+        return false;
+    }
+
+    // 3) External framework tray menus (Walk/Tailscale, Qt/OBS, Electron/Chromium).
+    if pid != 0 && post_walk_tray_context_menu(pid) {
+        place_external_menu_at(placement.point);
+        return false;
+    }
+    if pid != 0 && post_qt_tray_context_menu(pid, placement.point) {
+        return false;
+    }
+    if !exe_path.is_empty() && post_electron_tray_menu(&exe_path) {
+        return false;
+    }
+
+    // 4) Fallback dock menu so every pinned background icon stays actionable
+    // (Open / Close / Terminate / Unpin) even when the app exposes no native menu.
+    let can_terminate = pid != 0 && pid != std::process::id() && !exe_path.is_empty();
+    let entries = build_pinned_fallback_entries(live_hwnd != 0, can_terminate);
     match menu::show_popup_menu_with_anchor(
         owner_hwnd,
         is_dark,
@@ -911,16 +1072,245 @@ pub(super) fn show_pinned_app_menu(
         BorderStyle::from_menu_settings(is_dark, settings),
         anchor,
     ) {
-        Some(1) => open_pinned_app(owner_hwnd, &path),
+        Some(1) => open_pinned_app(owner_hwnd, pin_key),
         Some(2) => return true,
-        Some(id) => {
-            if let Some((_, command)) = native_commands.iter().find(|(item, _)| *item == id) {
-                menu::invoke_native_app_command(live_hwnd, *command);
-            }
+        Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, hwnd_pid, &exe_path) => {
+            show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
         }
-        None => {}
+        Some(4) if can_terminate && !terminate_pid(pid, &exe_path) => {
+            show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
+        }
+        _ => {}
     }
     false
+}
+
+/// Posts a right-click to a Qt app's tray callback so the app shows its own
+/// context menu. Returns false when no Qt tray window belongs to `pid`.
+fn post_qt_tray_context_menu(pid: u32, click_point: POINT) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let title: Vec<u16> = QT_TRAY_WINDOW_TITLE.encode_utf16().chain(Some(0)).collect();
+    for parent in [std::ptr::null_mut(), HWND_MESSAGE] {
+        let mut after: HWND = std::ptr::null_mut();
+        loop {
+            // SAFETY: `title` is NUL-terminated; `parent` is null (top-level) or HWND_MESSAGE.
+            after = unsafe { FindWindowExW(parent, after, std::ptr::null(), title.as_ptr()) };
+            if after.is_null() {
+                break;
+            }
+            let mut owner_pid = 0;
+            // SAFETY: `after` was just returned by `FindWindowExW`.
+            unsafe { GetWindowThreadProcessId(after, &mut owner_pid) };
+            if owner_pid != pid {
+                continue;
+            }
+            // SAFETY: grant foreground activation so Qt's QMenu stays open, and pass
+            // screen coordinates in `wParam` per `NOTIFYICON_VERSION_4`.
+            return unsafe {
+                AllowSetForegroundWindow(pid);
+                PostMessageW(
+                    after,
+                    QT_TRAY_CALLBACK_MESSAGE,
+                    pack_point_wparam(click_point),
+                    WM_CONTEXTMENU as isize,
+                ) != 0
+            };
+        }
+    }
+    false
+}
+
+/// Electron/Chromium tray callback message and the first icon id the host
+/// assigns (`kNotifyIconMessage`, `kBaseIconId + 1` in Electron's source).
+const ELECTRON_TRAY_MESSAGE: u32 = WM_APP + 1;
+const ELECTRON_FIRST_ICON_ID: usize = 3;
+/// `WM_RBUTTONDOWN`: Electron's host treats it as a single right click and pops
+/// the app's own context menu.
+const WM_RBUTTONDOWN_CODE: u32 = 0x0204;
+
+/// Posts a right-click to an Electron/Chromium app's tray host so the app shows
+/// its own native context menu, exactly like clicking its Explorer tray icon.
+/// The host is a hidden window whose class ends in `NotifyIconHostWindow`
+/// (`Electron_NotifyIconHostWindow`, `OwlElectron_…` in forks).
+fn post_electron_tray_menu(exe_path: &str) -> bool {
+    fn is_matching_host(hwnd: HWND, exe_path: &str) -> Option<u32> {
+        let mut class = [0u16; 128];
+        // SAFETY: `hwnd` is a candidate window returned by Win32 enumeration.
+        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if len <= 0 {
+            return None;
+        }
+        let class = String::from_utf16_lossy(&class[..len as usize]).to_ascii_lowercase();
+        if !class.contains("notifyiconhostwindow") {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: read-only PID query on a live window handle.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0
+            || process_image_path(pid).is_none_or(|path| !path.eq_ignore_ascii_case(exe_path))
+        {
+            return None;
+        }
+        Some(pid)
+    }
+
+    struct Search<'a> {
+        exe_path: &'a str,
+        hwnd: HWND,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: EnumWindows invokes this synchronously while Search is alive.
+        unsafe {
+            let search = &mut *(lparam as *mut Search);
+            if let Some(pid) = is_matching_host(hwnd, search.exe_path) {
+                // Let the app's own SetForegroundWindow succeed before its menu opens.
+                AllowSetForegroundWindow(pid);
+                search.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
+    }
+    let mut search = Search {
+        exe_path,
+        hwnd: std::ptr::null_mut(),
+    };
+    // SAFETY: the callback only reads window/PID data and writes to `search`.
+    unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
+    // Some Chromium/Electron forks host their hidden notify window under HWND_MESSAGE,
+    // which `EnumWindows` skips; fall back to scanning message-only windows.
+    if search.hwnd.is_null() {
+        let mut child: HWND = std::ptr::null_mut();
+        loop {
+            // SAFETY: walking HWND_MESSAGE children with null class/title filters.
+            child =
+                unsafe { FindWindowExW(HWND_MESSAGE, child, std::ptr::null(), std::ptr::null()) };
+            if child.is_null() {
+                break;
+            }
+            if let Some(pid) = is_matching_host(child, exe_path) {
+                // SAFETY: granting foreground to the verified owner process.
+                unsafe { AllowSetForegroundWindow(pid) };
+                search.hwnd = child;
+                break;
+            }
+        }
+    }
+    if search.hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: posting to the app's verified tray host window.
+    unsafe {
+        PostMessageW(
+            search.hwnd,
+            ELECTRON_TRAY_MESSAGE,
+            ELECTRON_FIRST_ICON_ID,
+            WM_RBUTTONDOWN_CODE as isize,
+        ) != 0
+    }
+}
+
+/// `lxn/walk` (Go) tray callback messages. Older walk uses `WM_APP` on the form
+/// that owns the icon; the newer sink-window variant (used by Tailscale) uses
+/// `WM_USER + 3` on its dedicated `WalkNotifyIconSink` window.
+const WALK_LEGACY_TRAY_MESSAGE: u32 = WM_APP;
+const WALK_SINK_TRAY_MESSAGE: u32 = WM_USER + 3;
+
+/// Posts `WM_CONTEXTMENU` to a walk (Go) app's tray owner so the app shows its
+/// own tray menu. Covers both the dedicated `WalkNotifyIconSink` window and the
+/// older form that stores its `*NotifyIcon` in `GWLP_USERDATA` (ordinary walk
+/// windows leave it zero, so only the real owner is messaged — sending the
+/// message elsewhere would dereference a null NotifyIcon).
+fn post_walk_tray_context_menu(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    struct Search {
+        pid: u32,
+        posted: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: EnumWindows invokes this synchronously while Search is alive;
+        // only window/PID/class/user-data reads happen here.
+        unsafe {
+            let search = &mut *(lparam as *mut Search);
+            let mut owner_pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut owner_pid);
+            if owner_pid != search.pid {
+                return 1;
+            }
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let class = String::from_utf16_lossy(&class[..len as usize]);
+            let message = if class.contains("WalkNotifyIconSink") {
+                WALK_SINK_TRAY_MESSAGE
+            } else if (class.contains("Walk_MainWindow_Class")
+                || class.contains("Walk_Dialog_Class"))
+                && GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0
+            {
+                WALK_LEGACY_TRAY_MESSAGE
+            } else {
+                return 1;
+            };
+            // Walk shows its menu with `SetForegroundWindow` first; grant the
+            // target the right to raise it before posting.
+            AllowSetForegroundWindow(search.pid);
+            if PostMessageW(hwnd, message, 0, WM_CONTEXTMENU as isize) != 0 {
+                search.posted = true;
+                return 0;
+            }
+            1
+        }
+    }
+    let mut search = Search { pid, posted: false };
+    // SAFETY: the callback only reads window data and writes to `search`.
+    unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
+    search.posted
+}
+
+/// Best-effort reposition of a just-opened external tray menu. Tailscale-style
+/// tray apps anchor their menu to the real tray icon, which OpenTaskBar has
+/// replaced and hidden, so it would otherwise pop up at the hidden tray corner.
+/// Move the shell popup so its bottom-left sits at the row that was clicked.
+fn place_external_menu_at(point: POINT) {
+    let class: Vec<u16> = "#32768".encode_utf16().chain(Some(0)).collect();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // SAFETY: read-only lookup of the shell popup-menu class.
+        let menu = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if menu.is_null() {
+            continue;
+        }
+        let mut rc = RECT::default();
+        // SAFETY: `rc` is a valid out parameter for the menu's live window.
+        if unsafe { GetWindowRect(menu, &mut rc) } == 0 {
+            return;
+        }
+        let width = rc.right - rc.left;
+        let height = rc.bottom - rc.top;
+        let monitor = crate::platform::win32::monitor_for_point_px(point.x, point.y);
+        let x = point.x.min(monitor.right - width).max(monitor.left);
+        let y = (point.y - height).max(monitor.top);
+        // SAFETY: moving the target's popup menu keeps its size and z-order.
+        unsafe {
+            SetWindowPos(
+                menu,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        return;
+    }
 }
 
 /// Shows the target application's own remapped menu and forwards the chosen
@@ -949,17 +1339,26 @@ fn show_row_native_menu(
     }
 }
 
-fn close_background_app(owner_hwnd: usize, app: &BackgroundApp) {
-    if app.hwnd == 0 || app.pid == 0 {
-        show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
-        return;
+/// Re-verifies `hwnd` still belongs to `expected_pid` and `expected_exe` before
+/// posting `WM_CLOSE`, preventing a stale HWND from closing an unrelated window
+/// after a modal menu returns.
+fn close_window_if_matching(hwnd: usize, expected_pid: u32, expected_exe: &str) -> bool {
+    if hwnd == 0 || expected_pid == 0 {
+        return false;
     }
-    let hwnd = app.hwnd as HWND;
+    let hwnd = hwnd as HWND;
     let mut pid = 0;
+    // SAFETY: `GetWindowThreadProcessId` validates the handle and writes into `pid`.
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    let same_process = pid == app.pid
-        && process_image_path(pid).is_some_and(|path| path.eq_ignore_ascii_case(&app.exe_path));
-    if !same_process || unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0 {
+    let same_process = pid == expected_pid
+        && (expected_exe.is_empty()
+            || process_image_path(pid).is_some_and(|path| path.eq_ignore_ascii_case(expected_exe)));
+    // SAFETY: `hwnd` was just verified to belong to `expected_pid` / `expected_exe`.
+    same_process && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0
+}
+
+fn close_background_app(owner_hwnd: usize, app: &BackgroundApp) {
+    if !close_window_if_matching(app.hwnd, app.pid, &app.exe_path) {
         show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
     }
 }
@@ -1006,6 +1405,22 @@ fn stop_background_app(owner_hwnd: usize, app: &BackgroundApp) {
     }
 }
 
+/// Moves pinned rows to the front of the background-app menu. The sort is
+/// stable, so pinned and unpinned rows each keep their relative order.
+fn sort_pinned_rows_to_front(
+    rows: &mut [(String, Option<BackgroundApp>, Option<String>)],
+    pinned_paths: &[String],
+) {
+    rows.sort_by_key(|(path, _, key)| {
+        !pinned_paths.iter().any(|pin| {
+            tray_host::pin_key_matches_path(pin, path)
+                || key
+                    .as_deref()
+                    .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
+        })
+    });
+}
+
 /// Opens our shared `DockFlyout` for Background Apps with icons, scroll overflow, and right-click menu.
 pub(super) fn open_background_apps_flyout(
     owner_hwnd: usize,
@@ -1038,14 +1453,7 @@ pub(super) fn open_background_apps_flyout(
     }
     if tray_pins_in_flyout_only(settings) {
         // Pinned rows lead the list (stable, so each group keeps its order).
-        rows.sort_by_key(|(path, _, key)| {
-            !pinned_paths.iter().any(|pin| {
-                tray_host::pin_key_matches_path(pin, path)
-                    || key
-                        .as_deref()
-                        .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
-            })
-        });
+        sort_pinned_rows_to_front(&mut rows, pinned_paths);
     }
     let pinned_spec_for = |index: usize, path: &str| -> Option<&str> {
         let key = rows.get(index).and_then(|(_, _, key)| key.as_deref());
@@ -1117,89 +1525,88 @@ pub(super) fn open_background_apps_flyout(
         blocks,
     };
 
-    let mut open_from_menu: Option<BackgroundApp> = None;
+    // A Pin/Unpin chosen from the native right-click menu is reported back to
+    // the dock exactly like the row's pin button (same `(spec, add)` shape).
+    let mut right_click_pin: Option<(String, bool)> = None;
     let mut handle_right_click = |id: u32| -> bool {
         let Some((index, _)) = decode_app_row_id(id) else {
             return false;
         };
-        let Some((_, Some(app), _)) = rows.get(index) else {
+        let Some((row_path, live_app, _)) = rows.get(index) else {
             return false;
         };
-        let (native_commands, native_items) =
-            remap_native_menu_entries(menu::native_app_menu_entries(app.hwnd));
-
-        // A row inside the flyout is not on the dock pill: `None` keeps this
-        // menu cursor-anchored next to the row that was right-clicked. Capture
-        // the click point synchronously (the cursor has not moved yet while
-        // this WM_RBUTTONUP handler runs) so the menu cannot drift to a later
-        // cursor position after the modal loop starts.
+        // A row inside the flyout is not on the dock pill: the native menu is
+        // cursor-anchored next to the row that was right-clicked. Capture the
+        // click point synchronously (the cursor has not moved yet while this
+        // WM_RBUTTONUP handler runs) so the menu cannot drift afterwards.
         let mut click_point = POINT { x: 0, y: 0 };
         // SAFETY: `click_point` is a valid out parameter for the system cursor API.
         unsafe { GetCursorPos(&mut click_point) };
 
-        // Default: show the target app's own menu. Background apps that draw
-        // their own tray popup (Electron, Qt, …) expose nothing through
-        // `GetMenu`, so there the row opens no menu at all instead of ours.
-        match app_row_menu(settings, !native_items.is_empty()) {
-            AppRowMenu::Native => {
-                show_row_native_menu(
-                    owner_hwnd,
-                    is_dark,
-                    settings,
-                    click_point,
-                    app,
-                    &native_commands,
-                    native_items,
-                );
-                return false;
+        let exe_path = live_app
+            .as_ref()
+            .map_or(row_path.as_str(), |app| app.exe_path.as_str());
+        let live_hwnd = live_app.as_ref().map_or(0, |app| app.hwnd);
+
+        // 1) The app's own Windows Jump List plus the shell footer Windows adds
+        // (Pin/Unpin, Close window), in a native Win32 menu.
+        let pinned = pinned_spec_for(index, exe_path).is_some();
+        let outcome = crate::platform::win32::show_app_jump_list_menu(
+            owner_hwnd,
+            (live_hwnd != 0).then_some(live_hwnd),
+            exe_path,
+            click_point,
+            pinned,
+        );
+        if outcome.shown {
+            if outcome.close_window && live_hwnd != 0 {
+                // SAFETY: `live_hwnd` is the app's live top-level window.
+                unsafe {
+                    PostMessageW(live_hwnd as HWND, WM_CLOSE, 0, 0);
+                }
             }
-            AppRowMenu::None => return false,
-            AppRowMenu::Custom => {}
+            if outcome.toggle_pin {
+                let existing = pinned_spec_for(index, exe_path);
+                let pin_spec = existing.map_or_else(|| exe_path.to_owned(), str::to_owned);
+                right_click_pin = Some((pin_spec, existing.is_none()));
+            }
+            return false;
         }
 
-        let mut entries = vec![
-            MenuEntry::item(
-                1,
-                MenuIcon::Play,
-                format!("{} · {}", loc::t("Open"), app.name),
-            ),
-            MenuEntry::Separator,
-            MenuEntry::destructive(3, MenuIcon::Power, loc::t("Terminate")),
-        ];
-        // The target's own `GetMenu` / `GetSystemMenu` commands are shown inline
-        // (not behind a "System menu" submenu) when the custom menu is in use.
-        if !native_items.is_empty() {
-            entries.push(MenuEntry::Separator);
-            entries.extend(native_items);
-        }
-        let chosen = menu::with_explicit_menu_origin(click_point, None, || {
-            menu::show_popup_menu_with_anchor(
+        let Some(app) = live_app.as_ref() else {
+            return false;
+        };
+
+        // 2) Fall back to the window's own Win32 menu, then its tray menu.
+        // Anything else opens nothing (never OpenTaskBar's own menu).
+        let (native_commands, native_items) =
+            remap_native_menu_entries(menu::native_app_menu_entries(app.hwnd));
+        if let AppRowMenu::Native = app_row_menu(!native_items.is_empty()) {
+            show_row_native_menu(
                 owner_hwnd,
                 is_dark,
-                &entries,
-                BorderStyle::from_menu_settings(is_dark, settings),
-                None,
-            )
-        })
-        .unwrap_or(0);
-        match chosen {
-            1 => {
-                open_from_menu = Some(app.clone());
-                true
-            }
-            3 => {
-                stop_background_app(owner_hwnd, app);
-                false
-            }
-            id => {
-                // Native commands must be sent to the *target* window, not to
-                // our popup, and never keep a stale menu id after the click.
-                if let Some((_, command)) = native_commands.iter().find(|(item, _)| *item == id) {
-                    menu::invoke_native_app_command(app.hwnd, *command);
-                }
-                false
-            }
+                settings,
+                click_point,
+                app,
+                &native_commands,
+                native_items,
+            );
+            return false;
         }
+        // External tray menus open asynchronously in the target process, after
+        // this callback returns. Keep the flyout open until the existing
+        // menu-candidate hook sees the click leave the menu.
+        if app.pid != 0 && post_walk_tray_context_menu(app.pid) {
+            flyout::hold_external_context_menu();
+            place_external_menu_at(click_point);
+            return false;
+        }
+        let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
+            || post_electron_tray_menu(&app.exe_path);
+        if posted {
+            flyout::hold_external_context_menu();
+        }
+        false
     };
 
     // `FlyoutOptions::tray()` arms the #32768 retention hook so the target
@@ -1215,9 +1622,10 @@ pub(super) fn open_background_apps_flyout(
         BorderStyle::from_menu_settings(is_dark, settings),
         FlyoutOptions::tray().with_edge(edge),
     );
-    if let Some(app) = open_from_menu {
-        activate_or_relaunch(&app);
-        return None;
+    // A Pin/Unpin from the row's native right-click menu takes precedence over
+    // the primary (left-click) action, matching the row pin button's outcome.
+    if let Some(pin) = right_click_pin {
+        return Some(pin);
     }
     match action {
         Some(FlyoutAction::Primary(1)) => pins::launch("taskmgr.exe".to_owned()),
@@ -1255,14 +1663,14 @@ pub(super) fn open_background_apps_flyout(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/dock/tray_tests.rs"]
 mod tests;
 
 #[cfg(test)]
 mod tray_fix_tests {
     use super::{
         AppRowMenu, BackgroundApp, TrayIconInfo, app_row_menu, apply_promoted_tray_import,
-        collect_promoted_pins, filter_and_deduplicate_live_apps, tray_use_custom_menu,
+        collect_promoted_pins, filter_and_deduplicate_live_apps, sort_pinned_rows_to_front,
+        tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
 
@@ -1270,19 +1678,10 @@ mod tray_fix_tests {
     /// by default, and nothing at all when the app exposes no Win32 menu.
     #[test]
     fn background_rows_open_only_the_targets_own_menu() {
-        let mut settings = DockSettings::default();
-        // Electron / Qt background apps expose no `GetMenu` commands.
-        assert_eq!(app_row_menu(&settings, false), AppRowMenu::None);
-        // A classic Win32 app exposes its own menu even without any commands
-        // marker, so it must be shown rather than replaced by our menu.
-        assert_eq!(app_row_menu(&settings, true), AppRowMenu::Native);
-
-        // The explicit opt-in keeps OpenTaskBar's custom menu available.
-        settings
-            .extra
-            .insert("TrayUseCustomMenu".into(), serde_json::json!(true));
-        assert_eq!(app_row_menu(&settings, false), AppRowMenu::Custom);
-        assert_eq!(app_row_menu(&settings, true), AppRowMenu::Custom);
+        // Electron / Qt background apps expose no `GetMenu` commands: nothing.
+        assert_eq!(app_row_menu(false), AppRowMenu::None);
+        // A classic Win32 app exposes its own menu, so it must be shown.
+        assert_eq!(app_row_menu(true), AppRowMenu::Native);
     }
 
     #[test]
@@ -1318,21 +1717,57 @@ mod tray_fix_tests {
     }
 
     #[test]
-    fn tray_use_custom_menu_defaults_false_and_parses_bool_or_string() {
+    fn tray_pins_in_flyout_only_defaults_false_and_parses_bool_or_string() {
         let mut settings = DockSettings::default();
-        assert!(!tray_use_custom_menu(&settings));
+        assert!(!tray_pins_in_flyout_only(&settings));
         settings
             .extra
-            .insert("TrayUseCustomMenu".into(), serde_json::json!(true));
-        assert!(tray_use_custom_menu(&settings));
+            .insert("TrayPinsInFlyoutOnly".into(), serde_json::json!(true));
+        assert!(tray_pins_in_flyout_only(&settings));
         settings
             .extra
-            .insert("TrayUseCustomMenu".into(), serde_json::json!("false"));
-        assert!(!tray_use_custom_menu(&settings));
+            .insert("TrayPinsInFlyoutOnly".into(), serde_json::json!("false"));
+        assert!(!tray_pins_in_flyout_only(&settings));
         settings
             .extra
-            .insert("TrayUseCustomMenu".into(), serde_json::json!("true"));
-        assert!(tray_use_custom_menu(&settings));
+            .insert("TrayPinsInFlyoutOnly".into(), serde_json::json!("true"));
+        assert!(tray_pins_in_flyout_only(&settings));
+    }
+
+    #[test]
+    fn flyout_sort_leads_with_pinned_rows_and_keeps_each_group_order() {
+        // One pin by raw path, one by registry key; both must lead the menu.
+        let pinned = vec![
+            r"C:\Apps\Beta.exe".to_owned(),
+            "guid:6d809377-6af0-444b-8957-a3773f02200e".to_owned(),
+        ];
+        let mut rows = vec![
+            (r"C:\Apps\Alpha.exe".to_owned(), None, None),
+            (
+                r"C:\Apps\Beta.exe".to_owned(),
+                None,
+                Some(pinned[0].clone()),
+            ),
+            (r"C:\Apps\Gamma.exe".to_owned(), None, None),
+            (
+                r"C:\Apps\Delta.exe".to_owned(),
+                None,
+                Some(pinned[1].clone()),
+            ),
+        ];
+        sort_pinned_rows_to_front(&mut rows, &pinned);
+        let paths: Vec<&str> = rows.iter().map(|(path, _, _)| path.as_str()).collect();
+        // Stable sort: Beta (path pin) and Delta (key pin) lead in their
+        // original relative order; Alpha and Gamma follow unchanged.
+        assert_eq!(
+            paths,
+            [
+                r"C:\Apps\Beta.exe",
+                r"C:\Apps\Delta.exe",
+                r"C:\Apps\Alpha.exe",
+                r"C:\Apps\Gamma.exe"
+            ]
+        );
     }
 
     fn tray_icon(path: &str, key: &str, is_promoted: bool) -> TrayIconInfo {

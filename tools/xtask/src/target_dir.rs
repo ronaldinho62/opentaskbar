@@ -179,14 +179,32 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
 
 /// `CARGO_TARGET_DIR`, then `.cargo/config.toml`, then `<repo>/target`.
 pub fn locate_target_dir(repo: &Path) -> Result<PathBuf, String> {
-    let env_value = std::env::var_os("CARGO_TARGET_DIR").filter(|value| !value.is_empty());
-    let config_value = read_config_target_dir(repo)?;
     let cwd = std::env::current_dir()
         .map_err(|error| format!("cannot read working directory: {error}"))?;
+    locate_target_dir_from(repo, &cwd)
+}
+
+/// Resolves the Cargo target directory for a command running with
+/// `relative_env_base` as its working directory.
+pub(crate) fn locate_target_dir_from(
+    repo: &Path,
+    relative_env_base: &Path,
+) -> Result<PathBuf, String> {
+    let env_value = std::env::var_os("CARGO_TARGET_DIR");
+    locate_target_dir_with_env(repo, relative_env_base, env_value.as_deref())
+}
+
+pub(crate) fn locate_target_dir_with_env(
+    repo: &Path,
+    relative_env_base: &Path,
+    env_value: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, String> {
+    let env_value = env_value.filter(|value| !value.is_empty());
+    let config_value = read_config_target_dir(repo)?;
     Ok(resolve_target_dir(
         repo,
-        &cwd,
-        env_value.as_deref(),
+        relative_env_base,
+        env_value,
         config_value.as_deref(),
     ))
 }
@@ -221,7 +239,7 @@ fn resolve_target_dir(
     env_value: Option<&std::ffi::OsStr>,
     config_value: Option<&Path>,
 ) -> PathBuf {
-    if let Some(value) = env_value {
+    if let Some(value) = env_value.filter(|value| !value.is_empty()) {
         let path = PathBuf::from(value);
         return if path.is_absolute() {
             path

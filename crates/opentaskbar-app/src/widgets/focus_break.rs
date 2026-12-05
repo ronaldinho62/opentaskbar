@@ -410,5 +410,4 @@ pub fn format_mm_secs(total: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/widgets/focus_break_tests.rs"]
 mod tests;

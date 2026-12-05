@@ -579,5 +579,4 @@ fn listener_loop(_change_tx: Sender<WindowsPalette>, stop_rx: Receiver<()>) {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/design/windows_palette_tests.rs"]
 mod tests;
