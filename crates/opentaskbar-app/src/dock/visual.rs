@@ -1244,10 +1244,13 @@ impl DockState {
         self.ai_reset_alerts.len() != alerts_before
     }
 
-    /// Stops the reset blink of the AI usage chip `widget_id`, if any.
-    pub(crate) fn clear_ai_reset_alert(&mut self, widget_id: &str) {
+    /// Stops the reset blink of the AI usage chip `widget_id`. Returns `true`
+    /// when the chip was blinking.
+    pub(crate) fn clear_ai_reset_alert(&mut self, widget_id: &str) -> bool {
         let canonical = widgets::canonical_widget_id(widget_id);
+        let before = self.ai_reset_alerts.len();
         self.ai_reset_alerts.retain(|id| *id != canonical);
+        self.ai_reset_alerts.len() != before
     }
 
     pub(crate) fn refresh_widgets(&mut self) -> bool {

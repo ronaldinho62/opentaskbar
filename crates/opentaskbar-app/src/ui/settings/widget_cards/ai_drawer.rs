@@ -630,6 +630,24 @@ impl SettingsView {
                 );
             }
         }
+        if wid == "aiusage_claude" {
+            rows.push(
+                setting_row_desc(
+                    t,
+                    Some("\u{E8A7}"),
+                    loc::t("AiUsageOpenClaude"),
+                    loc::t("SettingDescAiUsageOpenClaude"),
+                    self.extra_bool_switch(
+                        "sw-ai-open-claude",
+                        t,
+                        widgets::telemetry::AI_CLAUDE_OPEN_APP_SETTING,
+                        false,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
         rows
     }
 }

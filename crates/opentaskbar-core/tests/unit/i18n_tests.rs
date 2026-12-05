@@ -68,7 +68,7 @@ fn set_language_normalizes_and_rejects_unknown_tags() {
 #[test]
 fn all_catalogs_share_one_identical_key_set() {
     let reference = keys(DEFAULT_LANGUAGE);
-    assert_eq!(reference.len(), 2036);
+    assert_eq!(reference.len(), 2038);
     for (tag, _) in LANGUAGES {
         assert_eq!(key_count(tag), reference.len(), "{tag} key count differs");
         assert_eq!(keys(tag), reference, "{tag} key set differs");

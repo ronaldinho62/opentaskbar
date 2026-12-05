@@ -1186,6 +1186,10 @@ impl WidgetRuntime {
         if custom_widgets::is_custom(id) {
             return DirectClickOutcome::OpenFlyout;
         }
+        if telemetry::chip_click_opens_claude(id, settings) {
+            launch(&telemetry::claude_app_target());
+            return DirectClickOutcome::Handled;
+        }
         if telemetry::ai_provider_meta(id).is_some() {
             return DirectClickOutcome::OpenFlyout;
         }
@@ -1470,6 +1474,39 @@ mod chip_behavior_tests {
             DirectClickOutcome::Handled
         );
         assert_eq!(*launched.borrow(), vec!["ms-settings:bluetooth".to_owned()]);
+        // The Claude chip opens its usage flyout unless "open Claude" is on.
+        launched.borrow_mut().clear();
+        let mut click_claude = |settings: &mut DockSettings| {
+            runtime.handle_direct_click_with_launcher(
+                "aiusage_claude",
+                20.0,
+                120.0,
+                settings,
+                |target| launched.borrow_mut().push(target.to_owned()),
+            )
+        };
+        assert_eq!(click_claude(&mut settings), DirectClickOutcome::OpenFlyout);
+        set_setting(
+            &mut settings,
+            telemetry::AI_CLAUDE_OPEN_APP_SETTING,
+            true.into(),
+        );
+        assert!(telemetry::chip_click_opens_claude(
+            "aiusage_claude",
+            &settings
+        ));
+        // Other AI providers keep their flyout.
+        assert!(!telemetry::chip_click_opens_claude(
+            "aiusage_codex",
+            &settings
+        ));
+        assert_eq!(click_claude(&mut settings), DirectClickOutcome::Handled);
+        set_setting(
+            &mut settings,
+            telemetry::AI_CLAUDE_OPEN_APP_SETTING,
+            false.into(),
+        );
+        assert_eq!(*launched.borrow(), vec![telemetry::claude_app_target()]);
         assert_eq!(
             runtime.handle_direct_click("dayprogress", 20.0, 102.0, &mut settings),
             DirectClickOutcome::OpenFlyout

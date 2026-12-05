@@ -86,6 +86,31 @@ pub struct AiWindowData {
 pub const AI_RESET_NOTIFY_SETTING: &str = "AiResetNotify";
 /// Settings key: blink the AI usage chip after a 5-hour reset until it is clicked.
 pub const AI_RESET_BLINK_SETTING: &str = "AiResetBlink";
+/// Settings key: clicking the Claude usage chip opens the Claude desktop app
+/// instead of the usage flyout.
+pub const AI_CLAUDE_OPEN_APP_SETTING: &str = "AiClaudeOpenApp";
+
+/// True when a click on chip `widget_id` opens the Claude desktop app.
+pub fn chip_click_opens_claude(widget_id: &str, settings: &DockSettings) -> bool {
+    crate::widgets::canonical_widget_id(widget_id) == "aiusage_claude"
+        && crate::widgets::setting_bool(settings, AI_CLAUDE_OPEN_APP_SETTING, false)
+}
+
+/// Launch target of the Claude desktop app. Launching it while it already runs
+/// hands off to the running instance, which restores and focuses its window
+/// (also from the tray), so one target covers both "bring to front" and
+/// "start". Current builds are an MSIX package; older per-user installs keep
+/// their launcher under `%LOCALAPPDATA%\AnthropicClaude`.
+pub fn claude_app_target() -> String {
+    let legacy = std::env::var_os("LOCALAPPDATA")
+        .map(|local| std::path::Path::new(&local).join(r"AnthropicClaude\claude.exe"))
+        .filter(|exe| exe.is_file());
+    match legacy {
+        Some(exe) => exe.to_string_lossy().into_owned(),
+        None => r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude".to_owned(),
+    }
+}
+
 /// Settings key: which quota percent to show beside the Claude/Codex bars.
 pub const AI_SHOW_PERCENT_SETTING: &str = "AiUsageShowPercent";
 

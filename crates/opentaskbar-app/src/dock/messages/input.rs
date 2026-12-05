@@ -1085,8 +1085,13 @@ impl DockState {
             self.cancel_content_order_drag();
         }
         if let Some(wid) = pressed_widget {
-            self.clear_ai_reset_alert(wid);
+            let stopped_blink = self.clear_ai_reset_alert(wid);
             self.update_visuals();
+            // The click that stops the reset blink acknowledges it; it must not
+            // also bring Claude to the front.
+            if stopped_blink && widgets::telemetry::chip_click_opens_claude(wid, &self.settings) {
+                return;
+            }
             // The click that merely dismisses a flyout must not re-open it.
             if self.widget_runtime.hover.is_suppressed(wid, Instant::now()) {
                 self.widget_runtime.hover.clear_suppression();
