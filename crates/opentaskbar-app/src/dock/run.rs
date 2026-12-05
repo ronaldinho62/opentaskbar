@@ -1123,12 +1123,39 @@ pub fn run(mut settings: DockSettings) {
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
+        let vertical_edge = layout::is_vertical(layout::effective_edge(&settings));
+        // Footprint of the main dock along its edge, in DIPs: secondary docks
+        // scale down to show the same layout when their monitor offers less room.
+        let main_extent_dips =
+            target_monitors
+                .iter()
+                .find(|(_, is_main)| *is_main)
+                .map(|(monitor, _)| {
+                    let effective = EffectiveMetrics::for_monitor(
+                        &settings,
+                        monitor.width() as f32 / monitor.dpi_scale,
+                        monitor.dpi_scale,
+                    );
+                    let (_, _, w, h) = compute_window_rect_with(
+                        &settings,
+                        initial_slots.len(),
+                        monitor.clone(),
+                        &effective,
+                    );
+                    (if vertical_edge { h } else { w }) as f32 / monitor.dpi_scale
+                });
 
-        for (monitor, is_main) in target_monitors {
+        for (mut monitor, is_main) in target_monitors {
+            let dock_layout = layout::secondary_dock_layout(&settings, is_main);
+            if dock_layout == layout::SecondaryLayout::PrimaryDock
+                && !is_main
+                && let Some(extent) = main_extent_dips
+            {
+                monitor.dpi_scale = fitted_secondary_dpi(extent, &monitor, vertical_edge);
+            }
             let dpi_scale = monitor.dpi_scale;
             let mon_handle = monitor.handle;
             let monitor_is_primary = monitor.is_primary;
-            let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             let light_strip = dock_layout == layout::SecondaryLayout::LightStrip;
             let initial_count = if light_strip { 0 } else { initial_slots.len() };
             let monitor_effective = EffectiveMetrics::for_monitor(
