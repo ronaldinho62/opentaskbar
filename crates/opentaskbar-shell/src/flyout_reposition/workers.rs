@@ -29,8 +29,8 @@ use super::discovery::{
     window_rect, work_area,
 };
 use super::geometry::{
-    canvas_local_x, compute_flyout_target, compute_target, edge_implied_by_anchor,
-    is_full_screen_canvas, visible_start_panel_target,
+    anchor_fits_edge, canvas_local_x, compute_flyout_target, compute_target,
+    edge_implied_by_anchor, is_full_screen_canvas, visible_start_panel_target,
 };
 use super::model::{
     ANCHOR_ATTEMPT, ANCHOR_VALID, ANCHORED, ANCHORED_HWND, ATTEMPT_DELAY_MS, ATTEMPTS, Anchor,
@@ -166,14 +166,17 @@ fn run_reposition_queue(kind: FlyoutKind) {
 
 /// Guards against a stale settings read: the anchor comes from the live app,
 /// so when it clearly belongs to a different edge than the settings file claims
-/// (dock moved after the file was read), trust the anchor geometry. Consistent
-/// inputs are returned unchanged.
+/// (dock moved after the file was read), trust the anchor geometry. An anchor that
+/// still fits the configured edge keeps it: a corner Start button is near two edges.
 pub(crate) fn consistent_edge(
     configured: DockEdge,
     anchor: Anchor,
     work: Anchor,
     dpi: u32,
 ) -> DockEdge {
+    if anchor_fits_edge(configured, anchor, work, dpi) {
+        return configured;
+    }
     let implied = edge_implied_by_anchor(anchor, work, dpi);
     if implied == configured {
         return configured;

@@ -65,6 +65,21 @@ pub fn edge_implied_by_anchor(anchor: Anchor, work: Anchor, dpi: u32) -> DockEdg
     }
 }
 
+/// Whether the anchor lies in the work-area band of `edge`, so a dock on that edge could own
+/// it. A Start button in a bottom dock's left corner is inside both the bottom and left bands.
+#[must_use]
+pub fn anchor_fits_edge(edge: DockEdge, anchor: Anchor, work: Anchor, dpi: u32) -> bool {
+    let distance = match edge {
+        DockEdge::Bottom => work
+            .bottom
+            .saturating_sub(anchor.bottom)
+            .min(anchor.top.saturating_sub(work.top)),
+        DockEdge::Left => anchor.left.saturating_sub(work.left),
+        DockEdge::Right => work.right.saturating_sub(anchor.right),
+    };
+    distance <= edge_band(dpi)
+}
+
 fn scale_px(dips: i32, dpi: u32) -> i32 {
     (f64::from(dips) * f64::from(dpi.max(1)) / 96.0).round() as i32
 }

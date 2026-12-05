@@ -295,6 +295,26 @@ fn stale_settings_edge_is_replaced_by_the_anchor_geometry() {
 }
 
 #[test]
+fn corner_start_button_keeps_the_configured_bottom_edge() {
+    // A bottom dock with no side padding puts Start nearer the left edge than the bottom;
+    // the menu must still open above the dock, not beside it as for a left dock.
+    let w = work();
+    for dpi in [96, 120, 144] {
+        let corner = dock_cell(w, DockEdge::Bottom, w.left, dpi);
+        assert_eq!(edge_implied_by_anchor(corner, w, dpi), DockEdge::Left);
+        assert_eq!(
+            consistent_edge(DockEdge::Bottom, corner, w, dpi),
+            DockEdge::Bottom
+        );
+        // The same corner cell in a left dock stays a left dock.
+        assert_eq!(
+            consistent_edge(DockEdge::Left, corner, w, dpi),
+            DockEdge::Left
+        );
+    }
+}
+
+#[test]
 fn cached_canvas_fast_path_rejects_discrete_start_windows() {
     // BUG-02: the cached panel origin only matches a monitor-sized canvas; a
     // discrete Start popup must go through the measured placement pass.
