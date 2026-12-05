@@ -1593,7 +1593,7 @@
     "StatsGpuLoad": "Навантаження GPU",
     "StatsGpuTooltip": "GPU {0}%",
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
-    "StatsMemoryChart": "{0} / {1} GiB",
+    "StatsMemoryChart": "RAM · {0} / {1} GiB",
     "StatsTooltip": "ЦП {0}% · сер. {1}% · ОЗП {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "Фіксовані диски не знайдено",
     "WeatherGeocodeFailed": "Не вдалося визначити місто",

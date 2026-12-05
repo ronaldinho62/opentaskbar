@@ -1593,7 +1593,7 @@
     "StatsGpuLoad": "GPU 사용률",
     "StatsGpuTooltip": "GPU {0}%",
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
-    "StatsMemoryChart": "{0} / {1} GiB",
+    "StatsMemoryChart": "RAM · {0} / {1} GiB",
     "StatsTooltip": "CPU {0}% · 평균 {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "고정 드라이브가 없습니다",
     "WeatherGeocodeFailed": "도시를 확인할 수 없습니다",

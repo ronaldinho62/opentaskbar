@@ -1593,7 +1593,7 @@
     "StatsGpuLoad": "Carga de GPU",
     "StatsGpuTooltip": "GPU {0}%",
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
-    "StatsMemoryChart": "{0} / {1} GiB",
+    "StatsMemoryChart": "RAM · {0} / {1} GiB",
     "StatsTooltip": "CPU {0}% · prom. {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "No se encontraron unidades fijas",
     "WeatherGeocodeFailed": "No se pudo resolver la ciudad",

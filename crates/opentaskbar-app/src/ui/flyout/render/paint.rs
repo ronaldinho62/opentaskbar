@@ -1921,8 +1921,15 @@ impl FlyoutState<'_> {
                             }
                         }
 
+                        // A single series is already named by the chart title; its legend
+                        // would sit right above the next chart's title and read as part of it.
+                        let legend = if series.len() > 1 {
+                            series.as_slice()
+                        } else {
+                            &[]
+                        };
                         let mut legend_x = pad_f;
-                        for (i, (name, _)) in series.iter().enumerate().take(3) {
+                        for (i, (name, _)) in legend.iter().enumerate().take(3) {
                             let swatch = d2d_rgba(palette_colors[i % palette_colors.len()], 1.0);
                             d2d.fill_rrect(
                                 legend_x,

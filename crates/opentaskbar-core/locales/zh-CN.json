@@ -1593,7 +1593,7 @@
     "StatsGpuLoad": "GPU 负载",
     "StatsGpuTooltip": "GPU {0}%",
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
-    "StatsMemoryChart": "{0} / {1} GiB",
+    "StatsMemoryChart": "RAM · {0} / {1} GiB",
     "StatsTooltip": "CPU {0}% · 平均 {1}% · 内存 {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "未找到固定驱动器",
     "WeatherGeocodeFailed": "无法解析城市",
