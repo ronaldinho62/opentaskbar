@@ -1321,7 +1321,9 @@ impl FlyoutState<'_> {
                             );
                         }
                         let text_l = pad_f + sf(22.0) + sf(9.0);
-                        let val_w = sf(78.0);
+                        // Long values (two rates or totals) take room from the label,
+                        // which truncates, instead of being cut themselves.
+                        let val_w = sf(glyph_stat_value_width_dips(value)).min(content_wf * 0.6);
                         let mid_r = (pad_f + content_wf - val_w).max(text_l + sf(40.0));
                         let combined = match detail {
                             Some(d) if !d.is_empty() => format!("{label} · {d}"),

@@ -818,6 +818,25 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
     (content_top_px, (y - content_top_px).max(s(24.0)), targets)
 }
 
+/// Width in DIPs of a `GlyphStatRow` value column: the original 78 DIPs, or
+/// the estimated width of a longer value so it is never cut off.
+pub fn glyph_stat_value_width_dips(value: &str) -> f32 {
+    // The value is semi-bold 12 DIP text; the estimate is for regular weight.
+    (crate::ui::menu::estimate_text_width_dips(value, 12.0) * 1.1 + 4.0).max(78.0)
+}
+
+#[cfg(test)]
+mod value_width_tests {
+    use super::*;
+
+    #[test]
+    fn short_values_keep_the_original_column_and_long_ones_grow() {
+        assert_eq!(glyph_stat_value_width_dips("42%"), 78.0);
+        let both = glyph_stat_value_width_dips("↓ 431.2 MB  ↑ 12.3 MB");
+        assert!(both > 120.0, "{both}");
+    }
+}
+
 #[cfg(test)]
 mod height_parity_tests {
     use super::*;
