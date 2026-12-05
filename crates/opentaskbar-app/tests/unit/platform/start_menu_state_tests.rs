@@ -438,3 +438,28 @@ fn state_change_callback_swallows_panics_across_winevent_boundary() {
         *slot = None;
     }
 }
+
+#[test]
+fn open_flag_is_stale_only_without_a_live_window_or_a_dismissal_at_the_press() {
+    let press = Instant::now() + Duration::from_secs(1);
+    // Nothing live and no recent dismissal: the cached flag is stale.
+    assert!(open_flag_is_stale(false, None, press));
+    assert!(open_flag_is_stale(
+        false,
+        Some(press - Duration::from_millis(500)),
+        press
+    ));
+    // A live (possibly Alt+Tab-cloaked) Start window keeps the close path.
+    assert!(!open_flag_is_stale(true, None, press));
+    // Start light-dismissed by this very press: the click still closes it.
+    assert!(!open_flag_is_stale(
+        false,
+        Some(press + Duration::from_millis(40)),
+        press
+    ));
+    assert!(!open_flag_is_stale(
+        false,
+        Some(press - Duration::from_millis(60)),
+        press
+    ));
+}

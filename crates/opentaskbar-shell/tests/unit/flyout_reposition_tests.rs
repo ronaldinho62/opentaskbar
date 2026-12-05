@@ -577,6 +577,30 @@ fn stale_close_cannot_send_its_fallback_escape() {
 }
 
 #[test]
+fn close_side_effect_does_not_block_the_cloak_hook() {
+    // The injected Escape waits for the dock's low-level hooks on the UI
+    // thread, whose CLOAKED hook calls `mark_closed`. That call must not wait
+    // for the close worker to finish its injection.
+    let _serial = serial();
+    let current = begin_close(0x1234);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let ran = with_close_session(current, || {
+        std::thread::spawn(move || {
+            mark_closed();
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "mark_closed blocked behind the close side effect"
+        );
+    });
+    assert!(ran);
+    clear_close_session();
+}
+
+#[test]
 fn close_focus_callback_runs_only_after_owned_close_verification() {
     let _serial = serial();
     let current = begin_close(0x1234);

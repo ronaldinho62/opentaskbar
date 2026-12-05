@@ -153,16 +153,22 @@ pub(crate) fn mark_closed_for_session(session: (u64, usize)) -> bool {
     let _ = invalidate_anchor();
     true
 }
-/// Runs a non-reentrant close side effect while the session is still owned.
+/// Runs a close side effect only while the session is still owned.
+///
+/// The lock is released before `action` runs. The actions inject input with
+/// `SendInput`, which waits for the dock's low-level keyboard and mouse hooks;
+/// those run on the dock UI thread, whose CLOAKED hook takes this lock in
+/// `mark_closed`. Holding it across the injection stalled both threads until
+/// the hook timeout, freezing the cursor while Start closed. A newer open
+/// clears the session, so it is rejected here; one landing in the instant
+/// between this check and the injection would need a second click within
+/// microseconds of the first.
 pub(crate) fn with_close_session(session: (u64, usize), action: impl FnOnce()) -> bool {
-    let Ok(current) = CLOSE_SESSION.lock() else {
-        return false;
-    };
-    if *current != session || !token_is_current(session.0, generation_for(FlyoutKind::Start)) {
-        return false;
+    let owned = close_session_is_current(session);
+    if owned {
+        action();
     }
-    action();
-    true
+    owned
 }
 /// Ensures every close worker exit releases only the session it owns.
 pub(crate) struct CloseSessionGuard(pub(crate) (u64, usize));

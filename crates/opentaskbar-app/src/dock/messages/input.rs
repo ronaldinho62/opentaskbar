@@ -839,8 +839,9 @@ impl DockState {
         // WS-3's was_open_at_press folds a cloak that landed immediately before
         // the click into the down snapshot; a live re-query here would turn a
         // dismiss into a reopen after the cloak.
-        let was_open =
-            self.pressed_shell_start_was_open || start_menu_state::was_open_at_press(now);
+        let was_open = (self.pressed_shell_start_was_open
+            || start_menu_state::was_open_at_press(now))
+            && !start_menu_state::clear_stale_open(now);
         if was_open {
             // Prefer the live visible Start HWND over a cached auxiliary handle
             // from cloak hooks so Win11 actually receives the dismiss ESC.

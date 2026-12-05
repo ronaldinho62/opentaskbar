@@ -1024,6 +1024,37 @@ pub fn was_open_at_press(now: Instant) -> bool {
     was_open_at_press_impl(is_open, is_open_now(), closed_at, press)
 }
 
+/// Clears a cached open flag that no live Start window backs any more. A
+/// CLOAKED event that still saw a second, animating Start window keeps the flag
+/// set, and that window can then hide without a cloak of its own; the next
+/// Start press would "close" a menu that is already gone and do nothing. A real
+/// dismissal around the press (Start light-dismisses on mouse-down) still
+/// counts as open, so that click keeps closing Start. Returns `true` when the
+/// flag was stale and has been cleared.
+pub fn clear_stale_open(now: Instant) -> bool {
+    let (closed_at, pressed_at) = STATE
+        .lock()
+        .map(|state| (state.closed_at, state.pressed_at))
+        .unwrap_or((None, None));
+    let press = resolve_press_at(pressed_at, now);
+    if !open_flag_is_stale(is_open_now(), closed_at, press) {
+        return false;
+    }
+    let mut was_open = false;
+    if let Ok(mut state) = STATE.lock() {
+        was_open = state.is_open;
+        state.is_open = false;
+    }
+    if should_notify_state_changed(was_open, false, 0, 0) {
+        notify_state_changed(false, 0);
+    }
+    true
+}
+
+fn open_flag_is_stale(open_now: bool, closed_at: Option<Instant>, press: Instant) -> bool {
+    !open_now && !closed_at.is_some_and(|closed| within_grace(closed, press))
+}
+
 /// Back-compatible form of the `WasOpenAtPress(openNow, pressTimestamp)`
 /// API, kept for callers that already supply a live open query.
 pub fn was_open_at_press_with(open_now: bool, press: Instant) -> bool {
