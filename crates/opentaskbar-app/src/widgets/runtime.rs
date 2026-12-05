@@ -860,6 +860,8 @@ impl WidgetRuntime {
             || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                 == WidgetDensityMode::Compact;
         self.prayer_width = prayer_width_dips(prayer_compact);
+        self.netspeed_width =
+            netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false));
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
         let storage_density_compact =
             opentaskbar_core::settings::resolve_widget_density(settings, "storage")
@@ -1254,6 +1256,7 @@ impl WidgetRuntime {
             "clock" => self.clock_width,
             "weather" => self.weather_width,
             "prayer" => self.prayer_width,
+            "netspeed" => self.netspeed_width,
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => self.storage_width,
             "bluetoothbattery" => self.bt_width,
@@ -1282,6 +1285,7 @@ impl WidgetRuntime {
                         == WidgetDensityMode::Compact;
                 prayer_width_dips(compact)
             }
+            "netspeed" => netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false)),
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => {
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);

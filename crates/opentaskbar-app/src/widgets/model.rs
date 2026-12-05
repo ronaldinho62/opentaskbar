@@ -108,6 +108,7 @@ pub struct WidgetRuntime {
     /// Cached dynamic widths updated on `tick` so `widget_width_dips(id)` reflects live settings.
     pub(crate) clock_width: f32,
     pub(crate) weather_width: f32,
+    pub(crate) netspeed_width: f32,
     pub(crate) storage_width: f32,
     pub(crate) bt_width: f32,
     pub(crate) prayer_width: f32,
@@ -273,6 +274,7 @@ impl WidgetRuntime {
             stats_col_count: 2,
             clock_width: 148.0,
             weather_width: 196.0,
+            netspeed_width: 156.0,
             storage_width: 124.0,
             bt_width: 78.0,
             prayer_width: 152.0,

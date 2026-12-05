@@ -387,6 +387,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "RestoreIgnoredDevices" => "SettingDescRestoreIgnoredDevices",
         "WirelessMultiBrandEnabled" => "SettingDescWirelessMultiBrand",
         "StorageCompactMode" => "SettingDescStorageCompactMode",
+        "NetSpeedCompactMode" => "SettingDescNetSpeedCompactMode",
         "ShowMedia" => "SettingDescShowMedia",
         "MediaWaveformEnabled" => "SettingDescMediaWaveform",
         "MediaLyricsEnabled" => "SettingDescMediaLyrics",

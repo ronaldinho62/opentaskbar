@@ -492,6 +492,13 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "storage compact mode drive disk",
         ),
         (
+            "netspeed",
+            "NetSpeedCompactMode",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet compact mode mini graph",
+        ),
+        (
             "media",
             "WidgetShowInDockMedia",
             "WidgetMedia",

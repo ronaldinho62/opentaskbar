@@ -278,7 +278,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "System & Hardware",
         156.0,
         false,
-        false,
+        true,
         HardwareNeed::Network,
         ShrinkPriority::Early,
     ),
@@ -663,6 +663,12 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
 /// Dynamic Weather chip width (`196` full with Hi/Lo range, `152` compact).
 pub fn weather_width_dips(compact: bool) -> f32 {
     if compact { 152.0 } else { 196.0 }
+}
+
+/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `96` compact speeds only;
+/// the chip painter drops the lanes below `110`).
+pub fn netspeed_width_dips(compact: bool) -> f32 {
+    if compact { 96.0 } else { 156.0 }
 }
 
 /// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).
