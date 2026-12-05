@@ -476,13 +476,15 @@ impl DockState {
         self.refresh_fullscreen_any_monitor();
     }
 
-    /// Watches the foreground app while it holds this monitor fullscreen, and nothing
-    /// otherwise. Replaced only when that app changes.
+    /// Keeps one resize watch on the foreground app, owned by the main dock (its
+    /// notices reach every dock). An app can enter or leave fullscreen inside the
+    /// same window, as a browser video does, without any foreground change.
+    /// Replaced only when the foreground app changes.
     fn sync_fullscreen_watch(&mut self) {
-        let pid = if self.fullscreen_on_own_monitor {
-            foreground_app_pid()
-        } else {
+        let pid = if self.is_secondary {
             None
+        } else {
+            foreground_app_pid()
         };
         if self.fullscreen_watch.as_ref().map(|watch| watch.pid) == pid {
             return;
@@ -491,7 +493,7 @@ impl DockState {
         self.fullscreen_watch = pid.and_then(FullscreenWatch::start);
         if pid.is_some() && self.fullscreen_watch.is_none() {
             opentaskbar_core::log::warn(
-                "Fullscreen resize watch unavailable; leaving fullscreen is seen by the 1 s scan",
+                "Fullscreen resize watch unavailable; in-window fullscreen changes are seen by the 1 s scan",
             );
         }
     }
@@ -1001,10 +1003,10 @@ fn foreground_app_pid() -> Option<u32> {
     }
 }
 
-/// `EVENT_OBJECT_LOCATIONCHANGE` hook scoped to the process that holds a monitor
-/// fullscreen. Leaving fullscreen inside the same window (a browser video) changes
-/// no foreground window, so this resize is the earliest notice that the dock may
-/// return. Unhooked on drop.
+/// `EVENT_OBJECT_LOCATIONCHANGE` hook scoped to the foreground app. Entering or
+/// leaving fullscreen inside the same window (a browser video) changes no
+/// foreground window, so this resize is the earliest notice that the dock must
+/// hide or return. Unhooked on drop.
 pub(crate) struct FullscreenWatch {
     hook: HANDLE,
     pid: u32,
@@ -1038,7 +1040,29 @@ impl Drop for FullscreenWatch {
     }
 }
 
-/// A top-level window of the watched fullscreen app moved or resized.
+/// Whether a window rectangle covers a whole monitor rectangle.
+fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
+    window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
+}
+
+/// Whether `hwnd` covering its monitor or not is news after `last`, the latest
+/// observation. A window seen for the first time is news only when it covers.
+fn monitor_cover_changed(last: Option<(usize, bool)>, hwnd: usize, covering: bool) -> bool {
+    match last {
+        Some((seen, was_covering)) if seen == hwnd => was_covering != covering,
+        _ => covering,
+    }
+}
+
+thread_local! {
+    /// Latest `(window, covers its monitor)` seen by `fullscreen_window_moved`.
+    static LAST_MONITOR_COVER: std::cell::Cell<Option<(usize, bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A top-level window of the watched app moved or resized. Moving or resizing an
+/// ordinary window is not a fullscreen change, so only a change of whether the
+/// window covers its monitor triggers a rescan.
 unsafe extern "system" fn fullscreen_window_moved(
     _hook: HANDLE,
     _event: u32,
@@ -1048,7 +1072,10 @@ unsafe extern "system" fn fullscreen_window_moved(
     _id_event_thread: u32,
     _time_ms: u32,
 ) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetWindowRect};
 
     if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_null() {
         return;
@@ -1057,12 +1084,56 @@ unsafe extern "system" fn fullscreen_window_moved(
     if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
         return;
     }
-    crate::dock::run::post_fullscreen_recheck();
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: read-only queries of the reported window; both out pointers are valid.
+    let measured = unsafe {
+        GetWindowRect(hwnd, &mut rect) != 0
+            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) != 0
+    };
+    if !measured {
+        return;
+    }
+    let monitor = info.rcMonitor;
+    let covering = covers_monitor(
+        (rect.left, rect.top, rect.right, rect.bottom),
+        (monitor.left, monitor.top, monitor.right, monitor.bottom),
+    );
+    let key = hwnd as usize;
+    let changed = LAST_MONITOR_COVER.with(|last| {
+        let changed = monitor_cover_changed(last.get(), key, covering);
+        last.set(Some((key, covering)));
+        changed
+    });
+    if changed {
+        crate::dock::run::post_fullscreen_recheck();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_covers_its_monitor_only_when_it_spans_all_of_it() {
+        let monitor = (0, 0, 2560, 1440);
+        assert!(covers_monitor((0, 0, 2560, 1440), monitor));
+        assert!(covers_monitor((-8, -8, 2568, 1448), monitor));
+        assert!(!covers_monitor((0, 0, 2560, 1392), monitor));
+        assert!(!covers_monitor((200, 200, 1400, 900), monitor));
+    }
+
+    #[test]
+    fn only_entering_or_leaving_monitor_cover_is_news() {
+        assert!(!monitor_cover_changed(None, 1, false));
+        assert!(monitor_cover_changed(None, 1, true));
+        assert!(!monitor_cover_changed(Some((1, false)), 1, false));
+        assert!(monitor_cover_changed(Some((1, false)), 1, true));
+        assert!(monitor_cover_changed(Some((1, true)), 1, false));
+        assert!(!monitor_cover_changed(Some((1, true)), 2, false));
+        assert!(monitor_cover_changed(Some((1, false)), 2, true));
+    }
 
     fn monitor(handle: usize, left: i32, top: i32, right: i32, bottom: i32) -> MonitorInfo {
         MonitorInfo {
