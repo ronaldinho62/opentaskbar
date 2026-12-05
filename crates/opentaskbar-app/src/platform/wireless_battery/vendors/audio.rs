@@ -639,6 +639,60 @@ pub fn asus_rog_query(pid: u16, device_path: &str) -> Option<AsusRogQuery> {
     })
 }
 
+/// Pair-list query on an OMNI receiver's `mi_02&col01` collection; the reply lists the paired
+/// peripherals as 4-byte slots from byte 5, each starting with a little-endian product id.
+pub const ASUS_OMNI_PAIR_LIST_REQUEST: [u8; 4] = [0x01, 0xA0, 0x00, 0x00];
+
+/// Peripheral product ids as an OMNI receiver reports them in its pair list.
+const ASUS_OMNI_KEYBOARDS: [(u16, &str); 6] = [
+    (0x1A85, "ROG Azoth"),
+    (0x1B42, "ROG Azoth Extreme"),
+    (0x1CF1, "ROG Azoth Extreme SE"),
+    (0x1AB0, "ROG Strix Scope II 96"),
+    (0x1B7A, "ROG Strix Scope II 96 RX"),
+    (0x1B06, "ROG Falchion RX LP"),
+];
+const ASUS_OMNI_MICE: [(u16, &str); 12] = [
+    (0x1B65, "ROG Harpe Ace Mini"),
+    (0x1C0E, "ROG Keris II Origin"),
+    (0x1D4E, "ROG Keris II Origin"),
+    (0x1A94, "ROG Harpe Ace Aim Lab Edition"),
+    (0x1AD7, "ROG Strix Impact III Wireless"),
+    (0x1A72, "ROG Gladius III Aimpoint"),
+    (0x1A68, "ROG Keris Wireless Aimpoint"),
+    (0x1A6A, "ROG Keris Wireless Aimpoint"),
+    (0x1B1A, "ROG Keris II Ace"),
+    (0x1B18, "ROG Keris II Ace"),
+    (0x1B68, "ROG Harpe Ace Extreme"),
+    (0x1B69, "ROG Harpe Ace Extreme"),
+];
+
+/// Product ids of the peripherals paired with an OMNI receiver, from its pair-list reply.
+pub fn parse_asus_omni_pair_list(reply: &[u8]) -> Vec<u16> {
+    if reply.len() < 5 || reply[0] != ASUS_OMNI_PAIR_LIST_REQUEST[0] || reply[1] != 0xA0 {
+        return Vec::new();
+    }
+    reply[5..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|slot| u16::from_le_bytes([slot[0], slot[1]]))
+        .take_while(|&pid| pid != 0)
+        .collect()
+}
+
+/// Model name of the paired peripheral that answers `query` on an OMNI receiver.
+pub fn asus_omni_model_name(query: AsusRogQuery, paired: &[u16]) -> Option<&'static str> {
+    let models: &[(u16, &str)] = match query {
+        AsusRogQuery::Keyboard { .. } => &ASUS_OMNI_KEYBOARDS,
+        AsusRogQuery::Mouse { .. } => &ASUS_OMNI_MICE,
+    };
+    paired
+        .iter()
+        .find_map(|pid| models.iter().find(|(model, _)| model == pid))
+        .map(|(_, name)| *name)
+}
+
 /// Output report: report id, command category, command, zero padding.
 pub fn build_asus_request(query: AsusRogQuery, report_len: usize) -> Vec<u8> {
     let mut packet = vec![0u8; report_len.max(64)];

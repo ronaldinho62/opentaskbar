@@ -372,6 +372,8 @@ pub fn probe_asus_rog(
     // Physical identities (not PIDs): two identical ROG mice stay two rows.
     let mut seen_ids = HashSet::new();
     let mut seen_hid_ids = HashSet::new();
+    // One pair-list read per receiver names both its keyboard and mouse tiles.
+    let mut omni_pairs: HashMap<String, Vec<u16>> = HashMap::new();
     for device in devices {
         if budget.expired(cancel) {
             break;
@@ -417,10 +419,18 @@ pub fn probe_asus_rog(
         let Some((level, charging)) = parse_asus_rog_reply(query, &response[..bytes]) else {
             continue;
         };
-        let name = if device.product.trim().is_empty() {
-            "ASUS ROG Wireless".to_owned()
+        let paired_model = if is_asus_omni_receiver(device.pid) {
+            let paired = omni_pairs
+                .entry(device.id("hid"))
+                .or_insert_with(|| asus_omni_pair_list(devices, device, cancel));
+            asus_omni_model_name(query, paired)
         } else {
-            device.product.trim().to_owned()
+            None
+        };
+        let name = match paired_model {
+            Some(model) => model.to_owned(),
+            None if device.product.trim().is_empty() => "ASUS ROG Wireless".to_owned(),
+            None => device.product.trim().to_owned(),
         };
         seen_ids.insert(id.clone());
         seen_hid_ids.insert(device.id("hid"));
@@ -442,6 +452,40 @@ pub fn probe_asus_rog(
     });
     result.extend(fallback);
     result
+}
+
+/// Product ids paired with the OMNI receiver that owns `collection`, read from the receiver's
+/// `mi_02&col01` collection. Empty when that collection is missing or does not answer.
+fn asus_omni_pair_list(
+    devices: &[HidDevice],
+    collection: &HidDevice,
+    cancel: &AtomicBool,
+) -> Vec<u16> {
+    let receiver = collection.id("hid");
+    let Some(control) = devices.iter().find(|d| {
+        d.vid == collection.vid
+            && d.pid == collection.pid
+            && d.path.to_ascii_lowercase().contains("&mi_02&col01")
+            && d.id("hid") == receiver
+    }) else {
+        return Vec::new();
+    };
+    let Some(session) = HidSession::open(&control.path, false) else {
+        return Vec::new();
+    };
+    let mut request = vec![0u8; (control.output_len as usize).max(64)];
+    request[..ASUS_OMNI_PAIR_LIST_REQUEST.len()].copy_from_slice(&ASUS_OMNI_PAIR_LIST_REQUEST);
+    let mut response = vec![0u8; (control.input_len as usize).max(64)];
+    session
+        .transact(
+            &request,
+            &mut response,
+            220,
+            |pkt| !parse_asus_omni_pair_list(pkt).is_empty(),
+            cancel,
+        )
+        .map(|bytes| parse_asus_omni_pair_list(&response[..bytes]))
+        .unwrap_or_default()
 }
 
 /// Discards input reports already queued on a vendor channel (another app's answers, a

@@ -1082,3 +1082,29 @@ fn bluetooth_identity_comes_from_the_address_not_the_name() {
         physical_key("hid:1532:00B7:0A1B2C3D")
     );
 }
+
+/// Pair list captured from an OMNI receiver with an Azoth Extreme and a Harpe Ace Extreme.
+#[test]
+fn asus_omni_tiles_take_the_paired_model_names() {
+    let mut reply = vec![0u8; 64];
+    reply[..13].copy_from_slice(&[1, 0xA0, 0, 2, 0, 0x42, 0x1B, 2, 4, 0x69, 0x1B, 3, 5]);
+    let paired = parse_asus_omni_pair_list(&reply);
+    assert_eq!(paired, vec![0x1B42, 0x1B69]);
+    let keyboard = AsusRogQuery::Keyboard { report_id: 0x02 };
+    let mouse = AsusRogQuery::Mouse { report_id: 0x03 };
+    assert_eq!(
+        asus_omni_model_name(keyboard, &paired),
+        Some("ROG Azoth Extreme")
+    );
+    assert_eq!(
+        asus_omni_model_name(mouse, &paired),
+        Some("ROG Harpe Ace Extreme")
+    );
+
+    // An unknown model or a missing peripheral leaves the receiver's own name in place.
+    assert_eq!(asus_omni_model_name(mouse, &[0x1B42, 0x9999]), None);
+    assert_eq!(asus_omni_model_name(keyboard, &[]), None);
+    reply[1] = 0xFF;
+    assert_eq!(parse_asus_omni_pair_list(&reply), Vec::<u16>::new());
+    assert_eq!(parse_asus_omni_pair_list(&[1, 0xA0]), Vec::<u16>::new());
+}
