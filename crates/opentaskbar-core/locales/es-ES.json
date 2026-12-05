@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Los medidores de la tarjeta gráfica y de temperatura solo aparecen cuando el equipo informa del valor. La temperatura de la GPU requiere un controlador NVIDIA.",
     "Gpu": "GPU",
     "GpuTemperature": "Temperatura de GPU",
+    "CpuTemperature": "Temperatura del procesador",
     "Cpu": "CPU",
     "Battery": "Batería",
     "BatteryCharging": "Batería (cargando)",

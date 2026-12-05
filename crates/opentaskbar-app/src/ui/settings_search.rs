@@ -451,6 +451,13 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
         ),
         (
             "stats",
+            "CpuTemperature",
+            "StatsSettingsHeading",
+            "",
+            "cpu processor temperature thermal degrees celsius fahrenheit order",
+        ),
+        (
+            "stats",
             "Memory",
             "StatsSettingsHeading",
             "",

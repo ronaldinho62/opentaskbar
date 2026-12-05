@@ -233,52 +233,10 @@ impl SettingsView {
                 ));
                 weather_rows
             }
-            "stats" => {
-                let meter_sw =
-                    |id: &'static str, mask: u32, cx: &mut Context<Self>| -> AnyElement {
-                        ios_switch(
-                            id,
-                            t,
-                            self.settings.stats_meters & mask != 0,
-                            cx.listener(move |this, _, _, cx| {
-                                this.settings.stats_meters ^= mask;
-                                this.auto_save(cx);
-                            }),
-                        )
-                        .into_any_element()
-                    };
-                vec![
-                    self.target_row(
-                        "Cpu",
-                        t,
-                        Some("\u{E950}"),
-                        loc::t("Cpu"),
-                        meter_sw("sw-meter-cpu", 1, cx),
-                    ),
-                    self.target_row(
-                        "Memory",
-                        t,
-                        Some("\u{E964}"),
-                        loc::t("Memory"),
-                        meter_sw("sw-meter-mem", 2, cx),
-                    ),
-                    self.target_row(
-                        "Gpu",
-                        t,
-                        Some("\u{E7F4}"),
-                        loc::t("Gpu"),
-                        meter_sw("sw-meter-gpu", 16, cx),
-                    ),
-                    self.target_row_desc(
-                        "GpuTemperature",
-                        t,
-                        Some("\u{E9CA}"),
-                        loc::t("GpuTemperature"),
-                        loc::t("StatsAvailabilityNote"),
-                        meter_sw("sw-meter-gputemp", 32, cx),
-                    ),
-                ]
-            }
+            "stats" => widgets::stats_meter_order(&self.settings)
+                .into_iter()
+                .map(|meter| self.stats_meter_row(meter, t, cx))
+                .collect(),
             "bluetoothbattery" => {
                 let extra_ignored = self
                     .settings
@@ -926,5 +884,97 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+}
+
+impl SettingsView {
+    /// One System Stats meter row: its switch and buttons that move it in the
+    /// chip's order (the drawer lists the meters in that order).
+    fn stats_meter_row(
+        &self,
+        meter: widgets::StatsMeter,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use widgets::StatsMeter;
+        let control = self.stats_meter_control(meter, t, cx);
+        match meter {
+            StatsMeter::Cpu => self.target_row("Cpu", t, Some("\u{E950}"), loc::t("Cpu"), control),
+            StatsMeter::CpuTemperature => self.target_row_desc(
+                "CpuTemperature",
+                t,
+                Some("\u{E9CA}"),
+                loc::t("CpuTemperature"),
+                loc::t("StatsAvailabilityNote"),
+                control,
+            ),
+            StatsMeter::Memory => {
+                self.target_row("Memory", t, Some("\u{E964}"), loc::t("Memory"), control)
+            }
+            StatsMeter::Gpu => self.target_row("Gpu", t, Some("\u{E7F4}"), loc::t("Gpu"), control),
+            StatsMeter::GpuTemperature => self.target_row_desc(
+                "GpuTemperature",
+                t,
+                Some("\u{E9CA}"),
+                loc::t("GpuTemperature"),
+                loc::t("StatsAvailabilityNote"),
+                control,
+            ),
+        }
+    }
+
+    fn stats_meter_control(
+        &self,
+        meter: widgets::StatsMeter,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let enabled = meter.enabled(&self.settings);
+        let switch = ios_switch(
+            SharedString::from(format!("sw-meter-{}", meter.id())),
+            t,
+            enabled,
+            cx.listener(move |this, _, _, cx| {
+                match meter.flag() {
+                    Some(flag) => this.settings.stats_meters ^= flag,
+                    None => widgets::set_setting(
+                        &mut this.settings,
+                        widgets::STATS_CPU_TEMPERATURE_SETTING,
+                        serde_json::Value::Bool(!enabled),
+                    ),
+                }
+                this.auto_save(cx);
+            }),
+        );
+        let move_button = |up: bool| {
+            card_button(
+                SharedString::from(format!(
+                    "meter-{}-{}",
+                    meter.id(),
+                    if up { "up" } else { "down" }
+                )),
+                t,
+                Some(if up { "\u{E70E}" } else { "\u{E70D}" }),
+                "",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    let order =
+                        widgets::moved(widgets::stats_meter_order(&this.settings), meter, up);
+                    widgets::set_setting(
+                        &mut this.settings,
+                        widgets::STATS_METER_ORDER_SETTING,
+                        widgets::order_setting_value(&order),
+                    );
+                    this.auto_save(cx);
+                }),
+            )
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(move_button(true))
+            .child(move_button(false))
+            .child(switch)
     }
 }

@@ -30,6 +30,7 @@ pub mod focus_break;
 mod media_flyout;
 pub mod registry;
 pub mod speedtest;
+mod stats_meters;
 pub mod widget_icons;
 pub mod widget_screenshot;
 
@@ -156,6 +157,7 @@ pub use self::island::*;
 pub use self::model::*;
 pub use self::net_monitor_client::*;
 pub use self::runtime::*;
+pub use self::stats_meters::*;
 pub use self::widget_screenshot::on_click_screenshot;
 
 #[cfg(test)]

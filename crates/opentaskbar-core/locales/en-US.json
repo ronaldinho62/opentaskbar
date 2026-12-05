@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "The graphics card and temperature meters appear only when this computer reports the value. Graphics card temperature needs an NVIDIA driver.",
     "Gpu": "Graphics card",
     "GpuTemperature": "Graphics card temperature",
+    "CpuTemperature": "Processor temperature",
     "Cpu": "Processor",
     "Battery": "Battery",
     "BatteryCharging": "Battery · charging",

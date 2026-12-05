@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Ekran kartı ve sıcaklık göstergeleri yalnızca bilgisayar bu değeri bildirdiğinde görünür. Ekran kartı sıcaklığı için NVIDIA sürücüsü gerekir.",
     "Gpu": "Ekran kartı",
     "GpuTemperature": "Ekran kartı sıcaklığı",
+    "CpuTemperature": "İşlemci sıcaklığı",
     "Cpu": "İşlemci",
     "Battery": "Pil",
     "BatteryCharging": "Pil · şarj oluyor",

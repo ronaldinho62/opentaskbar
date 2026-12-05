@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Grafikkarten- und Temperaturanzeigen erscheinen nur, wenn der Computer den jeweiligen Wert meldet. Für die GPU-Temperatur ist ein NVIDIA-Treiber erforderlich.",
     "Gpu": "GPU",
     "GpuTemperature": "GPU-Temperatur",
+    "CpuTemperature": "CPU-Temperatur",
     "Cpu": "CPU",
     "Battery": "Akku",
     "BatteryCharging": "Akku (wird geladen)",

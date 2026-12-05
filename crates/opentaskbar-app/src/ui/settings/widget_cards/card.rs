@@ -183,22 +183,27 @@ impl SettingsView {
                 Some(loc::t_fmt("WeatherCityWithUnit", &[city, unit]))
             }
             "stats" => {
-                let mut parts = Vec::new();
-                if self.settings.stats_meters & 1 != 0 {
-                    parts.push("CPU".to_owned());
-                }
-                if self.settings.stats_meters & 2 != 0 {
-                    parts.push("RAM".to_owned());
-                }
-                if self.settings.stats_meters & 16 != 0 {
-                    parts.push("GPU".to_owned());
-                }
-                if self.settings.stats_meters & 32 != 0 {
-                    parts.push(match self.settings.weather_unit {
-                        TemperatureUnit::Celsius => loc::t("GpuCelsius"),
-                        TemperatureUnit::Fahrenheit => loc::t("GpuFahrenheit"),
-                    });
-                }
+                let celsius = self.settings.weather_unit == TemperatureUnit::Celsius;
+                let parts: Vec<String> = widgets::stats_meter_order(&self.settings)
+                    .into_iter()
+                    .filter(|meter| meter.enabled(&self.settings))
+                    .map(|meter| match meter {
+                        widgets::StatsMeter::Cpu => "CPU".to_owned(),
+                        // CPU temperature has no label of its own on the chip either.
+                        widgets::StatsMeter::CpuTemperature => format!(
+                            "{} {}",
+                            loc::t("StatsCpuShort"),
+                            if celsius { "°C" } else { "°F" }
+                        ),
+                        widgets::StatsMeter::Memory => "RAM".to_owned(),
+                        widgets::StatsMeter::Gpu => "GPU".to_owned(),
+                        widgets::StatsMeter::GpuTemperature => loc::t(if celsius {
+                            "GpuCelsius"
+                        } else {
+                            "GpuFahrenheit"
+                        }),
+                    })
+                    .collect();
                 Some(if parts.is_empty() {
                     "—".to_owned()
                 } else {

@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "只有在计算机报告相应数值时，显卡和温度仪表才会显示。显卡温度需要 NVIDIA 驱动。",
     "Gpu": "GPU",
     "GpuTemperature": "GPU 温度",
+    "CpuTemperature": "处理器温度",
     "Cpu": "CPU",
     "Battery": "电池",
     "BatteryCharging": "电池 (充电中)",

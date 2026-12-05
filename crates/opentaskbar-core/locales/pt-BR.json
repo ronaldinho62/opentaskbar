@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Os medidores da placa gráfica e de temperatura só aparecem quando o computador informa o valor. A temperatura da GPU exige um driver NVIDIA.",
     "Gpu": "GPU",
     "GpuTemperature": "Temperatura da GPU",
+    "CpuTemperature": "Temperatura do processador",
     "Cpu": "CPU",
     "Battery": "Bateria",
     "BatteryCharging": "Bateria (carregando)",

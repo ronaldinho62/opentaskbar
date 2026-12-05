@@ -941,12 +941,11 @@ impl WidgetRuntime {
         }
 
         if settings.is_widget_enabled("stats") {
-            let show_cpu = settings.stats_meters & 1 != 0;
-            let show_ram = settings.stats_meters & 2 != 0;
-            let show_gpu = settings.stats_meters & 16 != 0;
-            let show_gpu_temp = settings.stats_meters & 32 != 0;
+            let show_gpu = StatsMeter::Gpu.enabled(settings);
+            let show_gpu_temp = StatsMeter::GpuTemperature.enabled(settings);
             (self.cpu_pct, self.ram_pct) = self.stats.sample();
-            self.cpu_temp_c = show_cpu
+            self.cpu_temp_c = StatsMeter::CpuTemperature
+                .enabled(settings)
                 .then(telemetry::sample_cpu_temperature)
                 .flatten()
                 .map(|celsius| celsius.round() as u32);
@@ -972,9 +971,9 @@ impl WidgetRuntime {
             }
             self.update_gpu_thermal(self.gpu_temp_c);
             let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
-            let cols = u8::from(show_cpu)
+            let cols = u8::from(StatsMeter::Cpu.enabled(settings))
                 + u8::from(self.cpu_temp_c.is_some())
-                + u8::from(show_ram)
+                + u8::from(StatsMeter::Memory.enabled(settings))
                 + u8::from(show_gpu && gpu_ready)
                 + u8::from(show_gpu_temp && self.gpu_temp_c.is_some());
             self.stats_col_count = cols.max(1);

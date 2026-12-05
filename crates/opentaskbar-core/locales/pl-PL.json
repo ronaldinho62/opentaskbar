@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Wskaźniki karty graficznej i temperatury są widoczne tylko wtedy, gdy komputer zgłasza daną wartość. Temperatura GPU wymaga sterownika NVIDIA.",
     "Gpu": "GPU",
     "GpuTemperature": "Temperatura GPU",
+    "CpuTemperature": "Temperatura procesora",
     "Cpu": "CPU",
     "Battery": "Bateria",
     "BatteryCharging": "Ładowanie",

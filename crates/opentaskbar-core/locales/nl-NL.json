@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "De meters voor de grafische kaart en temperaturen worden alleen weergegeven als deze computer de betreffende waarde doorgeeft. Voor de GPU-temperatuur is een NVIDIA-stuurprogramma nodig.",
     "Gpu": "GPU",
     "GpuTemperature": "GPU-temperatuur",
+    "CpuTemperature": "Processortemperatuur",
     "Cpu": "CPU",
     "Battery": "Batterij",
     "BatteryCharging": "Opladen",

@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "Les jauges de la carte graphique et de température ne s'affichent que si l'ordinateur fournit ces valeurs. La température du GPU nécessite un pilote NVIDIA.",
     "Gpu": "GPU",
     "GpuTemperature": "Température GPU",
+    "CpuTemperature": "Température du processeur",
     "Cpu": "Processeur",
     "Battery": "Batterie",
     "BatteryCharging": "Batterie (en charge)",

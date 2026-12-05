@@ -1464,6 +1464,7 @@
     "StatsAvailabilityNote": "グラフィック カードと温度のメーターは、このコンピューターが値を報告している場合のみ表示されます。グラフィック カードの温度には NVIDIA ドライバーが必要です。",
     "Gpu": "グラフィック カード",
     "GpuTemperature": "グラフィック カード温度",
+    "CpuTemperature": "プロセッサ温度",
     "Cpu": "プロセッサー",
     "Battery": "バッテリー",
     "BatteryCharging": "バッテリー · 充電中",

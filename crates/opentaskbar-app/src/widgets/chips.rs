@@ -562,80 +562,77 @@ impl WidgetRuntime {
                 }
             }
             "stats" => {
-                let show_cpu = settings.stats_meters & 1 != 0;
-                let show_ram = settings.stats_meters & 2 != 0;
-                let show_gpu = settings.stats_meters & 16 != 0;
-                let show_gpu_temp = settings.stats_meters & 32 != 0;
                 let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
                 let mut columns = Vec::with_capacity(STATS_MAX_COLUMNS);
-                if show_cpu {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsCpuShort"),
-                        value_text: format_percent(self.cpu_pct),
-                        ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.cpu_pct, pal.widget_blue),
-                        warm_text: self.cpu_pct >= 85,
-                    });
-                }
-                if let Some(c) = self.cpu_temp_c {
-                    let warm = c >= CPU_TEMP_WARM_C;
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsCpuShort"),
-                        value_text: telemetry::format_temperature(
-                            f64::from(c),
-                            weather_unit(settings),
-                        ),
-                        ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: if c >= CPU_TEMP_HOT_C {
-                            pal.danger
-                        } else if warm {
-                            pal.warning
-                        } else {
-                            pal.success
-                        },
-                        warm_text: warm,
-                    });
-                }
-                if show_ram {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsRamShort"),
-                        value_text: format_percent(self.ram_pct),
-                        ratio: (self.ram_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.ram_pct, pal.widget_accent),
-                        warm_text: self.ram_pct >= 85,
-                    });
-                }
-                if show_gpu && gpu_ready {
-                    columns.push(SystemStatColumn {
-                        label: loc::t("StatsGpuShort"),
-                        value_text: format_percent(self.gpu_pct),
-                        ratio: (self.gpu_pct as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: threshold_color(&pal, self.gpu_pct, pal.success),
-                        warm_text: self.gpu_pct >= 85,
-                    });
-                }
-                if show_gpu_temp && let Some(c) = self.gpu_temp_c {
-                    let unit = weather_unit(settings);
-                    let unit_lbl = match unit {
-                        opentaskbar_core::settings::TemperatureUnit::Celsius => {
-                            loc::t("GpuCelsius")
-                        }
-                        opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
-                            loc::t("GpuFahrenheit")
-                        }
+                for meter in stats_meter_order(settings) {
+                    if !meter.enabled(settings) {
+                        continue;
+                    }
+                    let column = match meter {
+                        StatsMeter::Cpu => Some(SystemStatColumn {
+                            label: loc::t("StatsCpuShort"),
+                            value_text: format_percent(self.cpu_pct),
+                            ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.cpu_pct, pal.widget_blue),
+                            warm_text: self.cpu_pct >= 85,
+                        }),
+                        StatsMeter::CpuTemperature => self.cpu_temp_c.map(|c| {
+                            let warm = c >= CPU_TEMP_WARM_C;
+                            SystemStatColumn {
+                                label: loc::t("StatsCpuShort"),
+                                value_text: telemetry::format_temperature(
+                                    f64::from(c),
+                                    weather_unit(settings),
+                                ),
+                                ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
+                                bar_color: if c >= CPU_TEMP_HOT_C {
+                                    pal.danger
+                                } else if warm {
+                                    pal.warning
+                                } else {
+                                    pal.success
+                                },
+                                warm_text: warm,
+                            }
+                        }),
+                        StatsMeter::Memory => Some(SystemStatColumn {
+                            label: loc::t("StatsRamShort"),
+                            value_text: format_percent(self.ram_pct),
+                            ratio: (self.ram_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.ram_pct, pal.widget_accent),
+                            warm_text: self.ram_pct >= 85,
+                        }),
+                        StatsMeter::Gpu => gpu_ready.then(|| SystemStatColumn {
+                            label: loc::t("StatsGpuShort"),
+                            value_text: format_percent(self.gpu_pct),
+                            ratio: (self.gpu_pct as f32 / 100.0).clamp(0.0, 1.0),
+                            bar_color: threshold_color(&pal, self.gpu_pct, pal.success),
+                            warm_text: self.gpu_pct >= 85,
+                        }),
+                        StatsMeter::GpuTemperature => self.gpu_temp_c.map(|c| {
+                            let unit = weather_unit(settings);
+                            let label = match unit {
+                                opentaskbar_core::settings::TemperatureUnit::Celsius => {
+                                    loc::t("GpuCelsius")
+                                }
+                                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+                                    loc::t("GpuFahrenheit")
+                                }
+                            };
+                            SystemStatColumn {
+                                label,
+                                value_text: telemetry::format_temperature(f64::from(c), unit),
+                                ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
+                                bar_color: match self.gpu_thermal_state {
+                                    2 => pal.danger,
+                                    1 => pal.warning,
+                                    _ => pal.success,
+                                },
+                                warm_text: self.gpu_thermal_state >= 1,
+                            }
+                        }),
                     };
-                    let temp_bar_color = match self.gpu_thermal_state {
-                        2 => pal.danger,
-                        1 => pal.warning,
-                        _ => pal.success,
-                    };
-                    columns.push(SystemStatColumn {
-                        label: unit_lbl,
-                        value_text: telemetry::format_temperature(f64::from(c), unit),
-                        ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
-                        bar_color: temp_bar_color,
-                        warm_text: self.gpu_thermal_state >= 1,
-                    });
+                    columns.extend(column);
                 }
                 WidgetChipSpec::SystemStats { columns }
             }
