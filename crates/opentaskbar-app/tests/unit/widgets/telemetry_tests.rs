@@ -499,3 +499,71 @@ fn recycle_bin_query_concurrent_callers_recheck_ttl_after_gate() {
     assert!(!QUERYING.load(Ordering::Acquire));
     assert_eq!(LAST_QUERY_MS.load(Ordering::Acquire), 50_005);
 }
+
+/// Builds a HWiNFO shared-memory snapshot with `(type, label, unit, value)` readings.
+fn hwinfo_snapshot(signature: &[u8; 4], readings: &[(u32, &str, &str, f64)]) -> Vec<u8> {
+    const OFFSET: usize = 48;
+    const SIZE: usize = 460;
+    let mut bytes = vec![0u8; OFFSET + readings.len() * SIZE];
+    bytes[0..4].copy_from_slice(signature);
+    bytes[32..36].copy_from_slice(&(OFFSET as u32).to_le_bytes());
+    bytes[36..40].copy_from_slice(&(SIZE as u32).to_le_bytes());
+    bytes[40..44].copy_from_slice(&(readings.len() as u32).to_le_bytes());
+    for (index, (kind, label, unit, value)) in readings.iter().enumerate() {
+        let base = OFFSET + index * SIZE;
+        bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
+        bytes[base + 12..base + 12 + label.len()].copy_from_slice(label.as_bytes());
+        bytes[base + 268..base + 268 + unit.len()].copy_from_slice(unit.as_bytes());
+        bytes[base + 284..base + 292].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn hwinfo_cpu_temperature_prefers_the_package_control_sensor() {
+    let snapshot = hwinfo_snapshot(
+        b"HWiS",
+        &[
+            (1, "Core0 (CCD1)", "C", 41.9),
+            (2, "CPU (Tctl/Tdie)", "V", 1.2),
+            (1, "CPU Package", "C", 60.0),
+            (1, "CPU (Tctl/Tdie)", "C", 60.9),
+        ],
+    );
+    assert_eq!(parse_cpu_temperature(&snapshot), Some(60.9));
+
+    let intel = hwinfo_snapshot(b"HWiS", &[(1, "CPU Package", "F", 140.0)]);
+    let celsius = parse_cpu_temperature(&intel).unwrap_or_default();
+    assert!((celsius - 60.0).abs() < 0.01, "{celsius}");
+}
+
+#[test]
+fn hwinfo_cpu_temperature_is_absent_without_live_sensor_data() {
+    let reading = [(1, "CPU (Tctl/Tdie)", "C", 60.9)];
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(b"DEAD", &reading)),
+        None
+    );
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(
+            b"HWiS",
+            &[(1, "GPU Temperature", "C", 50.0)]
+        )),
+        None
+    );
+    assert_eq!(
+        parse_cpu_temperature(&hwinfo_snapshot(
+            b"HWiS",
+            &[(1, "CPU Package", "C", f64::NAN)]
+        )),
+        None
+    );
+    assert_eq!(parse_cpu_temperature(&[]), None);
+
+    // A header that claims more readings than the mapping holds stops at the last whole one.
+    let mut truncated = hwinfo_snapshot(b"HWiS", &reading);
+    truncated[40..44].copy_from_slice(&1000u32.to_le_bytes());
+    assert_eq!(parse_cpu_temperature(&truncated), Some(60.9));
+    truncated.truncate(48 + 100);
+    assert_eq!(parse_cpu_temperature(&truncated), None);
+}

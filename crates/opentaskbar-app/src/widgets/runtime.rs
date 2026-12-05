@@ -661,6 +661,7 @@ impl WidgetRuntime {
             self.stats_uptime = String::new();
             self.gpu_pct = 0;
             self.gpu_temp_c = None;
+            self.cpu_temp_c = None;
             self.gpu_engine_name = String::new();
             self.gpu_misses = 0;
             self.gpu_samples = 0;
@@ -924,6 +925,10 @@ impl WidgetRuntime {
             let show_gpu = settings.stats_meters & 16 != 0;
             let show_gpu_temp = settings.stats_meters & 32 != 0;
             (self.cpu_pct, self.ram_pct) = self.stats.sample();
+            self.cpu_temp_c = show_cpu
+                .then(telemetry::sample_cpu_temperature)
+                .flatten()
+                .map(|celsius| celsius.round() as u32);
             self.stats_uptime = telemetry::system_uptime_string();
             self.sample_top_processes_async(now);
             if (show_gpu || show_gpu_temp)
@@ -947,6 +952,7 @@ impl WidgetRuntime {
             self.update_gpu_thermal(self.gpu_temp_c);
             let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
             let cols = u8::from(show_cpu)
+                + u8::from(self.cpu_temp_c.is_some())
                 + u8::from(show_ram)
                 + u8::from(show_gpu && gpu_ready)
                 + u8::from(show_gpu_temp && self.gpu_temp_c.is_some());

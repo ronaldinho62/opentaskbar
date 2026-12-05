@@ -9,6 +9,10 @@
 )]
 use crate::widgets::*;
 
+/// CPU package temperatures that tint the stats chip amber and red.
+const CPU_TEMP_WARM_C: u32 = 80;
+const CPU_TEMP_HOT_C: u32 = 90;
+
 pub(crate) const STOPWATCH_MIN_WIDTH_DIPS: f32 = 110.0;
 pub(crate) const STOPWATCH_TEXT_LEFT_DIPS: f32 = 28.0;
 pub(crate) const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
@@ -625,7 +629,7 @@ impl WidgetRuntime {
                 let show_gpu = settings.stats_meters & 16 != 0;
                 let show_gpu_temp = settings.stats_meters & 32 != 0;
                 let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
-                let mut columns = Vec::with_capacity(4);
+                let mut columns = Vec::with_capacity(STATS_MAX_COLUMNS);
                 if show_cpu {
                     columns.push(SystemStatColumn {
                         label: loc::t("StatsCpuShort"),
@@ -633,6 +637,25 @@ impl WidgetRuntime {
                         ratio: (self.cpu_pct as f32 / 100.0).clamp(0.0, 1.0),
                         bar_color: threshold_color(&pal, self.cpu_pct, pal.widget_blue),
                         warm_text: self.cpu_pct >= 85,
+                    });
+                }
+                if let Some(c) = self.cpu_temp_c {
+                    let warm = c >= CPU_TEMP_WARM_C;
+                    columns.push(SystemStatColumn {
+                        label: loc::t("StatsCpuShort"),
+                        value_text: telemetry::format_temperature(
+                            f64::from(c),
+                            weather_unit(settings),
+                        ),
+                        ratio: (c as f32 / 100.0).clamp(0.0, 1.0),
+                        bar_color: if c >= CPU_TEMP_HOT_C {
+                            pal.danger
+                        } else if warm {
+                            pal.warning
+                        } else {
+                            pal.success
+                        },
+                        warm_text: warm,
                     });
                 }
                 if show_ram {

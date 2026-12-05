@@ -425,11 +425,19 @@ impl WidgetRuntime {
             },
             FlyoutBlock::StatRow {
                 label: loc::t("StatsCpuShort"),
-                value: format!(
-                    "{} · {}",
-                    format_percent(self.cpu_pct),
-                    loc::t_fmt("StatsLogicalCores", &[&cores.to_string()])
-                ),
+                value: match self.cpu_temp_c {
+                    Some(temp) => format!(
+                        "{} · {} · {}",
+                        format_percent(self.cpu_pct),
+                        telemetry::format_temperature(f64::from(temp), weather_unit(settings)),
+                        loc::t_fmt("StatsLogicalCores", &[&cores.to_string()])
+                    ),
+                    None => format!(
+                        "{} · {}",
+                        format_percent(self.cpu_pct),
+                        loc::t_fmt("StatsLogicalCores", &[&cores.to_string()])
+                    ),
+                },
             },
             FlyoutBlock::StatRow {
                 label: loc::t("StatsRamShort"),

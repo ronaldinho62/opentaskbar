@@ -1110,7 +1110,7 @@ impl DcompEngine {
                     if columns.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(8.0, 0.0, width_dips - 8.0, height_dips), &s_brush);
                     } else {
-                        let count = columns.len().min(4);
+                        let count = columns.len().min(crate::widgets::STATS_MAX_COLUMNS);
                         let (pad_x, gap) = (10.0_f32, 10.0_f32);
                         let col_w = ((width_dips - pad_x * 2.0 - gap * (count.saturating_sub(1) as f32))
                             .max(24.0))
@@ -1146,7 +1146,7 @@ impl DcompEngine {
                             fmt_12_b_l.clone()
                         };
                         let vdiv_h = (height_dips - 12.0).clamp(14.0, 20.0);
-                        for (i, col) in columns.iter().take(4).enumerate() {
+                        for (i, col) in columns.iter().take(count).enumerate() {
                             let cx_l = pad_x + i as f32 * (col_w + gap);
                             if i > 0 {
                                 draw_vdiv(cx_l - gap * 0.5, vdiv_h);

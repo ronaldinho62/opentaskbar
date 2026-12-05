@@ -92,6 +92,8 @@ pub struct WidgetRuntime {
     pub(crate) gpu_pct: u32,
     /// GPU die temperature in °C (reference GPU temperature meter).
     pub(crate) gpu_temp_c: Option<u32>,
+    /// CPU package temperature in °C, present only while HWiNFO shares its sensors.
+    pub(crate) cpu_temp_c: Option<u32>,
     /// Engine name from the 1 Hz GPU probe, cached so flyouts never sample GPU counters.
     pub(crate) gpu_engine_name: String,
     /// Consecutive failed GPU probes; reference hides the GPU meters after 5 misses.
@@ -265,6 +267,7 @@ impl WidgetRuntime {
             stats_top_in_flight: Arc::new(AtomicBool::new(false)),
             gpu_pct: 0,
             gpu_temp_c: None,
+            cpu_temp_c: None,
             gpu_engine_name: String::new(),
             gpu_misses: 0,
             gpu_samples: 0,
