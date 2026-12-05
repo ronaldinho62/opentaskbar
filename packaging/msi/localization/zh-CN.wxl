@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="zh-CN">
+  <String Id="ProductLanguage" Value="2052" />
   <String Id="DowngradeError" Value="已安装更新版本的 OpenTaskbar。" />
   <String Id="LaunchAfterInstall" Value="启动 OpenTaskbar" />
 </WixLocalization>

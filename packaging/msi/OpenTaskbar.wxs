@@ -42,7 +42,7 @@
            Manufacturer="OpenTaskbar"
            Version="$(var.Version)"
            UpgradeCode="$(var.UpgradeCode)"
-           Language="1033"
+           Language="!(loc.ProductLanguage)"
            Scope="perUser">
     <!-- MSI ignores the fourth version field, so same-first-three upgrades must
          be opt-in. This lets a newer dev (or stable) build replace an older one

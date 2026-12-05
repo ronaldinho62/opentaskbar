@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="fr-FR">
+  <String Id="ProductLanguage" Value="1036" />
   <String Id="DowngradeError" Value="Une version plus récente d'OpenTaskbar est déjà installée." />
   <String Id="LaunchAfterInstall" Value="Lancer OpenTaskbar" />
 </WixLocalization>
