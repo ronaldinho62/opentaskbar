@@ -207,6 +207,10 @@ const TIMER_WINDOW_CREATION: usize = 15;
 /// One-shot repaint of a seconds clock at the next wall-clock second; the
 /// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
 const TIMER_CLOCK_SECOND: usize = 16;
+/// One-shot fullscreen recheck shortly after a foreground change: an exclusive
+/// fullscreen app finishes its display mode switch after it is activated.
+const TIMER_FULLSCREEN_RECHECK: usize = 17;
+const FULLSCREEN_RECHECK_MS: u32 = 300;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

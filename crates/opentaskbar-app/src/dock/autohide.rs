@@ -475,6 +475,13 @@ impl DockState {
         self.refresh_fullscreen_any_monitor();
     }
 
+    /// Fullscreen scan and auto-hide decision for a foreground change, bypassing
+    /// the 1 s scan budget so the dock hides or returns as the user switches apps.
+    pub(crate) fn recheck_fullscreen_now(&mut self) {
+        self.refresh_fullscreen_state_now(Instant::now());
+        self.evaluate_auto_hide();
+    }
+
     /// Refreshes the native-only multi-monitor coverage input.
     ///
     /// The scan for monitors *other than* this dock's runs only when the dock is

@@ -631,6 +631,14 @@ pub unsafe extern "system" fn wnd_proc(
             }
             0
         }
+        WM_APP_FOREGROUND_CHANGED => {
+            if !state.is_suspended() {
+                state.recheck_fullscreen_now();
+                // SAFETY: re-arming this dock's own one-shot timer on its UI thread.
+                unsafe { SetTimer(hwnd, TIMER_FULLSCREEN_RECHECK, FULLSCREEN_RECHECK_MS, None) };
+            }
+            0
+        }
         WM_APP_SETTINGS_RELOAD => {
             // Idle half: save + reload only once per coalesced request.
             state.flush_deferred_settings_reload();
@@ -940,6 +948,14 @@ pub unsafe extern "system" fn wnd_proc(
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
                 }
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_FULLSCREEN_RECHECK => {
+            // SAFETY: stopping this dock's own one-shot timer on its UI thread.
+            unsafe { KillTimer(hwnd, TIMER_FULLSCREEN_RECHECK) };
+            if !state.is_suspended() {
+                state.recheck_fullscreen_now();
             }
             0
         }

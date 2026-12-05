@@ -133,6 +133,7 @@ impl DockState {
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
+                crate::dock::run::post_foreground_changed();
                 // Activation must update both the old and new active slots, even
                 // when the new foreground window is not represented in the dock.
                 if self.is_suspended() {

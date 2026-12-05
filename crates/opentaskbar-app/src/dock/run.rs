@@ -67,6 +67,8 @@ pub(crate) const WM_APP_VOLUME_CHANGED: u32 = WM_APP + 0x27;
 pub(crate) const WM_APP_AUDIO_ENDPOINT_CHANGED: u32 = WM_APP + 0x28;
 /// An app set, changed or cleared its taskbar overlay badge (`taskbar_overlay`).
 pub(crate) const WM_APP_OVERLAY_ICONS: u32 = WM_APP + 0x29;
+/// Another window became the foreground window (`post_foreground_changed`).
+pub(crate) const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 0x2A;
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
 pub(crate) const VOLUME_KEY_UP: usize = 1;
 pub(crate) const VOLUME_KEY_DOWN: usize = 2;
@@ -808,6 +810,24 @@ fn post_overlay_icons_changed() {
         // SAFETY: posting to a dock window; a destroyed window only makes it fail.
         unsafe {
             let _ = PostMessageW(hwnd as HWND, WM_APP_OVERLAY_ICONS, 0, 0);
+        }
+    }
+}
+
+/// Tells every dock that the foreground window changed. Only the main dock receives
+/// shell hook activations, but each dock hides for a fullscreen app on its own
+/// monitor, so each rechecks right away instead of on its next 1 s scan.
+pub(crate) fn post_foreground_changed() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: posting to a dock window; a destroyed window only makes it fail.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_FOREGROUND_CHANGED, 0, 0);
         }
     }
 }
