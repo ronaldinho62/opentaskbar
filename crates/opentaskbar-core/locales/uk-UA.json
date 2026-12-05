@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "Використовується ваше місцезнаходження",
     "WeatherCompactMode": "Компактний віджет погоди",
     "StorageCompactMode": "Компактний віджет сховища",
-    "NetSpeedCompactMode": "Компактний віджет швидкості мережі",
+    "NetSpeedCompactMode": "Компактний вигляд",
     "WirelessMultiBrandEnabled": "Розширені протоколи бездротових гарнітур і мишей",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

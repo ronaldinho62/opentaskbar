@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "현재 위치를 사용 중입니다",
     "WeatherCompactMode": "컴팩트 날씨 칩",
     "StorageCompactMode": "컴팩트 저장소 칩",
-    "NetSpeedCompactMode": "컴팩트 네트워크 속도 칩",
+    "NetSpeedCompactMode": "컴팩트 보기",
     "WirelessMultiBrandEnabled": "확장된 무선 헤드셋 및 마우스 프로토콜",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

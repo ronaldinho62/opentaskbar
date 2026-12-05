@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "Uw locatie wordt gebruikt",
     "WeatherCompactMode": "Compacte weerchip",
     "StorageCompactMode": "Compacte opslagchip",
-    "NetSpeedCompactMode": "Compacte netwerksnelheidschip",
+    "NetSpeedCompactMode": "Compacte weergave",
     "WirelessMultiBrandEnabled": "Uitgebreide protocollen voor draadloze headsets en muizen",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

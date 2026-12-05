@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "Se está usando su ubicación",
     "WeatherCompactMode": "Chip de clima compacto",
     "StorageCompactMode": "Chip de almacenamiento compacto",
-    "NetSpeedCompactMode": "Chip de velocidad de red compacto",
+    "NetSpeedCompactMode": "Vista compacta",
     "WirelessMultiBrandEnabled": "Protocolos ampliados para auriculares y ratones inalámbricos",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

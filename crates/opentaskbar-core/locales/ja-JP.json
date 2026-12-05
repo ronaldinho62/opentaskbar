@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "現在地を使用しています",
     "WeatherCompactMode": "コンパクト天気チップ",
     "StorageCompactMode": "コンパクトストレージチップ",
-    "NetSpeedCompactMode": "コンパクトなネット速度チップ",
+    "NetSpeedCompactMode": "コンパクト表示",
     "WirelessMultiBrandEnabled": "ワイヤレスヘッドセットとマウスの拡張プロトコル",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

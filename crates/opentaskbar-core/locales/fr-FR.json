@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "Votre position est utilisée",
     "WeatherCompactMode": "Puce météo compacte",
     "StorageCompactMode": "Puce de stockage compacte",
-    "NetSpeedCompactMode": "Puce de débit réseau compacte",
+    "NetSpeedCompactMode": "Vue compacte",
     "WirelessMultiBrandEnabled": "Protocoles étendus pour casques et souris sans fil",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

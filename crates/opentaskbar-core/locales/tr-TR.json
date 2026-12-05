@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "Konumunuz kullanılıyor",
     "WeatherCompactMode": "Kompakt hava durumu çipi",
     "StorageCompactMode": "Kompakt depolama çipi",
-    "NetSpeedCompactMode": "Kompakt internet hızı çipi",
+    "NetSpeedCompactMode": "Kompakt görünüm",
     "WirelessMultiBrandEnabled": "Genişletilmiş kablosuz kulaklık ve fare protokolleri",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",

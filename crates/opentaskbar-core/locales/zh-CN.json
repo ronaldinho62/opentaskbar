@@ -1616,7 +1616,7 @@
     "WeatherLocationUsed": "正在使用您的位置",
     "WeatherCompactMode": "紧凑天气小组件",
     "StorageCompactMode": "紧凑存储小组件",
-    "NetSpeedCompactMode": "紧凑网速小组件",
+    "NetSpeedCompactMode": "紧凑视图",
     "WirelessMultiBrandEnabled": "扩展无线耳机和鼠标协议",
     "WeatherCityWithUnit": "{0} · {1}",
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
