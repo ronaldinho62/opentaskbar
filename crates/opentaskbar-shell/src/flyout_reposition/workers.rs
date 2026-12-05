@@ -695,20 +695,6 @@ fn try_fast_reposition_cached_canvas(
     if !fast_canvas_eligible(host_is_canvas) {
         return None;
     }
-    // Start shifts its panel sideways inside the canvas when the phone companion pane opens
-    // or closes. At the resting origin a fresh UIA read is reliable, so refresh the cached
-    // horizontal geometry before trusting it.
-    let panel = if host_at_resting_origin(rect, work) {
-        let refreshed = measure_canvas_panel(entry.hwnd, rect).map_or(entry.panel, |measured| {
-            entry.panel.with_horizontal_from(measured)
-        });
-        if refreshed != entry.panel {
-            remember_clean_canvas_panel(entry.hwnd, entry.pid, work, dpi, refreshed);
-        }
-        refreshed
-    } else {
-        entry.panel
-    };
     let placement = StartPlacement {
         anchor,
         edge,
@@ -717,26 +703,15 @@ fn try_fast_reposition_cached_canvas(
         pid: entry.pid,
         canvas: true,
     };
-    let target = panel.target_host_origin(placement, dpi);
-    if !panel_target_within_work_bounds(work, target, panel) {
+    let target = entry.panel.target_host_origin(placement, dpi);
+    if !panel_target_within_work_bounds(work, target, entry.panel) {
         return None;
     }
     if apply_position(entry.hwnd, target.0, target.1) {
         remember_moved_canvas(entry.hwnd, entry.pid, (work.left, work.top));
-        return Some((entry.hwnd, entry.pid, panel));
+        return Some((entry.hwnd, entry.pid, entry.panel));
     }
     None
-}
-
-/// One bounded UIA read of the visible Start panel inside an unmoved canvas.
-fn measure_canvas_panel(hwnd: usize, host: RECT) -> Option<LockedCanvasPanel> {
-    let _apartment = AutomationApartment::initialize()?;
-    // SAFETY: COM is initialized on this thread until `_apartment` drops, after `automation`.
-    let automation: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    let panel = visible_start_panel_rect(&automation, hwnd, host)?;
-    panel_within_host_bounds(host, panel)
-        .then(|| LockedCanvasPanel::from_host_and_panel(host, panel))
 }
 
 /// The cached-canvas fast path may only move a full-screen Start canvas; a
@@ -765,16 +740,6 @@ impl LockedCanvasPanel {
             local_y: panel.top.saturating_sub(host.top),
             width: panel.right.saturating_sub(panel.left),
             height: panel.bottom.saturating_sub(panel.top),
-        }
-    }
-
-    /// Takes the horizontal geometry from a fresh measurement and keeps the vertical one,
-    /// which Start's slide-in animation can still be moving when the menu opens.
-    fn with_horizontal_from(self, measured: Self) -> Self {
-        Self {
-            local_x: measured.local_x,
-            width: measured.width,
-            ..self
         }
     }
 
@@ -1665,52 +1630,5 @@ mod correction_tests {
         assert_eq!(measured, Some(clean));
         assert_eq!(target.0, -651);
         assert!(target.0 + clean.local_x >= work.left + 8);
-    }
-
-    /// Values from a 4K monitor whose Start button sits in a bottom dock's left corner: the
-    /// Start panel is centered at x=1383 alone and moves left when the phone pane opens.
-    #[test]
-    fn refreshed_horizontal_geometry_keeps_start_at_the_button() {
-        let work = Anchor {
-            left: 0,
-            top: 0,
-            right: 3840,
-            bottom: 2160,
-        };
-        let placement = StartPlacement {
-            anchor: Anchor {
-                left: 26,
-                top: 2096,
-                right: 81,
-                bottom: 2155,
-            },
-            edge: DockEdge::Bottom,
-            work,
-            original: (0, 0),
-            pid: 0,
-            canvas: true,
-        };
-        let cached = LockedCanvasPanel {
-            local_x: 1383,
-            local_y: 980,
-            width: 1073,
-            height: 1113,
-        };
-        let with_phone = LockedCanvasPanel {
-            local_x: 1130,
-            local_y: 960,
-            width: 1073,
-            height: 1100,
-        };
-        let refreshed = cached.with_horizontal_from(with_phone);
-        assert_eq!((refreshed.local_y, refreshed.height), (980, 1113));
-
-        let visible_left = |panel: LockedCanvasPanel| {
-            panel.target_host_origin(placement, 120).0 + with_phone.local_x
-        };
-        // The stale offset pushes the panel 243 px past the left edge; the refreshed one
-        // keeps it at the margin.
-        assert_eq!(visible_left(cached), -243);
-        assert_eq!(visible_left(refreshed), 10);
     }
 }
