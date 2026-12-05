@@ -48,8 +48,7 @@ impl DockState {
                 slot.attention_started = None;
                 slot.indicator_presence = if running { 1.0 } else { 0.0 };
                 slot.indicator_presence_vel = 0.0;
-                slot.indicator_active = if running && (slot.is_foreground || slot.attention_active)
-                {
+                slot.indicator_active = if running && (slot.is_foreground || slot.attention_lit()) {
                     1.0
                 } else {
                     0.0
@@ -227,7 +226,7 @@ impl DockState {
             } else {
                 0.0
             };
-            let act_target = if (slot.is_foreground || slot.attention_active)
+            let act_target = if (slot.is_foreground || slot.attention_lit())
                 && !slot.windows.is_empty()
                 && !slot.is_exiting()
             {

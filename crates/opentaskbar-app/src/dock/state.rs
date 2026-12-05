@@ -519,6 +519,10 @@ pub struct DockSlot {
     pub(crate) attention_started: Option<Instant>,
     /// Static amber attention highlight retained after pulse finishes until focused or closed.
     pub(crate) attention_active: bool,
+    /// Off phase of the app's own flash: with animations off the highlight
+    /// follows it (`HSHELL_FLASH` lights it, the `HSHELL_REDRAW` between two
+    /// flashes dims it), so it blinks in step with Windows instead of hopping.
+    pub(crate) attention_dimmed: bool,
     /// `EVENT_SYSTEM_ALERT` count merged with window-title unread counts.
     pub(crate) alert_badge: u32,
     /// Notification badge count painted on the icon (`UNREAD_DOT_BADGE` = compact red dot).
@@ -535,6 +539,11 @@ pub struct DockSlot {
 impl DockSlot {
     pub(crate) fn hwnds(&self) -> Vec<usize> {
         self.windows.iter().map(|w| w.hwnd).collect()
+    }
+
+    /// Whether the amber attention highlight is drawn right now.
+    pub(crate) fn attention_lit(&self) -> bool {
+        self.attention_active && !self.attention_dimmed
     }
 
     pub(crate) fn is_exiting(&self) -> bool {
@@ -985,6 +994,9 @@ pub struct DockState {
     pub(crate) display_off: bool,
     /// True when `RegisterShellHookWindow` succeeded for this dock window.
     pub(crate) shell_hook_registered: bool,
+    /// Window and time of the latest `HSHELL_FLASH`, to tell the redraw between two
+    /// flashes apart from an ordinary title or icon redraw.
+    pub(crate) last_attention_flash: Option<(usize, Instant)>,
     /// 450 ms drag-hover bring-to-front gesture.
     pub(crate) drag_hover_started: Option<Instant>,
     /// Smart auto-hide rescans only on a genuine shell/foreground change, never
@@ -1518,6 +1530,7 @@ impl DockState {
             session_locked: false,
             display_off: false,
             shell_hook_registered: false,
+            last_attention_flash: None,
             drag_hover_started: None,
             overlap_dirty: true,
             last_overlap_scan: None,

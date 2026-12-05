@@ -10,6 +10,22 @@
 )]
 use crate::dock::*;
 
+/// Longest gap between an app's `HSHELL_FLASH` and the redraw that ends that flash's
+/// lit phase. Windows flashes at the caret blink rate (530 ms by default).
+const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
+
+/// Whether an `HSHELL_REDRAW` of `hwnd` at `now` is the unlit phase of the flash
+/// recorded in `last_flash` rather than a title or icon change.
+fn redraw_ends_flash_phase(
+    last_flash: Option<(usize, Instant)>,
+    hwnd: usize,
+    now: Instant,
+) -> bool {
+    last_flash.is_some_and(|(flashed, at)| {
+        flashed == hwnd && now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
+    })
+}
+
 /// True while the one-shot Escape click latch (swallowing the release after a
 /// cancelled dock drag) is armed.
 pub(crate) fn escape_click_latch_pending() -> bool {
@@ -107,8 +123,10 @@ impl DockState {
                         return;
                     }
                     slot.attention_active = true;
+                    slot.attention_dimmed = false;
                     slot.attention_started = if animate { Some(Instant::now()) } else { None };
                 }
+                self.last_attention_flash = Some((target_hwnd, Instant::now()));
                 if !self.is_suspended() {
                     self.ensure_animation();
                     self.update_visuals();
@@ -153,6 +171,7 @@ impl DockState {
                 {
                     slot.attention_started = None;
                     slot.attention_active = false;
+                    slot.attention_dimmed = false;
                     slot.alert_badge = 0;
                     let title_badge = title_badge_for_previews(&slot.windows);
                     let next_badge = merge_slot_badge(title_badge, 0);
@@ -175,7 +194,35 @@ impl DockState {
                     self.update_visuals();
                 }
             }
+            HSHELL_REDRAW_CODE => self.dim_attention_between_flashes(target_hwnd),
             _ => {}
+        }
+    }
+
+    /// Windows flashes a button by alternating `HSHELL_FLASH` (lit) and `HSHELL_REDRAW`
+    /// (unlit) and ends on a lit flash. Without animations there is no hop, so the amber
+    /// highlight follows those phases and blinks in step with the app; a redraw that does
+    /// not closely follow a flash of the same window is a title or icon change and is
+    /// ignored.
+    fn dim_attention_between_flashes(&mut self, hwnd: usize) {
+        if self.animations_effective()
+            || !redraw_ends_flash_phase(self.last_attention_flash, hwnd, Instant::now())
+        {
+            return;
+        }
+        let Some(slot) = self
+            .find_slot_index_for_hwnd(hwnd)
+            .and_then(|idx| self.slots.get_mut(idx))
+        else {
+            return;
+        };
+        if !slot.attention_lit() {
+            return;
+        }
+        slot.attention_dimmed = true;
+        if !self.is_suspended() {
+            self.ensure_animation();
+            self.update_visuals();
         }
     }
 
@@ -529,3 +576,7 @@ impl DockState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/dock/hooks_tests.rs"]
+mod tests;

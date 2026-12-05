@@ -511,7 +511,7 @@ impl DockState {
                 // Distortion-free active indicator morph (symmetric rounded clip on 16 DIP pill).
                 let presence = self.slots[idx].indicator_presence;
                 let active_t = self.slots[idx].indicator_active;
-                let attention = self.slots[idx].attention_active;
+                let attention = self.slots[idx].attention_lit();
                 if self.slot_visuals[idx].bg.is_some()
                     || self.slot_visuals[idx].active_tile.is_some()
                 {

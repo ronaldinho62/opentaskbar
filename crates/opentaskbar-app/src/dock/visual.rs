@@ -359,7 +359,7 @@ impl DockState {
             } else {
                 0.0
             };
-            let act_t = if (slot.is_foreground || slot.attention_active)
+            let act_t = if (slot.is_foreground || slot.attention_lit())
                 && !slot.windows.is_empty()
                 && !slot.is_exiting()
             {

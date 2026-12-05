@@ -186,7 +186,7 @@ impl DockState {
         let indicator_or_state_changed = next.iter().zip(&self.slots).any(|(a, b)| {
             a.is_foreground != b.is_foreground
                 || a.windows.is_empty() != b.windows.is_empty()
-                || a.attention_active != b.attention_active
+                || a.attention_lit() != b.attention_lit()
         });
         let changed = len_changed
             || indicator_or_state_changed
