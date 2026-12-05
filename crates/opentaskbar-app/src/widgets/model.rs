@@ -201,6 +201,8 @@ pub struct WidgetRuntime {
     pub(crate) poll_snapshot: WidgetPollSnapshot,
     /// Multi-stream NetSpeed test controller.
     pub(crate) speedtest: SpeedTestController,
+    /// LibreSpeed servers for the NetSpeed flyout's server picker.
+    pub(crate) speedtest_servers: speedtest::SpeedTestServerList,
     /// Per-application traffic from the optional elevated network monitor.
     pub(crate) net_monitor: NetMonitorClient,
     /// Shared hover intent coordinator (WS-D calls the pub API from its mouse handlers).
@@ -335,6 +337,7 @@ impl WidgetRuntime {
             timeline_epoch: Instant::now(),
             poll_snapshot: WidgetPollSnapshot::default(),
             speedtest: SpeedTestController::new(),
+            speedtest_servers: speedtest::SpeedTestServerList::default(),
             net_monitor: NetMonitorClient::default(),
             hover: WidgetHoverCoordinator::new(),
             night_light_on: telemetry::read_night_light().unwrap_or(false),

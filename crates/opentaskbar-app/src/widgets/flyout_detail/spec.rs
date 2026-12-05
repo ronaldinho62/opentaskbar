@@ -949,7 +949,11 @@ impl WidgetRuntime {
     /// changed a setting may return `true`; opening a flyout on hover must never
     /// do so (on the dock UI thread that chain blocks the WH_MOUSE_LL hook owner).
     pub(crate) fn flyout_settings_changed(id: &str, live_change: bool) -> bool {
-        live_change && matches!(id, "quicksettings" | "bluetoothbattery" | "media")
+        live_change
+            && matches!(
+                id,
+                "quicksettings" | "bluetoothbattery" | "media" | "netspeed"
+            )
     }
 }
 
@@ -971,6 +975,7 @@ impl WidgetRuntime {
         settings: &DockSettings,
         is_dark: bool,
         test_details_open: bool,
+        server_picker: Option<&[SpeedTestServer]>,
     ) -> FlyoutSpec {
         let net = &self.net;
         let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
@@ -996,11 +1001,19 @@ impl WidgetRuntime {
             blocks.append(&mut self.net_apps_blocks(is_dark));
             blocks.push(FlyoutBlock::Separator);
         }
+        let server = SpeedTestServer::from_setting(
+            setting_value(settings, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
+        );
         blocks.append(&mut speedtest::speedtest_blocks(
             self.speedtest.state(),
             self.speedtest.result(),
-            test_details_open,
-            is_dark,
+            &speedtest::SpeedTestView {
+                details_open: test_details_open,
+                server: &server,
+                picker: server_picker,
+                servers: &self.speedtest_servers,
+                is_dark,
+            },
         ));
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![(
@@ -1013,7 +1026,7 @@ impl WidgetRuntime {
             title: loc::t("NetworkUsageTitle"),
             subtitle: (!net.adapter_name.is_empty())
                 .then(|| loc::t_fmt("NetworkAdapterLabel", &[&net.adapter_name])),
-            width_dips: 300.0,
+            width_dips: 340.0,
             blocks,
         }
     }
@@ -1063,11 +1076,21 @@ impl WidgetRuntime {
                         window == TrafficWindow::LastHour,
                     ),
                 ]));
+                // The list always takes NET_APPS_LIMIT rows, so apps coming and
+                // going every second do not move the speed test below it.
+                let blank_rows = NET_APPS_LIMIT - rows.len().max(1);
                 if rows.is_empty() {
-                    blocks.push(FlyoutBlock::Note(loc::t(match window {
-                        TrafficWindow::Now => "NetworkAppsIdleNow",
-                        TrafficWindow::LastHour => "NetworkAppsIdleHour",
-                    })));
+                    blocks.push(FlyoutBlock::GlyphStatRow {
+                        glyph: 0xE7FC,
+                        glyph_color: pal.text_secondary,
+                        icon: None,
+                        label: loc::t(match window {
+                            TrafficWindow::Now => "NetworkAppsIdleNow",
+                            TrafficWindow::LastHour => "NetworkAppsIdleHour",
+                        }),
+                        detail: None,
+                        value: String::new(),
+                    });
                 }
                 for row in rows {
                     let (received, sent) = match window {
@@ -1091,6 +1114,9 @@ impl WidgetRuntime {
                         detail: None,
                         value: loc::t_fmt("NetworkAppTraffic", &[&received, &sent]),
                     });
+                }
+                if blank_rows > 0 {
+                    blocks.push(FlyoutBlock::BlankRows(blank_rows));
                 }
             }
             NetMonitorStatus::NotInstalled | NetMonitorStatus::Failed => {

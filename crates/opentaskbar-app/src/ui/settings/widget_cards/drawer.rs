@@ -864,18 +864,7 @@ impl SettingsView {
         let current = widgets::SpeedTestServer::from_setting(
             widgets::setting_value(&self.settings, widgets::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
         );
-        let mut servers = vec![widgets::SpeedTestServer::cloudflare()];
-        // Keep the saved server listed before (or without) a fetched list.
-        if !self.speedtest_servers.contains(&current) {
-            servers.push(current.clone());
-        }
-        servers.extend(
-            self.speedtest_servers
-                .iter()
-                .filter(|server| !servers.contains(server))
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        let servers = widgets::speedtest::server_choices(&current, &self.speedtest_servers);
         let entity = cx.entity().downgrade();
         let options = servers
             .into_iter()

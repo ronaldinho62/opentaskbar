@@ -13,6 +13,7 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -20,13 +21,16 @@ use opentaskbar_core::{i18n as loc, log};
 
 use crate::design;
 use crate::platform::http;
-use crate::ui::flyout::{BarTone, FlyoutBlock};
+use crate::ui::flyout::FlyoutBlock;
 
 /// `NetSpeedWidget.StreamCount`.
 pub const STREAM_COUNT: usize = 6;
 /// Measurement window of each phase (download, then upload).
 pub const TEST_WINDOW_MS: u64 = 5_000;
-const CONNECT_TIMEOUT_MS: u64 = 2_000;
+/// TCP connect budget per address of the latency probe; a busy link can take seconds.
+const CONNECT_TIMEOUT_MS: u64 = 3_000;
+/// Resolved addresses the latency probe tries at most.
+const PING_MAX_ADDRESSES: usize = 4;
 /// WinHTTP resolve / connect / send / receive budget of one request. Six
 /// parallel streams on a busy link can wait seconds for their first bytes.
 const REQUEST_TIMEOUT_MS: u32 = 8_000;
@@ -39,6 +43,8 @@ const UPLOAD_REQUEST_BYTES: u32 = 25_000_000;
 const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
 /// Extra time a stream may spend connecting before it moves any data.
 const SETUP_GRACE: Duration = Duration::from_secs(6);
+/// Pause before a stream retries a request that got no response.
+const RETRY_PAUSE: Duration = Duration::from_millis(500);
 /// Widget setting holding the chosen LibreSpeed server; absent means Cloudflare.
 pub const NET_SPEED_TEST_SERVER_SETTING: &str = "NetSpeedTestServer";
 /// Public LibreSpeed server list.
@@ -50,6 +56,11 @@ pub const SPEEDTEST_START_ID: u32 = 1;
 pub const SPEEDTEST_CANCEL_ID: u32 = 2;
 pub const SPEEDTEST_RUN_AGAIN_ID: u32 = 4;
 pub const SPEEDTEST_DETAILS_ID: u32 = 6;
+pub const SPEEDTEST_SERVER_ID: u32 = 7;
+/// Server picker rows use `SPEEDTEST_SERVER_BASE_ID + index`.
+pub const SPEEDTEST_SERVER_BASE_ID: u32 = 100;
+/// Rows the server picker lists at most (the public list has about two dozen).
+const SERVER_PICKER_LIMIT: usize = 64;
 
 /// Lifecycle of a speed test, mirroring `NetSpeedWidget.SpeedTestState`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -250,14 +261,97 @@ pub fn fetch_librespeed_servers() -> Vec<SpeedTestServer> {
     parse_librespeed_servers(&String::from_utf8_lossy(&body))
 }
 
+/// The LibreSpeed servers offered in the NetSpeed flyout, fetched on a
+/// worker the first time the picker opens and again after a failure.
+#[derive(Default)]
+pub enum SpeedTestServerList {
+    #[default]
+    NotLoaded,
+    Loading(Receiver<Vec<SpeedTestServer>>),
+    Loaded(Vec<SpeedTestServer>),
+    Failed,
+}
+
+impl SpeedTestServerList {
+    /// Starts fetching unless a list is loaded or on its way.
+    pub fn request(&mut self) {
+        if matches!(self, Self::Loading(_) | Self::Loaded(_)) {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("otb-speedtest-servers".to_owned())
+            .spawn(move || {
+                // A dropped receiver means nobody waits for the list any more.
+                let _: Result<(), _> = sender.send(fetch_librespeed_servers());
+            });
+        *self = match spawned {
+            Ok(_) => Self::Loading(receiver),
+            Err(error) => {
+                log::warn(format!(
+                    "Speed test server list worker did not start: {error}"
+                ));
+                Self::Failed
+            }
+        };
+    }
+
+    /// Picks up a finished fetch; returns `true` when the list changed.
+    pub fn poll(&mut self) -> bool {
+        let Self::Loading(receiver) = self else {
+            return false;
+        };
+        *self = match receiver.try_recv() {
+            Ok(servers) if servers.is_empty() => Self::Failed,
+            Ok(servers) => Self::Loaded(servers),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Self::Failed,
+        };
+        true
+    }
+
+    /// What the picker offers: Cloudflare, the saved server, then the
+    /// fetched ones, each once.
+    pub fn choices(&self, current: &SpeedTestServer) -> Vec<SpeedTestServer> {
+        let fetched = match self {
+            Self::Loaded(servers) => servers.as_slice(),
+            _ => &[],
+        };
+        server_choices(current, fetched)
+    }
+}
+
+/// Cloudflare, the saved server, then `fetched`, each once.
+pub fn server_choices(
+    current: &SpeedTestServer,
+    fetched: &[SpeedTestServer],
+) -> Vec<SpeedTestServer> {
+    let mut choices = vec![SpeedTestServer::cloudflare()];
+    for server in std::iter::once(current).chain(fetched) {
+        if !choices.contains(server) {
+            choices.push(server.clone());
+        }
+    }
+    choices.truncate(SERVER_PICKER_LIMIT);
+    choices
+}
+
+/// What the NetSpeed flyout shows of the test besides its state and result.
+pub struct SpeedTestView<'a> {
+    pub details_open: bool,
+    pub server: &'a SpeedTestServer,
+    /// The picker's rows while it is open.
+    pub picker: Option<&'a [SpeedTestServer]>,
+    pub servers: &'a SpeedTestServerList,
+    pub is_dark: bool,
+}
+
 /// Result of one completed test run.
 #[derive(Clone, Debug, Default)]
 pub struct SpeedTestResult {
     pub ping_ms: Option<u32>,
     pub down_bps: u64,
     pub up_bps: u64,
-    /// Download throughput of each stream.
-    pub per_stream_bps: Vec<u64>,
     pub elapsed_ms: u64,
     pub server: String,
 }
@@ -389,24 +483,45 @@ fn run_speed_test(
         return result;
     }
     phase.store(1, Ordering::Release);
-    result.per_stream_bps = run_phase(server, cancel, download_stream);
-    result.down_bps = result.per_stream_bps.iter().sum();
+    result.down_bps = run_phase(server, cancel, download_stream);
     if result.down_bps == 0 || cancel.load(Ordering::Acquire) {
         return result;
     }
     phase.store(2, Ordering::Release);
-    result.up_bps = run_phase(server, cancel, upload_stream).iter().sum();
+    result.up_bps = run_phase(server, cancel, upload_stream);
     result.elapsed_ms = (started.elapsed().as_millis() as u64).max(1);
     result
 }
 
-/// Runs `stream` on [`STREAM_COUNT`] threads and returns each stream's
+/// What one stream moved: bytes between its first data and its end.
+#[derive(Clone, Copy, Debug)]
+struct StreamSample {
+    bytes: u64,
+    first: Option<Instant>,
+    end: Instant,
+}
+
+/// Throughput of streams that ran side by side: all their bytes over the
+/// span from the earliest first data to the latest end. Adding per-stream
+/// rates instead would count the link twice for streams that ran one after
+/// another.
+fn combined_rate(samples: &[StreamSample]) -> u64 {
+    let moving = samples.iter().filter(|sample| sample.first.is_some());
+    let first = moving.clone().filter_map(|sample| sample.first).min();
+    let Some(end) = moving.clone().map(|sample| sample.end).max() else {
+        return 0;
+    };
+    stream_rate(moving.map(|sample| sample.bytes).sum(), first, end)
+}
+
+/// Runs `stream` on [`STREAM_COUNT`] parallel connections, which together
+/// fill a fast link one connection could not, and returns their combined
 /// throughput in bytes per second.
 fn run_phase(
     server: &SpeedTestServer,
     cancel: &Arc<AtomicBool>,
-    stream: fn(&SpeedTestServer, &AtomicBool, Instant) -> u64,
-) -> Vec<u64> {
+    stream: fn(&SpeedTestServer, &AtomicBool, Instant) -> StreamSample,
+) -> u64 {
     let started = Instant::now();
     let handles: Vec<_> = (0..STREAM_COUNT)
         .filter_map(|idx| {
@@ -418,10 +533,11 @@ fn run_phase(
                 .ok()
         })
         .collect();
-    handles
+    let samples: Vec<StreamSample> = handles
         .into_iter()
-        .map(|handle| handle.join().unwrap_or(0))
-        .collect()
+        .filter_map(|handle| handle.join().ok())
+        .collect();
+    combined_rate(&samples)
 }
 
 /// When a stream that started moving data at `first` stops: one measurement
@@ -441,63 +557,76 @@ fn stream_rate(bytes: u64, first: Option<Instant>, end: Instant) -> u64 {
     (bytes as f64 / secs) as u64
 }
 
-fn resolve_host(host: &str, port: u16) -> Option<std::net::SocketAddr> {
-    (host, port)
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut iter| iter.next())
-}
-
 /// TCP connect latency in milliseconds (`NetSpeedWidget.MeasurePing`).
+/// IPv4 addresses are tried first: on a network whose IPv6 route is broken
+/// the first resolved address may never connect while HTTP falls back fine.
 fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
-    let addr = resolve_host(&server.host, server.port)?;
-    let started = Instant::now();
-    let stream =
-        TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_TIMEOUT_MS)).ok()?;
-    let ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    drop(stream);
-    if cancel.load(Ordering::Acquire) {
-        None
-    } else {
+    let mut addrs: Vec<_> = (server.host.as_str(), server.port)
+        .to_socket_addrs()
+        .ok()?
+        .collect();
+    addrs.sort_by_key(std::net::SocketAddr::is_ipv6);
+    addrs.into_iter().take(PING_MAX_ADDRESSES).find_map(|addr| {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        let started = Instant::now();
+        let stream =
+            TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_TIMEOUT_MS)).ok()?;
+        let ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+        drop(stream);
         Some(ms)
-    }
+    })
 }
 
-/// Download throughput of one stream, timed from its first received byte so a
-/// slow connection setup on a busy link does not count as slow transfer.
-fn download_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Instant) -> u64 {
+/// Bytes one stream downloads, timed from its first received byte so a slow
+/// connection setup on a busy link does not count as slow transfer.
+fn download_stream(
+    server: &SpeedTestServer,
+    cancel: &AtomicBool,
+    phase_start: Instant,
+) -> StreamSample {
     let cfg = server.http_cfg();
     let path = server.download_request();
     let mut total = 0u64;
     let mut first = None;
+    let mut logged = false;
     while Instant::now() < stream_end(phase_start, first) && !cancel.load(Ordering::Acquire) {
+        // An error page's body is not test data: bytes and the start time only
+        // count once the request turned out to succeed.
+        let mut received = 0u64;
+        let mut request_first = first;
         let status = http::request_with_meta(&cfg, &server.host, &path, "GET", false, |chunk| {
             let now = Instant::now();
-            let started = *first.get_or_insert(now);
+            let started = *request_first.get_or_insert(now);
             if now >= stream_end(phase_start, Some(started)) || cancel.load(Ordering::Acquire) {
                 return false;
             }
-            total = total.saturating_add(chunk.len() as u64);
+            received = received.saturating_add(chunk.len() as u64);
             true
         })
         .map(|(status, _)| status);
-        if !status.is_some_and(|status| (200..300).contains(&status)) {
-            if total == 0 && !cancel.load(Ordering::Acquire) {
-                log_failed_request(server, "download", status);
-            }
+        if status.is_some_and(|status| (200..300).contains(&status)) {
+            total = total.saturating_add(received);
+            first = request_first;
+        } else if total > 0 || !retry_after_failure(server, "download", status, &mut logged) {
             break;
         }
     }
-    stream_rate(
-        total,
+    StreamSample {
+        bytes: total,
         first,
-        stream_end(phase_start, first).min(Instant::now()),
-    )
+        end: stream_end(phase_start, first).min(Instant::now()),
+    }
 }
 
-/// Upload throughput of one stream: request bodies are written in chunks
-/// over an open connection, timed from the first chunk.
-fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Instant) -> u64 {
+/// Bytes one stream uploads: request bodies are written in chunks over an
+/// open connection, timed from the first chunk.
+fn upload_stream(
+    server: &SpeedTestServer,
+    cancel: &AtomicBool,
+    phase_start: Instant,
+) -> StreamSample {
     let mut cfg = server.http_cfg();
     cfg.headers.push((
         "Content-Type".to_owned(),
@@ -506,6 +635,7 @@ fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Ins
     let chunk = vec![0u8; UPLOAD_CHUNK_BYTES];
     let mut total = 0u64;
     let mut first = None;
+    let mut logged = false;
     while Instant::now() < stream_end(phase_start, first) && !cancel.load(Ordering::Acquire) {
         let (written, status) = http::send_streaming(
             &cfg,
@@ -521,33 +651,50 @@ fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Ins
             },
         );
         total = total.saturating_add(written);
-        // A body cut short at the window's end is the normal way a stream stops.
-        if written < u64::from(UPLOAD_REQUEST_BYTES) {
-            if total == 0 && !cancel.load(Ordering::Acquire) {
-                log_failed_request(server, "upload", status);
+        if total == 0 {
+            if !retry_after_failure(server, "upload", status, &mut logged) {
+                break;
             }
-            break;
+            first = None;
+            continue;
         }
-        if !status.is_some_and(|status| (200..300).contains(&status)) {
-            log_failed_request(server, "upload", status);
+        // A body cut short at the window's end is the normal way a stream stops.
+        if written < u64::from(UPLOAD_REQUEST_BYTES)
+            || !status.is_some_and(|status| (200..300).contains(&status))
+        {
             break;
         }
     }
-    stream_rate(
-        total,
+    StreamSample {
+        bytes: total,
         first,
-        stream_end(phase_start, first).min(Instant::now()),
-    )
+        end: stream_end(phase_start, first).min(Instant::now()),
+    }
 }
 
-/// One line per failing stream, at most [`STREAM_COUNT`] per phase of a
-/// user-started test, so a failed test leaves its reason in the log.
-fn log_failed_request(server: &SpeedTestServer, phase: &str, status: Option<u32>) {
-    let reason = status.map_or_else(|| "no response".to_owned(), |code| format!("HTTP {code}"));
-    log::warn(format!(
-        "Speed test {phase} request to {} failed: {reason}",
-        server.host
-    ));
+/// A stream that has not moved data yet tries again after a short pause:
+/// on a busy link a first connection can time out while a second gets
+/// through. Refusals (HTTP errors) end the stream. The first failure of each
+/// stream is logged, so a failed test leaves its reason in the log.
+fn retry_after_failure(
+    server: &SpeedTestServer,
+    phase: &str,
+    status: Option<u32>,
+    logged: &mut bool,
+) -> bool {
+    if !*logged {
+        *logged = true;
+        let reason = status.map_or_else(|| "no response".to_owned(), |code| format!("HTTP {code}"));
+        log::warn(format!(
+            "Speed test {phase} request to {} failed: {reason}",
+            server.host
+        ));
+    }
+    if status.is_some() {
+        return false;
+    }
+    thread::sleep(RETRY_PAUSE);
+    true
 }
 
 /// Formats throughput in reference style (`Mbit/s` above 1 Mbit, else `kbit/s`).
@@ -565,18 +712,21 @@ pub fn format_ping(ping_ms: Option<u32>) -> String {
 }
 
 /// Speed-test section of the NetSpeed flyout: its status, the download and
-/// upload results, the remaining figures behind a details toggle, and the
-/// start / cancel / run-again button.
+/// upload results, the remaining figures behind a details toggle, the server
+/// (a picker when opened) and the start / cancel / run-again button.
 pub fn speedtest_blocks(
     state: SpeedTestState,
     result: Option<&SpeedTestResult>,
-    details_open: bool,
-    is_dark: bool,
+    view: &SpeedTestView<'_>,
 ) -> Vec<FlyoutBlock> {
+    let pal = design::palette(view.is_dark);
     let mut blocks = vec![FlyoutBlock::StatRow {
         label: loc::t("SpeedTestTitle"),
         value: state.label(),
     }];
+    if state == SpeedTestState::Failed {
+        blocks.push(FlyoutBlock::Note(loc::t("SpeedTestFailedHint")));
+    }
     if let Some(result) = result {
         blocks.push(FlyoutBlock::MetricTiles(vec![
             (
@@ -588,15 +738,26 @@ pub fn speedtest_blocks(
         blocks.push(FlyoutBlock::GlyphActionRow {
             id: SPEEDTEST_DETAILS_ID,
             // Chevron up / down.
-            glyph: if details_open { 0xE70E } else { 0xE70D },
-            glyph_color: design::palette(is_dark).text_secondary,
+            glyph: if view.details_open { 0xE70E } else { 0xE70D },
+            glyph_color: pal.text_secondary,
             title: loc::t("SpeedTestDetails"),
             subtitle: None,
             badge: None,
         });
-        if details_open {
-            blocks.extend(result_details(result));
+        if view.details_open {
+            blocks.push(result_details(result));
         }
+    }
+    blocks.push(FlyoutBlock::GlyphActionRow {
+        id: SPEEDTEST_SERVER_ID,
+        glyph: 0xE774,
+        glyph_color: pal.accent,
+        title: loc::t("SpeedTestServer"),
+        subtitle: Some(view.server.name.clone()),
+        badge: None,
+    });
+    if let Some(choices) = view.picker {
+        blocks.extend(server_picker(choices, view, &pal));
     }
     let (action_id, action_key) = match state {
         SpeedTestState::Idle => (SPEEDTEST_START_ID, "Start"),
@@ -616,43 +777,52 @@ pub fn speedtest_blocks(
 }
 
 /// Latency, streams, duration, server and the per-stream download bars.
-fn result_details(result: &SpeedTestResult) -> Vec<FlyoutBlock> {
-    let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
+/// One row per server, the chosen one ticked, and how the list is doing.
+fn server_picker(
+    choices: &[SpeedTestServer],
+    view: &SpeedTestView<'_>,
+    pal: &design::Palette,
+) -> Vec<FlyoutBlock> {
+    let mut blocks: Vec<FlyoutBlock> = choices
+        .iter()
+        .zip(SPEEDTEST_SERVER_BASE_ID..)
+        .map(|(server, id)| {
+            let chosen = server == view.server;
+            FlyoutBlock::GlyphActionRow {
+                id,
+                glyph: if chosen { 0xE73E } else { 0xE968 },
+                glyph_color: if chosen {
+                    pal.accent
+                } else {
+                    pal.text_secondary
+                },
+                title: server.name.clone(),
+                subtitle: None,
+                badge: None,
+            }
+        })
+        .collect();
+    match view.servers {
+        SpeedTestServerList::NotLoaded | SpeedTestServerList::Loading(_) => {
+            blocks.push(FlyoutBlock::Note(loc::t("SpeedTestServersLoading")));
+        }
+        SpeedTestServerList::Failed => {
+            blocks.push(FlyoutBlock::Note(loc::t("SpeedTestServersUnavailable")));
+        }
+        SpeedTestServerList::Loaded(_) => {}
+    }
+    blocks
+}
+
+/// Latency and duration of the run.
+fn result_details(result: &SpeedTestResult) -> FlyoutBlock {
+    FlyoutBlock::MetricTiles(vec![
         (loc::t("SpeedTestPing"), format_ping(result.ping_ms)),
-        (
-            loc::t("SpeedTestStreams"),
-            loc::t_fmt(
-                "SpeedTestStreamsActive",
-                &[&result
-                    .per_stream_bps
-                    .iter()
-                    .filter(|&&bps| bps > 0)
-                    .count()
-                    .to_string()],
-            ),
-        ),
         (
             loc::t("SeekDuration"),
             format!("{:.1}s", result.elapsed_ms as f64 / 1000.0),
         ),
-        (loc::t("SpeedTestServer"), result.server.clone()),
-    ])];
-    let max_stream_bps = result
-        .per_stream_bps
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    for (idx, bps) in result.per_stream_bps.iter().enumerate() {
-        blocks.push(FlyoutBlock::ProgressBar {
-            label: loc::t_fmt("SpeedTestStream", &[&(idx + 1).to_string()]),
-            value_text: format_throughput(*bps),
-            ratio: (*bps as f32 / max_stream_bps as f32).clamp(0.0, 1.0),
-            tone: BarTone::Accent,
-        });
-    }
-    blocks
+    ])
 }
 
 #[cfg(test)]

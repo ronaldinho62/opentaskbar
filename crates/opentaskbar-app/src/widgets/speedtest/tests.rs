@@ -93,9 +93,41 @@ fn status_action(blocks: &[FlyoutBlock]) -> Option<u32> {
     })
 }
 
+fn blocks_for(
+    state: SpeedTestState,
+    result: Option<&SpeedTestResult>,
+    details_open: bool,
+    picker: Option<&[SpeedTestServer]>,
+    servers: &SpeedTestServerList,
+) -> Vec<FlyoutBlock> {
+    let server = SpeedTestServer::cloudflare();
+    speedtest_blocks(
+        state,
+        result,
+        &SpeedTestView {
+            details_open,
+            server: &server,
+            picker,
+            servers,
+            is_dark: true,
+        },
+    )
+}
+
+fn action_row_ids(blocks: &[FlyoutBlock]) -> Vec<u32> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            FlyoutBlock::GlyphActionRow { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn status_action_follows_the_state() {
-    let action = |state| status_action(&speedtest_blocks(state, None, false, true));
+    let servers = SpeedTestServerList::default();
+    let action = |state| status_action(&blocks_for(state, None, false, None, &servers));
     assert_eq!(action(SpeedTestState::Idle), Some(SPEEDTEST_START_ID));
     assert_eq!(action(SpeedTestState::Uploading), Some(SPEEDTEST_CANCEL_ID));
     assert_eq!(action(SpeedTestState::Failed), Some(SPEEDTEST_RUN_AGAIN_ID));
@@ -103,39 +135,87 @@ fn status_action_follows_the_state() {
 
 #[test]
 fn details_stay_folded_until_opened() {
+    let servers = SpeedTestServerList::default();
     let result = SpeedTestResult {
         down_bps: 7_000_000,
         up_bps: 1_000_000,
-        per_stream_bps: vec![1_000_000, 2_000_000, 4_000_000],
         ..Default::default()
     };
-    let bars = |blocks: &[FlyoutBlock]| -> Vec<f32> {
+    let tiles = |blocks: &[FlyoutBlock]| {
         blocks
             .iter()
-            .filter_map(|b| match b {
-                FlyoutBlock::ProgressBar { ratio, .. } => Some(*ratio),
-                _ => None,
-            })
-            .collect()
+            .filter(|b| matches!(b, FlyoutBlock::MetricTiles(_)))
+            .count()
     };
-    let folded = speedtest_blocks(SpeedTestState::Finished, Some(&result), false, true);
-    assert!(folded.iter().any(
-        |b| matches!(b, FlyoutBlock::GlyphActionRow { id, .. } if *id == SPEEDTEST_DETAILS_ID)
-    ));
-    assert_eq!(bars(&folded), Vec::<f32>::new());
-    let open = speedtest_blocks(SpeedTestState::Finished, Some(&result), true, true);
-    let ratios = bars(&open);
-    assert_eq!(ratios.len(), 3);
-    assert!((ratios[0] - 0.25).abs() < 0.01);
-    assert!((ratios[2] - 1.00).abs() < 0.01);
+    let folded = blocks_for(
+        SpeedTestState::Finished,
+        Some(&result),
+        false,
+        None,
+        &servers,
+    );
+    assert_eq!(
+        action_row_ids(&folded),
+        [SPEEDTEST_DETAILS_ID, SPEEDTEST_SERVER_ID]
+    );
+    assert_eq!(tiles(&folded), 1);
+    let open = blocks_for(
+        SpeedTestState::Finished,
+        Some(&result),
+        true,
+        None,
+        &servers,
+    );
+    assert_eq!(tiles(&open), 2);
 }
 
 #[test]
-fn no_result_shows_only_the_status_and_action() {
+fn the_server_row_is_there_before_any_result() {
+    let servers = SpeedTestServerList::default();
+    let blocks = blocks_for(SpeedTestState::Idle, None, true, None, &servers);
+    assert_eq!(action_row_ids(&blocks), [SPEEDTEST_SERVER_ID]);
+}
+
+#[test]
+fn the_picker_lists_choices_and_says_while_loading() {
+    let servers = SpeedTestServerList::default();
+    let choices = servers.choices(&SpeedTestServer::cloudflare());
+    assert_eq!(choices, [SpeedTestServer::cloudflare()]);
+    let blocks = blocks_for(SpeedTestState::Idle, None, false, Some(&choices), &servers);
     assert_eq!(
-        speedtest_blocks(SpeedTestState::Idle, None, true, false).len(),
-        2
+        action_row_ids(&blocks),
+        [SPEEDTEST_SERVER_ID, SPEEDTEST_SERVER_BASE_ID]
     );
+    assert!(blocks.iter().any(|b| matches!(b, FlyoutBlock::Note(_))));
+}
+
+#[test]
+fn choices_keep_the_saved_server_and_skip_duplicates() {
+    let fetched = parse_librespeed_servers(
+        r#"[{"name":"Tokyo","server":"https://tyo.example.jp/","dlURL":"garbage.php","ulURL":"empty.php"},
+            {"name":"Paris","server":"https://par.example.fr/","dlURL":"garbage.php","ulURL":"empty.php"}]"#,
+    );
+    let list = SpeedTestServerList::Loaded(fetched.clone());
+    let names =
+        |choices: Vec<SpeedTestServer>| choices.into_iter().map(|s| s.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(list.choices(&fetched[1])),
+        ["Cloudflare", "Paris", "Tokyo"]
+    );
+    assert_eq!(
+        names(SpeedTestServerList::Failed.choices(&fetched[0])),
+        ["Cloudflare", "Tokyo"]
+    );
+}
+
+#[test]
+fn a_finished_fetch_without_servers_fails() {
+    let (sender, receiver) = mpsc::channel();
+    let mut list = SpeedTestServerList::Loading(receiver);
+    assert!(!list.poll());
+    sender.send(Vec::new()).unwrap_or_default();
+    assert!(list.poll());
+    assert!(matches!(list, SpeedTestServerList::Failed));
 }
 
 #[test]
@@ -217,4 +297,30 @@ fn a_stream_without_data_has_no_rate() {
     assert_eq!(stream_rate(1_000, None, start), 0);
     let rate = stream_rate(2_000_000, Some(start), start + Duration::from_secs(2));
     assert!((999_000..=1_001_000).contains(&rate), "{rate}");
+}
+
+#[test]
+fn streams_running_one_after_another_do_not_add_up() {
+    let start = Instant::now();
+    let at = |secs| start + Duration::from_secs(secs);
+    // Two 5 s streams of 10 MB each, back to back: 20 MB over 10 s.
+    let rate = combined_rate(&[
+        StreamSample {
+            bytes: 10_000_000,
+            first: Some(at(0)),
+            end: at(5),
+        },
+        StreamSample {
+            bytes: 10_000_000,
+            first: Some(at(5)),
+            end: at(10),
+        },
+        StreamSample {
+            bytes: 0,
+            first: None,
+            end: at(11),
+        },
+    ]);
+    assert_eq!(rate, 2_000_000);
+    assert_eq!(combined_rate(&[]), 0);
 }

@@ -41,7 +41,7 @@ impl WidgetRuntime {
             }
             "netspeed" => {
                 self.speedtest.poll();
-                self.netspeed_flyout(settings, is_dark, false)
+                self.netspeed_flyout(settings, is_dark, false, None)
             }
             _ => FlyoutSpec {
                 atmosphere: None,

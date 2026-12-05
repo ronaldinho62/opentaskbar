@@ -382,25 +382,67 @@ impl WidgetRuntime {
             // `NetSpeedWidget`: live throughput, per-app list and the speed test.
             "netspeed" => {
                 let per_app = setting_bool(settings, NET_SPEED_PER_APP_SETTING, false);
-                // The test details start folded each time the flyout opens.
+                let mut settings_changed = false;
+                // The test details and the server picker start folded each time
+                // the flyout opens.
                 let details_open = std::cell::Cell::new(false);
-                let build =
-                    |runtime: &Self| runtime.netspeed_flyout(settings, is_dark, details_open.get());
-                let init = build(self);
+                let picker_open = std::cell::Cell::new(false);
+                // The picker rows as last shown, so a click resolves the row the
+                // user saw even if the server list arrived in between.
+                let shown_servers: std::cell::RefCell<Vec<SpeedTestServer>> =
+                    std::cell::RefCell::new(Vec::new());
+                let build = |runtime: &Self, cfg: &DockSettings| {
+                    let mut shown = shown_servers.borrow_mut();
+                    *shown = if picker_open.get() {
+                        runtime
+                            .speedtest_servers
+                            .choices(&SpeedTestServer::from_setting(
+                                setting_value(cfg, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
+                            ))
+                    } else {
+                        Vec::new()
+                    };
+                    let picker = picker_open.get().then_some(shown.as_slice());
+                    runtime.netspeed_flyout(cfg, is_dark, details_open.get(), picker)
+                };
+                let init = build(self, settings);
                 show_live!("netspeed", init, |ev| match ev {
                     LiveEvent::Click(
                         speedtest::SPEEDTEST_START_ID | speedtest::SPEEDTEST_RUN_AGAIN_ID,
                     ) => {
                         self.start_speedtest(settings);
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(speedtest::SPEEDTEST_CANCEL_ID) => {
                         self.speedtest.cancel();
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(speedtest::SPEEDTEST_DETAILS_ID) => {
                         details_open.set(!details_open.get());
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(speedtest::SPEEDTEST_SERVER_ID) => {
+                        picker_open.set(!picker_open.get());
+                        if picker_open.get() {
+                            self.speedtest_servers.request();
+                        }
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(id)
+                        if id >= speedtest::SPEEDTEST_SERVER_BASE_ID && picker_open.get() =>
+                    {
+                        let index = (id - speedtest::SPEEDTEST_SERVER_BASE_ID) as usize;
+                        let chosen = shown_servers.borrow().get(index).cloned();
+                        if let Some(server) = chosen {
+                            set_setting(
+                                settings,
+                                NET_SPEED_TEST_SERVER_SETTING,
+                                server.setting_value(),
+                            );
+                            settings_changed = true;
+                            picker_open.set(false);
+                        }
+                        LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(NETWORK_SETTINGS_ID) => {
                         pins::launch("ms-settings:network".to_owned());
@@ -412,24 +454,26 @@ impl WidgetRuntime {
                         } else {
                             telemetry::TrafficWindow::LastHour
                         });
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(NET_APPS_ENABLE_ID) => {
                         self.net_monitor.enable(Instant::now());
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
                     }
                     _ => {
                         let now = Instant::now();
                         // The widget tick waits while this flyout is open.
                         self.sample_net_speed();
                         self.speedtest.poll();
+                        self.speedtest_servers.poll();
                         if per_app {
                             self.net_monitor.poll(now);
                         }
                         refresh_chip(&self.chip_spec("netspeed", settings, is_dark));
-                        LiveOutcome::Update(build(self))
+                        LiveOutcome::Update(build(self, settings))
                     }
                 });
+                return Self::flyout_settings_changed("netspeed", settings_changed);
             }
             // `BluetoothBatteryWidget.PopulateHoverFlyoutPanel` + device management.
             "bluetoothbattery" => {

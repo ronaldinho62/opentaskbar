@@ -514,6 +514,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }
         FlyoutBlock::Separator => s(14.0),
         FlyoutBlock::Note(_) => s(24.0),
+        FlyoutBlock::BlankRows(rows) => s(30.0) * *rows as i32,
     }
 }
 
@@ -808,6 +809,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
             FlyoutBlock::Separator => y += s(14.0),
             FlyoutBlock::Note(_) => y += s(24.0),
+            FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
         }
     }
     // A trailing button bar sits on the outer padding, so drop its inter-block gap
@@ -821,6 +823,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
 /// Width in DIPs of a `GlyphStatRow` value column: the original 78 DIPs, or
 /// the estimated width of a longer value so it is never cut off.
 pub fn glyph_stat_value_width_dips(value: &str) -> f32 {
+    if value.is_empty() {
+        return 0.0;
+    }
     // The value is semi-bold 12 DIP text; the estimate is for regular weight.
     (crate::ui::menu::estimate_text_width_dips(value, 12.0) * 1.1 + 4.0).max(78.0)
 }
@@ -832,6 +837,7 @@ mod value_width_tests {
     #[test]
     fn short_values_keep_the_original_column_and_long_ones_grow() {
         assert_eq!(glyph_stat_value_width_dips("42%"), 78.0);
+        assert_eq!(glyph_stat_value_width_dips(""), 0.0);
         let both = glyph_stat_value_width_dips("↓ 431.2 MB  ↑ 12.3 MB");
         assert!(both > 120.0, "{both}");
     }

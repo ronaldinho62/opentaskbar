@@ -2149,6 +2149,7 @@ impl FlyoutState<'_> {
                         );
                         y += h;
                     }
+                    FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
                 }
             }
             if let Some(index) = keyboard_index
