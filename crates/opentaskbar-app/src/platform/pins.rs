@@ -11,9 +11,10 @@
     clippy::map_unwrap_or
 )]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -583,6 +584,37 @@ fn shell_display_name(parsing_name: &str) -> Option<String> {
     };
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Display name of a classic (non-packaged) app whose explicit AppUserModelID is
+/// registered in the shell AppsFolder by a Start-menu shortcut, which is how the
+/// Windows taskbar names and draws such windows (Edge/Chrome `--app` windows, for
+/// example) instead of using their host executable. Results, including misses, are
+/// cached per AUMID so slot rebuilds never repeat the shell lookup.
+pub fn registered_app_name(aumid: &str) -> Option<String> {
+    const MAX_ENTRIES: usize = 256;
+    static NAMES: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+        LazyLock::new(Default::default);
+    let id = aumid.trim();
+    if id.is_empty() || is_apps_folder_app(id) {
+        return None;
+    }
+    let key = id.to_ascii_lowercase();
+    if let Some(hit) = NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        return hit.clone();
+    }
+    // Resolve outside the lock: the shell lookup may touch the Start-menu index.
+    let name = shell_display_name(&format!("{APPS_FOLDER_PREFIX}{id}"));
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if names.len() >= MAX_ENTRIES {
+        names.clear();
+    }
+    names.insert(key, name.clone());
+    name
 }
 
 fn is_resource_reference(value: &str) -> bool {

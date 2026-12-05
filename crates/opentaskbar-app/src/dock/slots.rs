@@ -449,7 +449,16 @@ pub fn running_slot_identity(
         .copied();
     let aumid = best_window_aumid(windows);
     let exe_for_icons = best_window_exe(windows).unwrap_or("");
-    let candidates = pins::icon_candidates_for_app(aumid.as_deref(), exe_for_icons, None);
+    let mut candidates = pins::icon_candidates_for_app(aumid.as_deref(), exe_for_icons, None);
+    // A classic window with its own registered AUMID (e.g. an Edge `--app` window
+    // tagged by its app) is shown as that app, not as its host executable.
+    let registered = aumid
+        .as_deref()
+        .filter(|_| !exe_for_icons.is_empty() && !is_frame_host_exe(exe_for_icons))
+        .and_then(|id| pins::registered_app_name(id).map(|name| (id, name)));
+    if let Some((id, _)) = &registered {
+        candidates.insert(0, format!(r"shell:AppsFolder\{id}"));
+    }
     let apps_folder_target = candidates
         .first()
         .filter(|first| apps_folder_aumid_from_spec(first).is_some())
@@ -486,6 +495,8 @@ pub fn running_slot_identity(
         } else {
             exe_display_name(fallback_exe, rep_title)
         }
+    } else if let Some((_, name)) = registered {
+        name
     } else {
         exe_display_name(exe_for_icons, rep_title)
     };

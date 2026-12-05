@@ -280,3 +280,24 @@ fn explorer_pins_launch_explorer_exe_directly() {
     );
     assert_eq!(explorer_launch_target(r"C:\Windows\explorer.exe"), None);
 }
+
+#[test]
+fn registered_app_name_skips_ids_the_shell_already_resolves() {
+    // Packaged apps and Explorer keep their dedicated resolution paths; blank ids
+    // never reach the shell.
+    assert_eq!(registered_app_name(""), None);
+    assert_eq!(registered_app_name("   "), None);
+    assert_eq!(registered_app_name(EXPLORER_AUMID), None);
+    assert_eq!(
+        registered_app_name("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+        None
+    );
+}
+
+#[test]
+fn registered_app_name_misses_unregistered_classic_ids() {
+    assert_eq!(
+        registered_app_name("OpenTaskbar.Tests.Unregistered.5f0c2a"),
+        None
+    );
+}
