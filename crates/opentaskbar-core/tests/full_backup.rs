@@ -519,3 +519,32 @@ fn production_import_cleans_staging_directory() {
     assert!(!staging.exists());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// Settings → Export writes `save_to` output and Settings → Import reads it back
+/// with `try_load_from`; every typed field and unknown future key must survive.
+#[test]
+fn exported_settings_file_imports_back_unchanged() {
+    let path = std::env::temp_dir().join(format!(
+        "opentaskbar-settings-export-{}.json",
+        std::process::id()
+    ));
+    let mut settings = DockSettings {
+        user_pinned_apps: vec![r"C:\Apps\Discord\Update.exe".into()],
+        user_unpinned_apps: vec!["app:retired.exe".into()],
+        pin_order: Some(vec![r"C:\Apps\Discord\Update.exe".into()]),
+        dock_item_order: vec!["widget:Clock".into()],
+        theme_pack: "catppuccin".into(),
+        dock_opacity: 0.75,
+        ..DockSettings::default()
+    };
+    settings.extra.insert(
+        "ExtraFutureKey".into(),
+        serde_json::json!({ "Nested": [1, 2] }),
+    );
+
+    opentaskbar_core::settings::save_to(&path, &settings).expect("export settings");
+    let imported = opentaskbar_core::settings::try_load_from(&path);
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(imported.expect("import settings"), settings);
+}

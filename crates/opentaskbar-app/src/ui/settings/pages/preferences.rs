@@ -542,10 +542,38 @@ impl SettingsView {
                                 t,
                                 loc::t("ExportSettings"),
                                 ButtonVariant::Secondary,
+                                // The file picker is a blocking Win32 modal; see `run_modal_then`.
                                 cx.listener(|this, _, _, cx| {
-                                    let dst = settings::app_data_dir().join("settings.backup.json");
-                                    let _ = settings::save_to(&dst, &this.settings_for_export());
-                                    cx.notify();
+                                    let exported = this.settings_for_export();
+                                    let filter = loc::t("SettingsBackup");
+                                    run_modal_then(
+                                        cx,
+                                        move || {
+                                            prompt::save_file(
+                                                &loc::t("ExportSettings"),
+                                                "opentaskbar-settings.json",
+                                                &filter,
+                                                "*.json",
+                                            )
+                                        },
+                                        move |this, path, cx| {
+                                            let Some(path) = path else {
+                                                return;
+                                            };
+                                            this.backup_status =
+                                                match settings::save_to(&path, &exported) {
+                                                    Ok(()) => loc::t_fmt(
+                                                        "BackupExported",
+                                                        &[path.to_string_lossy().as_ref()],
+                                                    ),
+                                                    Err(err) => loc::t_fmt(
+                                                        "BackupExportFailed",
+                                                        &[&err.to_string()],
+                                                    ),
+                                                };
+                                            cx.notify();
+                                        },
+                                    );
                                 }),
                             ))
                             .child(button(
@@ -553,15 +581,45 @@ impl SettingsView {
                                 t,
                                 loc::t("ImportSettings"),
                                 ButtonVariant::Secondary,
-                                cx.listener(|this, _, _, cx| {
-                                    let src = settings::app_data_dir().join("settings.backup.json");
-                                    match settings::try_load_from(&src) {
-                                        Ok(imported) => {
-                                            this.replace_settings(imported, cx);
-                                        }
-                                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                                        Err(err) => this.report_save_error(err, cx),
-                                    }
+                                cx.listener(|_this, _, _, cx| {
+                                    let filter = loc::t("SettingsBackup");
+                                    run_modal_then(
+                                        cx,
+                                        move || {
+                                            prompt::open_file(
+                                                &loc::t("ImportSettings"),
+                                                &filter,
+                                                "*.json",
+                                            )
+                                        },
+                                        move |this, path, cx| {
+                                            let Some(path) = path else {
+                                                return;
+                                            };
+                                            match settings::try_load_from(&path) {
+                                                Ok(imported) => {
+                                                    if this.replace_settings(imported, cx) {
+                                                        this.backup_status = loc::t_fmt(
+                                                            "BackupImported",
+                                                            &[path.to_string_lossy().as_ref()],
+                                                        );
+                                                    } else if let Some(err) = &this.save_error {
+                                                        this.backup_status = loc::t_fmt(
+                                                            "BackupImportFailed",
+                                                            &[err],
+                                                        );
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    this.backup_status = loc::t_fmt(
+                                                        "BackupImportFailed",
+                                                        &[&err.to_string()],
+                                                    );
+                                                }
+                                            }
+                                            cx.notify();
+                                        },
+                                    );
                                 }),
                             )),
                     )
