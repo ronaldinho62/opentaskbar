@@ -587,14 +587,17 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             #[cfg(not(windows))]
             let _ = (&mut embedded_transforms, transform);
         }
-        #[cfg(windows)]
-        msi_db::embed_transforms_and_update_template(&msi, &embedded_transforms)?;
-        // Preserve the existing intentional ICE61 and ICE91 exceptions.
+        // Validate the single-language base package: WiX cannot open a package
+        // whose template lists several languages (WIX0309), and the transforms
+        // embedded below only add language storages. Preserve the existing
+        // intentional ICE61 and ICE91 exceptions.
         super::execute(
             &root,
             &wix,
             &["msi", "validate", msi_path, "-sice", "61", "-sice", "91"],
         )?;
+        #[cfg(windows)]
+        msi_db::embed_transforms_and_update_template(&msi, &embedded_transforms)?;
         if !msi.is_file() {
             return Err(format!("missing WiX output: {}", msi.display()));
         }
