@@ -1392,7 +1392,7 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     // Disabling DISPLAY1 as well leaves clock visible on the dock so it never vanishes.
     settings.focus_mode = false;
     settings.set_dynamic_island_display_enabled(&m1.device_name, false);
-    assert!(is_widget_visible_on_dock(&settings, "clock", &monitors));
+    assert!(is_widget_visible_on_dock(&settings, "clock", &monitors, ""));
 
     // Round-trip serialization preserves per-display overrides.
     settings.set_dynamic_island_display_enabled(&m2.device_name, true);

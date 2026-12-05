@@ -344,3 +344,18 @@ fn horizontal_island_position_round_trips_and_drag_replaces_ratio() {
     settings.clear_dynamic_island_custom_position("DISPLAY1");
     assert_eq!(settings.dynamic_island_horizontal_ratio("DISPLAY1"), None);
 }
+
+#[test]
+fn dock_display_placement_keeps_the_widget_on_one_taskbar() {
+    let mut placements = HashMap::new();
+    placements.insert("Clock".to_owned(), r"dock:\\.\DISPLAY2".to_owned());
+    placements.insert("Weather".to_owned(), r"both:\\.\DISPLAY2".to_owned());
+
+    assert!(dock_display_allows_widget(&placements, "clock", r"\\.\display2"));
+    assert!(!dock_display_allows_widget(&placements, "clock", r"\\.\DISPLAY1"));
+    // Island and shared placements never restrict the taskbar copy.
+    assert!(dock_display_allows_widget(&placements, "weather", r"\\.\DISPLAY1"));
+    assert!(dock_display_allows_widget(&placements, "media", r"\\.\DISPLAY1"));
+    // A taskbar-only placement does not put the widget on any island.
+    assert!(!is_assigned_to_display(&placements, "clock", r"\\.\DISPLAY2"));
+}

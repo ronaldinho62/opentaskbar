@@ -109,6 +109,25 @@ pub fn placement_includes_dock(target: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("both"))
 }
 
+/// Placement prefix that keeps a widget on the taskbar of a single display (`dock:<device>`).
+pub const DOCK_DISPLAY_PLACEMENT_PREFIX: &str = "dock";
+
+/// Returns whether the dock on `device_name` may show the widget. A `dock:<device>`
+/// placement keeps it on that display's taskbar only; other placements do not restrict it.
+pub fn dock_display_allows_widget<S: BuildHasher>(
+    placements: &HashMap<String, String, S>,
+    widget_id: &str,
+    device_name: &str,
+) -> bool {
+    !placements.iter().any(|(k, target)| {
+        same_widget_id(k, widget_id)
+            && target.split_once(':').is_some_and(|(prefix, display)| {
+                prefix.eq_ignore_ascii_case(DOCK_DISPLAY_PLACEMENT_PREFIX)
+                    && !display.eq_ignore_ascii_case(device_name)
+            })
+    })
+}
+
 /// Returns whether the widget is assigned to the given display, including shared placements.
 pub fn is_assigned_to_display<S: BuildHasher>(
     placements: &HashMap<String, String, S>,

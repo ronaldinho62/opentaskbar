@@ -403,12 +403,21 @@ pub fn is_widget_placed_on_connected_display(
     policy::is_assigned_to_any_display(&settings.dynamic_island_placements, widget_id, &names)
 }
 
-/// Returns whether Island placement allows the widget to remain visible on the dock.
+/// Returns whether Island placement allows the widget to remain visible on the dock of
+/// `dock_device`; a `dock:<device>` placement limits it to that display's dock.
 pub fn is_widget_visible_on_dock(
     settings: &DockSettings,
     widget_id: &str,
     monitors: &[MonitorInfo],
+    dock_device: &str,
 ) -> bool {
+    if !policy::dock_display_allows_widget(
+        &settings.dynamic_island_placements,
+        widget_id,
+        dock_device,
+    ) {
+        return false;
+    }
     settings
         .dynamic_island_placements
         .iter()

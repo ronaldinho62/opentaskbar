@@ -910,13 +910,24 @@ pub(crate) fn widget_placement_choices(
     let island = loc::t("DynamicIslandTitle");
     let all_displays = loc::t("DynamicIslandAllDisplays");
     let both = format!("{dock} + {island}");
-    let mut choices = vec![
-        (None, dock),
-        (
-            Some(settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned()),
-            format!("{island} — {all_displays}"),
-        ),
-    ];
+    let mut choices = vec![(None, dock.clone())];
+    for (index, mon) in monitors.iter().enumerate() {
+        choices.push((
+            Some(format!(
+                "{}:{}",
+                dynamic_island::DOCK_DISPLAY_PLACEMENT_PREFIX,
+                mon.device_name
+            )),
+            format!(
+                "{dock} — {}",
+                monitor_option_label(index, mon, friendly_names)
+            ),
+        ));
+    }
+    choices.extend([(
+        Some(settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned()),
+        format!("{island} — {all_displays}"),
+    )]);
     for (index, mon) in monitors.iter().enumerate() {
         choices.push((
             Some(mon.device_name.clone()),

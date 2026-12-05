@@ -544,7 +544,7 @@ fn shared_placement_keeps_the_widget_on_the_dock_and_requested_islands() {
             .dynamic_island_placements
             .insert("Clock".to_owned(), target.to_owned());
         assert_eq!(
-            is_widget_visible_on_dock(&settings, "clock", &monitors),
+            is_widget_visible_on_dock(&settings, "clock", &monitors, ""),
             on_dock
         );
         assert_eq!(

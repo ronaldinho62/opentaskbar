@@ -786,6 +786,7 @@ impl DockState {
                             &self.settings,
                             wd.id,
                             &self.all_monitors,
+                            &self.monitor.device_name,
                         )
                 })
                 .collect();
