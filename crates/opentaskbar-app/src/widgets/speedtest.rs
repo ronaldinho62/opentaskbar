@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use opentaskbar_core::i18n as loc;
+use opentaskbar_core::{i18n as loc, log};
 
 use crate::design;
 use crate::platform::http;
@@ -27,15 +27,18 @@ pub const STREAM_COUNT: usize = 6;
 /// Measurement window of each phase (download, then upload).
 pub const TEST_WINDOW_MS: u64 = 5_000;
 const CONNECT_TIMEOUT_MS: u64 = 2_000;
+/// WinHTTP resolve / connect / send / receive budget of one request. Six
+/// parallel streams on a busy link can wait seconds for their first bytes.
+const REQUEST_TIMEOUT_MS: u32 = 8_000;
 /// Bytes asked for per download request. Cloudflare refuses requests of
 /// 100 MB and more, so each stream repeats smaller requests until the window ends.
 const DOWNLOAD_REQUEST_BYTES: u64 = 25_000_000;
-/// Upload request bodies start small and double while a request finishes
-/// within [`UPLOAD_GROW_BELOW`], so slow links still complete requests inside
-/// the window and fast ones are not dominated by per-request overhead.
-const UPLOAD_FIRST_BYTES: usize = 256 * 1024;
-const UPLOAD_MAX_BYTES: usize = 4 * 1024 * 1024;
-const UPLOAD_GROW_BELOW: Duration = Duration::from_millis(500);
+/// Body size of one upload request, written in [`UPLOAD_CHUNK_BYTES`] pieces
+/// so a stream stops on time without finishing the body.
+const UPLOAD_REQUEST_BYTES: u32 = 25_000_000;
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+/// Extra time a stream may spend connecting before it moves any data.
+const SETUP_GRACE: Duration = Duration::from_secs(6);
 /// Widget setting holding the chosen LibreSpeed server; absent means Cloudflare.
 pub const NET_SPEED_TEST_SERVER_SETTING: &str = "NetSpeedTestServer";
 /// Public LibreSpeed server list.
@@ -206,11 +209,11 @@ impl SpeedTestServer {
         }
     }
 
-    fn http_cfg(&self, timeout_ms: u32) -> http::HttpCfg {
+    fn http_cfg(&self) -> http::HttpCfg {
         let mut cfg = http::HttpCfg::new("OpenTaskbar/1.0");
         cfg.port = self.port;
         cfg.secure = self.secure;
-        cfg.timeouts = [timeout_ms; 4];
+        cfg.timeouts = [REQUEST_TIMEOUT_MS; 4];
         cfg
     }
 }
@@ -397,35 +400,45 @@ fn run_speed_test(
     result
 }
 
-/// Runs `stream` on [`STREAM_COUNT`] threads for one measurement window and
-/// returns each stream's throughput in bytes per second.
+/// Runs `stream` on [`STREAM_COUNT`] threads and returns each stream's
+/// throughput in bytes per second.
 fn run_phase(
     server: &SpeedTestServer,
     cancel: &Arc<AtomicBool>,
     stream: fn(&SpeedTestServer, &AtomicBool, Instant) -> u64,
 ) -> Vec<u64> {
     let started = Instant::now();
-    let deadline = started + Duration::from_millis(TEST_WINDOW_MS);
     let handles: Vec<_> = (0..STREAM_COUNT)
         .filter_map(|idx| {
             let server = server.clone();
             let flag = Arc::clone(cancel);
             thread::Builder::new()
                 .name(format!("otb-speed-stream-{idx}"))
-                .spawn(move || stream(&server, &flag, deadline))
+                .spawn(move || stream(&server, &flag, started))
                 .ok()
         })
         .collect();
-    let bytes: Vec<u64> = handles
+    handles
         .into_iter()
         .map(|handle| handle.join().unwrap_or(0))
-        .collect();
-    let secs = started
-        .elapsed()
-        .min(Duration::from_millis(TEST_WINDOW_MS))
-        .as_secs_f64()
-        .max(0.1);
-    bytes.iter().map(|&b| (b as f64 / secs) as u64).collect()
+        .collect()
+}
+
+/// When a stream that started moving data at `first` stops: one measurement
+/// window later, or at the phase's hard stop when setting up took long.
+fn stream_end(phase_start: Instant, first: Option<Instant>) -> Instant {
+    let window = Duration::from_millis(TEST_WINDOW_MS);
+    let hard_stop = phase_start + window + SETUP_GRACE;
+    first.map_or(hard_stop, |first| (first + window).min(hard_stop))
+}
+
+/// Bytes per second between a stream's first data and `end`.
+fn stream_rate(bytes: u64, first: Option<Instant>, end: Instant) -> u64 {
+    let Some(first) = first else {
+        return 0;
+    };
+    let secs = end.saturating_duration_since(first).as_secs_f64().max(0.1);
+    (bytes as f64 / secs) as u64
 }
 
 fn resolve_host(host: &str, port: u16) -> Option<std::net::SocketAddr> {
@@ -450,56 +463,91 @@ fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
     }
 }
 
-/// Bytes one stream receives before `deadline`, repeating requests until then.
-fn download_stream(server: &SpeedTestServer, cancel: &AtomicBool, deadline: Instant) -> u64 {
-    let cfg = server.http_cfg(CONNECT_TIMEOUT_MS as u32);
+/// Download throughput of one stream, timed from its first received byte so a
+/// slow connection setup on a busy link does not count as slow transfer.
+fn download_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Instant) -> u64 {
+    let cfg = server.http_cfg();
     let path = server.download_request();
     let mut total = 0u64;
-    while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
-        let ok = http::request_with_meta(&cfg, &server.host, &path, "GET", false, |chunk| {
-            if Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+    let mut first = None;
+    while Instant::now() < stream_end(phase_start, first) && !cancel.load(Ordering::Acquire) {
+        let status = http::request_with_meta(&cfg, &server.host, &path, "GET", false, |chunk| {
+            let now = Instant::now();
+            let started = *first.get_or_insert(now);
+            if now >= stream_end(phase_start, Some(started)) || cancel.load(Ordering::Acquire) {
                 return false;
             }
             total = total.saturating_add(chunk.len() as u64);
             true
         })
-        .is_some_and(|(status, _)| (200..300).contains(&status));
-        if !ok {
+        .map(|(status, _)| status);
+        if !status.is_some_and(|status| (200..300).contains(&status)) {
+            if total == 0 && !cancel.load(Ordering::Acquire) {
+                log_failed_request(server, "download", status);
+            }
             break;
         }
     }
-    total
+    stream_rate(
+        total,
+        first,
+        stream_end(phase_start, first).min(Instant::now()),
+    )
 }
 
-/// Bytes one stream sends in requests that complete before `deadline`.
-fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, deadline: Instant) -> u64 {
-    let mut size = UPLOAD_FIRST_BYTES;
+/// Upload throughput of one stream: request bodies are written in chunks
+/// over an open connection, timed from the first chunk.
+fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, phase_start: Instant) -> u64 {
+    let mut cfg = server.http_cfg();
+    cfg.headers.push((
+        "Content-Type".to_owned(),
+        "application/octet-stream".to_owned(),
+    ));
+    let chunk = vec![0u8; UPLOAD_CHUNK_BYTES];
     let mut total = 0u64;
-    loop {
-        let now = Instant::now();
-        if now >= deadline || cancel.load(Ordering::Acquire) {
+    let mut first = None;
+    while Instant::now() < stream_end(phase_start, first) && !cancel.load(Ordering::Acquire) {
+        let (written, status) = http::send_streaming(
+            &cfg,
+            &server.host,
+            &server.upload_path,
+            "POST",
+            UPLOAD_REQUEST_BYTES,
+            &chunk,
+            || {
+                let now = Instant::now();
+                let started = *first.get_or_insert(now);
+                now < stream_end(phase_start, Some(started)) && !cancel.load(Ordering::Acquire)
+            },
+        );
+        total = total.saturating_add(written);
+        // A body cut short at the window's end is the normal way a stream stops.
+        if written < u64::from(UPLOAD_REQUEST_BYTES) {
+            if total == 0 && !cancel.load(Ordering::Acquire) {
+                log_failed_request(server, "upload", status);
+            }
             break;
         }
-        // A request still sending at the deadline would not be counted anyway.
-        let remaining = deadline.saturating_duration_since(now).as_millis() as u32;
-        let mut cfg = server.http_cfg(remaining.max(CONNECT_TIMEOUT_MS as u32));
-        cfg.headers.push((
-            "Content-Type".to_owned(),
-            "application/octet-stream".to_owned(),
-        ));
-        cfg.body = vec![0u8; size];
-        let sent_at = Instant::now();
-        let ok = http::request(&cfg, &server.host, &server.upload_path, "POST", |_| {})
-            .is_some_and(|status| (200..300).contains(&status));
-        if !ok || Instant::now() > deadline {
+        if !status.is_some_and(|status| (200..300).contains(&status)) {
+            log_failed_request(server, "upload", status);
             break;
-        }
-        total = total.saturating_add(size as u64);
-        if sent_at.elapsed() < UPLOAD_GROW_BELOW {
-            size = (size * 2).min(UPLOAD_MAX_BYTES);
         }
     }
-    total
+    stream_rate(
+        total,
+        first,
+        stream_end(phase_start, first).min(Instant::now()),
+    )
+}
+
+/// One line per failing stream, at most [`STREAM_COUNT`] per phase of a
+/// user-started test, so a failed test leaves its reason in the log.
+fn log_failed_request(server: &SpeedTestServer, phase: &str, status: Option<u32>) {
+    let reason = status.map_or_else(|| "no response".to_owned(), |code| format!("HTTP {code}"));
+    log::warn(format!(
+        "Speed test {phase} request to {} failed: {reason}",
+        server.host
+    ));
 }
 
 /// Formats throughput in reference style (`Mbit/s` above 1 Mbit, else `kbit/s`).
@@ -573,7 +621,15 @@ fn result_details(result: &SpeedTestResult) -> Vec<FlyoutBlock> {
         (loc::t("SpeedTestPing"), format_ping(result.ping_ms)),
         (
             loc::t("SpeedTestStreams"),
-            loc::t_fmt("SpeedTestStreamsActive", &[&STREAM_COUNT.to_string()]),
+            loc::t_fmt(
+                "SpeedTestStreamsActive",
+                &[&result
+                    .per_stream_bps
+                    .iter()
+                    .filter(|&&bps| bps > 0)
+                    .count()
+                    .to_string()],
+            ),
         ),
         (
             loc::t("SeekDuration"),

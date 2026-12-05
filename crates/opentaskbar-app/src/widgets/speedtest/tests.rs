@@ -199,3 +199,22 @@ fn cloudflare_downloads_stay_below_its_request_limit() {
 fn malformed_server_list_is_empty() {
     assert_eq!(parse_librespeed_servers("<html>"), Vec::new());
 }
+
+#[test]
+fn streams_are_timed_from_their_first_byte_within_the_hard_stop() {
+    let start = Instant::now();
+    let window = Duration::from_millis(TEST_WINDOW_MS);
+    assert_eq!(stream_end(start, None), start + window + SETUP_GRACE);
+    let early = start + Duration::from_secs(2);
+    assert_eq!(stream_end(start, Some(early)), early + window);
+    let late = start + window + Duration::from_secs(1);
+    assert_eq!(stream_end(start, Some(late)), start + window + SETUP_GRACE);
+}
+
+#[test]
+fn a_stream_without_data_has_no_rate() {
+    let start = Instant::now();
+    assert_eq!(stream_rate(1_000, None, start), 0);
+    let rate = stream_rate(2_000_000, Some(start), start + Duration::from_secs(2));
+    assert!((999_000..=1_001_000).contains(&rate), "{rate}");
+}
