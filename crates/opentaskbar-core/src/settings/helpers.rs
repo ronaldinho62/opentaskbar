@@ -1,5 +1,10 @@
 use crate::settings::*;
 
+/// `extra` key of the per-display dock size map (display key -> multiplier).
+pub const DISPLAY_DOCK_SCALE_KEY: &str = "DisplayDockScale";
+/// Smallest and largest per-display dock size multiplier.
+pub const DISPLAY_DOCK_SCALE_RANGE: (f64, f64) = (0.5, 1.5);
+
 pub fn null_as_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
 where
     D: Deserializer<'de>,
@@ -421,6 +426,53 @@ impl DockSettings {
         map.remove(&key);
         if map.is_empty() {
             self.extra.remove("DynamicIslandDisplayEnabled");
+        }
+    }
+
+    /// Size multiplier for the dock on one display, on top of that display's own DPI
+    /// (`1.0` = native). Stored in `extra` under [`DISPLAY_DOCK_SCALE_KEY`]; missing,
+    /// non-finite and out-of-range values normalize here.
+    pub fn display_dock_scale(&self, device: &str) -> f64 {
+        let key = Self::island_position_key(device);
+        self.extra
+            .get(DISPLAY_DOCK_SCALE_KEY)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&key))
+            .and_then(Value::as_f64)
+            .filter(|scale| scale.is_finite())
+            .map_or(1.0, |scale| {
+                scale.clamp(DISPLAY_DOCK_SCALE_RANGE.0, DISPLAY_DOCK_SCALE_RANGE.1)
+            })
+    }
+
+    /// Stores a display's dock size; the native size removes the entry.
+    pub fn set_display_dock_scale(&mut self, device: &str, scale: f64) {
+        let key = Self::island_position_key(device);
+        if key.is_empty() || key.len() > 64 {
+            return;
+        }
+        let mut map = self
+            .extra
+            .get(DISPLAY_DOCK_SCALE_KEY)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let scale = if scale.is_finite() {
+            (scale.clamp(DISPLAY_DOCK_SCALE_RANGE.0, DISPLAY_DOCK_SCALE_RANGE.1) * 100.0).round()
+                / 100.0
+        } else {
+            1.0
+        };
+        if (scale - 1.0).abs() < f64::EPSILON {
+            map.remove(&key);
+        } else if map.len() < 16 || map.contains_key(&key) {
+            map.insert(key, Value::from(scale));
+        }
+        if map.is_empty() {
+            self.extra.remove(DISPLAY_DOCK_SCALE_KEY);
+        } else {
+            self.extra
+                .insert(DISPLAY_DOCK_SCALE_KEY.to_owned(), Value::Object(map));
         }
     }
 

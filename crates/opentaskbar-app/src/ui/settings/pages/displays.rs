@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use opentaskbar_core::settings::DockEdge;
+use opentaskbar_core::settings::{DISPLAY_DOCK_SCALE_RANGE, DockEdge};
 
 use crate::dock::dynamic_island::{
     is_focus_mode_widget, resolve_effective_dynamic_island_displays,
@@ -936,6 +936,63 @@ impl SettingsView {
                 loc::t("TargetDisplayDescription"),
                 target_controls,
             ));
+
+            // Per-display dock size on top of the display's own scaling, with Reset to native.
+            let has_dock = sel_dock_role != MonitorDockRole::None;
+            let scale_pct = (self.settings.display_dock_scale(&sel_device) * 100.0).round() as i32;
+            let (scale_min, scale_steps) = super::dock::percent_slider_range(
+                DISPLAY_DOCK_SCALE_RANGE.0,
+                DISPLAY_DOCK_SCALE_RANGE.1,
+            );
+            let slider_device = sel_device.clone();
+            let scale_reset_device = sel_device.clone();
+            let scale_controls = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .flex_shrink_0()
+                .when(scale_pct != 100, |row| {
+                    row.child(button_with_state(
+                        "display-dock-scale-reset",
+                        t,
+                        loc::t("Reset"),
+                        ButtonVariant::Secondary,
+                        has_dock,
+                        cx.listener(move |this, _, _, cx| {
+                            this.settings
+                                .set_display_dock_scale(&scale_reset_device, 1.0);
+                            this.auto_save(cx);
+                        }),
+                    ))
+                })
+                .child(self.setting_slider(
+                    "display-dock-scale",
+                    t,
+                    (scale_pct - scale_min) as f32 / (scale_steps - 1) as f32,
+                    scale_steps,
+                    loc::t_fmt("OpacityPercent", &[&scale_pct.to_string()]),
+                    move |this, i, _, cx| {
+                        let next = f64::from(scale_min + i as i32) / 100.0;
+                        if (this.settings.display_dock_scale(&slider_device) - next).abs() > 0.001 {
+                            this.settings.set_display_dock_scale(&slider_device, next);
+                            this.auto_save(cx);
+                        }
+                    },
+                    cx,
+                ));
+            selected_rows.push(
+                dim_when(
+                    !has_dock,
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8A3}"),
+                        loc::t("DisplayDockScale"),
+                        loc::t("DisplayDockScaleDesc"),
+                        scale_controls,
+                    ),
+                )
+                .into_any_element(),
+            );
 
             // Per-monitor Dynamic Island toggle with optional return-to-automatic Reset.
             let sel_island_active = snapshot.island_active[idx];

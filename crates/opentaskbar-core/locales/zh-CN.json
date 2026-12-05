@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "跟随主显示器",
     "DisplayIslandEnabled": "在此显示器上启用灵动岛",
     "DisplayIslandEnabledDesc": "独立开启或关闭所选显示器上的灵动岛。",
+    "DisplayDockScale": "此显示器上的停靠栏大小",
+    "DisplayDockScaleDesc": "让所选显示器上的停靠栏比原始大小更大或更小。",
     "DisplayIslandPositionDesc": "拖动上方的灵动岛预览或选择预设位置。",
     "DisplayIslandWidgets": "此显示器上的小组件",
     "DisplayIslandWidgetsDesc": "在不丢失已保存配置的情况下选择活动小组件的显示位置。",

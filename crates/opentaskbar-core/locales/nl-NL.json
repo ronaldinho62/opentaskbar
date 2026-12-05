@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "Hoofdscherm volgen",
     "DisplayIslandEnabled": "Dynamic Island op dit scherm",
     "DisplayIslandEnabledDesc": "Toon of verberg Dynamic Island afzonderlijk op het geselecteerde scherm.",
+    "DisplayDockScale": "Dockgrootte op dit scherm",
+    "DisplayDockScaleDesc": "Toon het dock op het geselecteerde scherm groter of kleiner dan de oorspronkelijke grootte.",
     "DisplayIslandPositionDesc": "Sleep het Dynamic Island-voorbeeld hierboven of kies een voorinstelling.",
     "DisplayIslandWidgets": "Widgets op dit scherm",
     "DisplayIslandWidgetsDesc": "Kies waar actieve widgets verschijnen zonder opgeslagen plaatsingen te verliezen.",

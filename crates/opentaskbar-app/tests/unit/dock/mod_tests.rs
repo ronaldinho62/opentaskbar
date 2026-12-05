@@ -4008,28 +4008,12 @@ fn shell_button_colors_are_independent_and_fall_back_to_the_theme() {
 }
 
 #[test]
-fn secondary_dock_scales_down_to_show_the_main_dock_layout() {
-    let monitor = |left: i32, right: i32, bottom: i32, dpi_scale: f32| MonitorInfo {
-        handle: 2,
-        device_name: r"\.\DISPLAY2".to_owned(),
-        left,
-        top: 0,
-        right,
-        bottom,
-        dpi_scale,
-        is_primary: false,
-    };
-    // A full-width dock on 4K at 125 % spans 3048 DIP; 1080p at 100 % offers 1920.
-    let full_hd = monitor(-1920, 0, 1080, 1.0);
-    let dpi = fitted_secondary_dpi(3048.0, &full_hd, false);
-    assert!((full_hd.width() as f32 / dpi - 3048.0).abs() < 1.0);
-    // A secondary monitor with room keeps its native scale.
-    assert_eq!(fitted_secondary_dpi(1500.0, &full_hd, false), 1.0);
-    // The fit never drops below the floor, and bad input keeps the native scale.
-    assert!((fitted_secondary_dpi(10_000.0, &full_hd, false) - 0.6).abs() < 1e-6);
-    assert_eq!(fitted_secondary_dpi(f32::NAN, &full_hd, false), 1.0);
-    // Side docks compare heights.
-    let portrait = monitor(-1080, 0, 1920, 1.0);
-    assert_eq!(fitted_secondary_dpi(1500.0, &portrait, true), 1.0);
-    assert!(fitted_secondary_dpi(1500.0, &portrait, false) < 1.0);
+fn changing_a_display_dock_size_rebuilds_the_docks() {
+    let prev = DockSettings::default();
+    let mut next = prev.clone();
+    assert!(!monitor_topology_changed(&prev, &next));
+    next.set_display_dock_scale("DISPLAY2", 1.2);
+    assert!(monitor_topology_changed(&prev, &next));
+    next.set_display_dock_scale("DISPLAY2", 1.0);
+    assert!(!monitor_topology_changed(&prev, &next));
 }

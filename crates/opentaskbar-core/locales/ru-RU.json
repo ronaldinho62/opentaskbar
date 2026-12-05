@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "Следовать за основным экраном",
     "DisplayIslandEnabled": "Dynamic Island на этом экране",
     "DisplayIslandEnabledDesc": "Независимо включайте или отключайте Dynamic Island на выбранном экране.",
+    "DisplayDockScale": "Размер дока на этом дисплее",
+    "DisplayDockScaleDesc": "Показывать док на выбранном дисплее больше или меньше его исходного размера.",
     "DisplayIslandPositionDesc": "Перетащите предпросмотр Dynamic Island выше или выберите позицию.",
     "DisplayIslandWidgets": "Виджеты на этом экране",
     "DisplayIslandWidgetsDesc": "Выберите, где отображаются активные виджеты, сохраняя прежние настройки.",

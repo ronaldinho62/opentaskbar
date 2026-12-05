@@ -71,32 +71,16 @@ pub fn resolve_dock_monitors(
     }
 }
 
-/// Smallest factor a secondary dock is scaled by to fit the main dock's layout.
-const MIN_SECONDARY_DOCK_FIT: f32 = 0.6;
-
-/// DIP scale for a secondary dock that mirrors a main dock spanning
-/// `main_extent_dips` along the dock edge. A secondary monitor offering fewer
-/// DIPs (for example 1080p at 100 % beside 4K at 125 %) draws the same layout
-/// proportionally smaller instead of cramming and truncating it; a monitor
-/// with room keeps its native scale.
-pub fn fitted_secondary_dpi(main_extent_dips: f32, monitor: &MonitorInfo, vertical: bool) -> f32 {
-    let dpi = monitor.dpi_scale;
-    if !main_extent_dips.is_finite() || main_extent_dips <= 0.0 || !dpi.is_finite() || dpi <= 0.0 {
-        return dpi;
-    }
-    let extent_px = if vertical {
-        monitor.height()
-    } else {
-        monitor.width()
-    } as f32;
-    let fit = (extent_px / dpi / main_extent_dips).clamp(MIN_SECONDARY_DOCK_FIT, 1.0);
-    dpi * fit
-}
-
 pub fn monitor_topology_changed(prev: &DockSettings, next: &DockSettings) -> bool {
     prev.target_display != next.target_display
         || prev.show_on_all_monitors != next.show_on_all_monitors
         || prev.mirror_main_dock != next.mirror_main_dock
+        || prev
+            .extra
+            .get(opentaskbar_core::settings::DISPLAY_DOCK_SCALE_KEY)
+            != next
+                .extra
+                .get(opentaskbar_core::settings::DISPLAY_DOCK_SCALE_KEY)
 }
 
 /// One dock window's shell-button rect, in physical screen coordinates. The

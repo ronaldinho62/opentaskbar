@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "Suivre l'écran principal",
     "DisplayIslandEnabled": "Dynamic Island sur cet écran",
     "DisplayIslandEnabledDesc": "Affiche ou masque Dynamic Island indépendamment sur l'écran sélectionné.",
+    "DisplayDockScale": "Taille du dock sur cet écran",
+    "DisplayDockScaleDesc": "Affiche le dock de l'écran sélectionné plus grand ou plus petit que sa taille native.",
     "DisplayIslandPositionDesc": "Faites glisser l'aperçu de Dynamic Island ci-dessus ou choisissez un préréglage.",
     "DisplayIslandWidgets": "Widgets sur cet écran",
     "DisplayIslandWidgetsDesc": "Choisissez où apparaissent les widgets actifs sans perdre vos placements enregistrés.",

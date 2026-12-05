@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "Primärbildschirm folgen",
     "DisplayIslandEnabled": "Dynamic Island auf diesem Bildschirm",
     "DisplayIslandEnabledDesc": "Dynamic Island auf dem ausgewählten Bildschirm unabhängig ein- oder ausblenden.",
+    "DisplayDockScale": "Dockgröße auf diesem Bildschirm",
+    "DisplayDockScaleDesc": "Das Dock auf dem ausgewählten Bildschirm größer oder kleiner als seine native Größe anzeigen.",
     "DisplayIslandPositionDesc": "Ziehen Sie die Dynamic-Island-Vorschau oben oder wählen Sie eine Vorgabe.",
     "DisplayIslandWidgets": "Widgets auf diesem Bildschirm",
     "DisplayIslandWidgetsDesc": "Legen Sie fest, wo aktive Widgets erscheinen, ohne gespeicherte Zuweisungen zu verlieren.",

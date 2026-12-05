@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "Birincil ekranı takip et",
     "DisplayIslandEnabled": "Bu ekranda Dinamik Ada",
     "DisplayIslandEnabledDesc": "Seçili ekranda Dinamik Ada görünürlüğünü bağımsız olarak açın veya kapatın.",
+    "DisplayDockScale": "Bu ekrandaki dock boyutu",
+    "DisplayDockScaleDesc": "Seçili ekrandaki dock'u kendi boyutundan daha büyük veya daha küçük gösterin.",
     "DisplayIslandPositionDesc": "Yukarıdaki Dinamik Ada önizlemesini sürükleyin veya bir konum seçin.",
     "DisplayIslandWidgets": "Bu ekrandaki widget'lar",
     "DisplayIslandWidgetsDesc": "Kayıtlı yerleşimleri kaybetmeden etkin widget'ların hangi ekranda görüneceğini seçin.",

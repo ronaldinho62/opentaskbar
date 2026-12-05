@@ -825,6 +825,8 @@
     "DisplayFollowPrimary": "メイン画面に追従",
     "DisplayIslandEnabled": "このディスプレイで Dynamic Island を表示",
     "DisplayIslandEnabledDesc": "選択中のディスプレイで Dynamic Island の表示を個別に切り替えます。",
+    "DisplayDockScale": "このディスプレイのドックのサイズ",
+    "DisplayDockScaleDesc": "選択したディスプレイのドックを本来のサイズより大きく、または小さく表示します。",
     "DisplayIslandPositionDesc": "上の Dynamic Island プレビューをドラッグするかプリセットを選択してください。",
     "DisplayIslandWidgets": "このディスプレイのウィジェット",
     "DisplayIslandWidgetsDesc": "保存済みの配置を保持したまま、有効なウィジェットの表示先を選択します。",

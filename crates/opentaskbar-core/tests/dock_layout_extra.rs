@@ -309,3 +309,31 @@ fn production_apply_pinned_groups_matches_reference_vectors() {
     );
     assert_ne!(StartButtonPlacement::Start, StartButtonPlacement::End);
 }
+
+#[test]
+fn display_dock_scale_is_stored_per_display_and_normalized() {
+    let mut settings = DockSettings::default();
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY2") - 1.0).abs() < f64::EPSILON);
+
+    // Device names are matched case-insensitively without the `\.\` prefix.
+    settings.set_display_dock_scale(r"\\.\DISPLAY2", 1.25);
+    assert!((settings.display_dock_scale("display2") - 1.25).abs() < f64::EPSILON);
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY1") - 1.0).abs() < f64::EPSILON);
+
+    // Out-of-range and non-finite input clamps or falls back to the native size.
+    settings.set_display_dock_scale(r"\\.\DISPLAY3", 9.0);
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY3") - 1.5).abs() < f64::EPSILON);
+    settings.set_display_dock_scale(r"\\.\DISPLAY3", f64::NAN);
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY3") - 1.0).abs() < f64::EPSILON);
+    settings.extra.insert(
+        "DisplayDockScale".to_owned(),
+        serde_json::json!({ "display4": 0.1, "display5": "big" }),
+    );
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY4") - 0.5).abs() < f64::EPSILON);
+    assert!((settings.display_dock_scale(r"\\.\DISPLAY5") - 1.0).abs() < f64::EPSILON);
+
+    // Returning every display to the native size removes the map entirely.
+    settings.set_display_dock_scale(r"\\.\DISPLAY4", 1.0);
+    settings.set_display_dock_scale(r"\\.\DISPLAY5", 1.0);
+    assert!(!settings.extra.contains_key("DisplayDockScale"));
+}
