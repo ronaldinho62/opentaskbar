@@ -742,6 +742,20 @@ fn read_inner(
     };
     *activation_hwnd = window;
 
+    if app_id.eq_ignore_ascii_case(EXPLORER_APP_ID) {
+        let mut next_command = 1i32;
+        groups.extend(quick_access_groups(
+            read_quick_access_folders(),
+            commands,
+            &mut next_command,
+        ));
+        return Ok(if groups.is_empty() {
+            JumpListStatus::Empty
+        } else {
+            JumpListStatus::Ready
+        });
+    }
+
     let app_id_wide = wide(&app_id);
     let destination = unsafe { ComPtr::create(&CLSID_DESTINATION, &IID_DESTINATION_READ) }?;
 
@@ -871,6 +885,149 @@ fn read_inner(
     } else {
         JumpListStatus::Ready
     })
+}
+
+// ---------------------------------------------------------------------------
+// File Explorer Quick Access
+// ---------------------------------------------------------------------------
+
+/// AppUserModelID of File Explorer windows.
+const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
+/// Quick Access "frequent folders" view: pinned folders, then frequently used ones.
+/// Explorer's own taskbar jump list shows these instead of automatic destinations.
+const QUICK_ACCESS_FOLDERS: &str = "shell:::{3936E9E4-D92C-4EEE-A85A-BC16D5EA0819}";
+/// Frequent folders shown, matching the taskbar's default jump list length.
+const MAX_FREQUENT_FOLDERS: usize = 10;
+
+/// One Quick Access folder: display name, shell parsing name and pinned state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QuickAccessFolder {
+    title: String,
+    target: String,
+    pinned: bool,
+}
+
+/// Splits Quick Access folders into the Pinned and Frequent groups Explorer shows.
+fn quick_access_groups(
+    folders: Vec<QuickAccessFolder>,
+    commands: &mut HashMap<i32, Launch>,
+    next_command: &mut i32,
+) -> Vec<JumpListGroup> {
+    let mut pinned = Vec::new();
+    let mut frequent = Vec::new();
+    for folder in folders {
+        let entries = if folder.pinned {
+            &mut pinned
+        } else {
+            &mut frequent
+        };
+        let limit = if folder.pinned {
+            MAX_GROUP_ENTRIES
+        } else {
+            MAX_FREQUENT_FOLDERS
+        };
+        if *next_command > MAX_COMMANDS || entries.len() >= limit {
+            continue;
+        }
+        let id = *next_command;
+        *next_command += 1;
+        commands.insert(
+            id,
+            Launch {
+                target: folder.target,
+                args: String::new(),
+                working_dir: String::new(),
+            },
+        );
+        entries.push(JumpListEntry {
+            command_id: id,
+            title: folder.title,
+            icon: None,
+            is_separator: false,
+        });
+    }
+    [
+        (
+            JumpListGroupKind::Pinned,
+            "JumpListPinnedDestinations",
+            pinned,
+        ),
+        (JumpListGroupKind::Frequent, "Frequent", frequent),
+    ]
+    .into_iter()
+    .filter(|(_, _, entries)| !entries.is_empty())
+    .map(|(kind, title_key, entries)| JumpListGroup {
+        kind,
+        title: loc::t(title_key),
+        entries,
+    })
+    .collect()
+}
+
+/// Reads Explorer's Quick Access folders. Failures yield an empty list: the jump
+/// list then simply has no folder groups.
+fn read_quick_access_folders() -> Vec<QuickAccessFolder> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::CoTaskMemFree as co_task_mem_free;
+    use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
+        SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    };
+    use windows::core::{HSTRING, Interface, w};
+
+    fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        // SAFETY: the returned buffer is owned by the caller and freed below.
+        let name = unsafe { item.GetDisplayName(kind) }.ok()?;
+        let text = unsafe { name.to_string() }.ok();
+        unsafe { co_task_mem_free(Some(name.0.cast())) };
+        text.filter(|value| !value.trim().is_empty())
+    }
+
+    let mut folders = Vec::new();
+    // SAFETY: COM STA is initialized by `read_jump_list`; every interface is
+    // reference counted and released when dropped.
+    unsafe {
+        let Ok(root) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+            &HSTRING::from(QUICK_ACCESS_FOLDERS),
+            None,
+        ) else {
+            return folders;
+        };
+        let Ok(items) = root.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return folders;
+        };
+        let mut pinned_key = PROPERTYKEY::default();
+        let has_pinned_key =
+            PSGetPropertyKeyFromName(w!("System.Home.IsPinned"), &mut pinned_key).is_ok();
+        while folders.len() < MAX_GROUP_ENTRIES + MAX_FREQUENT_FOLDERS {
+            let mut slot = [None];
+            let mut fetched = 0u32;
+            if items.Next(&mut slot, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = slot[0].take() else {
+                break;
+            };
+            let (Some(title), Some(target)) = (
+                display_name(&item, SIGDN_NORMALDISPLAY),
+                display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING),
+            ) else {
+                continue;
+            };
+            let pinned = has_pinned_key
+                && item
+                    .cast::<IShellItem2>()
+                    .and_then(|item| item.GetBool(&pinned_key))
+                    .is_ok_and(|value| value.as_bool());
+            folders.push(QuickAccessFolder {
+                title,
+                target,
+                pinned,
+            });
+        }
+    }
+    folders
 }
 
 /// Reads one of the automatic categories: 0 = pinned, 1 = recent, 2 = frequent.
