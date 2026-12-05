@@ -430,6 +430,7 @@ fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT)
     let walker = unsafe { automation.ControlViewWalker() }.ok()?;
     let host_area = rect_area(host);
     let mut best: Option<(RECT, i64)> = None;
+    let mut side_panes = Vec::new();
     let mut queue = VecDeque::new();
     queue.push_back((root, 0u8));
     let mut visited = 0usize;
@@ -477,6 +478,9 @@ fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT)
                     {
                         best = Some((rect, area));
                     }
+                    if area < host_area && area >= host_area / 64 {
+                        side_panes.push(rect);
+                    }
                 }
             }
         }
@@ -494,7 +498,61 @@ fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT)
             }
         }
     }
-    best.map(|(rect, _)| rect)
+    best.map(|(rect, _)| start_panel_group(rect, &side_panes))
+}
+
+/// Widest gap between the Start panel and a side pane shown next to it.
+const SIDE_PANE_MAX_GAP: i32 = 64;
+
+/// Union of the Start panel with side panes laid out beside it, such as the
+/// phone companion. Windows positions the panel and these panes as one group,
+/// so placement must move the whole group or the panel ends up clipped.
+fn start_panel_group(panel: RECT, candidates: &[RECT]) -> RECT {
+    let panel_height = panel.bottom.saturating_sub(panel.top);
+    candidates.iter().fold(panel, |group, pane| {
+        let height = pane.bottom.saturating_sub(pane.top);
+        let vertical_overlap = pane.bottom.min(panel.bottom) - pane.top.max(panel.top);
+        let gap = (pane.left - panel.right).max(panel.left - pane.right);
+        let beside = height.saturating_mul(2) >= panel_height
+            && vertical_overlap.saturating_mul(2) >= height
+            && gap <= SIDE_PANE_MAX_GAP
+            && (pane.left < panel.left || pane.right > panel.right);
+        if !beside {
+            return group;
+        }
+        RECT {
+            left: group.left.min(pane.left),
+            top: group.top.min(pane.top),
+            right: group.right.max(pane.right),
+            bottom: group.bottom.max(pane.bottom),
+        }
+    })
+}
+
+/// Windows 11 centres Start (with its side panes) in the canvas unless the
+/// taskbar alignment is set to left (`TaskbarAl = 0`).
+fn start_menu_centered() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let subkey: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let name: Vec<u16> = "TaskbarAl".encode_utf16().chain([0]).collect();
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: both strings are NUL-terminated and `value` holds `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut value).cast(),
+            &raw mut size,
+        )
+    };
+    status != 0 || value != 0
 }
 // The correction budget belongs to one open session, not to a timer tick.
 // Stable observations prevent delayed UIA rectangles from accumulating a
@@ -508,6 +566,30 @@ const START_POSITION_TOLERANCE: u32 = 2;
 /// fall back to the standard centered Windows 11 panel geometry so Start still
 /// aligns to the clicked button instead of timing out at `(0, 0)`.
 const START_UIA_FALLBACK_MISSES: u8 = 12;
+/// How often an open Start canvas is checked for side panes appearing or leaving.
+const START_GROUP_RECHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// Width change of the Start group that counts as a side pane appearing or leaving.
+const START_GROUP_WIDTH_TOLERANCE: u32 = 8;
+
+/// The locked panel resized to the Start group UIA reports now, when a side
+/// pane appeared or left since it was measured.
+fn regrouped_panel(
+    automation: &IUIAutomation,
+    hwnd: usize,
+    locked: LockedCanvasPanel,
+) -> Option<LockedCanvasPanel> {
+    let host = window_rect(hwnd)?;
+    let group = visible_start_panel_rect(automation, hwnd, host)?;
+    let width = group.right.saturating_sub(group.left);
+    if width.abs_diff(locked.width) <= START_GROUP_WIDTH_TOLERANCE {
+        return None;
+    }
+    Some(locked.with_group_width(
+        width,
+        host.right.saturating_sub(host.left),
+        start_menu_centered(),
+    ))
+}
 
 type Position = (i32, i32);
 
@@ -737,12 +819,34 @@ struct LockedCanvasPanel {
 }
 
 impl LockedCanvasPanel {
-    fn from_host_and_panel(host: RECT, panel: RECT) -> Self {
+    fn from_host_and_panel(host: RECT, panel: RECT, centered: bool) -> Self {
+        let width = panel.right.saturating_sub(panel.left);
+        // A centred group's offset follows from its width alone, which stays
+        // right even when UIA still reports positions from before a move.
+        let local_x = if centered {
+            canvas_local_x(host.right.saturating_sub(host.left), width, 0, false)
+        } else {
+            panel.left.saturating_sub(host.left)
+        };
         Self {
-            local_x: panel.left.saturating_sub(host.left),
+            local_x,
             local_y: panel.top.saturating_sub(host.top),
-            width: panel.right.saturating_sub(panel.left),
+            width,
             height: panel.bottom.saturating_sub(panel.top),
+        }
+    }
+
+    /// Same panel with a new group width; a centred group re-centres in the canvas.
+    fn with_group_width(self, width: i32, canvas_width: i32, centered: bool) -> Self {
+        let local_x = if centered {
+            canvas_local_x(canvas_width, width, 0, false)
+        } else {
+            self.local_x
+        };
+        Self {
+            local_x,
+            width,
+            ..self
         }
     }
 
@@ -857,7 +961,7 @@ fn start_target(
     if !panel_within_host_bounds(host, panel) {
         return Err("panel-outside-host");
     }
-    let measured = LockedCanvasPanel::from_host_and_panel(host, panel);
+    let measured = LockedCanvasPanel::from_host_and_panel(host, panel, start_menu_centered());
     if host_at_resting_origin(host, work) {
         remember_clean_canvas_panel(hwnd, placement.pid, work, dpi, measured);
     }
@@ -927,7 +1031,8 @@ fn monitor_while_open(
         pid,
         canvas,
     } = placement;
-    let _apartment = if initial_panel.is_none() {
+    // A canvas keeps UIA for the whole session to follow side panes appearing later.
+    let _apartment = if initial_panel.is_none() || canvas {
         AutomationApartment::initialize()
     } else {
         None
@@ -936,6 +1041,9 @@ fn monitor_while_open(
         // SAFETY: COM is initialized on this monitor thread.
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()
     });
+    let group_automation = if canvas { automation.clone() } else { None };
+    let group_check_until = Instant::now() + START_PLACEMENT_TIMEOUT;
+    let mut next_group_check = Instant::now() + START_GROUP_RECHECK_INTERVAL;
     let mut deadline = Instant::now() + START_PLACEMENT_TIMEOUT;
     let mut budget = CorrectionBudget::default();
     let mut locked_panel: Option<LockedCanvasPanel> = initial_panel;
@@ -1116,6 +1224,45 @@ fn monitor_while_open(
                             positioning = false;
                             automation = None;
                         }
+                    }
+                }
+            }
+
+            if now < group_check_until && now >= next_group_check {
+                next_group_check = now + START_GROUP_RECHECK_INTERVAL;
+                if let (Some(uia), Some(locked)) = (group_automation.as_ref(), locked_panel)
+                    && let Some(regrouped) = regrouped_panel(uia, hwnd, locked)
+                {
+                    let dpi = dpi_for(hwnd);
+                    let target =
+                        regrouped.target_host_origin(StartPlacement { work, ..placement }, dpi);
+                    if panel_target_within_work_bounds(work, target, regrouped) {
+                        let moved = {
+                            let _queue = reposition_queue(FlyoutKind::Start);
+                            if cancelled(FlyoutKind::Start, token, writer_token)
+                                || !is_valid_hwnd(hwnd)
+                            {
+                                return;
+                            }
+                            apply_position(hwnd, target.0, target.1)
+                        };
+                        if moved {
+                            locked_panel = Some(regrouped);
+                            canvas_moved = true;
+                            remember_moved_canvas(hwnd, pid, original);
+                            remember_clean_canvas_panel(hwnd, pid, work, dpi, regrouped);
+                        }
+                        log::result(
+                            "StartAnchor",
+                            "regroup",
+                            moved,
+                            moved,
+                            &[
+                                ("x", target.0.to_string()),
+                                ("y", target.1.to_string()),
+                                ("width", regrouped.width.to_string()),
+                            ],
+                        );
                     }
                 }
             }
@@ -1422,6 +1569,77 @@ mod correction_tests {
         assert!(!panel_target_within_work_bounds(work, (-1200, 0), panel));
     }
 
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn phone_companion_joins_the_start_panel_group() {
+        // Measured on a 4K canvas at 125 % with the phone companion open.
+        let panel = rect(-166, 968, 907, 2081);
+        let companion = rect(898, 1027, 1242, 1993);
+        let inner_list = rect(-150, 1151, 890, 1361);
+        let distant = rect(1400, 1027, 1744, 1993);
+        let short_strip = rect(907, 1900, 1100, 1950);
+        let group = start_panel_group(panel, &[inner_list, companion, distant, short_strip]);
+        assert_eq!(group.left, panel.left);
+        assert_eq!(group.right, companion.right);
+        assert_eq!((group.top, group.bottom), (panel.top, panel.bottom));
+        assert_eq!(
+            start_panel_group(panel, &[inner_list, distant]).right,
+            panel.right
+        );
+    }
+
+    #[test]
+    fn centred_start_group_keeps_the_panel_beside_a_left_start_button() {
+        let work = Anchor {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2091,
+        };
+        let placement = StartPlacement {
+            anchor: Anchor {
+                left: 26,
+                top: 2096,
+                right: 81,
+                bottom: 2155,
+            },
+            edge: DockEdge::Bottom,
+            work,
+            original: (0, 0),
+            pid: 0,
+            canvas: true,
+        };
+        // UIA still reports the group where the previous open moved it.
+        let host = rect(-1373, -2, 2467, 2089);
+        let group = rect(-166, 968, 1242, 2081);
+        let panel = LockedCanvasPanel::from_host_and_panel(host, group, true);
+        // Windows centres the 1408 px group in the 3840 px canvas.
+        assert_eq!(panel.local_x, (3840 - 1408) / 2);
+        let target = panel.target_host_origin(placement, 120);
+        assert_eq!(target.0 + panel.local_x, 10);
+
+        // The companion appears after a panel-only measurement: re-centre the group.
+        let panel_only = LockedCanvasPanel {
+            local_x: 1383,
+            local_y: 970,
+            width: 1073,
+            height: 1113,
+        };
+        let regrouped = panel_only.with_group_width(1408, 3840, true);
+        assert_eq!(regrouped.local_x, panel.local_x);
+        assert_eq!((regrouped.local_y, regrouped.height), (970, 1113));
+        // Left-aligned Start keeps its offset; the pane only extends to the right.
+        assert_eq!(panel_only.with_group_width(1408, 3840, false).local_x, 1383);
+    }
+
     #[test]
     fn primary_sized_start_panel_still_moves_to_a_smaller_secondary_monitor() {
         // 1920x1080 secondary left of a 4K primary whose Start panel is 1113 px tall.
@@ -1500,7 +1718,7 @@ mod correction_tests {
             pid: 0,
             canvas: true,
         };
-        let locked = LockedCanvasPanel::from_host_and_panel(host, panel);
+        let locked = LockedCanvasPanel::from_host_and_panel(host, panel, false);
         let first_target = locked.target_host_origin(placement, 96);
         assert_eq!(first_target.0, -632);
 
