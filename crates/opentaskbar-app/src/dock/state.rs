@@ -1039,6 +1039,10 @@ pub struct DockState {
     pub(crate) split_capsule_scroll_limit: Option<f32>,
     pub(crate) scroll_pan: Option<(f32, f32, bool)>,
     pub(crate) tracking_mouse: bool,
+    /// The pointer is over a part of the dock that takes input (`hit_test_dips`).
+    pub(crate) pointer_over_content: bool,
+    /// Window region applied by `sync_input_region`; `None` is the whole window.
+    pub(crate) input_band: Option<(i32, i32, i32, i32)>,
     /// Auto-hide smooth animation (`0.0` = fully shown, `1.0` = slid off edge).
     pub(crate) hide_progress: f32,
     pub(crate) hide_vel: f32,
@@ -1556,6 +1560,8 @@ impl DockState {
             split_capsule_scroll_limit: None,
             scroll_pan: None,
             tracking_mouse: false,
+            pointer_over_content: false,
+            input_band: None,
             hide_progress: 0.0,
             hide_vel: 0.0,
             hide_opacity_applied: 1.0,

@@ -1162,6 +1162,7 @@ impl DockState {
         }
 
         self.dcomp.commit_if_dirty();
+        self.sync_input_region();
     }
 
     pub(crate) fn cancel_preview_timers(&self) {

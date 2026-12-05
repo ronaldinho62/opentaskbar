@@ -52,6 +52,8 @@ pub(crate) fn drag_reorder_target(
 
 impl DockState {
     pub(crate) fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        self.pointer_over_content = self.hit_test_dips(mx, my);
+        self.sync_input_region();
         if !self.tracking_mouse {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -546,6 +548,7 @@ impl DockState {
 
     pub(crate) fn handle_mouse_leave(&mut self) {
         self.tracking_mouse = false;
+        self.pointer_over_content = false;
         // Re-entry at the same coordinates must run hit testing again.
         self.last_mouse_move = None;
         // A slider capture keeps the panel open; `on_leave` is a no-op while captured.

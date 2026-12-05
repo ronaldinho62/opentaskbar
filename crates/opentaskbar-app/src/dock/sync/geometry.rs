@@ -1847,9 +1847,126 @@ impl DockState {
     }
 }
 
+/// Room kept above the pill when the input region is trimmed, for notification
+/// badges that overhang an icon's top edge.
+const INPUT_BAND_MARGIN_DIPS: f32 = 6.0;
+
+/// Client-pixel rectangle `(left, top, right, bottom)` that takes pointer input
+/// while the dock is at rest: the pill row and everything between it and the
+/// screen edge. The headroom above it only hosts hover tooltips, magnified icons
+/// and event hops, and `HTTRANSPARENT` does not pass clicks to other processes, so
+/// at rest it must be outside the window region. `None` keeps the whole window
+/// (side docks keep their full width).
+fn resting_input_band(
+    edge: DockEdge,
+    client: (i32, i32),
+    pill_top_dips: f32,
+    dpi: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    if edge != DockEdge::Bottom || client.0 <= 0 || client.1 <= 0 {
+        return None;
+    }
+    let top = (((pill_top_dips - INPUT_BAND_MARGIN_DIPS) * dpi).floor() as i32).clamp(0, client.1);
+    (top > 0).then_some((0, top, client.0, client.1))
+}
+
+impl DockState {
+    /// Keeps the window region in step with what may draw in the headroom: the whole
+    /// window while the pointer is over dock content, a gesture runs or anything
+    /// animates; only the resting input band otherwise, so apps under the empty
+    /// headroom receive their clicks. Win32 is touched only on a change.
+    pub(crate) fn sync_input_region(&mut self) {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+        if self.hwnd == 0 {
+            return;
+        }
+        let busy = self.pointer_over_content
+            || self.drag.is_some()
+            || self.stack_drag.is_some()
+            || self.widget_drag.is_some()
+            || self.resize_drag.is_some()
+            || self.scroll_pan.is_some()
+            || self.is_animating();
+        let band = if busy {
+            None
+        } else {
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            // SAFETY: `self.hwnd` is this dock's live window; `rect` is a valid out pointer.
+            unsafe { GetClientRect(self.hwnd as HWND, &mut rect) };
+            let (_, pill_top, _, _) = self.live_pill_geometry_at(Instant::now());
+            resting_input_band(
+                effective_edge(&self.settings),
+                (rect.right - rect.left, rect.bottom - rect.top),
+                pill_top,
+                self.dpi,
+            )
+        };
+        if band == self.input_band {
+            return;
+        }
+        let region = match band {
+            // SAFETY: plain GDI region creation; ownership passes to SetWindowRgn below.
+            Some((left, top, right, bottom)) => unsafe { CreateRectRgn(left, top, right, bottom) },
+            None => std::ptr::null_mut(),
+        };
+        if band.is_some() && region.is_null() {
+            opentaskbar_core::log::warn("Dock input region could not be created");
+            return;
+        }
+        // SAFETY: on success the system owns `region`; on failure it is still ours.
+        if unsafe { SetWindowRgn(self.hwnd as HWND, region, 0) } == 0 {
+            if !region.is_null() {
+                // SAFETY: the failed call did not take ownership of `region`.
+                unsafe { DeleteObject(region) };
+            }
+            opentaskbar_core::log::warn("Dock input region could not be applied");
+            return;
+        }
+        self.input_band = band;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resting_band_starts_just_above_the_pill_of_a_bottom_dock() {
+        let band = resting_input_band(DockEdge::Bottom, (1920, 150), 60.0, 1.5);
+        assert_eq!(band, Some((0, 81, 1920, 150)));
+    }
+
+    #[test]
+    fn dock_without_headroom_keeps_its_whole_window() {
+        assert_eq!(
+            resting_input_band(DockEdge::Bottom, (1920, 60), 4.0, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn side_docks_and_empty_windows_keep_their_whole_window() {
+        assert_eq!(
+            resting_input_band(DockEdge::Left, (80, 900), 0.0, 1.0),
+            None
+        );
+        assert_eq!(
+            resting_input_band(DockEdge::Right, (80, 900), 0.0, 1.0),
+            None
+        );
+        assert_eq!(
+            resting_input_band(DockEdge::Bottom, (0, 0), 60.0, 1.0),
+            None
+        );
+    }
 
     fn window(hwnd: usize, is_foreground: bool) -> RunningWindow {
         RunningWindow {
