@@ -117,6 +117,8 @@ pub struct WidgetRuntime {
     /// Rolling 10-sample throughput history (bytes/sec) for the NetSpeed sparkline chip.
     pub(crate) net_down_history: VecDeque<u64>,
     pub(crate) net_up_history: VecDeque<u64>,
+    /// Local minute of day when the current Received / Sent totals started.
+    pub(crate) net_session_since: Option<u32>,
     pub(crate) audio_vol: u32,
     pub(crate) audio_muted: bool,
     /// Accumulated wheel delta for 120-delta = 5% volume steps.
@@ -199,7 +201,6 @@ pub struct WidgetRuntime {
     pub(crate) poll_snapshot: WidgetPollSnapshot,
     /// Multi-stream NetSpeed test controller.
     pub(crate) speedtest: SpeedTestController,
-    pub(crate) speedtest_started_at: Option<Instant>,
     /// Per-application traffic from the optional elevated network monitor.
     pub(crate) net_monitor: NetMonitorClient,
     /// Shared hover intent coordinator (WS-D calls the pub API from its mouse handlers).
@@ -287,6 +288,7 @@ impl WidgetRuntime {
             prayer_width: 152.0,
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
+            net_session_since: None,
             audio_vol: 50,
             audio_muted: false,
             volume_wheel_remainder: 0,
@@ -333,7 +335,6 @@ impl WidgetRuntime {
             timeline_epoch: Instant::now(),
             poll_snapshot: WidgetPollSnapshot::default(),
             speedtest: SpeedTestController::new(),
-            speedtest_started_at: None,
             net_monitor: NetMonitorClient::default(),
             hover: WidgetHoverCoordinator::new(),
             night_light_on: telemetry::read_night_light().unwrap_or(false),

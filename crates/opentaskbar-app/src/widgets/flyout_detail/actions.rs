@@ -379,82 +379,30 @@ impl WidgetRuntime {
                         Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
                 }
             }
-            // `NetSpeedWidget`: live throughput + 6-stream speed test with cancel/retry/restart.
+            // `NetSpeedWidget`: live throughput, per-app list and the speed test.
             "netspeed" => {
                 let per_app = setting_bool(settings, NET_SPEED_PER_APP_SETTING, false);
-                let build = |runtime: &Self| {
-                    let mut spec = speedtest::build_speedtest_flyout(
-                        runtime.speedtest.state(),
-                        runtime.speedtest.result(),
-                    );
-                    spec.subtitle = if runtime.net.adapter_name.is_empty() {
-                        None
-                    } else {
-                        Some(loc::t_fmt(
-                            "NetworkAdapterLabel",
-                            &[&runtime.net.adapter_name],
-                        ))
-                    };
-                    // Live throughput + session totals above the test grid.
-                    let mut blocks = vec![
-                        FlyoutBlock::MetricTiles(vec![
-                            (
-                                loc::t("NetworkDownload"),
-                                network_speed_text(runtime.net.rx_bps),
-                            ),
-                            (
-                                loc::t("NetworkUpload"),
-                                network_speed_text(runtime.net.tx_bps),
-                            ),
-                            (
-                                loc::t("NetworkSessionReceived"),
-                                network_total_text(
-                                    runtime.net.session_rx,
-                                    runtime.net.rx_bps.is_some(),
-                                ),
-                            ),
-                            (
-                                loc::t("NetworkSessionSent"),
-                                network_total_text(
-                                    runtime.net.session_tx,
-                                    runtime.net.tx_bps.is_some(),
-                                ),
-                            ),
-                        ]),
-                        FlyoutBlock::Separator,
-                    ];
-                    if per_app {
-                        blocks.append(&mut runtime.net_apps_blocks(is_dark));
-                        blocks.push(FlyoutBlock::Separator);
-                    }
-                    blocks.append(&mut spec.blocks);
-                    blocks.push(FlyoutBlock::ButtonBar(vec![(
-                        5,
-                        loc::t("NetworkSettings"),
-                        false,
-                    )]));
-                    spec.blocks = blocks;
-                    spec
-                };
+                // The test details start folded each time the flyout opens.
+                let details_open = std::cell::Cell::new(false);
+                let build =
+                    |runtime: &Self| runtime.netspeed_flyout(settings, is_dark, details_open.get());
                 let init = build(self);
                 show_live!("netspeed", init, |ev| match ev {
-                    LiveEvent::Click(btn @ (1 | 3 | 4)) => {
-                        match btn {
-                            1 => self.speedtest.start(),
-                            3 => self.speedtest.retry(),
-                            _ => self.speedtest.restart(),
-                        }
-                        let now = Instant::now();
-                        self.speedtest_started_at = Some(now);
-                        self.poll_speedtest(now);
+                    LiveEvent::Click(
+                        speedtest::SPEEDTEST_START_ID | speedtest::SPEEDTEST_RUN_AGAIN_ID,
+                    ) => {
+                        self.start_speedtest(settings);
                         LiveOutcome::Update(build(self))
                     }
-                    LiveEvent::Click(2) => {
+                    LiveEvent::Click(speedtest::SPEEDTEST_CANCEL_ID) => {
                         self.speedtest.cancel();
-                        self.speedtest_started_at = None;
                         LiveOutcome::Update(build(self))
                     }
-                    LiveEvent::Click(5) => {
+                    LiveEvent::Click(speedtest::SPEEDTEST_DETAILS_ID) => {
+                        details_open.set(!details_open.get());
+                        LiveOutcome::Update(build(self))
+                    }
+                    LiveEvent::Click(NETWORK_SETTINGS_ID) => {
                         pins::launch("ms-settings:network".to_owned());
                         LiveOutcome::Close
                     }
@@ -474,7 +422,7 @@ impl WidgetRuntime {
                         let now = Instant::now();
                         // The widget tick waits while this flyout is open.
                         self.sample_net_speed();
-                        self.poll_speedtest(now);
+                        self.speedtest.poll();
                         if per_app {
                             self.net_monitor.poll(now);
                         }

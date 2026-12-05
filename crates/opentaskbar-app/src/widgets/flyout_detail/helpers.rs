@@ -40,22 +40,8 @@ impl WidgetRuntime {
                 self.build_countdown_spec()
             }
             "netspeed" => {
-                self.poll_speedtest(Instant::now());
-                let mut spec = speedtest::build_speedtest_flyout(
-                    self.speedtest.state(),
-                    self.speedtest.result(),
-                );
-                spec.blocks.insert(
-                    0,
-                    FlyoutBlock::MetricTiles(vec![
-                        (
-                            loc::t("NetworkDownload"),
-                            network_speed_text(self.net.rx_bps),
-                        ),
-                        (loc::t("NetworkUpload"), network_speed_text(self.net.tx_bps)),
-                    ]),
-                );
-                spec
+                self.speedtest.poll();
+                self.netspeed_flyout(settings, is_dark, false)
             }
             _ => FlyoutSpec {
                 atmosphere: None,

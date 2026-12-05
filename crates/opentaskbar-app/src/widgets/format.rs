@@ -32,6 +32,20 @@ pub fn network_total_text(value: Option<u64>, current_sample: bool) -> String {
     }
 }
 
+/// A local time of day given in minutes, in the clock's 12/24-hour style.
+pub fn time_of_day_text(minutes: u32, use_24_hour: bool) -> String {
+    let (hour, minute) = ((minutes / 60) % 24, minutes % 60);
+    if use_24_hour {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let suffix = loc::t(if hour < 12 { "ClockAm" } else { "ClockPm" });
+    let hour_12 = match hour % 12 {
+        0 => 12,
+        value => value,
+    };
+    format!("{hour_12}:{minute:02} {suffix}")
+}
+
 pub fn battery_wave_phase_with_os(
     settings: &DockSettings,
     present: bool,

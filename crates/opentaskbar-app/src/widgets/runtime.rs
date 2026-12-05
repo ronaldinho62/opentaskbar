@@ -691,7 +691,6 @@ impl WidgetRuntime {
             // Disabling NetSpeed must stop a running six-stream test instead of downloading a
             // measurement window for a chip nobody can see.
             self.speedtest.cancel();
-            self.speedtest_started_at = None;
             self.net_monitor.release();
         }
         if released & REL_STORAGE != 0 {
@@ -998,7 +997,7 @@ impl WidgetRuntime {
         }
         if settings.is_widget_enabled("netspeed") {
             self.sample_net_speed();
-            self.poll_speedtest(now);
+            self.speedtest.poll();
             self.net_monitor.sync(
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
@@ -1567,7 +1566,13 @@ impl WidgetRuntime {
     /// from the widget tick, and from the open NetSpeed flyout while that tick
     /// is paused behind it.
     pub(crate) fn sample_net_speed(&mut self) {
-        let Some((rx, tx)) = self.net.sample() else {
+        let sample = self.net.sample();
+        self.net_session_since = match (self.net.session_rx, self.net_session_since) {
+            (None, _) => None,
+            (Some(_), None) => Some(telemetry::local_minutes_of_day()),
+            (Some(_), since) => since,
+        };
+        let Some((rx, tx)) = sample else {
             self.net_down_history.clear();
             self.net_up_history.clear();
             return;
@@ -1749,12 +1754,11 @@ impl WidgetRuntime {
         self.sample_top_processes_async(Instant::now());
     }
 
-    /// Polls the speed test from the tick, the live flyout and the flyout buttons alike so
-    /// `speedtest_started_at` is always cleared when the controller reports completion.
-    pub(crate) fn poll_speedtest(&mut self, now: Instant) {
-        if self.speedtest.poll(now, self.speedtest_started_at) {
-            self.speedtest_started_at = None;
-        }
+    /// Starts a speed test against the server chosen in the NetSpeed settings.
+    pub(crate) fn start_speedtest(&mut self, settings: &DockSettings) {
+        self.speedtest.start(SpeedTestServer::from_setting(
+            setting_value(settings, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
+        ));
     }
 }
 

@@ -1,8 +1,8 @@
-//! NetSpeed multi-stream throughput test — `NetSpeedWidget` speed-test parity.
-//!
-//! Six parallel HTTP streams + a TCP connect-latency probe, with cancel / retry / restart and a
-//! per-stream result grid. All network work runs on detached worker threads behind an
-//! `AtomicBool` cancellation flag so the dock UI thread never blocks.
+//! NetSpeed multi-stream throughput test: a TCP connect-latency probe, then a
+//! download and an upload phase of parallel HTTP streams against Cloudflare or
+//! a LibreSpeed server, with cancel / run-again and a collapsible result grid.
+//! All network work runs on detached worker threads behind an `AtomicBool`
+//! cancellation flag so the dock UI thread never blocks.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
@@ -12,22 +12,41 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
 
+use crate::design;
 use crate::platform::http;
-use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
+use crate::ui::flyout::{BarTone, FlyoutBlock};
 
 /// `NetSpeedWidget.StreamCount`.
 pub const STREAM_COUNT: usize = 6;
-/// Measurement window per stream.
+/// Measurement window of each phase (download, then upload).
 pub const TEST_WINDOW_MS: u64 = 5_000;
-const TEST_HOST: &str = "speed.cloudflare.com";
-const TEST_PORT: u16 = 443;
 const CONNECT_TIMEOUT_MS: u64 = 2_000;
+/// Bytes asked for per download request. Cloudflare refuses requests of
+/// 100 MB and more, so each stream repeats smaller requests until the window ends.
+const DOWNLOAD_REQUEST_BYTES: u64 = 25_000_000;
+/// Upload request bodies start small and double while a request finishes
+/// within [`UPLOAD_GROW_BELOW`], so slow links still complete requests inside
+/// the window and fast ones are not dominated by per-request overhead.
+const UPLOAD_FIRST_BYTES: usize = 256 * 1024;
+const UPLOAD_MAX_BYTES: usize = 4 * 1024 * 1024;
+const UPLOAD_GROW_BELOW: Duration = Duration::from_millis(500);
+/// Widget setting holding the chosen LibreSpeed server; absent means Cloudflare.
+pub const NET_SPEED_TEST_SERVER_SETTING: &str = "NetSpeedTestServer";
+/// Public LibreSpeed server list.
+pub const LIBRESPEED_SERVER_LIST_URL: &str = "https://librespeed.org/backend-servers/servers.php";
+/// The list is a few KB; anything far larger is not the list.
+const SERVER_LIST_MAX_BYTES: usize = 256 * 1024;
+/// NetSpeed flyout click ids owned by the speed test.
+pub const SPEEDTEST_START_ID: u32 = 1;
+pub const SPEEDTEST_CANCEL_ID: u32 = 2;
+pub const SPEEDTEST_RUN_AGAIN_ID: u32 = 4;
+pub const SPEEDTEST_DETAILS_ID: u32 = 6;
 
 /// Lifecycle of a speed test, mirroring `NetSpeedWidget.SpeedTestState`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +55,7 @@ pub enum SpeedTestState {
     Idle,
     MeasuringPing,
     Downloading,
+    Uploading,
     Finished,
     Cancelled,
     Failed,
@@ -47,11 +67,184 @@ impl SpeedTestState {
             Self::Idle => loc::t("Idle"),
             Self::MeasuringPing => loc::t("SpeedTestTestingPing"),
             Self::Downloading => loc::t("SpeedTestTestingDownload"),
+            Self::Uploading => loc::t("SpeedTestTestingUpload"),
             Self::Finished => loc::t("SpeedTestComplete"),
             Self::Cancelled => loc::t("Cancelled"),
             Self::Failed => loc::t("QuickUnavailable"),
         }
     }
+
+    pub fn is_running(self) -> bool {
+        matches!(
+            self,
+            Self::MeasuringPing | Self::Downloading | Self::Uploading
+        )
+    }
+
+    /// Phases the worker publishes through its shared phase byte.
+    fn from_phase(phase: u8) -> Self {
+        match phase {
+            1 => Self::Downloading,
+            2 => Self::Uploading,
+            _ => Self::MeasuringPing,
+        }
+    }
+}
+
+/// How a server sizes download requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerKind {
+    /// `/__down?bytes=N`.
+    Cloudflare,
+    /// `garbage.php?ckSize=N` with N in MiB.
+    LibreSpeed,
+}
+
+/// Where a test runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeedTestServer {
+    pub name: String,
+    kind: ServerKind,
+    host: String,
+    port: u16,
+    secure: bool,
+    download_path: String,
+    upload_path: String,
+    /// The LibreSpeed list entry this server came from, saved as the setting.
+    entry: Option<serde_json::Value>,
+}
+
+impl Default for SpeedTestServer {
+    fn default() -> Self {
+        Self::cloudflare()
+    }
+}
+
+impl SpeedTestServer {
+    pub fn cloudflare() -> Self {
+        Self {
+            name: "Cloudflare".to_owned(),
+            kind: ServerKind::Cloudflare,
+            host: "speed.cloudflare.com".to_owned(),
+            port: 443,
+            secure: true,
+            download_path: "/__down".to_owned(),
+            upload_path: "/__up".to_owned(),
+            entry: None,
+        }
+    }
+
+    /// Reads one LibreSpeed list entry (`name`, `server`, `dlURL`, `ulURL`).
+    pub fn from_librespeed_entry(entry: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| entry.get(key).and_then(serde_json::Value::as_str);
+        let name = text("name")?.trim();
+        let base = text("server")?.trim();
+        let download = text("dlURL")?.trim();
+        let upload = text("ulURL")?.trim();
+        if name.is_empty() || download.is_empty() || upload.is_empty() {
+            return None;
+        }
+        // Some entries are protocol-relative (`//host/`).
+        let base = if base.starts_with("//") {
+            format!("https:{base}")
+        } else {
+            base.to_owned()
+        };
+        let (host, port, secure, base_path) = http::parse_url(&base)?;
+        let join = |path: &str| {
+            format!(
+                "{}/{}",
+                base_path.trim_end_matches('/'),
+                path.trim_start_matches('/')
+            )
+        };
+        Some(Self {
+            name: name.to_owned(),
+            kind: ServerKind::LibreSpeed,
+            host,
+            port,
+            secure,
+            download_path: join(download),
+            upload_path: join(upload),
+            entry: Some(serde_json::json!({
+                "name": name,
+                "server": base,
+                "dlURL": download,
+                "ulURL": upload,
+            })),
+        })
+    }
+
+    /// The server saved in the widget setting; Cloudflare when none or unreadable.
+    pub fn from_setting(value: Option<&serde_json::Value>) -> Self {
+        value
+            .and_then(Self::from_librespeed_entry)
+            .unwrap_or_default()
+    }
+
+    /// The setting value that selects this server; `Null` selects Cloudflare.
+    pub fn setting_value(&self) -> serde_json::Value {
+        self.entry.clone().unwrap_or(serde_json::Value::Null)
+    }
+
+    fn download_request(&self) -> String {
+        let separator = if self.download_path.contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        match self.kind {
+            ServerKind::Cloudflare => format!(
+                "{}{separator}bytes={DOWNLOAD_REQUEST_BYTES}",
+                self.download_path
+            ),
+            ServerKind::LibreSpeed => format!(
+                "{}{separator}ckSize={}",
+                self.download_path,
+                DOWNLOAD_REQUEST_BYTES / 1_000_000
+            ),
+        }
+    }
+
+    fn http_cfg(&self, timeout_ms: u32) -> http::HttpCfg {
+        let mut cfg = http::HttpCfg::new("OpenTaskbar/1.0");
+        cfg.port = self.port;
+        cfg.secure = self.secure;
+        cfg.timeouts = [timeout_ms; 4];
+        cfg
+    }
+}
+
+/// Parses the LibreSpeed server list, skipping malformed entries.
+pub fn parse_librespeed_servers(json: &str) -> Vec<SpeedTestServer> {
+    serde_json::from_str::<Vec<serde_json::Value>>(json)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(SpeedTestServer::from_librespeed_entry)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Downloads the LibreSpeed server list. Blocking; call it off the UI thread.
+pub fn fetch_librespeed_servers() -> Vec<SpeedTestServer> {
+    let Some((host, port, secure, path)) = http::parse_url(LIBRESPEED_SERVER_LIST_URL) else {
+        return Vec::new();
+    };
+    let mut cfg = http::HttpCfg::new("OpenTaskbar/1.0");
+    cfg.port = port;
+    cfg.secure = secure;
+    cfg.timeouts = [5_000, 5_000, 10_000, 10_000];
+    cfg.max_response_bytes = Some(SERVER_LIST_MAX_BYTES);
+    let mut body = Vec::new();
+    let status = http::request(&cfg, &host, &path, "GET", |chunk| {
+        body.extend_from_slice(chunk);
+    });
+    if status != Some(200) {
+        return Vec::new();
+    }
+    parse_librespeed_servers(&String::from_utf8_lossy(&body))
 }
 
 /// Result of one completed test run.
@@ -59,23 +252,22 @@ impl SpeedTestState {
 pub struct SpeedTestResult {
     pub ping_ms: Option<u32>,
     pub down_bps: u64,
+    pub up_bps: u64,
+    /// Download throughput of each stream.
     pub per_stream_bps: Vec<u64>,
     pub elapsed_ms: u64,
     pub server: String,
 }
 
 impl SpeedTestResult {
-    pub fn aggregate_bps(&self) -> u64 {
-        self.per_stream_bps.iter().sum()
-    }
-
     pub fn is_success(&self) -> bool {
-        self.aggregate_bps() > 0
+        self.down_bps > 0
     }
 }
 
 struct RunningTest {
     cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
     handle: JoinHandle<SpeedTestResult>,
 }
 
@@ -88,7 +280,6 @@ pub struct SpeedTestController {
     /// `JoinHandle` detaches the thread instead of joining it.
     reaper: Vec<JoinHandle<SpeedTestResult>>,
     result: Option<SpeedTestResult>,
-    runs_completed: u32,
 }
 
 impl SpeedTestController {
@@ -104,21 +295,23 @@ impl SpeedTestController {
         self.result.as_ref()
     }
 
-    pub fn runs_completed(&self) -> u32 {
-        self.runs_completed
-    }
-
-    /// Starts a fresh 6-stream test (`StartSpeedTest`).
-    pub fn start(&mut self) {
+    /// Starts a fresh test against `server`, cancelling one in flight.
+    pub fn start(&mut self, server: SpeedTestServer) {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let phase = Arc::new(AtomicU8::new(0));
         let worker_cancel = Arc::clone(&cancel);
+        let worker_phase = Arc::clone(&phase);
         let handle = thread::Builder::new()
             .name("otb-speedtest".to_owned())
-            .spawn(move || run_speed_test(worker_cancel));
+            .spawn(move || run_speed_test(&server, &worker_cancel, &worker_phase));
         match handle {
             Ok(handle) => {
-                self.running = Some(RunningTest { cancel, handle });
+                self.running = Some(RunningTest {
+                    cancel,
+                    phase,
+                    handle,
+                });
                 self.state = SpeedTestState::MeasuringPing;
             }
             Err(_) => {
@@ -129,7 +322,7 @@ impl SpeedTestController {
         }
     }
 
-    /// `CancelSpeedTest`: flips the flag; workers check it every 64 KB.
+    /// `CancelSpeedTest`: flips the flag; workers check it between chunks and requests.
     pub fn cancel(&mut self) {
         if let Some(run) = self.running.take() {
             run.cancel.store(true, Ordering::Release);
@@ -137,26 +330,14 @@ impl SpeedTestController {
             // so `poll()` can reap it without blocking the UI thread.
             self.reaper.push(run.handle);
         }
-        if self.state == SpeedTestState::MeasuringPing || self.state == SpeedTestState::Downloading
-        {
+        if self.state.is_running() {
             self.state = SpeedTestState::Cancelled;
         }
     }
 
-    /// `RetrySpeedTest`: restart with the same settings.
-    pub fn retry(&mut self) {
-        self.start();
-    }
-
-    /// `RestartSpeedTest`: drop prior result counters and start clean.
-    pub fn restart(&mut self) {
-        self.result = None;
-        self.runs_completed = 0;
-        self.start();
-    }
-
-    /// Advances the state machine. Must be called from the flyout's live tick / timer.
-    pub fn poll(&mut self, now: Instant, started_at: Option<Instant>) -> bool {
+    /// Advances the state machine; returns `true` when a run just ended.
+    /// Must be called from the flyout's live tick / timer.
+    pub fn poll(&mut self) -> bool {
         // Reap cancelled workers. `is_finished()` guarantees the join cannot block.
         if !self.reaper.is_empty() {
             let mut pending = Vec::with_capacity(self.reaper.len());
@@ -172,71 +353,79 @@ impl SpeedTestController {
         let Some(run) = self.running.as_ref() else {
             return false;
         };
-        if run.handle.is_finished() {
-            let done = self.running.take().expect("checked above");
-            match done.handle.join() {
-                Ok(result) => {
-                    if done.cancel.load(Ordering::Acquire) || !result.is_success() {
-                        self.state = if done.cancel.load(Ordering::Acquire) {
-                            SpeedTestState::Cancelled
-                        } else {
-                            SpeedTestState::Failed
-                        };
-                    } else {
-                        self.result = Some(result);
-                        self.runs_completed = self.runs_completed.saturating_add(1);
-                        self.state = SpeedTestState::Finished;
-                    }
-                }
-                Err(_) => self.state = SpeedTestState::Failed,
+        if !run.handle.is_finished() {
+            self.state = SpeedTestState::from_phase(run.phase.load(Ordering::Acquire));
+            return false;
+        }
+        let done = self.running.take().expect("checked above");
+        self.state = match done.handle.join() {
+            _ if done.cancel.load(Ordering::Acquire) => SpeedTestState::Cancelled,
+            Ok(result) if result.is_success() => {
+                self.result = Some(result);
+                SpeedTestState::Finished
             }
-            return true;
-        }
-        if let Some(started) = started_at
-            && now.duration_since(started) >= Duration::from_millis(600)
-            && self.state == SpeedTestState::MeasuringPing
-        {
-            self.state = SpeedTestState::Downloading;
-        }
-        false
+            _ => SpeedTestState::Failed,
+        };
+        true
     }
 }
 
-fn run_speed_test(cancel: Arc<AtomicBool>) -> SpeedTestResult {
-    let ping_ms = measure_ping(&cancel);
-    if cancel.load(Ordering::Acquire) {
-        return SpeedTestResult {
-            ping_ms,
-            ..Default::default()
-        };
-    }
-    let deadline = Instant::now() + Duration::from_millis(TEST_WINDOW_MS);
-    let mut handles = Vec::with_capacity(STREAM_COUNT);
-    for idx in 0..STREAM_COUNT {
-        let flag = Arc::clone(&cancel);
-        if let Ok(handle) = thread::Builder::new()
-            .name(format!("otb-speed-stream-{idx}"))
-            .spawn(move || download_stream(idx, flag, deadline))
-        {
-            handles.push(handle);
-        }
-    }
-    let mut per_stream = Vec::with_capacity(handles.len());
-    for handle in handles {
-        per_stream.push(handle.join().unwrap_or(0));
-    }
-    let elapsed = TEST_WINDOW_MS.saturating_sub(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u64,
-    );
-    SpeedTestResult {
+fn run_speed_test(
+    server: &SpeedTestServer,
+    cancel: &Arc<AtomicBool>,
+    phase: &AtomicU8,
+) -> SpeedTestResult {
+    let started = Instant::now();
+    let ping_ms = measure_ping(server, cancel);
+    let mut result = SpeedTestResult {
         ping_ms,
-        down_bps: per_stream.iter().sum(),
-        per_stream_bps: per_stream,
-        elapsed_ms: elapsed.max(1),
-        server: TEST_HOST.to_owned(),
+        server: server.name.clone(),
+        ..Default::default()
+    };
+    if cancel.load(Ordering::Acquire) {
+        return result;
     }
+    phase.store(1, Ordering::Release);
+    result.per_stream_bps = run_phase(server, cancel, download_stream);
+    result.down_bps = result.per_stream_bps.iter().sum();
+    if result.down_bps == 0 || cancel.load(Ordering::Acquire) {
+        return result;
+    }
+    phase.store(2, Ordering::Release);
+    result.up_bps = run_phase(server, cancel, upload_stream).iter().sum();
+    result.elapsed_ms = (started.elapsed().as_millis() as u64).max(1);
+    result
+}
+
+/// Runs `stream` on [`STREAM_COUNT`] threads for one measurement window and
+/// returns each stream's throughput in bytes per second.
+fn run_phase(
+    server: &SpeedTestServer,
+    cancel: &Arc<AtomicBool>,
+    stream: fn(&SpeedTestServer, &AtomicBool, Instant) -> u64,
+) -> Vec<u64> {
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(TEST_WINDOW_MS);
+    let handles: Vec<_> = (0..STREAM_COUNT)
+        .filter_map(|idx| {
+            let server = server.clone();
+            let flag = Arc::clone(cancel);
+            thread::Builder::new()
+                .name(format!("otb-speed-stream-{idx}"))
+                .spawn(move || stream(&server, &flag, deadline))
+                .ok()
+        })
+        .collect();
+    let bytes: Vec<u64> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap_or(0))
+        .collect();
+    let secs = started
+        .elapsed()
+        .min(Duration::from_millis(TEST_WINDOW_MS))
+        .as_secs_f64()
+        .max(0.1);
+    bytes.iter().map(|&b| (b as f64 / secs) as u64).collect()
 }
 
 fn resolve_host(host: &str, port: u16) -> Option<std::net::SocketAddr> {
@@ -247,8 +436,8 @@ fn resolve_host(host: &str, port: u16) -> Option<std::net::SocketAddr> {
 }
 
 /// TCP connect latency in milliseconds (`NetSpeedWidget.MeasurePing`).
-pub fn measure_ping(cancel: &AtomicBool) -> Option<u32> {
-    let addr = resolve_host(TEST_HOST, TEST_PORT)?;
+fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
+    let addr = resolve_host(&server.host, server.port)?;
     let started = Instant::now();
     let stream =
         TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_TIMEOUT_MS)).ok()?;
@@ -261,27 +450,56 @@ pub fn measure_ping(cancel: &AtomicBool) -> Option<u32> {
     }
 }
 
-fn download_stream(index: usize, cancel: Arc<AtomicBool>, deadline: Instant) -> u64 {
-    let mut cfg = http::HttpCfg::new("OpenTaskbar/1.0");
-    cfg.port = TEST_PORT;
-    let t = CONNECT_TIMEOUT_MS as u32;
-    cfg.timeouts = [t, t, t, t];
-    let path = format!("/__down?bytes=104857600&stream={index}");
+/// Bytes one stream receives before `deadline`, repeating requests until then.
+fn download_stream(server: &SpeedTestServer, cancel: &AtomicBool, deadline: Instant) -> u64 {
+    let cfg = server.http_cfg(CONNECT_TIMEOUT_MS as u32);
+    let path = server.download_request();
     let mut total = 0u64;
-    let started = Instant::now();
-    let ok = http::request_with_meta(&cfg, TEST_HOST, &path, "GET", false, |chunk| {
-        if Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
-            return false;
+    while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
+        let ok = http::request_with_meta(&cfg, &server.host, &path, "GET", false, |chunk| {
+            if Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            total = total.saturating_add(chunk.len() as u64);
+            true
+        })
+        .is_some_and(|(status, _)| (200..300).contains(&status));
+        if !ok {
+            break;
         }
-        total = total.saturating_add(chunk.len() as u64);
-        Instant::now() < deadline && !cancel.load(Ordering::Acquire)
-    })
-    .is_some_and(|(status, _)| (200..300).contains(&status));
-    if !ok {
-        return 0;
     }
-    let secs = started.elapsed().as_secs_f64().max(0.1);
-    (total as f64 / secs) as u64
+    total
+}
+
+/// Bytes one stream sends in requests that complete before `deadline`.
+fn upload_stream(server: &SpeedTestServer, cancel: &AtomicBool, deadline: Instant) -> u64 {
+    let mut size = UPLOAD_FIRST_BYTES;
+    let mut total = 0u64;
+    loop {
+        let now = Instant::now();
+        if now >= deadline || cancel.load(Ordering::Acquire) {
+            break;
+        }
+        // A request still sending at the deadline would not be counted anyway.
+        let remaining = deadline.saturating_duration_since(now).as_millis() as u32;
+        let mut cfg = server.http_cfg(remaining.max(CONNECT_TIMEOUT_MS as u32));
+        cfg.headers.push((
+            "Content-Type".to_owned(),
+            "application/octet-stream".to_owned(),
+        ));
+        cfg.body = vec![0u8; size];
+        let sent_at = Instant::now();
+        let ok = http::request(&cfg, &server.host, &server.upload_path, "POST", |_| {})
+            .is_some_and(|status| (200..300).contains(&status));
+        if !ok || Instant::now() > deadline {
+            break;
+        }
+        total = total.saturating_add(size as u64);
+        if sent_at.elapsed() < UPLOAD_GROW_BELOW {
+            size = (size * 2).min(UPLOAD_MAX_BYTES);
+        }
+    }
+    total
 }
 
 /// Formats throughput in reference style (`Mbit/s` above 1 Mbit, else `kbit/s`).
@@ -298,85 +516,87 @@ pub fn format_ping(ping_ms: Option<u32>) -> String {
     ping_ms.map_or("—".to_owned(), |ms| format!("{ms} ms"))
 }
 
-/// Builds the reference result-grid flyout (ping, aggregate, per-stream bars, retry/cancel/restart).
-pub fn build_speedtest_flyout(
+/// Speed-test section of the NetSpeed flyout: its status, the download and
+/// upload results, the remaining figures behind a details toggle, and the
+/// start / cancel / run-again button.
+pub fn speedtest_blocks(
     state: SpeedTestState,
     result: Option<&SpeedTestResult>,
-) -> FlyoutSpec {
-    let mut blocks = vec![
-        FlyoutBlock::StatRow {
-            label: loc::t("SpeedTestStatus"),
-            value: state.label(),
-        },
-        FlyoutBlock::Hero {
-            value: result.map_or_else(|| "—".to_owned(), |r| format_throughput(r.aggregate_bps())),
-            caption: Some(loc::t("SpeedTestAggregateDownload")),
-            centered: false,
-            large: true,
-            right_meta: None,
-        },
-        FlyoutBlock::MetricTiles(vec![
-            (
-                loc::t("SpeedTestPing"),
-                result.map_or_else(|| "—".to_owned(), |r| format_ping(r.ping_ms)),
-            ),
-            (
-                loc::t("SpeedTestStreams"),
-                loc::t_fmt("SpeedTestStreamsActive", &[&STREAM_COUNT.to_string()]),
-            ),
-            (
-                loc::t("SeekDuration"),
-                result.map_or_else(
-                    || "—".to_owned(),
-                    |r| format!("{:.1}s", r.elapsed_ms as f64 / 1000.0),
-                ),
-            ),
-            (
-                loc::t("SpeedTestServer"),
-                result.map_or_else(|| "Cloudflare".to_owned(), |r| r.server.clone()),
-            ),
-        ]),
-    ];
+    details_open: bool,
+    is_dark: bool,
+) -> Vec<FlyoutBlock> {
+    let mut blocks = vec![FlyoutBlock::StatRow {
+        label: loc::t("SpeedTestTitle"),
+        value: state.label(),
+    }];
     if let Some(result) = result {
-        blocks.push(FlyoutBlock::Separator);
-        let max_stream_bps = result
-            .per_stream_bps
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        for (idx, bps) in result.per_stream_bps.iter().enumerate() {
-            let ratio = (*bps as f32 / max_stream_bps as f32).clamp(0.0, 1.0);
-            blocks.push(FlyoutBlock::ProgressBar {
-                label: loc::t_fmt("SpeedTestStream", &[&(idx + 1).to_string()]),
-                value_text: format_throughput(*bps),
-                ratio,
-                tone: BarTone::Accent,
-            });
+        blocks.push(FlyoutBlock::MetricTiles(vec![
+            (
+                loc::t("SpeedTestDownload"),
+                format_throughput(result.down_bps),
+            ),
+            (loc::t("SpeedTestUpload"), format_throughput(result.up_bps)),
+        ]));
+        blocks.push(FlyoutBlock::GlyphActionRow {
+            id: SPEEDTEST_DETAILS_ID,
+            // Chevron up / down.
+            glyph: if details_open { 0xE70E } else { 0xE70D },
+            glyph_color: design::palette(is_dark).text_secondary,
+            title: loc::t("SpeedTestDetails"),
+            subtitle: None,
+            badge: None,
+        });
+        if details_open {
+            blocks.extend(result_details(result));
         }
     }
-    blocks.push(FlyoutBlock::Separator);
-    let buttons = match state {
-        SpeedTestState::Idle => vec![(1, loc::t("Start"), true)],
-        SpeedTestState::MeasuringPing | SpeedTestState::Downloading => {
-            vec![(2, loc::t("SpeedTestCancel"), true)]
+    let (action_id, action_key) = match state {
+        SpeedTestState::Idle => (SPEEDTEST_START_ID, "Start"),
+        SpeedTestState::MeasuringPing | SpeedTestState::Downloading | SpeedTestState::Uploading => {
+            (SPEEDTEST_CANCEL_ID, "SpeedTestCancel")
         }
         SpeedTestState::Finished | SpeedTestState::Cancelled | SpeedTestState::Failed => {
-            vec![(4, loc::t("SpeedTestRunAgain"), true)]
+            (SPEEDTEST_RUN_AGAIN_ID, "SpeedTestRunAgain")
         }
     };
-    blocks.push(FlyoutBlock::ButtonBar(buttons));
-    FlyoutSpec {
-        atmosphere: None,
-        title: loc::t("SpeedTestTitle"),
-        subtitle: Some(loc::t_fmt(
-            "SpeedTestParallelStreams",
-            &[&STREAM_COUNT.to_string()],
-        )),
-        width_dips: 300.0,
-        blocks,
+    blocks.push(FlyoutBlock::ButtonBar(vec![(
+        action_id,
+        loc::t(action_key),
+        true,
+    )]));
+    blocks
+}
+
+/// Latency, streams, duration, server and the per-stream download bars.
+fn result_details(result: &SpeedTestResult) -> Vec<FlyoutBlock> {
+    let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
+        (loc::t("SpeedTestPing"), format_ping(result.ping_ms)),
+        (
+            loc::t("SpeedTestStreams"),
+            loc::t_fmt("SpeedTestStreamsActive", &[&STREAM_COUNT.to_string()]),
+        ),
+        (
+            loc::t("SeekDuration"),
+            format!("{:.1}s", result.elapsed_ms as f64 / 1000.0),
+        ),
+        (loc::t("SpeedTestServer"), result.server.clone()),
+    ])];
+    let max_stream_bps = result
+        .per_stream_bps
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    for (idx, bps) in result.per_stream_bps.iter().enumerate() {
+        blocks.push(FlyoutBlock::ProgressBar {
+            label: loc::t_fmt("SpeedTestStream", &[&(idx + 1).to_string()]),
+            value_text: format_throughput(*bps),
+            ratio: (*bps as f32 / max_stream_bps as f32).clamp(0.0, 1.0),
+            tone: BarTone::Accent,
+        });
     }
+    blocks
 }
 
 #[cfg(test)]

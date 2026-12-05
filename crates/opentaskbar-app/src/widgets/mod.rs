@@ -128,8 +128,9 @@ pub use registry::{
     stats_width_dips, storage_width_dips, storage_width_dips_for, weather_width_dips,
     widget_descriptor, widget_has_flyout, widget_has_inline_settings, widget_layout, widget_name,
 };
-#[allow(unused_imports)]
-pub use speedtest::{STREAM_COUNT, SpeedTestController, SpeedTestResult, SpeedTestState};
+pub use speedtest::{
+    NET_SPEED_TEST_SERVER_SETTING, SpeedTestController, SpeedTestServer, SpeedTestState,
+};
 #[allow(unused_imports)]
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,

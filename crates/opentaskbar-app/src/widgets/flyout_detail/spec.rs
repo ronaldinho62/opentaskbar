@@ -953,8 +953,10 @@ impl WidgetRuntime {
     }
 }
 
-/// NetSpeed flyout click ids of the per-application section (the speed test
-/// owns 1..=4 and Network Settings 5).
+/// NetSpeed flyout click id of the Windows network settings button; the speed
+/// test owns 1, 2, 4 and 6.
+pub(crate) const NETWORK_SETTINGS_ID: u32 = 5;
+/// NetSpeed flyout click ids of the per-application section.
 pub(crate) const NET_APPS_NOW_ID: u32 = 20;
 pub(crate) const NET_APPS_LAST_HOUR_ID: u32 = 21;
 pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
@@ -962,6 +964,60 @@ pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
 const NET_APPS_LIMIT: usize = 5;
 
 impl WidgetRuntime {
+    /// The NetSpeed flyout: live throughput and session totals, the
+    /// per-application list when its setting is on, then the speed test.
+    pub(crate) fn netspeed_flyout(
+        &self,
+        settings: &DockSettings,
+        is_dark: bool,
+        test_details_open: bool,
+    ) -> FlyoutSpec {
+        let net = &self.net;
+        let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
+            (loc::t("NetworkDownload"), network_speed_text(net.rx_bps)),
+            (loc::t("NetworkUpload"), network_speed_text(net.tx_bps)),
+            (
+                loc::t("NetworkSessionReceived"),
+                network_total_text(net.session_rx, net.rx_bps.is_some()),
+            ),
+            (
+                loc::t("NetworkSessionSent"),
+                network_total_text(net.session_tx, net.tx_bps.is_some()),
+            ),
+        ])];
+        if let Some(since) = self.net_session_since {
+            blocks.push(FlyoutBlock::Note(loc::t_fmt(
+                "NetworkSessionSince",
+                &[&time_of_day_text(since, settings.clock_24_hour)],
+            )));
+        }
+        blocks.push(FlyoutBlock::Separator);
+        if setting_bool(settings, NET_SPEED_PER_APP_SETTING, false) {
+            blocks.append(&mut self.net_apps_blocks(is_dark));
+            blocks.push(FlyoutBlock::Separator);
+        }
+        blocks.append(&mut speedtest::speedtest_blocks(
+            self.speedtest.state(),
+            self.speedtest.result(),
+            test_details_open,
+            is_dark,
+        ));
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            NETWORK_SETTINGS_ID,
+            loc::t("NetworkSettings"),
+            false,
+        )]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: loc::t("NetworkUsageTitle"),
+            subtitle: (!net.adapter_name.is_empty())
+                .then(|| loc::t_fmt("NetworkAdapterLabel", &[&net.adapter_name])),
+            width_dips: 300.0,
+            blocks,
+        }
+    }
+
     /// Per-application section of the NetSpeed flyout (shown while its widget
     /// setting is on): the busiest apps while the network monitor runs,
     /// otherwise what it is doing or a way to retry the setup.
