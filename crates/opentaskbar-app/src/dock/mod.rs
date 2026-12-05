@@ -216,6 +216,10 @@ const HSHELL_WINDOWDESTROYED_CODE: usize = 0x0002;
 const HSHELL_WINDOWACTIVATED_CODE: usize = 0x0004;
 const HSHELL_RUDEAPPACTIVATED_CODE: usize = 0x8004;
 const HSHELL_REDRAW_CODE: usize = 0x0006;
+/// Amber of the attention cue, after Windows' flashing taskbar button.
+const ATTENTION_AMBER: design::Rgb = (0xff, 0x9f, 0x0a);
+/// Opacity of the amber tile behind an icon that asks for attention.
+const ATTENTION_TILE_ALPHA: f32 = 0.4;
 const HSHELL_FLASH_CODE: usize = 0x8006;
 const RESIZE_EDGE_DIPS: f32 = 8.0;
 const SCROLL_EDGE_W_DIPS: f32 = 28.0;

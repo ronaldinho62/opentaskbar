@@ -634,6 +634,7 @@ pub struct StackDragState {
 pub struct SlotVisuals {
     pub bg: Option<VisualNode>,
     pub(crate) active_tile: Option<VisualNode>,
+    pub(crate) attention_tile: Option<VisualNode>,
     pub(crate) secondary_icon: Option<VisualNode>,
     pub(crate) icon: VisualNode,
     pub(crate) dot: VisualNode,
@@ -819,6 +820,8 @@ pub struct DockState {
     pub pill_tray: Option<PillNodes>,
     pub(crate) icon_bubble: Option<IDCompositionSurface>,
     pub(crate) active_tile: Option<IDCompositionSurface>,
+    /// Amber tile behind an icon whose app asks for attention (any indicator style).
+    pub(crate) attention_tile: Option<IDCompositionSurface>,
     pub(crate) shell_bgs: [VisualNode; 3],
     pub(crate) shell_icons: [VisualNode; 3],
     pub(crate) shell_bg_hover: IDCompositionSurface,
@@ -1344,7 +1347,7 @@ impl DockState {
             (16.0 * dpi).ceil() as u32,
             dot_h_px,
             1.75 * dpi,
-            (0xff, 0x9f, 0x0a, 1.0),
+            (ATTENTION_AMBER.0, ATTENTION_AMBER.1, ATTENTION_AMBER.2, 1.0),
         )?;
         let badge_dot_px = (10.0 * dpi).ceil().max(6.0) as u32;
         let badge_dot_surf = dcomp.create_rounded_rect_surface(
@@ -1408,6 +1411,7 @@ impl DockState {
             pill_tray: None,
             icon_bubble: None,
             active_tile: None,
+            attention_tile: None,
             shell_bgs,
             shell_icons,
             shell_bg_hover,

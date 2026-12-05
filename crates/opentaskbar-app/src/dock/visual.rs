@@ -587,6 +587,7 @@ impl DockState {
                 self.slot_visuals.push(SlotVisuals {
                     bg: None,
                     active_tile: None,
+                    attention_tile: None,
                     secondary_icon: Some(secondary_icon),
                     icon,
                     dot,
@@ -613,6 +614,7 @@ impl DockState {
             for (node, surface) in [
                 (&mut sv.bg, &self.icon_bubble),
                 (&mut sv.active_tile, &self.active_tile),
+                (&mut sv.attention_tile, &self.attention_tile),
             ] {
                 if let Some(surface) = surface {
                     if node.is_none() {
@@ -1604,6 +1606,15 @@ impl DockState {
                 )
             })
             .and_then(Result::ok);
+        self.attention_tile = self
+            .dcomp
+            .create_rounded_rect_surface(
+                bubble_px,
+                bubble_px,
+                bubble_radius,
+                rgba(ATTENTION_AMBER, ATTENTION_TILE_ALPHA),
+            )
+            .ok();
         let shell_px = (base * dpi).ceil() as u32;
         let shell_accent = design::palette(is_dark).accent;
         if let Ok(s) = self.dcomp.create_shell_pill_surface(
@@ -1749,7 +1760,7 @@ impl DockState {
             (dot_max * dpi).ceil() as u32,
             dot_h_px,
             dot_radius * dpi,
-            (0xff, 0x9f, 0x0a, 1.0),
+            rgba(ATTENTION_AMBER, 1.0),
         ) {
             self.dot_attention = s;
         }

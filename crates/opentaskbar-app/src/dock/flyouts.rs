@@ -422,6 +422,7 @@ impl DockState {
                 for node in [
                     &self.slot_visuals[idx].bg,
                     &self.slot_visuals[idx].active_tile,
+                    &self.slot_visuals[idx].attention_tile,
                 ]
                 .into_iter()
                 .flatten()
@@ -514,6 +515,7 @@ impl DockState {
                 let attention = self.slots[idx].attention_lit();
                 if self.slot_visuals[idx].bg.is_some()
                     || self.slot_visuals[idx].active_tile.is_some()
+                    || self.slot_visuals[idx].attention_tile.is_some()
                 {
                     let bubble_scale = (pri_w / icon_size).max(0.01);
                     let drawn = bubble_px * bubble_scale;
@@ -530,6 +532,19 @@ impl DockState {
                                 x,
                                 y,
                                 active_t * desired_opacity,
+                            );
+                        } else {
+                            tile.hide();
+                        }
+                    }
+                    if let Some(tile) = &self.slot_visuals[idx].attention_tile {
+                        if attention {
+                            tile.set_rect_and_opacity(
+                                bubble_scale,
+                                bubble_scale,
+                                x,
+                                y,
+                                desired_opacity,
                             );
                         } else {
                             tile.hide();
