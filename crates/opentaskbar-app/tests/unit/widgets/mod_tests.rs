@@ -1349,3 +1349,22 @@ fn app_groups_flyout_handles_empty_groups_cleanly() {
     assert_eq!(spec.blocks.len(), 1);
     assert!(matches!(&spec.blocks[0], FlyoutBlock::Note(_)));
 }
+
+#[test]
+fn disconnected_wireless_devices_are_not_shown() {
+    let (rows, none_found) = connected_wireless_rows(vec![
+        wireless_sample("hid:1038:12E0:A", 0.75, false),
+        wireless_sample("hid:1038:12E0:B", 0.5, true),
+    ]);
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["hid:1038:12E0:A"]);
+    assert!(!none_found);
+
+    // Only last-known devices: nothing is shown, but the pass did find devices, so the
+    // PnP fallback is not needed.
+    let (rows, none_found) =
+        connected_wireless_rows(vec![wireless_sample("hid:1038:12E0:B", 0.5, true)]);
+    assert_eq!(rows.len(), 0);
+    assert!(!none_found);
+    assert!(connected_wireless_rows(Vec::new()).1);
+}

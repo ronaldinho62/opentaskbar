@@ -162,6 +162,26 @@ pub fn filter_powershell_fallback_rows(
         .collect()
 }
 
+/// Rows shown from one native pass: only devices verified as connected now, so a mouse
+/// switched to its cable or a headset turned off disappears instead of lingering as
+/// last-known. Also reports whether the pass found no device at all, which (unlike a pass
+/// with only disconnected devices) may still warrant the PnP fallback.
+pub(crate) fn connected_wireless_rows(
+    readings: Vec<wireless_battery::WirelessReading>,
+) -> (Vec<BluetoothBatteryDevice>, bool) {
+    let rows: Vec<BluetoothBatteryDevice> = readings
+        .into_iter()
+        .filter_map(wireless_reading_to_row)
+        .collect();
+    let none_found = rows.is_empty();
+    (
+        rows.into_iter()
+            .filter(BluetoothBatteryDevice::is_live)
+            .collect(),
+        none_found,
+    )
+}
+
 /// One refresh pass tagged with `generation`: native providers first, then the PowerShell PnP
 /// fallback only when they reported nothing, native Bluetooth did not merely filter out ignored
 /// devices, and Bluetooth is not disabled. A failed fallback keeps the previous rows but marks
@@ -173,14 +193,10 @@ pub fn run_wireless_refresh(
     generation: u64,
 ) {
     let outcome = wireless_battery::read_all_with_settings_forced_outcome(settings, force);
-    let rows: Vec<BluetoothBatteryDevice> = outcome
-        .readings
-        .into_iter()
-        .filter_map(wireless_reading_to_row)
-        .collect();
+    let (rows, native_rows_empty) = connected_wireless_rows(outcome.readings);
     let snapshot = if should_run_powershell_fallback(
         settings,
-        rows.is_empty(),
+        native_rows_empty,
         outcome.had_native_bluetooth,
     ) {
         telemetry::query_bluetooth_battery_powershell()

@@ -736,6 +736,19 @@ pub unsafe extern "system" fn wnd_proc(
             // SAFETY: forward the original, unchanged window message to default processing.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE => {
+            // A device was added or removed (for example a wireless mouse switched to its
+            // cable): re-probe wireless batteries now instead of waiting for the next poll.
+            // Bursts of notifications coalesce into one queued refresh.
+            if wparam as u32 == windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVNODES_CHANGED
+                && state.settings.is_widget_enabled("bluetoothbattery")
+            {
+                state
+                    .widget_runtime
+                    .refresh_bluetooth_devices_forced(&state.settings);
+            }
+            1
+        }
         WM_POWERBROADCAST => {
             if wparam as u32 == PBT_POWERSETTINGCHANGE && lparam != 0 {
                 let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
