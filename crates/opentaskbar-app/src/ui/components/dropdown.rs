@@ -119,6 +119,10 @@ pub fn dropdown_option_row(
         div()
             .id(SharedString::from(format!("{id}-{opt_index}")))
             .w_full()
+            // Rows live in a height-capped flex column: without this a wrapped
+            // two-line label would shrink the row to `min_h` and overlap its
+            // neighbours instead of scrolling.
+            .flex_shrink_0()
             .min_h(px(fonts::control_min_height(min_h, CONTROL_FONT_SIZE, 4.0)))
             .px(px(9.0))
             .py(px(5.0))
