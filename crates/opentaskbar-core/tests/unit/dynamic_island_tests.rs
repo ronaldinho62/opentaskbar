@@ -351,11 +351,31 @@ fn dock_display_placement_keeps_the_widget_on_one_taskbar() {
     placements.insert("Clock".to_owned(), r"dock:\\.\DISPLAY2".to_owned());
     placements.insert("Weather".to_owned(), r"both:\\.\DISPLAY2".to_owned());
 
-    assert!(dock_display_allows_widget(&placements, "clock", r"\\.\display2"));
-    assert!(!dock_display_allows_widget(&placements, "clock", r"\\.\DISPLAY1"));
+    assert!(dock_display_allows_widget(
+        &placements,
+        "clock",
+        r"\\.\display2"
+    ));
+    assert!(!dock_display_allows_widget(
+        &placements,
+        "clock",
+        r"\\.\DISPLAY1"
+    ));
     // Island and shared placements never restrict the taskbar copy.
-    assert!(dock_display_allows_widget(&placements, "weather", r"\\.\DISPLAY1"));
-    assert!(dock_display_allows_widget(&placements, "media", r"\\.\DISPLAY1"));
+    assert!(dock_display_allows_widget(
+        &placements,
+        "weather",
+        r"\\.\DISPLAY1"
+    ));
+    assert!(dock_display_allows_widget(
+        &placements,
+        "media",
+        r"\\.\DISPLAY1"
+    ));
     // A taskbar-only placement does not put the widget on any island.
-    assert!(!is_assigned_to_display(&placements, "clock", r"\\.\DISPLAY2"));
+    assert!(!is_assigned_to_display(
+        &placements,
+        "clock",
+        r"\\.\DISPLAY2"
+    ));
 }
