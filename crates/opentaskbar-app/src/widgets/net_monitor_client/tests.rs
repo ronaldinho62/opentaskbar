@@ -2,9 +2,12 @@ use super::*;
 
 #[test]
 fn an_installed_helper_is_started_and_a_missing_one_is_offered() {
-    assert_eq!(after_job(JobResult::Installed(true)), Step::Run(Job::Start));
     assert_eq!(
-        after_job(JobResult::Installed(false)),
+        after_job(JobResult::Installed(true), false),
+        Step::Run(Job::Start)
+    );
+    assert_eq!(
+        after_job(JobResult::Installed(false), false),
         Step::Settle(NetMonitorStatus::NotInstalled)
     );
 }
@@ -12,11 +15,11 @@ fn an_installed_helper_is_started_and_a_missing_one_is_offered() {
 #[test]
 fn a_started_helper_waits_for_its_first_snapshot() {
     assert_eq!(
-        after_job(JobResult::Started(true)),
+        after_job(JobResult::Started(true), false),
         Step::Settle(NetMonitorStatus::Starting)
     );
     assert_eq!(
-        after_job(JobResult::Started(false)),
+        after_job(JobResult::Started(false), false),
         Step::Settle(NetMonitorStatus::Failed)
     );
 }
@@ -24,20 +27,20 @@ fn a_started_helper_waits_for_its_first_snapshot() {
 #[test]
 fn setup_results_lead_to_the_matching_state() {
     assert_eq!(
-        after_job(JobResult::Configured(SetupAction::Install, true)),
+        after_job(JobResult::Configured(SetupAction::Install, true), false),
         Step::Run(Job::Start)
     );
     assert_eq!(
-        after_job(JobResult::Configured(SetupAction::Install, false)),
+        after_job(JobResult::Configured(SetupAction::Install, false), false),
         Step::Settle(NetMonitorStatus::Failed)
     );
     assert_eq!(
-        after_job(JobResult::Configured(SetupAction::Uninstall, true)),
+        after_job(JobResult::Configured(SetupAction::Uninstall, true), false),
         Step::Settle(NetMonitorStatus::NotInstalled)
     );
     // A declined removal re-reads what is installed instead of assuming.
     assert_eq!(
-        after_job(JobResult::Configured(SetupAction::Uninstall, false)),
+        after_job(JobResult::Configured(SetupAction::Uninstall, false), false),
         Step::Run(Job::Check)
     );
 }
@@ -84,4 +87,32 @@ fn a_new_client_is_idle_and_shows_current_rates() {
     assert_eq!(client.status(), NetMonitorStatus::Idle);
     assert_eq!(client.window(), TrafficWindow::Now);
     assert_eq!(client.rows(5), []);
+}
+
+#[test]
+fn a_missing_helper_is_installed_only_right_after_turning_the_list_on() {
+    let install = Step::Run(Job::Setup(SetupAction::Install));
+    assert_eq!(after_job(JobResult::Installed(false), true), install);
+    // A removal that finished while the list was turned on again is undone.
+    assert_eq!(
+        after_job(JobResult::Configured(SetupAction::Uninstall, true), true),
+        install
+    );
+    // Results that need no install are unaffected.
+    assert_eq!(
+        after_job(JobResult::Installed(true), true),
+        Step::Run(Job::Start)
+    );
+    assert_eq!(
+        after_job(JobResult::Started(false), true),
+        Step::Settle(NetMonitorStatus::Failed)
+    );
+}
+
+#[test]
+fn removing_shows_as_configuring_the_uninstall() {
+    assert_eq!(
+        Job::Remove.status(),
+        NetMonitorStatus::Configuring(SetupAction::Uninstall)
+    );
 }

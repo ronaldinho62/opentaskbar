@@ -699,6 +699,8 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             "{id} should open its flyout on direct click"
         );
     }
+    // The flyout opener refuses widgets the registry marks flyout-free.
+    assert!(widget_has_flyout("netspeed"));
     assert!(!widget_has_flyout("bluetoothbattery"));
     assert_eq!(
         runtime.handle_direct_click_with_launcher(

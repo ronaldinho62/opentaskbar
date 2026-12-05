@@ -1011,7 +1011,10 @@ impl WidgetRuntime {
                 self.net_up_history.clear();
             }
             self.poll_speedtest(now);
-            self.net_monitor.poll(now);
+            self.net_monitor.sync(
+                now,
+                setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
+            );
         }
         if settings.is_widget_enabled("weather") {
             if !self

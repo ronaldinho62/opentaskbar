@@ -277,7 +277,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetNetSpeed",
         "System & Hardware",
         156.0,
-        false,
+        true,
         true,
         HardwareNeed::Network,
         ShrinkPriority::Early,

@@ -403,13 +403,22 @@ impl SettingsView {
                     ),
                 ]
             }
-            "netspeed" => vec![self.target_row(
-                "NetSpeedCompactMode",
-                t,
-                Some("\u{E8A9}"),
-                loc::t("NetSpeedCompactMode"),
-                self.widget_bool_switch("sw-netspeed-compact", t, "NetSpeedCompactMode", cx),
-            )],
+            "netspeed" => vec![
+                self.target_row(
+                    "NetSpeedCompactMode",
+                    t,
+                    Some("\u{E8A9}"),
+                    loc::t("NetSpeedCompactMode"),
+                    self.widget_bool_switch("sw-netspeed-compact", t, "NetSpeedCompactMode", cx),
+                ),
+                self.target_row(
+                    "NetSpeedPerAppUsage",
+                    t,
+                    Some("\u{E7FC}"),
+                    loc::t("NetSpeedPerAppUsage"),
+                    self.widget_bool_switch("sw-netspeed-per-app", t, "NetSpeedPerAppUsage", cx),
+                ),
+            ],
             "storage" => vec![self.target_row(
                 "StorageCompactMode",
                 t,

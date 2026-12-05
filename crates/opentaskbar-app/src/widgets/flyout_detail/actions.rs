@@ -350,6 +350,7 @@ impl WidgetRuntime {
             }
             // `NetSpeedWidget`: live throughput + 6-stream speed test with cancel/retry/restart.
             "netspeed" => {
+                let per_app = setting_bool(settings, NET_SPEED_PER_APP_SETTING, false);
                 let build = |runtime: &Self| {
                     let mut spec = speedtest::build_speedtest_flyout(
                         runtime.speedtest.state(),
@@ -391,8 +392,10 @@ impl WidgetRuntime {
                         ]),
                         FlyoutBlock::Separator,
                     ];
-                    blocks.append(&mut runtime.net_apps_blocks(is_dark));
-                    blocks.push(FlyoutBlock::Separator);
+                    if per_app {
+                        blocks.append(&mut runtime.net_apps_blocks(is_dark));
+                        blocks.push(FlyoutBlock::Separator);
+                    }
                     blocks.append(&mut spec.blocks);
                     blocks.push(FlyoutBlock::ButtonBar(vec![(
                         5,
@@ -436,14 +439,12 @@ impl WidgetRuntime {
                         self.net_monitor.enable(Instant::now());
                         LiveOutcome::Update(build(self))
                     }
-                    LiveEvent::Click(NET_APPS_DISABLE_ID) => {
-                        self.net_monitor.disable(Instant::now());
-                        LiveOutcome::Update(build(self))
-                    }
                     _ => {
                         let now = Instant::now();
                         self.poll_speedtest(now);
-                        self.net_monitor.poll(now);
+                        if per_app {
+                            self.net_monitor.poll(now);
+                        }
                         LiveOutcome::Update(build(self))
                     }
                 });

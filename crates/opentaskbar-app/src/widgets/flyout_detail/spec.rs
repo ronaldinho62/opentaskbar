@@ -3,7 +3,6 @@
 use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
 use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
-use opentaskbar_platform::net_monitor::setup::SetupAction;
 
 impl WidgetRuntime {
     pub(crate) fn weather_spec(
@@ -959,14 +958,13 @@ impl WidgetRuntime {
 pub(crate) const NET_APPS_NOW_ID: u32 = 20;
 pub(crate) const NET_APPS_LAST_HOUR_ID: u32 = 21;
 pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
-pub(crate) const NET_APPS_DISABLE_ID: u32 = 23;
 /// Applications listed in the NetSpeed flyout.
 const NET_APPS_LIMIT: usize = 5;
 
 impl WidgetRuntime {
-    /// Per-application section of the NetSpeed flyout: the busiest apps while
-    /// the network monitor runs, otherwise what it is doing or the way to turn
-    /// it on.
+    /// Per-application section of the NetSpeed flyout (shown while its widget
+    /// setting is on): the busiest apps while the network monitor runs,
+    /// otherwise what it is doing or a way to retry the setup.
     pub(crate) fn net_apps_blocks(&self, is_dark: bool) -> Vec<FlyoutBlock> {
         let pal = design::palette(is_dark);
         let monitor = &self.net_monitor;
@@ -980,29 +978,19 @@ impl WidgetRuntime {
             NetMonitorStatus::Idle
             | NetMonitorStatus::Checking
             | NetMonitorStatus::Starting
-            | NetMonitorStatus::Configuring(SetupAction::Install) => {
+            | NetMonitorStatus::Configuring(_) => {
                 (loc::t("NetworkAppsStarting"), pal.text_secondary)
-            }
-            NetMonitorStatus::Configuring(SetupAction::Uninstall) => {
-                (loc::t("NetworkAppsTurningOff"), pal.text_secondary)
             }
             NetMonitorStatus::NotInstalled => (loc::t("WidgetDetailOff"), pal.text_secondary),
             NetMonitorStatus::NeedsUpdate => (loc::t("NetworkAppsNeedsUpdate"), pal.warning),
             NetMonitorStatus::Failed => (loc::t("NetworkAppsFailed"), pal.danger),
         };
-        let installed = matches!(
-            status,
-            NetMonitorStatus::Starting
-                | NetMonitorStatus::Running
-                | NetMonitorStatus::NeedsUpdate
-                | NetMonitorStatus::Failed
-        );
         let mut blocks = vec![FlyoutBlock::StatusHeader {
             title: loc::t("NetworkAppsTitle"),
             status_label,
             status_color,
-            action_id: installed.then_some(NET_APPS_DISABLE_ID),
-            action_label: installed.then(|| loc::t("NetworkAppsTurnOff")),
+            action_id: None,
+            action_label: None,
         }];
         match status {
             NetMonitorStatus::Running => {

@@ -15,6 +15,8 @@ use crate::widgets::telemetry::{
     AppTrafficRow, AppTrafficTracker, TrafficWindow, identify_traffic_process,
 };
 
+/// Widget setting that turns the per-application list on.
+pub const NET_SPEED_PER_APP_SETTING: &str = "NetSpeedPerAppUsage";
 /// How long a started helper may take to publish its first snapshot.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Restarts of a helper that went away while the dock was reading it.
@@ -47,6 +49,8 @@ enum Job {
     Check,
     Start,
     Setup(SetupAction),
+    /// Stops the helper and removes it when it is installed; prompts only then.
+    Remove,
 }
 
 impl Job {
@@ -55,6 +59,7 @@ impl Job {
             Self::Check => NetMonitorStatus::Checking,
             Self::Start => NetMonitorStatus::Starting,
             Self::Setup(action) => NetMonitorStatus::Configuring(action),
+            Self::Remove => NetMonitorStatus::Configuring(SetupAction::Uninstall),
         }
     }
 
@@ -63,6 +68,10 @@ impl Job {
             Self::Check => JobResult::Installed(setup::is_installed()),
             Self::Start => JobResult::Started(setup::start()),
             Self::Setup(action) => JobResult::Configured(action, setup::request(action)),
+            Self::Remove => JobResult::Configured(
+                SetupAction::Uninstall,
+                !setup::is_installed() || setup::request(SetupAction::Uninstall),
+            ),
         }
     }
 }
@@ -81,10 +90,17 @@ enum Step {
     Settle(NetMonitorStatus),
 }
 
-fn after_job(result: JobResult) -> Step {
+/// `install_if_missing` is set right after the user turned the list on: a
+/// missing helper is then installed, which is the one prompt they expect.
+fn after_job(result: JobResult, install_if_missing: bool) -> Step {
     match result {
         JobResult::Installed(true) | JobResult::Configured(SetupAction::Install, true) => {
             Step::Run(Job::Start)
+        }
+        JobResult::Installed(false) | JobResult::Configured(SetupAction::Uninstall, true)
+            if install_if_missing =>
+        {
+            Step::Run(Job::Setup(SetupAction::Install))
         }
         JobResult::Installed(false) | JobResult::Configured(SetupAction::Uninstall, true) => {
             Step::Settle(NetMonitorStatus::NotInstalled)
@@ -109,6 +125,10 @@ pub struct NetMonitorClient {
     last_read: Option<Instant>,
     restarts: u8,
     window: TrafficWindow,
+    /// The per-application setting as of the previous sync; `None` before the
+    /// first one, so a setting that was already on never prompts by itself.
+    wanted: Option<bool>,
+    install_if_missing: bool,
 }
 
 impl Default for NetMonitorClient {
@@ -122,6 +142,8 @@ impl Default for NetMonitorClient {
             last_read: None,
             restarts: 0,
             window: TrafficWindow::default(),
+            wanted: None,
+            install_if_missing: false,
         }
     }
 }
@@ -144,7 +166,24 @@ impl NetMonitorClient {
         self.tracker.rows(self.window, limit)
     }
 
-    /// Advances the monitor; called on every poll while NetSpeed is enabled.
+    /// Follows the per-application setting; called on every poll while
+    /// NetSpeed is enabled. Turning it on installs a missing helper (one UAC
+    /// prompt); turning it off stops the helper and removes it (one more).
+    pub fn sync(&mut self, now: Instant, wanted: bool) {
+        match (self.wanted.replace(wanted), wanted) {
+            (Some(false), true) => self.install_if_missing = true,
+            (Some(true), false) => self.turn_off(now),
+            _ => {}
+        }
+        if wanted {
+            self.poll(now);
+        } else {
+            self.finish_job(now);
+        }
+    }
+
+    /// Advances a monitor the user wants: reads the helper, or follows the
+    /// background job that installs or starts it.
     pub fn poll(&mut self, now: Instant) {
         if self.status == NetMonitorStatus::Idle {
             self.run(Job::Check, now);
@@ -169,12 +208,14 @@ impl NetMonitorClient {
         }
     }
 
-    /// Stops and removes the helper (one UAC prompt).
-    pub fn disable(&mut self, now: Instant) {
-        if self.job.is_none() {
-            self.forget_helper();
-            self.run(Job::Setup(SetupAction::Uninstall), now);
-        }
+    /// A job still in flight is abandoned: its result no longer matters.
+    fn turn_off(&mut self, now: Instant) {
+        setup::stop();
+        self.job = None;
+        self.install_if_missing = false;
+        self.restarts = 0;
+        self.forget_helper();
+        self.run(Job::Remove, now);
     }
 
     /// The NetSpeed widget was disabled: stop the helper and drop every reading.
@@ -228,7 +269,16 @@ impl NetMonitorClient {
             }
         };
         self.job = None;
-        match after_job(result) {
+        if self.wanted == Some(false) {
+            // The removal finished; whatever it did, nothing is shown or read.
+            self.status = NetMonitorStatus::Idle;
+            return;
+        }
+        let step = after_job(result, self.install_if_missing);
+        if step != Step::Run(Job::Check) {
+            self.install_if_missing = false;
+        }
+        match step {
             Step::Run(next) => self.run(next, now),
             Step::Settle(status) => self.status = status,
         }
