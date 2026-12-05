@@ -154,14 +154,14 @@ fn reset_clears_cached_start_window() {
         closed_at: Some(now),
         pressed_at: Some(now),
         start_window: 0x1234,
-        closed_window: 0x1234,
+        closed_windows: DismissedWindows([0x1234, 0, 0, 0]),
     };
     reset_inner(&mut inner);
     assert!(!inner.is_open);
     assert_eq!(inner.closed_at, None);
     assert_eq!(inner.pressed_at, None);
     assert_eq!(inner.start_window, 0);
-    assert_eq!(inner.closed_window, 0);
+    assert_eq!(inner.closed_windows, DismissedWindows::NONE);
 }
 
 #[test]
@@ -231,33 +231,40 @@ fn host_cache_expires_after_two_seconds() {
 #[test]
 fn cloaked_live_window_counts_as_open_until_dismissed() {
     let hwnd = 0x42usize;
+    let none = DismissedWindows::NONE;
+    let mut this_one = DismissedWindows::NONE;
+    this_one.insert(hwnd);
     // On-screen Start counts in both the strict hook and the live query.
     assert!(window_counts_as_open(
-        hwnd, 0, true, true, false, false, true
+        hwnd, none, true, true, false, false, true
     ));
     assert!(window_counts_as_open(
-        hwnd, 0, true, true, false, true, true
+        hwnd, none, true, true, false, true, true
     ));
     // Cloaked but alive: only the live query counts it (Alt+Tab).
     assert!(!window_counts_as_open(
-        hwnd, 0, true, true, true, false, true
+        hwnd, none, true, true, true, false, true
     ));
-    assert!(window_counts_as_open(hwnd, 0, true, true, true, true, true));
+    assert!(window_counts_as_open(
+        hwnd, none, true, true, true, true, true
+    ));
     // A real CLOAKED dismissal excludes that same handle from live checks.
     assert!(!window_counts_as_open(
-        hwnd, hwnd, true, true, true, true, true
+        hwnd, this_one, true, true, true, true, true
     ));
     // Dead / hidden / unrelated-process windows never count.
     assert!(!window_counts_as_open(
-        hwnd, 0, false, true, true, true, true
+        hwnd, none, false, true, true, true, true
     ));
     assert!(!window_counts_as_open(
-        hwnd, 0, true, false, true, true, true
+        hwnd, none, true, false, true, true, true
     ));
     assert!(!window_counts_as_open(
-        hwnd, 0, true, true, true, true, false
+        hwnd, none, true, true, true, true, false
     ));
-    assert!(!window_counts_as_open(0, 0, true, true, true, true, true));
+    assert!(!window_counts_as_open(
+        0, none, true, true, true, true, true
+    ));
 }
 
 #[test]
@@ -338,23 +345,23 @@ fn mark_closed_window_clears_open_state_and_excludes_cloaked_handle() {
     if let Ok(mut state) = STATE.lock() {
         state.is_open = true;
         state.start_window = hwnd;
-        state.closed_window = 0;
+        state.closed_windows = DismissedWindows::NONE;
     }
     assert!(is_open());
 
     mark_closed_window(hwnd);
 
     assert!(!is_open());
-    let (closed_window, has_closed_at) = STATE
+    let (closed_windows, has_closed_at) = STATE
         .lock()
-        .map(|s| (s.closed_window, s.closed_at.is_some()))
-        .unwrap_or((0, false));
-    assert_eq!(closed_window, hwnd);
+        .map(|s| (s.closed_windows, s.closed_at.is_some()))
+        .unwrap_or((DismissedWindows::NONE, false));
+    assert!(closed_windows.contains(hwnd));
     assert!(has_closed_at);
-    // Cloaked handle matching closed_window must no longer count as open.
+    // A dismissed cloaked handle must no longer count as open.
     assert!(!window_counts_as_open(
         hwnd,
-        closed_window,
+        closed_windows,
         true,
         true,
         true,
@@ -440,26 +447,37 @@ fn state_change_callback_swallows_panics_across_winevent_boundary() {
 }
 
 #[test]
-fn open_flag_is_stale_only_without_a_live_window_or_a_dismissal_at_the_press() {
-    let press = Instant::now() + Duration::from_secs(1);
-    // Nothing live and no recent dismissal: the cached flag is stale.
-    assert!(open_flag_is_stale(false, None, press));
-    assert!(open_flag_is_stale(
-        false,
-        Some(press - Duration::from_millis(500)),
-        press
+fn every_window_cloaked_by_one_close_stays_dismissed() {
+    // Windows 11 cloaks three Start windows per close; an earlier one must not
+    // read as "open" once a later one is recorded, or the next click is lost.
+    let windows = [0x1027e_usize, 0x10280, 0x304b8];
+    let mut dismissed = DismissedWindows::NONE;
+    for hwnd in windows {
+        dismissed.insert(hwnd);
+    }
+    for hwnd in windows {
+        assert!(dismissed.contains(hwnd));
+        assert!(!window_counts_as_open(
+            hwnd, dismissed, true, true, true, true, true
+        ));
+    }
+    assert!(window_counts_as_open(
+        0x999, dismissed, true, true, true, true, true
     ));
-    // A live (possibly Alt+Tab-cloaked) Start window keeps the close path.
-    assert!(!open_flag_is_stale(true, None, press));
-    // Start light-dismissed by this very press: the click still closes it.
-    assert!(!open_flag_is_stale(
-        false,
-        Some(press + Duration::from_millis(40)),
-        press
-    ));
-    assert!(!open_flag_is_stale(
-        false,
-        Some(press - Duration::from_millis(60)),
-        press
-    ));
+    assert!(!dismissed.contains(0));
+}
+
+#[test]
+fn dismissed_windows_are_bounded_and_deduplicated() {
+    let mut dismissed = DismissedWindows::NONE;
+    dismissed.insert(1);
+    dismissed.insert(1);
+    dismissed.insert(0);
+    assert_eq!(dismissed, DismissedWindows([1, 0, 0, 0]));
+    for hwnd in 2..=5 {
+        dismissed.insert(hwnd);
+    }
+    // The oldest handle makes room for the newest.
+    assert!(!dismissed.contains(1));
+    assert!((2..=5).all(|hwnd| dismissed.contains(hwnd)));
 }

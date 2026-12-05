@@ -108,11 +108,35 @@ struct Inner {
     closed_at: Option<Instant>,
     pressed_at: Option<Instant>,
     start_window: usize,
-    /// The window a real CLOAKED event dismissed. A cloaked handle is normally
+    /// The windows a real CLOAKED event dismissed. A cloaked handle is normally
     /// still alive, so it must be excluded from live "open" checks until an
     /// UNCLOAKED event clears it — otherwise a genuine close would toggle
     /// straight back open on the next press.
-    closed_window: usize,
+    closed_windows: DismissedWindows,
+}
+
+/// Start host windows dismissed by the current close. Windows 11 cloaks
+/// several Start windows per close (three on current builds), all still alive
+/// and visible; remembering only the last one let an earlier one read as
+/// "open", so the next Start click closed nothing instead of opening Start.
+/// Bounded: the oldest handle is dropped once the slots are full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DismissedWindows([usize; 4]);
+
+impl DismissedWindows {
+    const NONE: Self = Self([0; 4]);
+
+    fn contains(self, hwnd: usize) -> bool {
+        hwnd != 0 && self.0.contains(&hwnd)
+    }
+
+    fn insert(&mut self, hwnd: usize) {
+        if hwnd == 0 || self.contains(hwnd) {
+            return;
+        }
+        self.0.rotate_right(1);
+        self.0[0] = hwnd;
+    }
 }
 
 static STATE: Mutex<Inner> = Mutex::new(Inner {
@@ -120,7 +144,7 @@ static STATE: Mutex<Inner> = Mutex::new(Inner {
     closed_at: None,
     pressed_at: None,
     start_window: 0,
-    closed_window: 0,
+    closed_windows: DismissedWindows::NONE,
 });
 /// Dock and live Start-button rect captured at press time. Kept separate from
 /// `Inner` because the open/close state tests construct `Inner` directly.
@@ -248,7 +272,7 @@ fn host_cache_entry_fresh(sampled_at: Instant, now: Instant) -> bool {
 #[must_use]
 fn window_counts_as_open(
     hwnd: usize,
-    dismissed_hwnd: usize,
+    dismissed: DismissedWindows,
     alive: bool,
     visible: bool,
     cloaked: bool,
@@ -256,7 +280,7 @@ fn window_counts_as_open(
     host_is_start: bool,
 ) -> bool {
     hwnd != 0
-        && hwnd != dismissed_hwnd
+        && !dismissed.contains(hwnd)
         && alive
         && visible
         && host_is_start
@@ -411,7 +435,7 @@ fn is_on_screen(hwnd: HWND) -> bool {
 struct EnumContext {
     windows: Vec<usize>,
     pid: Option<u32>,
-    dismissed: usize,
+    dismissed: DismissedWindows,
     include_cloaked: bool,
 }
 
@@ -423,7 +447,7 @@ struct EnumContext {
 fn find_start_windows_with(
     pid: Option<u32>,
     include_cloaked: bool,
-    dismissed: usize,
+    dismissed: DismissedWindows,
 ) -> Vec<usize> {
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
         unsafe {
@@ -467,13 +491,16 @@ fn find_start_windows_with(
 
 /// Strict, on-screen-only enumeration used by the CLOAKED hook.
 fn find_visible_start_windows(pid: Option<u32>) -> Vec<usize> {
-    find_start_windows_with(pid, false, 0)
+    find_start_windows_with(pid, false, DismissedWindows::NONE)
 }
 
 /// Live query across all host processes: cloaked-but-live Start windows count
 /// as open (Alt+Tab), while a genuinely dismissed handle does not.
 pub fn find_start_menu_windows() -> Vec<usize> {
-    let dismissed = STATE.lock().map(|state| state.closed_window).unwrap_or(0);
+    let dismissed = STATE
+        .lock()
+        .map(|state| state.closed_windows)
+        .unwrap_or(DismissedWindows::NONE);
     find_start_windows_with(None, true, dismissed)
 }
 
@@ -482,8 +509,8 @@ pub fn find_start_menu_windows() -> Vec<usize> {
 fn cached_start_is_open() -> bool {
     let (hwnd, dismissed) = STATE
         .lock()
-        .map(|state| (state.start_window, state.closed_window))
-        .unwrap_or((0, 0));
+        .map(|state| (state.start_window, state.closed_windows))
+        .unwrap_or((0, DismissedWindows::NONE));
     if hwnd == 0 {
         return false;
     }
@@ -514,7 +541,7 @@ fn mark_open() -> bool {
         state.closed_at = closed_at;
         // The same HWND is alive but cloaked after a genuine close; an
         // UNCLOAKED event is the only signal that clears that exclusion.
-        state.closed_window = 0;
+        state.closed_windows = DismissedWindows::NONE;
     }
     transitioned
 }
@@ -582,9 +609,7 @@ pub fn mark_closed_window(hwnd: usize) {
         was_open = state.is_open;
         state.is_open = false;
         state.closed_at = Some(Instant::now());
-        if hwnd != 0 {
-            state.closed_window = hwnd;
-        }
+        state.closed_windows.insert(hwnd);
     }
     if should_notify_state_changed(was_open, false, 0, 0) {
         notify_state_changed(false, 0);
@@ -803,7 +828,11 @@ unsafe extern "system" fn on_cloak_event(
                 state.closed_at = closed_at;
                 // Exclude this cloaked handle from live open checks until it
                 // uncloaks again, so a real dismissal still toggles correctly.
-                state.closed_window = if is_open { 0 } else { hwnd as usize };
+                if is_open {
+                    state.closed_windows = DismissedWindows::NONE;
+                } else {
+                    state.closed_windows.insert(hwnd as usize);
+                }
             }
             let effective_next = if is_open { next_hwnd } else { 0 };
             if should_notify_state_changed(was_open, is_open, prev_hwnd, effective_next) {
@@ -1024,37 +1053,6 @@ pub fn was_open_at_press(now: Instant) -> bool {
     was_open_at_press_impl(is_open, is_open_now(), closed_at, press)
 }
 
-/// Clears a cached open flag that no live Start window backs any more. A
-/// CLOAKED event that still saw a second, animating Start window keeps the flag
-/// set, and that window can then hide without a cloak of its own; the next
-/// Start press would "close" a menu that is already gone and do nothing. A real
-/// dismissal around the press (Start light-dismisses on mouse-down) still
-/// counts as open, so that click keeps closing Start. Returns `true` when the
-/// flag was stale and has been cleared.
-pub fn clear_stale_open(now: Instant) -> bool {
-    let (closed_at, pressed_at) = STATE
-        .lock()
-        .map(|state| (state.closed_at, state.pressed_at))
-        .unwrap_or((None, None));
-    let press = resolve_press_at(pressed_at, now);
-    if !open_flag_is_stale(is_open_now(), closed_at, press) {
-        return false;
-    }
-    let mut was_open = false;
-    if let Ok(mut state) = STATE.lock() {
-        was_open = state.is_open;
-        state.is_open = false;
-    }
-    if should_notify_state_changed(was_open, false, 0, 0) {
-        notify_state_changed(false, 0);
-    }
-    true
-}
-
-fn open_flag_is_stale(open_now: bool, closed_at: Option<Instant>, press: Instant) -> bool {
-    !open_now && !closed_at.is_some_and(|closed| within_grace(closed, press))
-}
-
 /// Back-compatible form of the `WasOpenAtPress(openNow, pressTimestamp)`
 /// API, kept for callers that already supply a live open query.
 pub fn was_open_at_press_with(open_now: bool, press: Instant) -> bool {
@@ -1071,7 +1069,7 @@ fn reset_inner(state: &mut Inner) {
     state.pressed_at = None;
     // A stale HWND must not be fed to close_start on the next toggle.
     state.start_window = 0;
-    state.closed_window = 0;
+    state.closed_windows = DismissedWindows::NONE;
 }
 
 pub fn reset() {
