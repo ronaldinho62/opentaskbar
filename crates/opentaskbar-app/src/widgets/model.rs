@@ -178,6 +178,8 @@ pub struct WidgetRuntime {
     /// flyout reads the last successfully fetched spend / breakdown / reset / plan / limit data.
     pub(crate) ai_full: Arc<Mutex<HashMap<String, (Instant, telemetry::AiFullDetail)>>>,
     pub(crate) ai_full_in_flight: Arc<Mutex<HashSet<String>>>,
+    /// Earliest automatic retry after a failed full-detail fetch, keyed by provider id.
+    pub(crate) ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
     pub(crate) media_session: Arc<Mutex<telemetry::MediaSessionSnapshot>>,
     /// Revision-gated ambient color palette extracted from `media_session.cover_pixels`.
     pub(crate) media_palette: Mutex<media_ambient::AmbientPaletteCache>,
@@ -319,6 +321,7 @@ impl WidgetRuntime {
             ai_usage: Arc::new(Mutex::new(telemetry::AiUsageCache::default())),
             ai_full: Arc::new(Mutex::new(HashMap::new())),
             ai_full_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            ai_full_retry_at: Arc::new(Mutex::new(HashMap::new())),
             media_session: Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default())),
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),
             media_timeline: MediaTimeline::default(),

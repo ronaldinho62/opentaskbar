@@ -567,3 +567,89 @@ fn hwinfo_cpu_temperature_is_absent_without_live_sensor_data() {
     truncated.truncate(48 + 100);
     assert_eq!(parse_cpu_temperature(&truncated), None);
 }
+
+fn claude_window(label: &str, used: f32, reset_unix_ms: Option<i64>) -> AiWindowData {
+    AiWindowData {
+        label: label.to_owned(),
+        used,
+        reset_text: "1h".to_owned(),
+        reset_unix_ms,
+    }
+}
+
+#[test]
+fn failed_ai_fetch_keeps_recent_readings_until_their_window_resets() {
+    let now_ms = 1_000_000;
+    let previous = AiUsageSnapshot {
+        windows: vec![
+            claude_window("5h", 0.4, Some(now_ms - 1)),
+            claude_window("7d", 0.2, Some(now_ms + 60_000)),
+        ],
+        last_fetch: Some(Instant::now()),
+        data_at: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+    // A rate-limited fetch returns credentials but no readings.
+    let failed = AiUsageSnapshot {
+        last_fetch: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+
+    let merged = merge_ai_snapshot(Some(&previous), failed.clone(), now_ms);
+    // The 5h window already reset, so only the still-current 7d reading survives.
+    assert_eq!(merged.windows.len(), 1);
+    assert_eq!(merged.windows[0].label, "7d");
+    assert_eq!(merged.data_at, previous.data_at);
+
+    // Signed out: never show the previous account's readings.
+    let signed_out = AiUsageSnapshot {
+        has_cred: false,
+        ..failed.clone()
+    };
+    assert!(
+        merge_ai_snapshot(Some(&previous), signed_out, now_ms)
+            .windows
+            .is_empty()
+    );
+
+    // Readings older than the bounded TTL are dropped instead of shown indefinitely.
+    let old = AiUsageSnapshot {
+        data_at: Instant::now().checked_sub(Duration::from_mins(31)),
+        ..previous.clone()
+    };
+    assert!(
+        merge_ai_snapshot(Some(&old), failed, now_ms)
+            .windows
+            .is_empty()
+    );
+}
+
+#[test]
+fn successful_ai_fetch_replaces_previous_readings() {
+    let previous = AiUsageSnapshot {
+        windows: vec![claude_window("5h", 0.9, None)],
+        data_at: Some(Instant::now()),
+        has_cred: true,
+        ..Default::default()
+    };
+    let fetched_at = Instant::now();
+    let next = AiUsageSnapshot {
+        windows: vec![claude_window("5h", 0.1, None)],
+        last_fetch: Some(fetched_at),
+        has_cred: true,
+        ..Default::default()
+    };
+    let merged = merge_ai_snapshot(Some(&previous), next, 0);
+    assert!((merged.windows[0].used - 0.1).abs() < f32::EPSILON);
+    assert_eq!(merged.data_at, Some(fetched_at));
+}
+
+#[test]
+fn failed_full_ai_fetch_backs_off_instead_of_polling_every_tick() {
+    assert_eq!(ai_full_retry_delay(None), Duration::from_mins(5));
+    assert_eq!(ai_full_retry_delay(Some(5)), Duration::from_mins(1));
+    assert_eq!(ai_full_retry_delay(Some(900)), Duration::from_mins(15));
+    assert_eq!(ai_full_retry_delay(Some(86_400)), Duration::from_mins(30));
+}

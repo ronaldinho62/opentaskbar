@@ -206,8 +206,58 @@ pub struct AiUsageSnapshot {
     /// Remaining credit fraction in `[0.0, 1.0]` for credit-based providers (e.g. OpenRouter).
     pub credit_ratio: Option<f32>,
     pub last_fetch: Option<Instant>,
+    /// When the readings shown (`windows`, `balance_text`, `credit_ratio`) were fetched; older
+    /// than `last_fetch` while a failed fetch keeps showing the previous readings.
+    pub data_at: Option<Instant>,
     pub loading: bool,
     pub has_cred: bool,
+}
+
+impl AiUsageSnapshot {
+    fn has_readings(&self) -> bool {
+        !self.windows.is_empty() || self.balance_text.is_some() || self.credit_ratio.is_some()
+    }
+}
+
+/// How long the last successful readings stay on screen while later fetches fail (rate limit,
+/// network), so one rejected request does not blank the chip.
+const AI_STALE_READINGS_TTL: Duration = Duration::from_mins(30);
+
+/// Result of a fetch that may have failed: a fetch without readings keeps the previous recent
+/// readings, minus windows that have reset since (their usage is no longer current).
+pub(crate) fn merge_ai_snapshot(
+    previous: Option<&AiUsageSnapshot>,
+    mut next: AiUsageSnapshot,
+    now_unix_ms: i64,
+) -> AiUsageSnapshot {
+    if next.has_readings() {
+        next.data_at = next.last_fetch;
+        return next;
+    }
+    let Some(previous) = previous.filter(|previous| {
+        next.has_cred
+            && previous
+                .data_at
+                .is_some_and(|at| at.elapsed() < AI_STALE_READINGS_TTL)
+    }) else {
+        return next;
+    };
+    next.windows = previous
+        .windows
+        .iter()
+        .filter(|window| window.reset_unix_ms.is_none_or(|reset| reset > now_unix_ms))
+        .cloned()
+        .collect();
+    next.balance_text.clone_from(&previous.balance_text);
+    next.credit_ratio = previous.credit_ratio;
+    next.data_at = previous.data_at;
+    next
+}
+
+/// Delay before the automatic poll retries a failed full-detail fetch. Honours the provider's
+/// `Retry-After` within sane bounds; polling every tick would keep a rate limit from expiring.
+pub(crate) fn ai_full_retry_delay(retry_after_secs: Option<u32>) -> Duration {
+    Duration::from_secs(retry_after_secs.map_or(300, |secs| u64::from(secs).clamp(60, 1800)))
 }
 
 #[derive(Default)]
@@ -1348,7 +1398,8 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         Box::new(move || {
             let snap = fetch_ai_snapshot(provider_id);
             if let Ok(mut g) = worker_cache.lock() {
-                g.providers.insert(provider_id.to_owned(), snap);
+                let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, unix_now_ms());
+                g.providers.insert(provider_id.to_owned(), merged);
             }
         }),
     )

@@ -728,6 +728,10 @@ impl WidgetRuntime {
                 in_flight.clear();
                 in_flight.shrink_to_fit();
             }
+            if let Ok(mut retry_at) = self.ai_full_retry_at.lock() {
+                retry_at.clear();
+                retry_at.shrink_to_fit();
+            }
             self.ai_detected_cache.clear();
             self.ai_detected_cache.shrink_to_fit();
         }
@@ -1198,7 +1202,7 @@ impl WidgetRuntime {
         for ai in telemetry::AI_PROVIDERS {
             if settings.is_widget_enabled(ai.id) {
                 telemetry::refresh_ai_provider(&self.ai_usage, ai.id, false);
-                if self.ai_full_detail(ai.id).is_none() {
+                if self.ai_full_detail(ai.id).is_none() && self.ai_full_retry_due(ai.id) {
                     self.refresh_ai_full(ai.id);
                 }
             }

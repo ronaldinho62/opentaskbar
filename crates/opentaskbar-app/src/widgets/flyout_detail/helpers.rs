@@ -102,6 +102,13 @@ impl WidgetRuntime {
         })
     }
 
+    /// Whether the automatic poll may fetch full detail again after an earlier failure.
+    pub(crate) fn ai_full_retry_due(&self, id: &str) -> bool {
+        self.ai_full_retry_at
+            .lock()
+            .is_ok_and(|retry_at| retry_at.get(id).is_none_or(|at| Instant::now() >= *at))
+    }
+
     /// Fetches `ai_fetch_full` off the UI thread and writes the result into the shared cache.
     /// Concurrent refreshes for the same provider are coalesced.
     pub fn refresh_ai_full(&self, id: &'static str) {
@@ -113,12 +120,21 @@ impl WidgetRuntime {
             return;
         }
         let cache = Arc::clone(&self.ai_full);
+        let retry_at = Arc::clone(&self.ai_full_retry_at);
         let in_flight = Arc::clone(&self.ai_full_in_flight);
         let worker_in_flight = Arc::clone(&in_flight);
         let spawned = std::thread::Builder::new()
             .name(format!("otb-ai-full-{id}"))
             .spawn(move || {
                 let detail = telemetry::ai_fetch_full(id);
+                if let Ok(mut guard) = retry_at.lock() {
+                    if detail.error.is_none() {
+                        guard.remove(id);
+                    } else {
+                        let delay = telemetry::ai_full_retry_delay(detail.retry_after_secs);
+                        guard.insert(id.to_owned(), Instant::now() + delay);
+                    }
+                }
                 if detail.error.is_none()
                     && let Ok(mut guard) = cache.lock()
                 {
