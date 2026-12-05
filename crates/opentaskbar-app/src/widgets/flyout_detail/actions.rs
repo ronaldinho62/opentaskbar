@@ -368,11 +368,11 @@ impl WidgetRuntime {
                     let mut blocks = vec![
                         FlyoutBlock::MetricTiles(vec![
                             (
-                                loc::t_fmt("NetworkDirectionDown", &[&loc::t("NetworkDownload")]),
+                                loc::t("NetworkDownload"),
                                 network_speed_text(runtime.net.rx_bps),
                             ),
                             (
-                                loc::t_fmt("NetworkDirectionUp", &[&loc::t("NetworkUpload")]),
+                                loc::t("NetworkUpload"),
                                 network_speed_text(runtime.net.tx_bps),
                             ),
                             (
@@ -441,6 +441,8 @@ impl WidgetRuntime {
                     }
                     _ => {
                         let now = Instant::now();
+                        // The widget tick waits while this flyout is open.
+                        self.sample_net_speed();
                         self.poll_speedtest(now);
                         if per_app {
                             self.net_monitor.poll(now);

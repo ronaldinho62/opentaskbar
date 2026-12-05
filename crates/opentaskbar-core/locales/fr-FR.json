@@ -1575,8 +1575,6 @@
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "Adaptateur : {0}",
-    "NetworkDirectionDown": "Desc. {0}",
-    "NetworkDirectionUp": "Mont. {0}",
     "NetworkSessionReceived": "Reçu",
     "NetworkSessionSent": "Envoyé",
     "NetworkAppsTitle": "Applications utilisant le réseau",

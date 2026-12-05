@@ -1575,8 +1575,6 @@
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "Адаптер: {0}",
-    "NetworkDirectionDown": "Завантаження {0}",
-    "NetworkDirectionUp": "Вивантаження {0}",
     "NetworkSessionReceived": "Отримано",
     "NetworkSessionSent": "Надіслано",
     "NetworkAppsTitle": "Програми, що використовують мережу",

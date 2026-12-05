@@ -1575,8 +1575,6 @@
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "어댑터: {0}",
-    "NetworkDirectionDown": "다운로드 {0}",
-    "NetworkDirectionUp": "업로드 {0}",
     "NetworkSessionReceived": "수신",
     "NetworkSessionSent": "전송",
     "NetworkAppsTitle": "네트워크를 사용하는 앱",

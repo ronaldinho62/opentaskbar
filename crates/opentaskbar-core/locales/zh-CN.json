@@ -1575,8 +1575,6 @@
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "适配器：{0}",
-    "NetworkDirectionDown": "下行 {0}",
-    "NetworkDirectionUp": "上行 {0}",
     "NetworkSessionReceived": "已接收",
     "NetworkSessionSent": "已发送",
     "NetworkAppsTitle": "正在使用网络的应用",

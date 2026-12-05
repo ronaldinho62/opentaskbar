@@ -2204,7 +2204,9 @@ impl DockState {
 
     /// Advances and repaints running Stopwatch/Countdown/Focus dock chips even while a
     /// modal flyout is open, so the dock timer never appears frozen behind its flyout.
-    pub(crate) fn tick_and_repaint_running_timer_chips(&mut self) -> bool {
+    /// Net Speed and System Stats chips are repainted too: their open flyout keeps
+    /// sampling, so the chip behind it shows the same live values.
+    pub(crate) fn tick_and_repaint_live_chips(&mut self) -> bool {
         let has_running_timer = self.widget_visuals.iter().any(|wv| {
             matches!(
                 (
@@ -2216,16 +2218,22 @@ impl DockState {
                 ("stopwatch", true, _, _) | ("countdown", _, true, _) | ("focus", _, _, true)
             )
         });
-        if !has_running_timer {
+        let has_live_chip = self
+            .widget_visuals
+            .iter()
+            .any(|wv| matches!(wv.id, "netspeed" | "stats"));
+        if !has_running_timer && !has_live_chip {
             return false;
         }
-        let now = Instant::now();
-        let elapsed = now
-            .duration_since(self.widget_runtime.last_tick)
-            .as_secs_f64();
-        if elapsed > 0.0 {
-            self.widget_runtime.last_tick = now;
-            self.widget_runtime.advance_timers(&self.settings, elapsed);
+        if has_running_timer {
+            let now = Instant::now();
+            let elapsed = now
+                .duration_since(self.widget_runtime.last_tick)
+                .as_secs_f64();
+            if elapsed > 0.0 {
+                self.widget_runtime.last_tick = now;
+                self.widget_runtime.advance_timers(&self.settings, elapsed);
+            }
         }
         let widget_h = self.size_profile().cell;
         let fit = self.widget_fit_scale();
@@ -2239,7 +2247,10 @@ impl DockState {
         let mut key_scratch = String::with_capacity(256);
         let mut changed = false;
         for wv in &mut self.widget_visuals {
-            if !matches!(wv.id, "stopwatch" | "countdown" | "focus") {
+            if !matches!(
+                wv.id,
+                "stopwatch" | "countdown" | "focus" | "netspeed" | "stats"
+            ) {
                 continue;
             }
             let interaction = if self.pressed_widget == Some(wv.id) {

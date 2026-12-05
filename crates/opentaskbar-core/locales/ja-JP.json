@@ -1575,8 +1575,6 @@
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "アダプター: {0}",
-    "NetworkDirectionDown": "下り {0}",
-    "NetworkDirectionUp": "上り {0}",
     "NetworkSessionReceived": "受信",
     "NetworkSessionSent": "送信",
     "NetworkAppsTitle": "ネットワークを使用中のアプリ",

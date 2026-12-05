@@ -997,19 +997,7 @@ impl WidgetRuntime {
             }
         }
         if settings.is_widget_enabled("netspeed") {
-            if let Some((rx, tx)) = self.net.sample() {
-                if self.net_down_history.len() >= 10 {
-                    self.net_down_history.pop_front();
-                }
-                self.net_down_history.push_back(rx);
-                if self.net_up_history.len() >= 10 {
-                    self.net_up_history.pop_front();
-                }
-                self.net_up_history.push_back(tx);
-            } else {
-                self.net_down_history.clear();
-                self.net_up_history.clear();
-            }
+            self.sample_net_speed();
             self.poll_speedtest(now);
             self.net_monitor.sync(
                 now,
@@ -1573,6 +1561,25 @@ impl WidgetRuntime {
     /// Exposes the shared focus session to WS-D (island expanded details) and flyouts.
     pub fn focus_session(&self) -> SharedFocusSession {
         self.focus.clone()
+    }
+
+    /// Samples the adapter throughput into the NetSpeed sparkline history. Runs
+    /// from the widget tick, and from the open NetSpeed flyout while that tick
+    /// is paused behind it.
+    pub(crate) fn sample_net_speed(&mut self) {
+        let Some((rx, tx)) = self.net.sample() else {
+            self.net_down_history.clear();
+            self.net_up_history.clear();
+            return;
+        };
+        if self.net_down_history.len() >= 10 {
+            self.net_down_history.pop_front();
+        }
+        self.net_down_history.push_back(rx);
+        if self.net_up_history.len() >= 10 {
+            self.net_up_history.pop_front();
+        }
+        self.net_up_history.push_back(tx);
     }
 
     /// Exposes the NetSpeed speed-test controller to the live flyout.
