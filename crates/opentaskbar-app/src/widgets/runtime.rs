@@ -1753,6 +1753,26 @@ impl WidgetRuntime {
         self.sample_top_processes_async(Instant::now());
     }
 
+    /// Saves the closest LibreSpeed server as the test server when the user
+    /// switched to LibreSpeed without one; returns whether settings changed.
+    pub(crate) fn adopt_closest_speedtest_server(&self, settings: &mut DockSettings) -> bool {
+        let saved = SpeedTestServer::from_setting(
+            setting_value(settings, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
+        );
+        if saved.provider() == speedtest::SpeedTestProvider::LibreSpeed {
+            return false;
+        }
+        let Some(best) = self.speedtest_servers.best() else {
+            return false;
+        };
+        set_setting(
+            settings,
+            NET_SPEED_TEST_SERVER_SETTING,
+            best.setting_value(),
+        );
+        true
+    }
+
     /// Starts a speed test against the server chosen in the NetSpeed settings.
     pub(crate) fn start_speedtest(&mut self, settings: &DockSettings) {
         self.speedtest.start(SpeedTestServer::from_setting(

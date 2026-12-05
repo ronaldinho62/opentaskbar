@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "テストの詳細",
     "SpeedTestServersLoading": "サーバーを読み込んでいます…",
     "SpeedTestServersUnavailable": "サーバー一覧を読み込めませんでした",
+    "SpeedTestAllServers": "すべてのサーバー ({0})",
+    "SpeedTestFewerServers": "サーバーを減らす",
     "SpeedTestFailedHint": "サーバーが応答しないか、テストを制限しています。しばらくしてから再試行するか、別のサーバーを選んでください。",
     "RadioBluetoothStatus": "Bluetooth: {0}",
     "RadioWifiStatus": "Wi-Fi: {0}",

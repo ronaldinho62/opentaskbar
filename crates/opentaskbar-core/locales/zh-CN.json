@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "测试详情",
     "SpeedTestServersLoading": "正在加载服务器…",
     "SpeedTestServersUnavailable": "无法加载服务器列表",
+    "SpeedTestAllServers": "所有服务器 ({0})",
+    "SpeedTestFewerServers": "较少服务器",
     "SpeedTestFailedHint": "服务器未响应或正在限制测试。请稍后重试或选择其他服务器。",
     "RadioBluetoothStatus": "Bluetooth：{0}",
     "RadioWifiStatus": "Wi-Fi：{0}",

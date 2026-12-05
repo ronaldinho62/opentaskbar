@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "Detalles de la prueba",
     "SpeedTestServersLoading": "Cargando servidores…",
     "SpeedTestServersUnavailable": "No se pudo cargar la lista de servidores",
+    "SpeedTestAllServers": "Todos los servidores ({0})",
+    "SpeedTestFewerServers": "Menos servidores",
     "SpeedTestFailedHint": "El servidor no respondió o está limitando las pruebas. Inténtalo más tarde o elige otro servidor.",
     "RadioBluetoothStatus": "Bluetooth: {0}",
     "RadioWifiStatus": "Wi-Fi: {0}",

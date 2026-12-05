@@ -974,8 +974,8 @@ impl WidgetRuntime {
         &self,
         settings: &DockSettings,
         is_dark: bool,
-        test_details_open: bool,
-        server_picker: Option<&[SpeedTestServer]>,
+        panel: speedtest::SpeedTestPanel,
+        server_choices: &[speedtest::RankedServer],
     ) -> FlyoutSpec {
         let net = &self.net;
         let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
@@ -1008,9 +1008,9 @@ impl WidgetRuntime {
             self.speedtest.state(),
             self.speedtest.result(),
             &speedtest::SpeedTestView {
-                details_open: test_details_open,
+                panel,
                 server: &server,
-                picker: server_picker,
+                choices: server_choices,
                 servers: &self.speedtest_servers,
                 is_dark,
             },

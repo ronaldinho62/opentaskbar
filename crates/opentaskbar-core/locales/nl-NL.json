@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "Testdetails",
     "SpeedTestServersLoading": "Servers laden…",
     "SpeedTestServersUnavailable": "Kan de serverlijst niet laden",
+    "SpeedTestAllServers": "Alle servers ({0})",
+    "SpeedTestFewerServers": "Minder servers",
     "SpeedTestFailedHint": "De server reageerde niet of beperkt tests. Probeer het later opnieuw of kies een andere server.",
     "RadioBluetoothStatus": "Bluetooth: {0}",
     "RadioWifiStatus": "Wi-Fi: {0}",

@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "Подробиці тесту",
     "SpeedTestServersLoading": "Завантаження серверів…",
     "SpeedTestServersUnavailable": "Не вдалося завантажити список серверів",
+    "SpeedTestAllServers": "Усі сервери ({0})",
+    "SpeedTestFewerServers": "Менше серверів",
     "SpeedTestFailedHint": "Сервер не відповів або обмежує тести. Спробуйте пізніше або виберіть інший сервер.",
     "RadioBluetoothStatus": "Bluetooth: {0}",
     "RadioWifiStatus": "Wi-Fi: {0}",

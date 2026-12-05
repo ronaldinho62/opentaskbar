@@ -1598,6 +1598,8 @@
     "SpeedTestDetails": "Test ayrıntıları",
     "SpeedTestServersLoading": "Sunucular yükleniyor…",
     "SpeedTestServersUnavailable": "Sunucu listesi yüklenemedi",
+    "SpeedTestAllServers": "Tüm sunucular ({0})",
+    "SpeedTestFewerServers": "Daha az sunucu",
     "SpeedTestFailedHint": "Sunucu yanıt vermedi veya testleri sınırlıyor. Biraz sonra yeniden deneyin ya da başka bir sunucu seçin.",
     "RadioBluetoothStatus": "Bluetooth durumu: {0}",
     "RadioWifiStatus": "Wi-Fi durumu: {0}",

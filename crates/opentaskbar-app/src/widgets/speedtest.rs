@@ -55,12 +55,20 @@ const SERVER_LIST_MAX_BYTES: usize = 256 * 1024;
 pub const SPEEDTEST_START_ID: u32 = 1;
 pub const SPEEDTEST_CANCEL_ID: u32 = 2;
 pub const SPEEDTEST_RUN_AGAIN_ID: u32 = 4;
+pub const SPEEDTEST_SECTION_ID: u32 = 3;
 pub const SPEEDTEST_DETAILS_ID: u32 = 6;
-pub const SPEEDTEST_SERVER_ID: u32 = 7;
-/// Server picker rows use `SPEEDTEST_SERVER_BASE_ID + index`.
+pub const SPEEDTEST_CLOUDFLARE_ID: u32 = 8;
+pub const SPEEDTEST_LIBRESPEED_ID: u32 = 9;
+pub const SPEEDTEST_ALL_SERVERS_ID: u32 = 10;
+/// LibreSpeed server rows use `SPEEDTEST_SERVER_BASE_ID + index`.
 pub const SPEEDTEST_SERVER_BASE_ID: u32 = 100;
-/// Rows the server picker lists at most (the public list has about two dozen).
+/// Servers a choice list holds at most (the public list has about two dozen).
 const SERVER_PICKER_LIMIT: usize = 64;
+/// LibreSpeed servers listed before "All servers" is opened: the closest ones.
+const SERVER_SHORT_LIST: usize = 5;
+/// Connect budget per server when ranking the list; a server slower than this
+/// is no candidate anyway.
+const RANKING_PING_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 /// Lifecycle of a speed test, mirroring `NetSpeedWidget.SpeedTestState`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,7 +142,21 @@ impl Default for SpeedTestServer {
     }
 }
 
+/// Who runs the test servers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedTestProvider {
+    Cloudflare,
+    LibreSpeed,
+}
+
 impl SpeedTestServer {
+    pub fn provider(&self) -> SpeedTestProvider {
+        match self.kind {
+            ServerKind::Cloudflare => SpeedTestProvider::Cloudflare,
+            ServerKind::LibreSpeed => SpeedTestProvider::LibreSpeed,
+        }
+    }
+
     pub fn cloudflare() -> Self {
         Self {
             name: "Cloudflare".to_owned(),
@@ -261,14 +283,44 @@ pub fn fetch_librespeed_servers() -> Vec<SpeedTestServer> {
     parse_librespeed_servers(&String::from_utf8_lossy(&body))
 }
 
-/// The LibreSpeed servers offered in the NetSpeed flyout, fetched on a
-/// worker the first time the picker opens and again after a failure.
+/// A LibreSpeed server and how long connecting to it took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankedServer {
+    pub server: SpeedTestServer,
+    pub ping_ms: Option<u32>,
+}
+
+/// Measures every server once, in parallel, and sorts them closest first;
+/// unreachable ones go last. Each probe is one TCP connect that is closed
+/// right away, so ranking the whole list costs a few kilobytes.
+pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
+    let cancel = AtomicBool::new(false);
+    let mut ranked: Vec<RankedServer> = thread::scope(|scope| {
+        let probes: Vec<_> = servers
+            .iter()
+            .map(|server| scope.spawn(|| measure_ping(server, &cancel, RANKING_PING_TIMEOUT)))
+            .collect();
+        servers
+            .iter()
+            .zip(probes)
+            .map(|(server, probe)| RankedServer {
+                server: server.clone(),
+                ping_ms: probe.join().ok().flatten(),
+            })
+            .collect()
+    });
+    ranked.sort_by_key(|entry| entry.ping_ms.unwrap_or(u32::MAX));
+    ranked
+}
+
+/// The LibreSpeed servers offered in the NetSpeed flyout, fetched and ranked
+/// on a worker the first time they are shown and again after a failure.
 #[derive(Default)]
 pub enum SpeedTestServerList {
     #[default]
     NotLoaded,
-    Loading(Receiver<Vec<SpeedTestServer>>),
-    Loaded(Vec<SpeedTestServer>),
+    Loading(Receiver<Vec<RankedServer>>),
+    Loaded(Vec<RankedServer>),
     Failed,
 }
 
@@ -283,7 +335,7 @@ impl SpeedTestServerList {
             .name("otb-speedtest-servers".to_owned())
             .spawn(move || {
                 // A dropped receiver means nobody waits for the list any more.
-                let _: Result<(), _> = sender.send(fetch_librespeed_servers());
+                let _: Result<(), _> = sender.send(rank_by_ping(fetch_librespeed_servers()));
             });
         *self = match spawned {
             Ok(_) => Self::Loading(receiver),
@@ -310,18 +362,63 @@ impl SpeedTestServerList {
         true
     }
 
-    /// What the picker offers: Cloudflare, the saved server, then the
-    /// fetched ones, each once.
-    pub fn choices(&self, current: &SpeedTestServer) -> Vec<SpeedTestServer> {
-        let fetched = match self {
-            Self::Loaded(servers) => servers.as_slice(),
+    fn ranked(&self) -> &[RankedServer] {
+        match self {
+            Self::Loaded(servers) => servers,
             _ => &[],
+        }
+    }
+
+    /// The closest reachable server.
+    pub fn best(&self) -> Option<&SpeedTestServer> {
+        self.ranked()
+            .iter()
+            .find(|entry| entry.ping_ms.is_some())
+            .map(|entry| &entry.server)
+    }
+
+    /// LibreSpeed rows to show: the saved server, then the closest ones (all
+    /// of them with `all`), each once.
+    pub fn choices(&self, current: &SpeedTestServer, all: bool) -> Vec<RankedServer> {
+        let ranked = self.ranked();
+        let mut choices: Vec<RankedServer> = Vec::new();
+        if current.provider() == SpeedTestProvider::LibreSpeed {
+            choices.push(
+                ranked
+                    .iter()
+                    .find(|entry| &entry.server == current)
+                    .cloned()
+                    .unwrap_or_else(|| RankedServer {
+                        server: current.clone(),
+                        ping_ms: None,
+                    }),
+            );
+        }
+        let limit = if all {
+            SERVER_PICKER_LIMIT
+        } else {
+            SERVER_SHORT_LIST
         };
-        server_choices(current, fetched)
+        for entry in ranked {
+            if choices.len() >= limit {
+                break;
+            }
+            if !choices.iter().any(|chosen| chosen.server == entry.server) {
+                choices.push(entry.clone());
+            }
+        }
+        // Keep the list sorted by latency with the saved server in its place.
+        choices.sort_by_key(|entry| entry.ping_ms.unwrap_or(u32::MAX));
+        choices
+    }
+
+    /// Servers in the loaded list.
+    pub fn server_count(&self) -> usize {
+        self.ranked().len()
     }
 }
 
-/// Cloudflare, the saved server, then `fetched`, each once.
+/// Cloudflare, the saved server, then `fetched`, each once (the settings picker).
 pub fn server_choices(
     current: &SpeedTestServer,
     fetched: &[SpeedTestServer],
@@ -336,14 +433,34 @@ pub fn server_choices(
     choices
 }
 
+/// How the user has unfolded the speed-test section of an open flyout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpeedTestPanel {
+    pub open: bool,
+    pub details_open: bool,
+    /// The provider tab picked in this flyout; `None` shows the saved server's.
+    pub provider: Option<SpeedTestProvider>,
+    pub all_servers: bool,
+}
+
 /// What the NetSpeed flyout shows of the test besides its state and result.
 pub struct SpeedTestView<'a> {
-    pub details_open: bool,
+    pub panel: SpeedTestPanel,
+    /// The saved server.
     pub server: &'a SpeedTestServer,
-    /// The picker's rows while it is open.
-    pub picker: Option<&'a [SpeedTestServer]>,
+    /// What the LibreSpeed tab lists.
+    pub choices: &'a [RankedServer],
     pub servers: &'a SpeedTestServerList,
     pub is_dark: bool,
+}
+
+impl SpeedTestView<'_> {
+    /// The provider tab on show: the one picked in this flyout, else the saved server's.
+    fn provider(&self) -> SpeedTestProvider {
+        self.panel
+            .provider
+            .unwrap_or_else(|| self.server.provider())
+    }
 }
 
 /// Result of one completed test run.
@@ -473,7 +590,7 @@ fn run_speed_test(
     phase: &AtomicU8,
 ) -> SpeedTestResult {
     let started = Instant::now();
-    let ping_ms = measure_ping(server, cancel);
+    let ping_ms = measure_ping(server, cancel, Duration::from_millis(CONNECT_TIMEOUT_MS));
     let mut result = SpeedTestResult {
         ping_ms,
         server: server.name.clone(),
@@ -560,7 +677,7 @@ fn stream_rate(bytes: u64, first: Option<Instant>, end: Instant) -> u64 {
 /// TCP connect latency in milliseconds (`NetSpeedWidget.MeasurePing`).
 /// IPv4 addresses are tried first: on a network whose IPv6 route is broken
 /// the first resolved address may never connect while HTTP falls back fine.
-fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
+fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool, timeout: Duration) -> Option<u32> {
     let mut addrs: Vec<_> = (server.host.as_str(), server.port)
         .to_socket_addrs()
         .ok()?
@@ -571,8 +688,7 @@ fn measure_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
             return None;
         }
         let started = Instant::now();
-        let stream =
-            TcpStream::connect_timeout(&addr, Duration::from_millis(CONNECT_TIMEOUT_MS)).ok()?;
+        let stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
         let ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
         drop(stream);
         Some(ms)
@@ -711,19 +827,57 @@ pub fn format_ping(ping_ms: Option<u32>) -> String {
     ping_ms.map_or("—".to_owned(), |ms| format!("{ms} ms"))
 }
 
-/// Speed-test section of the NetSpeed flyout: its status, the download and
-/// upload results, the remaining figures behind a details toggle, the server
-/// (a picker when opened) and the start / cancel / run-again button.
+/// Speed-test section of the NetSpeed flyout. Folded it is one row with the
+/// state or the last result; unfolded it adds the provider tabs, the
+/// LibreSpeed servers by latency, the result with its details, and the
+/// start / cancel / run-again button.
 pub fn speedtest_blocks(
     state: SpeedTestState,
     result: Option<&SpeedTestResult>,
     view: &SpeedTestView<'_>,
 ) -> Vec<FlyoutBlock> {
     let pal = design::palette(view.is_dark);
-    let mut blocks = vec![FlyoutBlock::StatRow {
-        label: loc::t("SpeedTestTitle"),
-        value: state.label(),
+    let summary = match (state, result) {
+        (SpeedTestState::Finished, Some(result)) => loc::t_fmt(
+            "NetworkAppTraffic",
+            &[
+                &format_throughput(result.down_bps),
+                &format_throughput(result.up_bps),
+            ],
+        ),
+        (SpeedTestState::Idle | SpeedTestState::Cancelled, _) => view.server.name.clone(),
+        _ => state.label(),
+    };
+    let mut blocks = vec![FlyoutBlock::GlyphActionRow {
+        id: SPEEDTEST_SECTION_ID,
+        glyph: 0xEC4A,
+        glyph_color: if state == SpeedTestState::Failed {
+            pal.danger
+        } else {
+            pal.accent
+        },
+        title: loc::t("SpeedTestTitle"),
+        subtitle: Some(summary),
+        badge: None,
     }];
+    if !view.panel.open {
+        return blocks;
+    }
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        (
+            SPEEDTEST_CLOUDFLARE_ID,
+            "Cloudflare".to_owned(),
+            view.provider() == SpeedTestProvider::Cloudflare,
+        ),
+        (
+            SPEEDTEST_LIBRESPEED_ID,
+            "LibreSpeed".to_owned(),
+            view.provider() == SpeedTestProvider::LibreSpeed,
+        ),
+    ]));
+    if view.provider() == SpeedTestProvider::LibreSpeed {
+        blocks.extend(librespeed_rows(view, &pal));
+    }
     if state == SpeedTestState::Failed {
         blocks.push(FlyoutBlock::Note(loc::t("SpeedTestFailedHint")));
     }
@@ -738,26 +892,19 @@ pub fn speedtest_blocks(
         blocks.push(FlyoutBlock::GlyphActionRow {
             id: SPEEDTEST_DETAILS_ID,
             // Chevron up / down.
-            glyph: if view.details_open { 0xE70E } else { 0xE70D },
+            glyph: if view.panel.details_open {
+                0xE70E
+            } else {
+                0xE70D
+            },
             glyph_color: pal.text_secondary,
             title: loc::t("SpeedTestDetails"),
             subtitle: None,
             badge: None,
         });
-        if view.details_open {
+        if view.panel.details_open {
             blocks.push(result_details(result));
         }
-    }
-    blocks.push(FlyoutBlock::GlyphActionRow {
-        id: SPEEDTEST_SERVER_ID,
-        glyph: 0xE774,
-        glyph_color: pal.accent,
-        title: loc::t("SpeedTestServer"),
-        subtitle: Some(view.server.name.clone()),
-        badge: None,
-    });
-    if let Some(choices) = view.picker {
-        blocks.extend(server_picker(choices, view, &pal));
     }
     let (action_id, action_key) = match state {
         SpeedTestState::Idle => (SPEEDTEST_START_ID, "Start"),
@@ -776,18 +923,15 @@ pub fn speedtest_blocks(
     blocks
 }
 
-/// Latency, streams, duration, server and the per-stream download bars.
-/// One row per server, the chosen one ticked, and how the list is doing.
-fn server_picker(
-    choices: &[SpeedTestServer],
-    view: &SpeedTestView<'_>,
-    pal: &design::Palette,
-) -> Vec<FlyoutBlock> {
-    let mut blocks: Vec<FlyoutBlock> = choices
+/// LibreSpeed servers closest first with their latency, the saved one
+/// ticked, a row that lists all of them, and how the list is doing.
+fn librespeed_rows(view: &SpeedTestView<'_>, pal: &design::Palette) -> Vec<FlyoutBlock> {
+    let mut blocks: Vec<FlyoutBlock> = view
+        .choices
         .iter()
         .zip(SPEEDTEST_SERVER_BASE_ID..)
-        .map(|(server, id)| {
-            let chosen = server == view.server;
+        .map(|(entry, id)| {
+            let chosen = &entry.server == view.server;
             FlyoutBlock::GlyphActionRow {
                 id,
                 glyph: if chosen { 0xE73E } else { 0xE968 },
@@ -796,9 +940,9 @@ fn server_picker(
                 } else {
                     pal.text_secondary
                 },
-                title: server.name.clone(),
+                title: entry.server.name.clone(),
                 subtitle: None,
-                badge: None,
+                badge: Some(format_ping(entry.ping_ms)),
             }
         })
         .collect();
@@ -808,6 +952,27 @@ fn server_picker(
         }
         SpeedTestServerList::Failed => {
             blocks.push(FlyoutBlock::Note(loc::t("SpeedTestServersUnavailable")));
+        }
+        SpeedTestServerList::Loaded(_) if view.servers.server_count() > SERVER_SHORT_LIST => {
+            blocks.push(FlyoutBlock::GlyphActionRow {
+                id: SPEEDTEST_ALL_SERVERS_ID,
+                glyph: if view.panel.all_servers {
+                    0xE70E
+                } else {
+                    0xE70D
+                },
+                glyph_color: pal.text_secondary,
+                title: if view.panel.all_servers {
+                    loc::t("SpeedTestFewerServers")
+                } else {
+                    loc::t_fmt(
+                        "SpeedTestAllServers",
+                        &[&view.servers.server_count().to_string()],
+                    )
+                },
+                subtitle: None,
+                badge: None,
+            });
         }
         SpeedTestServerList::Loaded(_) => {}
     }
