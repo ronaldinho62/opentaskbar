@@ -1685,9 +1685,22 @@ impl DockState {
         let (ax, ay) = self.flyout_anchor_px(rc);
         let edge = self.dock_flyout_edge();
         self.hover_flyout_open = true;
+        // The dock's own handlers wait while the flyout runs, so a flyout whose
+        // values change repaints its chip through this callback instead.
+        let paint = self.chip_paint();
+        let engine = &self.dcomp;
+        let visuals = &mut self.widget_visuals;
+        let mut key = String::new();
+        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| {
+            if let Some(wv) = visuals.iter_mut().find(|wv| wv.id == id)
+                && paint.repaint(engine, wv, spec, WidgetInteraction::Idle, &mut key)
+            {
+                engine.commit();
+            }
+        };
         let changed = {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            self.widget_runtime.open_widget_flyout_on_edge(
+            self.widget_runtime.open_widget_flyout_with_chip_refresh(
                 id,
                 self.hwnd,
                 self.is_dark,
@@ -1695,6 +1708,7 @@ impl DockState {
                 ay,
                 edge,
                 &mut self.settings,
+                &mut refresh_chip,
             )
         };
         self.hover_flyout_open = false;
@@ -2235,15 +2249,7 @@ impl DockState {
                 self.widget_runtime.advance_timers(&self.settings, elapsed);
             }
         }
-        let widget_h = self.size_profile().cell;
-        let fit = self.widget_fit_scale();
-        let border_rgb = self
-            .settings
-            .widget_border_color
-            .as_deref()
-            .and_then(design::parse_hex_rgb);
-        let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
-        let chrome = dcomp::ChipChrome::for_dock(&self.settings);
+        let paint = self.chip_paint();
         let mut key_scratch = String::with_capacity(256);
         let mut changed = false;
         for wv in &mut self.widget_visuals {
@@ -2263,32 +2269,76 @@ impl DockState {
             let spec = self
                 .widget_runtime
                 .chip_spec(wv.id, &self.settings, self.is_dark);
-            spec.write_dock_surface_key(
-                &mut key_scratch,
-                (wv.width_dips, widget_h),
-                self.is_dark,
-                (border_rgb, border_width),
-                interaction,
-                chrome,
-            );
-            if key_scratch != wv.last_key
-                && let Ok(surf) = self.dcomp.create_widget_chip_surface(
-                    &spec,
-                    wv.width_dips / fit,
-                    widget_h / fit,
-                    self.dpi * fit,
-                    self.is_dark,
-                    interaction,
-                    border_rgb,
-                    border_width,
-                    chrome,
-                )
-            {
-                wv.node.set_content(Some(&surf));
-                wv.last_key.clone_from(&key_scratch);
-                changed = true;
-            }
+            changed |= paint.repaint(&self.dcomp, wv, &spec, interaction, &mut key_scratch);
         }
         changed
+    }
+
+    /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
+    fn chip_paint(&self) -> ChipPaint {
+        ChipPaint {
+            widget_h: self.size_profile().cell,
+            fit: self.widget_fit_scale(),
+            dpi: self.dpi,
+            is_dark: self.is_dark,
+            border_rgb: self
+                .settings
+                .widget_border_color
+                .as_deref()
+                .and_then(design::parse_hex_rgb),
+            border_width: self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
+            chrome: dcomp::ChipChrome::for_dock(&self.settings),
+        }
+    }
+}
+
+/// What repainting one dock chip needs besides its spec and interaction state.
+struct ChipPaint {
+    widget_h: f32,
+    fit: f32,
+    dpi: f32,
+    is_dark: bool,
+    border_rgb: Option<design::Rgb>,
+    border_width: f32,
+    chrome: dcomp::ChipChrome,
+}
+
+impl ChipPaint {
+    /// Repaints `wv` from `spec` when its surface key changed; true when it did.
+    fn repaint(
+        &self,
+        engine: &DcompEngine,
+        wv: &mut WidgetVisual,
+        spec: &dcomp::WidgetChipSpec,
+        interaction: WidgetInteraction,
+        key: &mut String,
+    ) -> bool {
+        spec.write_dock_surface_key(
+            key,
+            (wv.width_dips, self.widget_h),
+            self.is_dark,
+            (self.border_rgb, self.border_width),
+            interaction,
+            self.chrome,
+        );
+        if *key == wv.last_key {
+            return false;
+        }
+        let Ok(surface) = engine.create_widget_chip_surface(
+            spec,
+            wv.width_dips / self.fit,
+            self.widget_h / self.fit,
+            self.dpi * self.fit,
+            self.is_dark,
+            interaction,
+            self.border_rgb,
+            self.border_width,
+            self.chrome,
+        ) else {
+            return false;
+        };
+        wv.node.set_content(Some(&surface));
+        wv.last_key.clone_from(key);
+        true
     }
 }
