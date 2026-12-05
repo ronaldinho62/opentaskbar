@@ -646,7 +646,7 @@ pub unsafe extern "system" fn wnd_proc(
             state.sync_input_region();
             0
         }
-        WM_APP_FOREGROUND_CHANGED => {
+        WM_APP_FULLSCREEN_RECHECK => {
             if !state.is_suspended() {
                 state.recheck_fullscreen_now();
                 // SAFETY: re-arming this dock's own one-shot timer on its UI thread.

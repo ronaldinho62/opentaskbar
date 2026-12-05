@@ -1013,6 +1013,8 @@ pub struct DockState {
     /// a different display must never hide this dock.
     pub(crate) last_fullscreen_scan: Option<Instant>,
     pub(crate) fullscreen_on_own_monitor: bool,
+    /// Resize watch on the app holding this monitor fullscreen.
+    pub(crate) fullscreen_watch: Option<crate::dock::autohide::FullscreenWatch>,
     /// Latest multi-monitor fullscreen scan. Used only to remove the HWND of an
     /// already hidden dock from cross-process hit testing; it never changes the
     /// visual auto-hide target, the corner or own-monitor reveal gating.
@@ -1544,6 +1546,7 @@ impl DockState {
             last_overlap_scan: None,
             cached_overlap: false,
             last_fullscreen_scan: None,
+            fullscreen_watch: None,
             fullscreen_on_own_monitor: false,
             cached_fullscreen_any_monitor: false,
             cached_anchored: None,

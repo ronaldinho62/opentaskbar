@@ -207,7 +207,7 @@ const TIMER_WINDOW_CREATION: usize = 15;
 /// One-shot repaint of a seconds clock at the next wall-clock second; the
 /// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
 const TIMER_CLOCK_SECOND: usize = 16;
-/// One-shot fullscreen recheck shortly after a foreground change: an exclusive
+/// One-shot fullscreen recheck shortly after a fullscreen change notice: an exclusive
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
@@ -359,6 +359,7 @@ const EVENT_SYSTEM_ALERT: u32 = 0x0010;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 const OBJID_WINDOW: i32 = 0;
+const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SetWinEventHook(

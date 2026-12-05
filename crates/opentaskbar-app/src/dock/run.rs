@@ -67,8 +67,8 @@ pub(crate) const WM_APP_VOLUME_CHANGED: u32 = WM_APP + 0x27;
 pub(crate) const WM_APP_AUDIO_ENDPOINT_CHANGED: u32 = WM_APP + 0x28;
 /// An app set, changed or cleared its taskbar overlay badge (`taskbar_overlay`).
 pub(crate) const WM_APP_OVERLAY_ICONS: u32 = WM_APP + 0x29;
-/// Another window became the foreground window (`post_foreground_changed`).
-pub(crate) const WM_APP_FOREGROUND_CHANGED: u32 = WM_APP + 0x2A;
+/// A dock must rescan for a fullscreen app on its monitor (`post_fullscreen_recheck`).
+pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
 /// The pointer moved off dock content into the headroom (`sync_input_region`).
 pub(crate) const WM_APP_INPUT_REGION: u32 = WM_APP + 0x2B;
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
@@ -816,10 +816,11 @@ fn post_overlay_icons_changed() {
     }
 }
 
-/// Tells every dock that the foreground window changed. Only the main dock receives
-/// shell hook activations, but each dock hides for a fullscreen app on its own
-/// monitor, so each rechecks right away instead of on its next 1 s scan.
-pub(crate) fn post_foreground_changed() {
+/// Tells every dock that a fullscreen app may have appeared or gone: the foreground
+/// window changed (seen only by the main dock's shell hook) or a watched fullscreen
+/// app resized its window. Each dock hides for a fullscreen app on its own monitor,
+/// so each rechecks right away instead of on its next 1 s scan.
+pub(crate) fn post_fullscreen_recheck() {
     let hwnds = {
         let guard = ACTIVE_DOCK_HWNDS
             .lock()
@@ -829,7 +830,7 @@ pub(crate) fn post_foreground_changed() {
     for hwnd in hwnds {
         // SAFETY: posting to a dock window; a destroyed window only makes it fail.
         unsafe {
-            let _ = PostMessageW(hwnd as HWND, WM_APP_FOREGROUND_CHANGED, 0, 0);
+            let _ = PostMessageW(hwnd as HWND, WM_APP_FULLSCREEN_RECHECK, 0, 0);
         }
     }
 }

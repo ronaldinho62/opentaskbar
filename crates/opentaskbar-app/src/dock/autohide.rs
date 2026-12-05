@@ -468,6 +468,7 @@ impl DockState {
         self.last_fullscreen_scan = Some(now);
         let was_hidden = self.fullscreen_on_own_monitor;
         self.fullscreen_on_own_monitor = win32::is_any_fullscreen_on_monitor(&self.monitor);
+        self.sync_fullscreen_watch();
         if self.fullscreen_on_own_monitor && !was_hidden {
             // A modal picker covers the game while its window is alive.
             window_picker::request_close_all();
@@ -475,7 +476,27 @@ impl DockState {
         self.refresh_fullscreen_any_monitor();
     }
 
-    /// Fullscreen scan and auto-hide decision for a foreground change, bypassing
+    /// Watches the foreground app while it holds this monitor fullscreen, and nothing
+    /// otherwise. Replaced only when that app changes.
+    fn sync_fullscreen_watch(&mut self) {
+        let pid = if self.fullscreen_on_own_monitor {
+            foreground_app_pid()
+        } else {
+            None
+        };
+        if self.fullscreen_watch.as_ref().map(|watch| watch.pid) == pid {
+            return;
+        }
+        // Dropping the previous watch unhooks it.
+        self.fullscreen_watch = pid.and_then(FullscreenWatch::start);
+        if pid.is_some() && self.fullscreen_watch.is_none() {
+            opentaskbar_core::log::warn(
+                "Fullscreen resize watch unavailable; leaving fullscreen is seen by the 1 s scan",
+            );
+        }
+    }
+
+    /// Fullscreen scan and auto-hide decision for a fullscreen change notice, bypassing
     /// the 1 s scan budget so the dock hides or returns as the user switches apps.
     pub(crate) fn recheck_fullscreen_now(&mut self) {
         self.refresh_fullscreen_state_now(Instant::now());
@@ -964,6 +985,79 @@ impl DockState {
         }
         false
     }
+}
+
+/// Process of the foreground window, unless it is this process.
+fn foreground_app_pid() -> Option<u32> {
+    // SAFETY: read-only queries of the live foreground window.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(foreground, &mut pid);
+        (pid != 0 && pid != std::process::id()).then_some(pid)
+    }
+}
+
+/// `EVENT_OBJECT_LOCATIONCHANGE` hook scoped to the process that holds a monitor
+/// fullscreen. Leaving fullscreen inside the same window (a browser video) changes
+/// no foreground window, so this resize is the earliest notice that the dock may
+/// return. Unhooked on drop.
+pub(crate) struct FullscreenWatch {
+    hook: HANDLE,
+    pid: u32,
+}
+
+impl FullscreenWatch {
+    fn start(pid: u32) -> Option<Self> {
+        // SAFETY: out-of-context hook delivered on this UI thread; the callback is a
+        // plain function that only posts messages.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                std::ptr::null_mut(),
+                Some(fullscreen_window_moved),
+                pid,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        (!hook.is_null()).then_some(Self { hook, pid })
+    }
+}
+
+impl Drop for FullscreenWatch {
+    fn drop(&mut self) {
+        // SAFETY: `hook` came from a successful SetWinEventHook and is released once.
+        unsafe {
+            UnhookWinEvent(self.hook);
+        }
+    }
+}
+
+/// A top-level window of the watched fullscreen app moved or resized.
+unsafe extern "system" fn fullscreen_window_moved(
+    _hook: HANDLE,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _id_event_thread: u32,
+    _time_ms: u32,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+
+    if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_null() {
+        return;
+    }
+    // SAFETY: read-only query of the window the event reported.
+    if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+        return;
+    }
+    crate::dock::run::post_fullscreen_recheck();
 }
 
 #[cfg(test)]
