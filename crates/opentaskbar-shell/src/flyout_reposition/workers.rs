@@ -693,14 +693,18 @@ fn scale_dips(dips: i32, dpi: u32) -> i32 {
 }
 
 /// Deterministic Windows 11 Start panel geometry used only when UIA cannot
-/// locate a visible panel container after repeated polls.
+/// locate a visible panel container after repeated polls. The offsets are
+/// inside the Start canvas `host`, which keeps the primary monitor's size even
+/// when Start is being moved to a smaller secondary monitor.
 #[must_use]
-fn fallback_canvas_panel(work: Anchor, dpi: u32) -> LockedCanvasPanel {
-    let width = scale_dips(642, dpi).min(work.width().max(1));
-    let height = scale_dips(724, dpi).min(work.height().max(1));
+fn fallback_canvas_panel(host: RECT, dpi: u32, centered: bool) -> LockedCanvasPanel {
+    let host_width = host.right.saturating_sub(host.left).max(1);
+    let host_height = host.bottom.saturating_sub(host.top).max(1);
+    let width = scale_dips(642, dpi).min(host_width);
+    let height = scale_dips(724, dpi).min(host_height);
     let gap = scale_dips(12, dpi);
-    let local_x = canvas_local_x(work.width(), width, gap, false).max(0);
-    let local_y = (work.height() - height - gap).max(0);
+    let local_x = canvas_local_x(host_width, width, gap, !centered).max(0);
+    let local_y = (host_height - height - gap).max(0);
     LockedCanvasPanel {
         local_x,
         local_y,
@@ -878,6 +882,16 @@ fn panel_within_host_bounds(host: RECT, panel: RECT) -> bool {
         && panel.bottom <= host.bottom.saturating_add(PANEL_HOST_OVERHANG)
 }
 
+/// Widest gap Windows 11 leaves between the Start panel and the bottom of its canvas.
+const START_PANEL_MAX_BOTTOM_GAP_DIPS: i32 = 96;
+
+/// Windows 11 always lays the Start panel out at the bottom of its canvas. While
+/// Start is opening, UIA can report the panel elsewhere (for example at the
+/// canvas top), and locking that offset pushes the panel off the monitor.
+fn panel_rests_on_canvas_bottom(host: RECT, panel: RECT, dpi: u32) -> bool {
+    host.bottom.saturating_sub(panel.bottom) <= scale_dips(START_PANEL_MAX_BOTTOM_GAP_DIPS, dpi)
+}
+
 fn target_within_work_bounds(work: Anchor, target: Position) -> bool {
     target.0.abs_diff(work.left) <= work.width().unsigned_abs()
         && target.1.abs_diff(work.top) <= work.height().unsigned_abs()
@@ -960,6 +974,9 @@ fn start_target(
     }
     if !panel_within_host_bounds(host, panel) {
         return Err("panel-outside-host");
+    }
+    if !panel_rests_on_canvas_bottom(host, panel, dpi) {
+        return Err("panel-unsettled");
     }
     let measured = LockedCanvasPanel::from_host_and_panel(host, panel, start_menu_centered());
     if host_at_resting_origin(host, work) {
@@ -1080,9 +1097,11 @@ fn monitor_while_open(
                 next_panel_check = now + START_PLACEMENT_POLL_INTERVAL;
                 work = work_area(anchor);
                 let mut observed_panel = None;
+                let mut observed_host = None;
                 let correction = if now >= deadline {
                     Correction::Exhausted
                 } else if let Some(host) = window_rect(hwnd) {
+                    observed_host = Some(host);
                     match start_target(
                         automation.as_ref(),
                         locked_panel,
@@ -1101,11 +1120,20 @@ fn monitor_while_open(
                             budget.previous = None;
                             if canvas
                                 && locked_panel.is_none()
-                                && matches!(reason, "no-panel" | "no-automation")
+                                && matches!(
+                                    reason,
+                                    "no-panel" | "no-automation" | "panel-unsettled"
+                                )
                             {
                                 uia_misses = uia_misses.saturating_add(1);
                                 if uia_misses >= START_UIA_FALLBACK_MISSES {
-                                    locked_panel = Some(fallback_canvas_panel(work, dpi_for(hwnd)));
+                                    locked_panel = window_rect(hwnd).map(|host| {
+                                        fallback_canvas_panel(
+                                            host,
+                                            dpi_for(hwnd),
+                                            start_menu_centered(),
+                                        )
+                                    });
                                     automation = None;
                                 }
                             }
@@ -1158,6 +1186,15 @@ fn monitor_while_open(
                                 ("x", x.to_string()),
                                 ("y", y.to_string()),
                                 ("moves", budget.moves.to_string()),
+                                (
+                                    "host",
+                                    observed_host.map_or_else(
+                                        || "none".to_owned(),
+                                        |h| {
+                                            format!("{},{},{},{}", h.left, h.top, h.right, h.bottom)
+                                        },
+                                    ),
+                                ),
                                 (
                                     "panel",
                                     locked_panel.map_or_else(
@@ -1569,6 +1606,30 @@ mod correction_tests {
         assert!(!panel_target_within_work_bounds(work, (-1200, 0), panel));
     }
 
+    #[test]
+    fn start_panel_offset_is_only_trusted_at_the_canvas_bottom() {
+        // Measured on a 4K primary at 150 %: the settled panel sits 37 px above the
+        // canvas bottom, while an opening sample reported it at the canvas top.
+        let host = rect(0, 0, 3840, 2083);
+        assert!(panel_rests_on_canvas_bottom(
+            host,
+            rect(20, 1002, 980, 2046),
+            144
+        ));
+        assert!(!panel_rests_on_canvas_bottom(
+            host,
+            rect(478, 0, 1441, 1029),
+            144
+        ));
+        // A 125 % primary with the phone companion beside the panel.
+        let host = rect(-1373, -2, 2467, 2089);
+        assert!(panel_rests_on_canvas_bottom(
+            host,
+            rect(-150, 1027, 1242, 2058),
+            120
+        ));
+    }
+
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
             left,
@@ -1791,11 +1852,43 @@ mod correction_tests {
             pid: 0,
             canvas: true,
         };
-        let panel = fallback_canvas_panel(work, 96);
+        let panel = fallback_canvas_panel(rect(0, 0, 2560, 1363), 96, true);
         let target = panel.target_host_origin(placement, 96);
         assert!(panel_target_within_work_bounds(work, target, panel));
         // Centered panel shifts left toward the Start button at x=602..653.
         assert!(target.0 < 0);
+    }
+
+    #[test]
+    fn fallback_panel_follows_the_primary_sized_canvas_onto_a_secondary_monitor() {
+        // 4K primary at 150 % with left-aligned Start; the dock is on a 1080p monitor.
+        let host = rect(0, 0, 3840, 2083);
+        let panel = fallback_canvas_panel(host, 144, false);
+        assert_eq!((panel.local_x, panel.local_y), (18, 979));
+        let work = Anchor {
+            left: -1920,
+            top: 198,
+            right: 0,
+            bottom: 1227,
+        };
+        let placement = StartPlacement {
+            anchor: Anchor {
+                left: -1913,
+                top: 1231,
+                right: -1873,
+                bottom: 1274,
+            },
+            edge: DockEdge::Bottom,
+            work,
+            original: (0, 0),
+            pid: 0,
+            canvas: true,
+        };
+        let target = panel.target_host_origin(placement, 96);
+        let panel_top = target.1 + panel.local_y;
+        // The panel lands on the secondary monitor instead of a canvas height below it.
+        assert!(panel_top >= work.top && panel_top < work.bottom);
+        assert!(target.0 + panel.local_x >= work.left);
     }
 
     #[test]
