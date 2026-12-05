@@ -89,11 +89,12 @@ fn retry_after_is_parsed_from_http_header_value() {
 }
 
 #[test]
-fn only_rate_limit_and_server_errors_are_retryable() {
-    for status in [200, 204, 301, 400, 401, 403, 404, 418] {
+fn only_server_errors_are_retried_immediately() {
+    // A rate limit is backed off by the caller, never retried within the same request.
+    for status in [200, 204, 301, 400, 401, 403, 404, 418, 429] {
         assert!(!is_retryable_status(status), "{status} must not retry");
     }
-    for status in [429, 500, 502, 503, 504, 599] {
+    for status in [500, 502, 503, 504, 599] {
         assert!(is_retryable_status(status), "{status} must retry");
     }
 }

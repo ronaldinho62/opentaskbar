@@ -1422,7 +1422,7 @@ pub fn ai_provider_detected(provider_id: &str) -> bool {
     probe.has_token || probe.cli_installed
 }
 
-/// Retries a full-detail request with exponential backoff and honours `Retry-After` on 429/5xx.
+/// Retries a full-detail request with exponential backoff and honours `Retry-After` on 5xx.
 /// Network errors and 5xx responses are retried up to three times; the final response (including
 /// its `Retry-After`) is returned so the flyout can show the rate-limit note.
 pub fn winhttp_json_with_retry(
