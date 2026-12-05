@@ -119,3 +119,50 @@ fn dock_launch_preserves_internet_shortcuts_and_normalizes_store_targets() {
             r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
         );
 }
+
+fn write_shortcut(path: &Path, target: &Path, arguments: &str) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+
+    // SAFETY: the caller holds a COM STA on this thread; the shell link and its
+    // IPersistFile view are released before the apartment is torn down.
+    unsafe {
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).expect("create shell link");
+        link.SetPath(&HSTRING::from(target.as_os_str()))
+            .expect("set shortcut target");
+        link.SetArguments(&HSTRING::from(arguments))
+            .expect("set shortcut arguments");
+        link.cast::<IPersistFile>()
+            .expect("shell link persist")
+            .Save(&HSTRING::from(path.as_os_str()), true)
+            .expect("save shortcut");
+    }
+}
+
+#[test]
+fn argument_bearing_shortcuts_launch_through_the_shortcut() {
+    // The launch worker resolves shortcuts on its own STA; mirror that here.
+    let _com = crate::platform::com::ComApartment::sta();
+    let dir = std::env::temp_dir().join(format!("opentaskbar-launch-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let target = dir.join("Update.exe");
+    fs::write(&target, b"").expect("fake target");
+    let with_args = dir.join("Discord.lnk");
+    let without_args = dir.join("Plain.lnk");
+    write_shortcut(&with_args, &target, "--processStart Discord.exe");
+    write_shortcut(&without_args, &target, "");
+
+    let squirrel = resolve_app_target(with_args.to_string_lossy().into_owned(), None);
+    let plain = resolve_app_target(without_args.to_string_lossy().into_owned(), None);
+    let _ = fs::remove_dir_all(&dir);
+
+    // Dropping `--processStart Discord.exe` would start a bare `Update.exe` that
+    // exits without opening anything.
+    assert_eq!(squirrel, with_args.to_string_lossy());
+    assert!(
+        plain.eq_ignore_ascii_case(&target.to_string_lossy()),
+        "{plain}"
+    );
+}

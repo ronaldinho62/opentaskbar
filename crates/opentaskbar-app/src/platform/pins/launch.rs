@@ -84,9 +84,14 @@ fn resolve_app_target(source: String, window: Option<usize>) -> String {
         return format!("{APPS_FOLDER_PREFIX}{id}");
     }
 
-    // Argument-bearing shortcuts retain their own launch contract, including browser profiles.
-    if !shortcut.as_ref().is_some_and(|meta| meta.has_arguments)
-        && let Some(exe) = executable
+    // An argument-bearing shortcut only works with its arguments: Squirrel apps
+    // such as Discord pin `Update.exe --processStart Discord.exe`, and the bare
+    // `Update.exe` exits without opening anything. The shell launches the `.lnk`
+    // itself with its arguments and working directory (browser profiles included).
+    if shortcut.as_ref().is_some_and(|meta| meta.has_arguments) {
+        return source;
+    }
+    if let Some(exe) = executable
         && is_helper(Path::new(exe))
     {
         // A helper is never an app on its own: map it back to the real launcher
@@ -100,10 +105,10 @@ fn resolve_app_target(source: String, window: Option<usize>) -> String {
             }
         };
     }
-    // A shortcut whose AUMID is not a packaged app (or a non-Explorer AUMID with
-    // arguments) still has a perfectly valid resolved target. Launch that instead
-    // of handing the `.lnk` path to the shell, which can fail when the shortcut's
-    // target was moved or points at a hosted/frame app.
+    // A shortcut whose AUMID is not a packaged app still has a perfectly valid
+    // resolved target. Launch that instead of handing the `.lnk` path to the
+    // shell, which can fail when the shortcut's target was moved or points at a
+    // hosted/frame app.
     if let Some(exe) = executable.filter(|exe| !is_helper(Path::new(exe))) {
         return exe.to_owned();
     }
