@@ -216,7 +216,6 @@ fn journal_original(
     hwnd: usize,
     pid: u32,
     canvas: bool,
-    work: Anchor,
 ) -> Option<Position> {
     thread::sleep(Duration::from_millis(30));
     if cancelled(kind, token, writer_token) || !is_window_live(hwnd) {
@@ -226,12 +225,24 @@ fn journal_original(
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     let (left, top) = if canvas {
-        (work.left, work.top)
+        canvas_resting_origin(rect)
     } else {
         (rect.left, rect.top)
     };
     flyout_writer::remember(hwnd, pid, left, top, width, height);
     Some((left, top))
+}
+/// The Start canvas rests at the work-area origin of the monitor Windows opened
+/// it on, which is the primary monitor even when Start was requested from a
+/// dock on another monitor.
+fn canvas_resting_origin(host: RECT) -> Position {
+    let work = work_area(Anchor {
+        left: host.left,
+        top: host.top,
+        right: host.right,
+        bottom: host.bottom,
+    });
+    (work.left, work.top)
 }
 fn flyout_worker(
     kind: FlyoutKind,
@@ -354,20 +365,12 @@ fn start_worker(
         // Journal the *original* settled position before the first move. The
         // writer rejects rects smaller than 100x100 (animation frames).
         let fallback_original = if canvas {
-            (work.left, work.top)
+            canvas_resting_origin(rect)
         } else {
             (rect.left, rect.top)
         };
-        let original = journal_original(
-            FlyoutKind::Start,
-            token,
-            writer_token,
-            hwnd,
-            pid,
-            canvas,
-            work,
-        )
-        .unwrap_or(fallback_original);
+        let original = journal_original(FlyoutKind::Start, token, writer_token, hwnd, pid, canvas)
+            .unwrap_or(fallback_original);
 
         // The Windows 11 HWND is a canvas, not the actual Start panel.
         // Never move it to a nominal origin and then chase its visible panel.
@@ -788,10 +791,15 @@ fn panel_target_within_work_bounds(
     let panel_top = target.1.saturating_add(panel.local_y);
     let panel_right = panel_left.saturating_add(panel.width);
     let panel_bottom = panel_top.saturating_add(panel.height);
+    // Windows sizes Start for the primary monitor, so on a smaller secondary
+    // monitor the panel can exceed the work area. Placement then pins its
+    // top-left edge inside the work area and the rest may overhang.
+    let max_right = work.right.max(work.left.saturating_add(panel.width));
+    let max_bottom = work.bottom.max(work.top.saturating_add(panel.height));
     panel_left >= work.left.saturating_sub(PANEL_HOST_OVERHANG)
         && panel_top >= work.top.saturating_sub(PANEL_HOST_OVERHANG)
-        && panel_right <= work.right.saturating_add(PANEL_HOST_OVERHANG)
-        && panel_bottom <= work.bottom.saturating_add(PANEL_HOST_OVERHANG)
+        && panel_right <= max_right.saturating_add(PANEL_HOST_OVERHANG)
+        && panel_bottom <= max_bottom.saturating_add(PANEL_HOST_OVERHANG)
 }
 
 fn start_target(
@@ -1198,7 +1206,6 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
             hwnd,
             window_pid(hwnd),
             false,
-            work,
         );
         let dpi = dpi_for(hwnd);
         let (x, y) =
@@ -1264,7 +1271,6 @@ fn control_center_worker(
             hwnd,
             window_pid(hwnd),
             false,
-            work,
         );
         let dpi = dpi_for(hwnd);
         let (x, y) = compute_flyout_target(
@@ -1414,6 +1420,50 @@ mod correction_tests {
         assert!(panel_target_within_work_bounds(work, (-632, 0), panel));
         // Even though host origin (-1200, 0) is within work width, it pushes the visible panel off-screen.
         assert!(!panel_target_within_work_bounds(work, (-1200, 0), panel));
+    }
+
+    #[test]
+    fn primary_sized_start_panel_still_moves_to_a_smaller_secondary_monitor() {
+        // 1920x1080 secondary left of a 4K primary whose Start panel is 1113 px tall.
+        let work = Anchor {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1032,
+        };
+        let anchor = Anchor {
+            left: -1899,
+            top: 1036,
+            right: -1855,
+            bottom: 1076,
+        };
+        let placement = StartPlacement {
+            anchor,
+            edge: DockEdge::Bottom,
+            work,
+            original: (0, 0),
+            pid: 0,
+            canvas: true,
+        };
+        let panel = LockedCanvasPanel {
+            local_x: 1383,
+            local_y: 970,
+            width: 1073,
+            height: 1113,
+        };
+        let target = panel.target_host_origin(placement, 144);
+        assert!(panel_target_within_work_bounds(work, target, panel));
+        // The panel's top-left corner lands on the secondary monitor next to the button.
+        let panel_left = target.0 + panel.local_x;
+        let panel_top = target.1 + panel.local_y;
+        assert!((work.left..work.left + 64).contains(&panel_left));
+        assert!((work.top..work.top + 64).contains(&panel_top));
+        // A panel displaced off the secondary monitor is still rejected.
+        assert!(!panel_target_within_work_bounds(
+            work,
+            (target.0 + 1200, target.1),
+            panel
+        ));
     }
 
     #[test]
