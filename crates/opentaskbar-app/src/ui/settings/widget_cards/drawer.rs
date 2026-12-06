@@ -860,14 +860,17 @@ impl SettingsView {
         let current = widgets::SpeedTestChoice::from_setting(
             widgets::setting_value(&self.settings, widgets::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
         );
-        let choices = widgets::speedtest::server_choices(&current, &self.speedtest_servers);
+        let ranked = &self.speedtest_servers;
+        let fetched: Vec<widgets::SpeedTestServer> =
+            ranked.iter().map(|entry| entry.server.clone()).collect();
+        let choices = widgets::speedtest::server_choices(&current, &fetched);
         let entity = cx.entity().downgrade();
         let options = choices
             .into_iter()
             .map(|choice| {
                 let entity = entity.clone();
                 DropdownOption {
-                    label: SharedString::from(choice.label()),
+                    label: SharedString::from(choice.label_with_ping(ranked)),
                     flag_path: None,
                     glyph: None,
                     selected: choice == current,
@@ -913,7 +916,7 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let servers = cx
                 .background_executor()
-                .spawn(async { widgets::speedtest::fetch_librespeed_servers() })
+                .spawn(async { widgets::speedtest::fetch_ranked_servers() })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.speedtest_servers_loading = false;

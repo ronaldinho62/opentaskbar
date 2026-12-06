@@ -950,7 +950,7 @@ pub struct SettingsView {
     pub prayer_default_country: Option<String>,
     /// LibreSpeed servers offered for the NetSpeed test; fetched the first
     /// time the server picker opens and again after a failed fetch.
-    pub speedtest_servers: Vec<widgets::SpeedTestServer>,
+    pub speedtest_servers: Vec<widgets::speedtest::RankedServer>,
     pub speedtest_servers_loading: bool,
     pub theme_category: usize,
     pub token_name: String,

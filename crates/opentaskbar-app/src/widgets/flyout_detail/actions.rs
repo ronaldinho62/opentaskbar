@@ -452,6 +452,9 @@ impl WidgetRuntime {
                         waiting.set(true);
                     }
                 };
+                // Rank the servers right away so the section names the server
+                // and its ping without being opened first.
+                self.speedtest_servers.request();
                 let init = build(self, settings);
                 show_live!("netspeed", init, |ev| match ev {
                     LiveEvent::Click(

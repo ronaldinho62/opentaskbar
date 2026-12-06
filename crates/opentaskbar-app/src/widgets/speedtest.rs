@@ -272,6 +272,17 @@ impl SpeedTestChoice {
         }
     }
 
+    /// [`Self::label`] with the server's ping once `ranked` has one.
+    pub fn label_with_ping(&self, ranked: &[RankedServer]) -> String {
+        match self {
+            Self::Server(server) => match ranked_ping(ranked, server) {
+                Some(ms) => format!("{} · {}", server.name, format_ping(Some(ms))),
+                None => server.name.clone(),
+            },
+            Self::Auto => self.label(),
+        }
+    }
+
     /// The server a test runs against now; `None` while an automatic choice
     /// still waits for the ranked list.
     pub fn resolve(&self, servers: &SpeedTestServerList) -> Option<SpeedTestServer> {
@@ -359,6 +370,25 @@ pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
     ranked
 }
 
+/// Fetches the LibreSpeed list and ranks it together with Cloudflare, so every
+/// choice can show its ping. Empty when the list could not be fetched.
+pub fn fetch_ranked_servers() -> Vec<RankedServer> {
+    let mut servers = fetch_librespeed_servers();
+    if servers.is_empty() {
+        return Vec::new();
+    }
+    servers.push(SpeedTestServer::cloudflare());
+    rank_by_ping(servers)
+}
+
+/// The ping of `server` in a ranked list, if it answered.
+pub fn ranked_ping(ranked: &[RankedServer], server: &SpeedTestServer) -> Option<u32> {
+    ranked
+        .iter()
+        .find(|entry| entry.server == *server)
+        .and_then(|entry| entry.ping_ms)
+}
+
 /// The lowest of a few short connect attempts, so one dropped attempt
 /// neither hides a server nor ranks it seconds too far.
 fn ranking_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
@@ -392,7 +422,7 @@ impl SpeedTestServerList {
             .name("otb-speedtest-servers".to_owned())
             .spawn(move || {
                 // A dropped receiver means nobody waits for the list any more.
-                let _: Result<(), _> = sender.send(rank_by_ping(fetch_librespeed_servers()));
+                let _: Result<(), _> = sender.send(fetch_ranked_servers());
             });
         *self = match spawned {
             Ok(_) => Self::Loading(receiver),
@@ -426,9 +456,17 @@ impl SpeedTestServerList {
         }
     }
 
-    /// The closest reachable server with its ping.
+    /// The closest reachable LibreSpeed server with its ping (Cloudflare is
+    /// ranked only to show its ping).
     pub fn best_ranked(&self) -> Option<&RankedServer> {
-        self.ranked().iter().find(|entry| entry.ping_ms.is_some())
+        self.ranked()
+            .iter()
+            .find(|entry| entry.ping_ms.is_some() && entry.server.entry.is_some())
+    }
+
+    /// The ping of `server`, once the list is ranked and it answered.
+    pub fn ping_of(&self, server: &SpeedTestServer) -> Option<u32> {
+        ranked_ping(self.ranked(), server)
     }
 
     /// The closest reachable server.
@@ -488,7 +526,7 @@ impl SpeedTestView<'_> {
                     format_ping(best.ping_ms)
                 )],
             ),
-            (choice, _) => choice.label(),
+            (choice, _) => choice.label_with_ping(self.servers.ranked()),
         }
     }
 }

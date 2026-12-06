@@ -432,3 +432,24 @@ fn streams_running_one_after_another_do_not_add_up() {
     assert_eq!(rate, 2_000_000);
     assert_eq!(combined_rate(&[]), 0);
 }
+
+#[test]
+fn a_saved_server_shows_its_ping_and_automatic_skips_cloudflare() {
+    let list = SpeedTestServerList::Loaded(vec![
+        RankedServer {
+            server: SpeedTestServer::cloudflare(),
+            ping_ms: Some(5),
+        },
+        ranked("Near", "near.example", Some(12)),
+    ]);
+    assert_eq!(list.best().map(|s| s.name.as_str()), Some("Near"));
+    let near = ranked("Near", "near.example", None).server;
+    let fixture = Fixture::new(SpeedTestChoice::Server(near), list);
+    let blocks = fixture.blocks(SpeedTestState::Idle, None, open_panel());
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::Note(text) if text.contains("Near · 12 ms"))),
+        "{blocks:?}"
+    );
+}
