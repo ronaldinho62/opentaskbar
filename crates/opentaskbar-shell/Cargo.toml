@@ -10,6 +10,9 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+store = []
+
 [dependencies]
 opentaskbar-core = { path = "../opentaskbar-core" }
 

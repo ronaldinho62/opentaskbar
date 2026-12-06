@@ -20,9 +20,12 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
+
+use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
+use windows::Foundation::TimeSpan;
+use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 
 /// `(ISO 3166-1 alpha-2 code, display name)` for every country/territory.
 ///
@@ -795,19 +798,9 @@ pub fn fetch_cities(country: &str) -> Vec<String> {
     list
 }
 
-/// Outcome of the Windows location-capability check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocationAccess {
-    Granted,
-    Denied,
-    Unavailable,
-}
-
-/// A single raw geolocation fix emitted by the WinRT probe (status + optional address/coordinates).
+/// A one-time Windows location fix. A civic address is available on some providers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeolocationSample {
-    /// Raw `GeolocationAccessStatus` value (1 = Allowed, 2/3/4 = denied/disabled).
-    pub access: i32,
     pub city: String,
     pub country: String,
     pub latitude: f64,
@@ -815,55 +808,33 @@ pub struct GeolocationSample {
 }
 
 impl GeolocationSample {
-    pub fn has_coordinates(&self) -> bool {
-        self.latitude.is_finite()
-            && self.longitude.is_finite()
-            && self.latitude.abs() <= 90.0
-            && self.longitude.abs() <= 180.0
-            && (self.latitude != 0.0 || self.longitude != 0.0)
+    /// Uses the civic address when available, otherwise reverse geocodes valid coordinates.
+    pub fn resolve_with(
+        &self,
+        reverse_geocode: impl FnOnce(f64, f64, &str) -> Option<(String, String)>,
+    ) -> Option<(String, String)> {
+        if let Some(pair) = resolve_location(&self.country, &self.city) {
+            return Some(pair);
+        }
+        if !(-90.0..=90.0).contains(&self.latitude) || !(-180.0..=180.0).contains(&self.longitude) {
+            return None;
+        }
+        let (country, city) = reverse_geocode(self.latitude, self.longitude, "en")?;
+        resolve_location(&country, &city)
     }
 }
 
-/// Maps `Windows.Devices.Geolocation.GeolocationAccessStatus` to the decision-table enum.
-pub fn location_access_from_status(status: i32) -> LocationAccess {
-    match status {
-        1 => LocationAccess::Granted,
-        2..=4 => LocationAccess::Denied,
-        _ => LocationAccess::Unavailable,
+#[derive(Debug)]
+pub enum GeolocationError {
+    AccessDenied,
+    AccessUnspecified,
+    Windows(windows::core::Error),
+}
+
+impl From<windows::core::Error> for GeolocationError {
+    fn from(error: windows::core::Error) -> Self {
+        Self::Windows(error)
     }
-}
-
-/// Pure auto-fill decision: only an empty saved city with granted access may be overwritten.
-pub fn should_auto_geolocate(saved_city: &str, access: LocationAccess) -> bool {
-    saved_city.trim().is_empty() && access == LocationAccess::Granted
-}
-
-/// Parses the `status|city|country|lat|lon` line printed by the PowerShell probe.
-pub fn parse_geolocation_response(raw: &str) -> Option<GeolocationSample> {
-    let line = raw.lines().find(|line| !line.trim().is_empty())?.trim();
-    let mut fields = line.split('|');
-    let access = fields.next()?.trim().parse::<i32>().ok()?;
-    let city = fields.next().unwrap_or_default().trim().to_owned();
-    let country = fields.next().unwrap_or_default().trim().to_owned();
-    let latitude = fields
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .unwrap_or(0.0);
-    let longitude = fields
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .unwrap_or(0.0);
-    Some(GeolocationSample {
-        access,
-        city,
-        country,
-        latitude,
-        longitude,
-    })
 }
 
 /// Converts a country hint (ISO code, English or Turkish name) to the catalogue display name.
@@ -900,100 +871,50 @@ pub fn resolve_location(country_hint: &str, city_hint: &str) -> Option<(String, 
     Some((country, city.to_owned()))
 }
 
-/// Reads the per-user Windows "Let apps access your location" consent store. `None` means the
-/// registry is inconclusive, in which case `RequestAccessAsync` remains authoritative.
-fn registry_location_permission() -> Option<bool> {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
-    };
-    let path: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location\0"
-        .encode_utf16()
-        .collect();
-    let value: Vec<u16> = "Value\0".encode_utf16().collect();
-    unsafe {
-        let mut key: *mut std::ffi::c_void = std::ptr::null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return None;
-        }
-        let mut kind = 0u32;
-        let mut data = [0u16; 32];
-        let mut len = (data.len() * 2) as u32;
-        let ok = RegQueryValueExW(
-            key,
-            value.as_ptr(),
-            std::ptr::null(),
-            &mut kind,
-            data.as_mut_ptr().cast(),
-            &mut len,
-        ) == 0;
-        RegCloseKey(key);
-        if !ok || kind != REG_SZ {
-            return None;
-        }
-        let count = (len as usize / 2).min(data.len());
-        let consent = String::from_utf16_lossy(&data[..count])
-            .trim()
-            .to_ascii_lowercase();
-        match consent.as_str() {
-            "allow" => Some(true),
-            "deny" => Some(false),
-            _ => None,
+/// Reads a one-time position on the foreground UI thread. Awaiting the WinRT operations
+/// keeps the apartment pumping messages while Windows displays its consent prompt.
+pub async fn geolocation_sample() -> Result<GeolocationSample, GeolocationError> {
+    // Keep the apartment alive across both awaits and the future on its original thread.
+    struct WinrtSta(std::marker::PhantomData<*mut ()>);
+    impl Drop for WinrtSta {
+        fn drop(&mut self) {
+            // SAFETY: balances a successful RoInitialize on this same thread.
+            unsafe { RoUninitialize() };
         }
     }
-}
 
-fn geolocation_sample() -> Option<GeolocationSample> {
-    let ps = r#"
-$ErrorActionPreference = 'Stop'
-try {
-  Add-Type -AssemblyName System.Runtime.WindowsRuntime
-  $t = [Windows.Devices.Geolocation.Geolocator, Windows.Devices.Geolocation, ContentType = WindowsRuntime]
-  $status = [int]($t::RequestAccessAsync().AsTask().GetAwaiter().GetResult())
-  if ($status -ne 1) { "$status|||0|0"; exit }
-  $g = New-Object $t
-  $g.DesiredAccuracy = 100
-  $p = $g.GetGeopositionAsync().AsTask().GetAwaiter().GetResult()
-  $city = $p.CivicAddress.City
-  $country = $p.CivicAddress.Country
-  $lat = $p.Coordinate.Point.Position.Latitude
-  $lon = $p.Coordinate.Point.Position.Longitude
-  "{0}|{1}|{2}|{3}|{4}" -f $status, $city, $country, $lat, $lon
-} catch {
-  "-1|||0|0"
-}
-"#;
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    parse_geolocation_response(&String::from_utf8_lossy(&out.stdout))
-}
+    // SAFETY: this uses the same apartment model as GPUI's foreground OLE initialization.
+    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    let _apartment = WinrtSta(std::marker::PhantomData);
 
-/// Best-effort Windows geolocation: checks the capability consent store, asks WinRT for
-/// permission, then resolves a `(country, city)` pair from the civic address, `reverse_geocode`
-/// of the coordinate fix, or the offline catalogue. `None` means denied/unavailable — callers
-/// silently keep their saved location.
-pub fn geolocate_with<F>(reverse_geocode: F) -> Option<(String, String)>
-where
-    F: FnOnce(f64, f64, &str) -> Option<(String, String)>,
-{
-    if registry_location_permission() == Some(false) {
-        return None;
+    match Geolocator::RequestAccessAsync()?.await? {
+        GeolocationAccessStatus::Allowed => {}
+        GeolocationAccessStatus::Denied => return Err(GeolocationError::AccessDenied),
+        _ => return Err(GeolocationError::AccessUnspecified),
     }
-    let sample = geolocation_sample()?;
-    if location_access_from_status(sample.access) != LocationAccess::Granted {
-        return None;
-    }
-    if let Some(pair) = resolve_location(&sample.country, &sample.city) {
-        return Some(pair);
-    }
-    if sample.has_coordinates()
-        && let Some((country, city)) = reverse_geocode(sample.latitude, sample.longitude, "en")
-    {
-        return resolve_location(&country, &city);
-    }
-    None
+
+    let locator = Geolocator::new()?;
+    let position = locator
+        .GetGeopositionAsyncWithAgeAndTimeout(
+            TimeSpan { Duration: 0 },
+            TimeSpan {
+                Duration: 120_000_000,
+            }, // 12 seconds in 100-nanosecond ticks.
+        )?
+        .await?;
+    let coordinates = position.Coordinate()?.Point()?.Position()?;
+    let address = position.CivicAddress().ok();
+    Ok(GeolocationSample {
+        city: address
+            .as_ref()
+            .and_then(|address| address.City().ok())
+            .map_or_else(String::new, |text| text.to_string_lossy()),
+        country: address
+            .and_then(|address| address.Country().ok())
+            .map_or_else(String::new, |text| text.to_string_lossy()),
+        latitude: coordinates.Latitude,
+        longitude: coordinates.Longitude,
+    })
 }
 
 /// Normalises the UI language to an Open-Meteo `language` query value.

@@ -133,10 +133,10 @@ pub fn wireless_reading_to_row(
     })
 }
 
-/// Returns `true` only when the PowerShell PnP fallback is permitted and needed: native
+/// Returns `true` only when the PnP fallback is permitted and needed: native
 /// providers returned no visible rows, native Bluetooth did not observe candidates that were
 /// merely hidden by `IgnoredWirelessDevices`, and `"bluetooth"` is not disabled.
-pub fn should_run_powershell_fallback(
+pub fn should_run_pnp_fallback(
     settings: &DockSettings,
     rows_empty: bool,
     had_native_bluetooth: bool,
@@ -144,8 +144,8 @@ pub fn should_run_powershell_fallback(
     rows_empty && !had_native_bluetooth && wireless_battery::allows_bluetooth_fallback(settings)
 }
 
-/// Applies `IgnoredWirelessDevices` and `WirelessDeviceAliases` to PowerShell PnP fallback rows.
-pub fn filter_powershell_fallback_rows(
+/// Applies `IgnoredWirelessDevices` and `WirelessDeviceAliases` to PnP fallback rows.
+pub fn filter_pnp_fallback_rows(
     settings: &DockSettings,
     rows: Vec<BluetoothBatteryDevice>,
 ) -> Vec<BluetoothBatteryDevice> {
@@ -182,7 +182,7 @@ pub(crate) fn connected_wireless_rows(
     )
 }
 
-/// One refresh pass tagged with `generation`: native providers first, then the PowerShell PnP
+/// One refresh pass tagged with `generation`: native providers first, then the PnP
 /// fallback only when they reported nothing, native Bluetooth did not merely filter out ignored
 /// devices, and Bluetooth is not disabled. A failed fallback keeps the previous rows but marks
 /// them stale; nothing older than an applied generation can overwrite it.
@@ -194,16 +194,13 @@ pub fn run_wireless_refresh(
 ) {
     let outcome = wireless_battery::read_all_with_settings_forced_outcome(settings, force);
     let (rows, native_rows_empty) = connected_wireless_rows(outcome.readings);
-    let snapshot = if should_run_powershell_fallback(
-        settings,
-        native_rows_empty,
-        outcome.had_native_bluetooth,
-    ) {
-        telemetry::query_bluetooth_battery_powershell()
-            .map(|ps_rows| filter_powershell_fallback_rows(settings, ps_rows))
-    } else {
-        Ok(rows)
-    };
+    let snapshot =
+        if should_run_pnp_fallback(settings, native_rows_empty, outcome.had_native_bluetooth) {
+            telemetry::query_bluetooth_battery_pnp()
+                .map(|pnp_rows| filter_pnp_fallback_rows(settings, pnp_rows))
+        } else {
+            Ok(rows)
+        };
     if let Ok(mut guard) = cache.lock() {
         match snapshot {
             Ok(rows) => {
@@ -753,6 +750,12 @@ impl WidgetRuntime {
         }
     }
 
+    /// Live 4-bar audio peak waveform of the collapsed media chip: flat while
+    /// nothing is playing.
+    pub fn compact_media_wave_bars(&self) -> [u8; 4] {
+        media_ext::sample_audio_waveform_bars(self.is_media_playing())
+    }
+
     /// Live 4-bar audio peak waveform for the Dynamic Island media pill.
     pub fn media_waveform_bars(&self, settings: &DockSettings) -> [u8; 4] {
         media_ext::sample_audio_waveform_bars(
@@ -882,8 +885,8 @@ impl WidgetRuntime {
                 == WidgetDensityMode::Compact;
         let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
         self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
-        self.netspeed_width =
-            netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false));
+        let netspeed_is_compact = netspeed_compact(settings);
+        self.netspeed_width = netspeed_width_dips(netspeed_is_compact);
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
         let storage_density_compact =
             opentaskbar_core::settings::resolve_widget_density(settings, "storage")
@@ -1305,7 +1308,7 @@ impl WidgetRuntime {
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
                 prayer_width_dips_for(compact, hours)
             }
-            "netspeed" => netspeed_width_dips(setting_bool(settings, "NetSpeedCompactMode", false)),
+            "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => {
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);

@@ -1663,3 +1663,48 @@ fn detect_hotkey_conflicts_catches_collisions_across_all_six_slots() {
     assert!(errors.contains(&"OcrHotkeyInvalid"), "{errors:?}");
     assert!(errors.contains(&"ClipboardHotkeyInvalid"), "{errors:?}");
 }
+
+#[test]
+fn fresh_install_defaults_require_taskbar_replacement_consent() {
+    let dir = temp_dir("cfg-consent-fresh");
+    let loaded = load_with_recovery(&dir.join("settings.json"));
+    assert!(loaded.unreadable.is_none());
+    assert!(!loaded.settings.taskbar_replacement_consented);
+    assert!(loaded.settings.replace_windows_taskbar);
+    assert!(loaded.settings.taskbar_replacement_consent_required());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn existing_settings_without_consent_key_require_explicit_consent() {
+    let dir = temp_dir("cfg-consent-upgrade");
+    let path = dir.join("settings.json");
+    fs::write(&path, r#"{ "Position": "Left" }"#).unwrap();
+    let loaded = load_from(&path);
+    assert!(!loaded.taskbar_replacement_consented);
+    assert!(loaded.replace_windows_taskbar);
+    assert!(loaded.taskbar_replacement_consent_required());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rejected_settings_file_does_not_prove_taskbar_replacement_consent() {
+    let settings = DockSettings::default();
+    assert!(settings.taskbar_replacement_consent_required());
+}
+
+#[test]
+fn taskbar_replacement_answer_round_trips_and_stops_prompting() {
+    let dir = temp_dir("cfg-consent-answer");
+    let path = dir.join("settings.json");
+    for accepted in [true, false] {
+        let mut settings = DockSettings::default();
+        settings.record_taskbar_replacement_answer(accepted);
+        save_to(&path, &settings).unwrap();
+        let loaded = load_from(&path);
+        assert!(loaded.taskbar_replacement_consented);
+        assert_eq!(loaded.replace_windows_taskbar, accepted);
+        assert!(!loaded.taskbar_replacement_consent_required());
+    }
+    let _ = fs::remove_dir_all(dir);
+}

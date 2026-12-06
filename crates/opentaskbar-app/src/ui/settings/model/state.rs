@@ -108,7 +108,6 @@ impl SettingsView {
         let installed_fonts = fonts::installed_fonts().to_vec();
         let (weather_country, weather_cities, weather_city_index) =
             weather_picker_selection(&settings);
-        let detect_weather_location = settings.weather_city.trim().is_empty();
         let accent = crate::design::active_palette(is_dark).accent;
         let brush_color = crate::design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2);
         let (startup_enabled, startup_error) = startup_registration::read();
@@ -192,7 +191,8 @@ impl SettingsView {
             city_picker: SearchableDropdownState::new(),
             country_picker_focus: cx.focus_handle(),
             city_picker_focus: cx.focus_handle(),
-            weather_auto_applied: false,
+            weather_location_detection: WeatherLocationDetection::Idle,
+            weather_location_generation: 0,
             weather_reload_generation: 0,
             prayer_country_picker: SearchableDropdownState::new(),
             prayer_city_picker: SearchableDropdownState::new(),
@@ -234,9 +234,6 @@ impl SettingsView {
         view.refresh_weather_countries(cx);
         view.ensure_weather_cities_loaded(cx);
         view.ensure_prayer_cities_loaded(cx);
-        if detect_weather_location {
-            view.auto_detect_location(cx);
-        }
         // A dock context menu can switch profiles while this separate process is inactive.
         cx.observe_window_activation(window, Self::reload_on_activation)
             .detach();
@@ -840,6 +837,37 @@ mod tests {
     use settings::DockAppGroup;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn opening_settings_with_empty_weather_city_does_not_request_location() {
+        assert_eq!(DockSettings::default().weather_city, "");
+
+        // Enforce the consent boundary at the Settings entry point without invoking Windows
+        // location services in a test. Only the explicit weather button owns the probe.
+        let settings = include_str!("state.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for entry in [
+            "detect_weather_location(",
+            "auto_detect_location(",
+            "geolocation_sample(",
+        ] {
+            assert!(!settings.contains(entry));
+        }
+        let weather = include_str!("../pages/weather.rs");
+        assert_eq!(
+            weather
+                .matches("country_city::geolocation_sample()")
+                .count(),
+            1
+        );
+        assert_eq!(
+            weather.matches("this.detect_weather_location(cx)").count(),
+            1
+        );
+        assert!(weather.contains("btn-weather-detect-location"));
+    }
 
     struct TestSettingsPath(PathBuf);
 

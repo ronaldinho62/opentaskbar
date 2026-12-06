@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Blendet die Windows-Taskleiste aus, während OpenTaskbar läuft. Die Änderung wird nach einem Neustart von OpenTaskbar übernommen.",
     "SettingsPageAnimationsDescription": "Effekte der Dock-Symbole auswählen und anpassen.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Beim Drücken der Lautstärketasten die Lautstärkeanzeige von Dynamic Island verwenden.",
     "SettingDescTrayPinsInFlyoutOnly": "Angeheftete Hintergrund-Apps erscheinen oben im Menü der Hintergrund-Apps statt in der Taskleiste.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Celsius oder Fahrenheit für Wettertemperaturen auswählen.",
     "SettingDescWeatherCountry": "Land zum Filtern der Wetterstädte auswählen.",
     "SettingDescWeatherCity": "Stadt auswählen, die im Wetter-Widget angezeigt wird.",
+    "SettingDescWeatherDetectLocation": "Verwendet die Windows-Ortungsdienste. Bei Bedarf werden Ihre Koordinaten an api.bigdatacloud.net gesendet, um Ihre Stadt zu ermitteln.",
     "SettingDescWeatherRefreshCities": "Städteliste für das ausgewählte Land neu laden.",
     "SettingDescAiUsageCursorAccount": "Cursor-Konto für die Nutzungsanzeige verbinden oder trennen.",
     "SettingDescAiUsageAccount": "API-Schlüssel oder Anmeldestatus für diesen KI-Anbieter verwalten.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Gesamtgröße des Docks und seiner Symbole anpassen.",
     "SettingDescDockIconScale": "Dock-Symbole vergrößern oder verkleinern, ohne das Dock selbst zu ändern.",
     "SettingDescAiUsageCompact": "KI-Limits als Logo mit dem verbleibenden 5-Stunden-Kontingent anzeigen. Zum Aufklappen mit der Maus darauf zeigen.",
+    "SettingDescMediaCompact": "Zeigt die Wiedergabe als Albumcover mit Klangwelle. Zum Anzeigen von Titel, Künstler und Restzeit mit der Maus darauf zeigen.",
     "SettingDescDockIconPadding": "Horizontalen Abstand zwischen Symbolen im Dock anpassen.",
     "SettingDescResetDockWidth": "Dock-Breite auf die automatische Standardgröße zurücksetzen.",
     "SettingDescLayoutFullWidth": "Dock über die gesamte Breite des Monitors strecken.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Dock und Dynamic Island auf Ihren verbundenen Monitoren anordnen."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Windows-Taskleiste ersetzen",
     "TaskViewButtonColor": "Farbe des Taskansicht-Symbols",
     "AnimMagnifySection": "Vergrößerung beim Zeigen",
     "AnimMagnifySize": "Vergrößerte Größe",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "In den Widgets",
     "WheelVolume": "Lautstärkeregelung per Mausrad",
     "WheelVolumeDescription": "Das Mausrad über dem Ton-Widget ändert die Lautstärke.",
+    "StoreUpdates": "Microsoft Store-Updates",
     "CheckUpdatesSetting": "Automatisch nach Updates suchen",
     "CheckUpdatesSettingDescription": "Benachrichtigen, wenn eine neuere Version von OpenTaskbar verfügbar ist.",
     "Country": "Land",
@@ -511,6 +516,7 @@
     "SourceCode": "Quellcode",
     "Gradient": "Verlauf",
     "Preferences": "Einstellungen",
+    "PrivacyPolicy": "Datenschutzerklärung",
     "About": "Info",
     "Windows": "Windows",
     "Today": "Heute",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Kompakte KI-Nutzung",
+    "WidgetMediaCompact": "Kompakte Medienanzeige",
     "WidgetDeviceHeadset": "Kopfhörer",
     "WidgetDeviceGamepad": "Controller",
     "WidgetDeviceSpeaker": "Lautsprecher",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Backup konnte nicht gelesen werden",
     "BackupSummary": "Backup-Zusammenfassung",
     "BackupValid": "Backup ist gültig",
+    "OpenMicrosoftStore": "Microsoft Store öffnen",
     "OpenRepository": "Repository öffnen",
     "SearchMatchesCount": "Übereinstimmende Ergebnisse",
     "SearchSectionDockUtilities": "Dock-Hilfsprogramme",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Heute",
     "WeatherForecast3Days": "3-Tage-Vorhersage",
     "WeatherCity": "Stadt für Wetter",
-    "WeatherCityHint": "Leer lassen, um die Windows-Ortungsdienste zu verwenden.",
+    "WeatherCityHint": "Wählen Sie eine Stadt für die Wetteranzeige.",
+    "WeatherDetectLocation": "Standort ermitteln",
     "NetworkDownload": "Download",
     "NetworkUpload": "Upload",
     "NetworkTotalReceived": "Insgesamt heruntergeladen",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Dock-Breite (px)",
     "TrayAppNameFallback": "App",
     "TrayFallbackAppName": "App",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Windows-Taskleiste ersetzen?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar kann die Windows-Taskleiste ausblenden und stattdessen das Dock verwenden.\n\nDie Windows-Taskleiste wird automatisch wiederhergestellt, wenn OpenTaskbar beendet wird, und Sie können sie jederzeit in den Einstellungen mit „Windows-Taskleiste wiederherstellen“ zurückholen.\n\nWählen Sie „Ja“, um die Windows-Taskleiste auszublenden, oder „Nein“, um sie zu behalten und das Dock daneben auszuführen."
   },
   "themes": {
     "Theme": "Design",

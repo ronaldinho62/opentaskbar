@@ -23,7 +23,7 @@ const LANGS: &[&str] = &[
     "ru-RU", "tr-TR", "uk-UA", "zh-CN",
 ];
 
-const EXPECTED_KEY_COUNT: usize = 2074;
+const EXPECTED_KEY_COUNT: usize = 2085;
 
 const C3_NEW_KEYS: &[&str] = &[
     // Window picker and magnification labels.
@@ -32,6 +32,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "WindowPickerNext",
     "WindowPickerPage",
     "MagnificationExpandsDock",
+    "ReplaceWindowsTaskbar",
+    "SettingDescReplaceWindowsTaskbar",
     "MagnificationExpandsDockDescription",
     // Search, alignment, preview, focus and widget labels.
     "SearchNoResults",
@@ -112,10 +114,12 @@ const C3_NEW_KEYS: &[&str] = &[
     "PrayerDismiss",
     "OpenLocation",
     "GpuEngine",
-    // Searchable country/city pickers and automatic geolocation status.
+    // Searchable country/city pickers and opt-in geolocation.
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
     "WeatherLocationUsed",
+    "WeatherDetectLocation",
+    "SettingDescWeatherDetectLocation",
     // Clear Crystal optical glass settings.
     "SectionGlassEffect",
     "GlassBlurLabel",

@@ -246,6 +246,10 @@ pub fn run(
         ("WIXUI_INSTALLDIR", "install directory property"),
         ("Scope=\"perUser\"", "per-user install scope"),
         ("Name=\"OpenTaskbar.exe\"", "OpenTaskbar.exe payload"),
+        (
+            "ExeCommand=\"--uninstall-cleanup\"",
+            "uninstall cleanup custom action",
+        ),
     ];
     let product_name = format!("Name=\"OpenTaskbar ({architecture})\"");
     let missing: Vec<&str> = required
@@ -322,4 +326,66 @@ pub fn run(
         message.push_str(" Silent custom-folder install/uninstall passed.");
     }
     Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    const WXS: &str = include_str!("../../../packaging/msi/OpenTaskbar.wxs");
+
+    #[test]
+    fn wxs_comments_are_well_formed_xml() {
+        // `--` inside an XML comment makes the whole WiX source unparsable.
+        let mut rest = WXS;
+        while let Some(start) = rest.find("<!--") {
+            let after = &rest[start + 4..];
+            let end = after.find("-->").expect("unterminated XML comment");
+            assert!(
+                !after[..end].contains("--"),
+                "XML comment contains `--`: {}",
+                &after[..end.min(80)]
+            );
+            rest = &after[end + 3..];
+        }
+    }
+
+    #[test]
+    fn wxs_uses_a_trademark_neutral_description() {
+        assert!(!WXS.contains("macOS"));
+        assert_eq!(
+            WXS.matches("Description=\"A customizable dock and taskbar for Windows.\"")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn wxs_runs_uninstall_cleanup_only_on_a_real_uninstall() {
+        let action = WXS
+            .split("<CustomAction Id=\"OpenTaskbarUninstallCleanup\"")
+            .nth(1)
+            .and_then(|rest| rest.split("/>").next())
+            .expect("uninstall cleanup custom action");
+        for attribute in [
+            "FileRef=\"OpenTaskbarExe\"",
+            "ExeCommand=\"--uninstall-cleanup\"",
+            "Execute=\"deferred\"",
+            "Impersonate=\"yes\"",
+            "Return=\"ignore\"",
+        ] {
+            assert!(action.contains(attribute), "missing {attribute}");
+        }
+        let custom = WXS
+            .split("<Custom Action=\"OpenTaskbarUninstallCleanup\"")
+            .nth(1)
+            .and_then(|rest| rest.split("/>").next())
+            .expect("uninstall cleanup is sequenced");
+        assert!(custom.contains("Before=\"RemoveFiles\""));
+        assert!(custom.contains("REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"));
+    }
+
+    #[test]
+    fn uninstall_cleanup_argument_matches_the_app() {
+        let app = include_str!("../../../crates/opentaskbar-app/src/uninstall_cleanup.rs");
+        assert!(app.contains("UNINSTALL_CLEANUP_ARG: &str = \"--uninstall-cleanup\""));
+    }
 }

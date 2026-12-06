@@ -197,3 +197,21 @@ fn bluetooth_tooltip_tile_matches_the_painted_tile() {
     );
     assert_eq!(bluetooth_tile_at(10.0, width, 0), None);
 }
+
+#[test]
+fn netspeed_compact_uses_one_decision_for_switch_and_density() {
+    use opentaskbar_core::settings::WidgetDensityMode;
+
+    let mut settings = DockSettings::default();
+    assert!(!netspeed_compact(&settings));
+
+    settings.global_widget_density = WidgetDensityMode::Compact;
+    assert!(netspeed_compact(&settings));
+
+    settings.global_widget_density = WidgetDensityMode::Full;
+    settings
+        .extra
+        .insert("NetSpeedCompactMode".into(), serde_json::Value::Bool(true));
+    assert!(netspeed_compact(&settings));
+    assert!(netspeed_width_dips(netspeed_compact(&settings)) < 110.0);
+}

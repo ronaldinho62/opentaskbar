@@ -398,20 +398,6 @@ pub fn city_list(country: &str) -> Vec<String> {
     country_city::cities(country)
 }
 
-/// Builds the persisted `"City, Country"` value for an automatic location fix. A saved city
-/// (including one typed while the probe was running) is never overwritten.
-pub fn location_auto_fill_value(
-    saved_city: &str,
-    detected: &Option<(String, String)>,
-) -> Option<String> {
-    if !country_city::should_auto_geolocate(saved_city, country_city::LocationAccess::Granted) {
-        return None;
-    }
-    detected
-        .as_ref()
-        .map(|(country, city)| format!("{city}, {country}"))
-}
-
 /// Resolves an executable on `PATH` (`AiUsageService.FindExecutableOnPath`).
 pub fn find_executable_on_path(command: &str) -> Option<std::path::PathBuf> {
     let paths = std::env::var_os("PATH")?;

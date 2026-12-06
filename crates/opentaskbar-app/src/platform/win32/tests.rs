@@ -453,3 +453,100 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         WidgetContextAction::OpenSettings
     );
 }
+
+#[test]
+fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
+    use super::{
+        APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_NEW_WINDOW, APP_MENU_TERMINATE,
+        APP_MENU_TOGGLE_PIN, APP_NATIVE_MENU_ID_BASE, JUMPLIST_ID_BASE,
+        build_app_context_menu_sections, remap_app_native_entries,
+    };
+    use std::collections::HashMap;
+
+    // Running & unpinned with no app-specific items: top is empty, bottom has exact 5 items.
+    let (top_empty, bottom_running) =
+        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true);
+    assert!(top_empty.is_empty());
+    let bottom_ids: Vec<u32> = bottom_running
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item { id, .. } => *id,
+            other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        bottom_ids,
+        vec![
+            APP_MENU_NEW_WINDOW,
+            APP_MENU_ADMIN,
+            APP_MENU_TOGGLE_PIN,
+            APP_MENU_CLOSE,
+            APP_MENU_TERMINATE,
+        ]
+    );
+    // Pin label dynamically reflects pinned state, and Terminate stays destructive.
+    assert!(matches!(
+        &bottom_running[2],
+        MenuEntry::Item { label, .. } if *label == loc::t("PinApplication")
+    ));
+    assert!(matches!(
+        &bottom_running[4],
+        MenuEntry::Item {
+            destructive: true,
+            ..
+        }
+    ));
+
+    // Not running & pinned: bottom has exact 3 items (no Close / Terminate) and shows Unpin.
+    let (_, bottom_stopped) = build_app_context_menu_sections(Vec::new(), Vec::new(), true, false);
+    let stopped_ids: Vec<u32> = bottom_stopped
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Item { id, .. } => *id,
+            other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        stopped_ids,
+        vec![APP_MENU_NEW_WINDOW, APP_MENU_ADMIN, APP_MENU_TOGGLE_PIN]
+    );
+    assert!(matches!(
+        &bottom_stopped[2],
+        MenuEntry::Item { label, .. } if *label == loc::t("Unpin")
+    ));
+
+    // With Jump List + filtered native submenu: top preserves order with a single separator
+    // between them and preserves nested submenus without flattening.
+    let mut next_id = APP_NATIVE_MENU_ID_BASE;
+    let mut commands = HashMap::new();
+    let native = remap_app_native_entries(
+        vec![MenuEntry::submenu(
+            MenuIcon::None,
+            "Tools",
+            vec![MenuEntry::item(42, MenuIcon::None, "Console")],
+        )],
+        &mut next_id,
+        &mut commands,
+    );
+    let jump = vec![
+        MenuEntry::item(JUMPLIST_ID_BASE, MenuIcon::None, "Store"),
+        MenuEntry::submenu(
+            MenuIcon::Layers,
+            "Recently Played",
+            vec![MenuEntry::item(
+                JUMPLIST_ID_BASE + 1,
+                MenuIcon::None,
+                "Hades",
+            )],
+        ),
+    ];
+    let (top, _) = build_app_context_menu_sections(jump, native, true, true);
+    assert_eq!(top.len(), 4);
+    assert!(matches!(&top[0], MenuEntry::Item { label, .. } if label == "Store"));
+    assert!(matches!(&top[1], MenuEntry::Submenu { label, .. } if label == "Recently Played"));
+    assert!(matches!(&top[2], MenuEntry::Separator));
+    assert!(
+        matches!(&top[3], MenuEntry::Submenu { label, items, .. } if label == "Tools" && items.len() == 1)
+    );
+    assert_eq!(commands.get(&APP_NATIVE_MENU_ID_BASE), Some(&42));
+}

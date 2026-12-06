@@ -95,12 +95,16 @@ fn validate(path: &Path, expected: u16) -> Result<(), String> {
     Ok(())
 }
 
-fn build(options: &Options, tag: &str) -> Result<(), String> {
-    let (target, machine) = if options.arch == "x64" {
+fn target_for_arch(arch: &str) -> (&'static str, u16) {
+    if arch == "x64" {
         ("x86_64-pc-windows-msvc", 0x8664)
     } else {
         ("i686-pc-windows-msvc", 0x014c)
-    };
+    }
+}
+
+fn build(options: &Options, tag: &str) -> Result<(), String> {
+    let (target, machine) = target_for_arch(&options.arch);
     if !options.skip_target_install {
         println!("rustup target add {target}");
     }

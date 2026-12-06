@@ -573,6 +573,13 @@ impl SettingsView {
     }
 
     pub(crate) fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use opentaskbar_platform::app_identity;
+
+        if app_identity::is_packaged() {
+            pins::launch(app_identity::store_update_uri());
+            return;
+        }
+
         self.update_status = loc::t("QuickLoading");
         self.update_release = None;
         cx.notify();

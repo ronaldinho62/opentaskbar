@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Hide the Windows taskbar while OpenTaskbar runs. Changes take effect after you restart OpenTaskbar.",
     "SettingsPageAnimationsDescription": "Choose and tune the effects of dock icons.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use the Dynamic Island volume overlay when you press the volume keys.",
     "SettingDescTrayPinsInFlyoutOnly": "Pinned background apps appear at the top of the background apps menu instead of on the taskbar.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Choose Celsius or Fahrenheit for weather temperatures.",
     "SettingDescWeatherCountry": "Select the country used to filter weather cities.",
     "SettingDescWeatherCity": "Select the city shown in the weather widget.",
+    "SettingDescWeatherDetectLocation": "Uses Windows location services. If needed, your coordinates are sent to api.bigdatacloud.net to find your city.",
     "SettingDescWeatherRefreshCities": "Reload the city list for the selected country.",
     "SettingDescAiUsageCursorAccount": "Connect or disconnect your Cursor account for usage tracking.",
     "SettingDescAiUsageAccount": "Manage the API key or sign-in status for this AI provider.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Adjust the overall size of the dock and its icons.",
     "SettingDescDockIconScale": "Make dock icons larger or smaller without changing the dock itself.",
     "SettingDescAiUsageCompact": "Show AI limits as the logo and what is left of the 5 hour limit. Hover over one to expand it.",
+    "SettingDescMediaCompact": "Show the playing media as its album art and a sound wave. Hover over it to see the title, artist and time left.",
     "SettingDescDockIconPadding": "Adjust horizontal spacing between icons on the dock.",
     "SettingDescResetDockWidth": "Restore the dock width to its automatic default size.",
     "SettingDescLayoutFullWidth": "Stretch the dock across the full width of the monitor.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Arrange Dock and Dynamic Island across your connected monitors."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Replace the Windows taskbar",
     "TaskViewButtonColor": "Task View icon color",
     "AnimMagnifySection": "Hover magnification",
     "AnimMagnifySize": "Magnified size",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "In Widgets",
     "WheelVolume": "Wheel changes volume",
     "WheelVolumeDescription": "The mouse wheel over the Sound widget changes the volume.",
+    "StoreUpdates": "Microsoft Store updates",
     "CheckUpdatesSetting": "Check for updates automatically",
     "CheckUpdatesSettingDescription": "Notify when a newer release of OpenTaskbar is available.",
     "Country": "Country",
@@ -511,6 +516,7 @@
     "SourceCode": "Source code",
     "Gradient": "Gradient",
     "Preferences": "Preferences",
+    "PrivacyPolicy": "Privacy Policy",
     "About": "About",
     "Windows": "Windows",
     "Today": "Today",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Compact AI usage",
+    "WidgetMediaCompact": "Compact media",
     "WidgetDeviceHeadset": "Headset",
     "WidgetDeviceGamepad": "Gamepad",
     "WidgetDeviceSpeaker": "Speaker",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Could not read the backup",
     "BackupSummary": "Backup summary",
     "BackupValid": "Backup is valid",
+    "OpenMicrosoftStore": "Open Microsoft Store",
     "OpenRepository": "Open repository",
     "SearchMatchesCount": "Matching results",
     "SearchSectionDockUtilities": "Dock utilities",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Today",
     "WeatherForecast3Days": "3-Day Forecast",
     "WeatherCity": "Weather city",
-    "WeatherCityHint": "Leave empty to use Windows location services.",
+    "WeatherCityHint": "Select a city for weather.",
+    "WeatherDetectLocation": "Detect location",
     "NetworkDownload": "Download",
     "NetworkUpload": "Upload",
     "NetworkTotalReceived": "Total Downloaded",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Dock width (px)",
     "TrayAppNameFallback": "App",
     "TrayFallbackAppName": "App",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Replace the Windows taskbar?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar can hide the Windows taskbar and use the dock in its place.\n\nThe Windows taskbar comes back automatically when OpenTaskbar exits, and you can bring it back at any time with \"Restore Windows taskbar\" in Settings.\n\nChoose Yes to hide the Windows taskbar, or No to keep it and run the dock next to it."
   },
   "themes": {
     "Theme": "Theme",

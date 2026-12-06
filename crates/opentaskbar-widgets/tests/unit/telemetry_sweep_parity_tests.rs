@@ -129,6 +129,36 @@ fn claude_oauth_token_expiry_includes_a_one_minute_margin() {
 }
 
 #[test]
+fn claude_cli_access_tokens_are_read_only() {
+    let home = std::env::temp_dir().join(format!("opentaskbar-claude-test-{}", std::process::id()));
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    let path = claude_dir.join(".credentials.json");
+    let now = 1_800_000_000_000;
+
+    for (credentials, expected) in [
+        (
+            r#"{"claudeAiOauth":{"accessToken":"expired","refreshToken":"private","expiresAt":1799999999999}}"#,
+            None,
+        ),
+        (r#"{"refresh_token":"private"}"#, None),
+        (
+            r#"{"access_token":"current","subscriptionType":"pro"}"#,
+            Some(("current".to_owned(), Some("pro".to_owned()))),
+        ),
+    ] {
+        std::fs::write(&path, credentials).unwrap();
+        assert_eq!(read_claude_cli_token(&home, now), expected);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), credentials);
+        assert_eq!(std::fs::read_dir(&claude_dir).unwrap().count(), 1);
+    }
+
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(claude_dir).unwrap();
+    std::fs::remove_dir(home).unwrap();
+}
+
+#[test]
 fn prayer_countdown_switches_between_minutes_and_hours() {
     let mut settings = DockSettings::default();
     assert_eq!(

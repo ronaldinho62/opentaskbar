@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "OpenTaskbar çalışırken Windows görev çubuğunu gizler. Değişiklikler OpenTaskbar yeniden başlatıldığında uygulanır.",
     "SettingsPageAnimationsDescription": "Dock simgelerinin efektlerini seçip ayarlayın.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Ses tuşlarına bastığınızda Dynamic Island’ın ses düzeyi göstergesini kullan.",
     "SettingDescTrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamaları görev çubuğu yerine arka plan uygulamaları menüsünün en üstünde gösterilir.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Hava durumu sıcaklıkları için Santigrat veya Fahrenhayt seçin.",
     "SettingDescWeatherCountry": "Hava durumu şehirlerini filtrelemek için ülkeyi seçin.",
     "SettingDescWeatherCity": "Hava durumu widget'ında gösterilecek şehri seçin.",
+    "SettingDescWeatherDetectLocation": "Windows konum hizmetlerini kullanır. Gerekirse şehrinizi bulmak için koordinatlarınız api.bigdatacloud.net adresine gönderilir.",
     "SettingDescWeatherRefreshCities": "Seçili ülke için şehir listesini yeniden yükleyin.",
     "SettingDescAiUsageCursorAccount": "Kullanım takibi için Cursor hesabınızı bağlayın veya bağlantıyı kesin.",
     "SettingDescAiUsageAccount": "Bu yapay zeka sağlayıcısı için API anahtarını veya oturum durumunu yönetin.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Dock'un ve simgelerinin genel boyutunu ayarlayın.",
     "SettingDescDockIconScale": "Dock’un boyutunu değiştirmeden dock simgelerini büyütün veya küçültün.",
     "SettingDescAiUsageCompact": "Yapay zekâ sınırlarını logo ve 5 saatlik sınırdan kalan miktar olarak gösterir. Genişletmek için üzerine gelin.",
+    "SettingDescMediaCompact": "Çalan medyayı albüm kapağı ve ses dalgası olarak gösterir. Başlığı, sanatçıyı ve kalan süreyi görmek için üzerine gelin.",
     "SettingDescDockIconPadding": "Dock üzerindeki simgeler arasındaki yatay boşluğu ayarlayın.",
     "SettingDescResetDockWidth": "Dock genişliğini otomatik varsayılan boyutuna sıfırlayın.",
     "SettingDescLayoutFullWidth": "Dock'u ekranın tam genişliği boyunca uzatın.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Dock ve Dinamik Ada yerleşimini bağlı ekranlarınızda yönetin."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Windows görev çubuğunu değiştir",
     "TaskViewButtonColor": "Görev Görünümü simgesi rengi",
     "AnimMagnifySection": "Üzerine gelince büyütme",
     "AnimMagnifySize": "Büyütülmüş boyut",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "Widget'ların içinde",
     "WheelVolume": "Tekerlekle ses ayarı",
     "WheelVolumeDescription": "Ses widget'ı üzerinde fare tekerleği ses düzeyini değiştirir.",
+    "StoreUpdates": "Microsoft Store güncellemeleri",
     "CheckUpdatesSetting": "Güncellemeleri otomatik denetle",
     "CheckUpdatesSettingDescription": "Yeni bir OpenTaskbar sürümü çıktığında bildirim gösterir.",
     "Country": "Ülke",
@@ -511,6 +516,7 @@
     "SourceCode": "Kaynak kodu",
     "Gradient": "Gradyan",
     "Preferences": "Tercihler",
+    "PrivacyPolicy": "Gizlilik Politikası",
     "About": "Hakkında",
     "Windows": "Windows",
     "Today": "Bugün",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Kompakt yapay zekâ kullanımı",
+    "WidgetMediaCompact": "Kompakt medya",
     "WidgetDeviceHeadset": "Kulaklık",
     "WidgetDeviceGamepad": "Oyun kumandası",
     "WidgetDeviceSpeaker": "Hoparlör",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Yedek okunamadı",
     "BackupSummary": "Yedek özeti",
     "BackupValid": "Yedek geçerli",
+    "OpenMicrosoftStore": "Microsoft Store’u aç",
     "OpenRepository": "Depoyu aç",
     "SearchMatchesCount": "Eşleşen sonuçlar",
     "SearchSectionDockUtilities": "Dock yardımcıları",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Bugün",
     "WeatherForecast3Days": "3 Günlük Tahmin",
     "WeatherCity": "Hava durumu şehri",
-    "WeatherCityHint": "Boş bırakılırsa Windows konum hizmeti kullanılır.",
+    "WeatherCityHint": "Hava durumu için bir şehir seçin.",
+    "WeatherDetectLocation": "Konumu algıla",
     "NetworkDownload": "İndirme",
     "NetworkUpload": "Yükleme",
     "NetworkTotalReceived": "Toplam İndirilen",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Dock genişliği (px)",
     "TrayAppNameFallback": "Uygulama",
     "TrayFallbackAppName": "Uygulama",
-    "DockWidthPixelsValue": "{0} ({1} px)"
+    "DockWidthPixelsValue": "{0} ({1} px)",
+    "TaskbarReplacementConsentTitle": "Windows görev çubuğu değiştirilsin mi?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar, Windows görev çubuğunu gizleyip onun yerine dock'u kullanabilir.\n\nOpenTaskbar kapandığında Windows görev çubuğu otomatik olarak geri gelir; ayrıca Ayarlar'daki \"Windows görev çubuğunu geri yükle\" ile istediğiniz zaman geri getirebilirsiniz.\n\nWindows görev çubuğunu gizlemek için Evet'i, korumak ve dock'u yanında kullanmak için Hayır'ı seçin."
   },
   "themes": {
     "Theme": "Tema",

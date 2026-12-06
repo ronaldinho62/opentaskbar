@@ -211,6 +211,9 @@ const TIMER_CLOCK_SECOND: usize = 16;
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
+/// 15 Hz sound wave of the collapsed media chip, armed only while it is playing.
+const TIMER_MEDIA_WAVE: usize = 18;
+const MEDIA_WAVE_INTERVAL_MS: u32 = 66;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

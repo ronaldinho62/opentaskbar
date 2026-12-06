@@ -359,6 +359,15 @@ impl DockState {
             let rel_x = (mx - rc.0) / fit;
             let w = ((rc.2 - rc.0) / fit).max(1.0);
             match id {
+                // The compact media chip shows its buttons once it is open.
+                "media"
+                    if self
+                        .widget_visuals
+                        .iter()
+                        .any(|wv| wv.id == id && wv.compact_dips > 0.0 && wv.expand < 0.98) =>
+                {
+                    None
+                }
                 "media" => {
                     let controls_l = w - 88.0;
                     if rel_x < controls_l {
@@ -416,7 +425,7 @@ impl DockState {
             return;
         }
 
-        if self.app_fisheye_hit(mx, my) {
+        if self.app_fisheye_continues(mx, my) {
             if self.hovered_shell.is_some() {
                 self.hovered_shell = None;
                 self.pressed_shell = None;
@@ -434,6 +443,10 @@ impl DockState {
             self.update_hovered_index_from_mouse();
             if self.hovered_idx != prev_idx {
                 self.sync_preview_hover();
+                // Start the icon's mouse-over effect now, not at the next frame:
+                // a pointer that crosses several icons between two frames would
+                // otherwise skip the effects of the icons it passed.
+                self.sync_hover_effect(Instant::now());
             }
             if fisheye_enabled(&self.settings) {
                 self.ensure_animation();

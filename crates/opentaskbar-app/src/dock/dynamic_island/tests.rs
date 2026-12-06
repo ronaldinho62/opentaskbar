@@ -568,6 +568,45 @@ fn shared_placement_keeps_the_widget_on_the_dock_and_requested_islands() {
 }
 
 #[test]
+fn dock_display_placement_limits_widget_to_the_selected_taskbar() {
+    let mut settings = DockSettings {
+        dynamic_island_enable: true,
+        ..DockSettings::default()
+    };
+    settings.set_widget_enabled("clock", true);
+    settings
+        .dynamic_island_placements
+        .insert("Clock".to_owned(), "dock:DISPLAY2".to_owned());
+    let monitors = ["DISPLAY1", "DISPLAY2"].map(|name| MonitorInfo {
+        handle: 0,
+        device_name: name.to_owned(),
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: name == "DISPLAY1",
+    });
+
+    assert!(!is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY1"
+    ));
+    assert!(is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY2"
+    ));
+
+    settings
+        .dynamic_island_placements
+        .insert("Clock".to_owned(), "dock:DISPLAY3".to_owned());
+    assert!(is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY1"
+    ));
+    assert!(!is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY2"
+    ));
+}
+
+#[test]
 fn strip_regrouping_retains_selected_widget_position() {
     let before = pack_strip_pages(&[100.0, 100.0, 100.0], 220.0, 10.0);
     let after = pack_strip_pages(&[150.0, 100.0, 100.0], 220.0, 10.0);
@@ -1292,4 +1331,61 @@ fn glass_keeps_clock_and_weather_ink_legible_over_black_and_white_wallpapers() {
             }
         }
     }
+}
+
+#[test]
+fn disconnected_dock_display_falls_back_without_rewriting_the_placement() {
+    let mut settings = DockSettings {
+        dynamic_island_enable: true,
+        ..DockSettings::default()
+    };
+    settings.set_widget_enabled("clock", true);
+    settings
+        .dynamic_island_placements
+        .insert("Clock".to_owned(), "dock:DISPLAY3".to_owned());
+    let monitors = ["DISPLAY1", "DISPLAY2"].map(|name| MonitorInfo {
+        handle: 0,
+        device_name: name.to_owned(),
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: name == "DISPLAY2",
+    });
+
+    // DISPLAY3 is gone: the widget appears only on the current primary dock.
+    assert!(!is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY1"
+    ));
+    assert!(is_widget_visible_on_dock(
+        &settings, "clock", &monitors, "DISPLAY2"
+    ));
+    // The temporary fallback never rewrites the user's saved target.
+    assert_eq!(
+        settings
+            .dynamic_island_placements
+            .get("Clock")
+            .map(String::as_str),
+        Some("dock:DISPLAY3")
+    );
+
+    // Reconnecting DISPLAY3 restores the widget there and not on the old fallback.
+    let mut reconnected = monitors.to_vec();
+    let mut reconnect = reconnected[1].clone();
+    reconnect.device_name = "DISPLAY3".to_owned();
+    reconnect.is_primary = false;
+    reconnected.push(reconnect);
+    assert!(!is_widget_visible_on_dock(
+        &settings,
+        "clock",
+        &reconnected,
+        "DISPLAY2"
+    ));
+    assert!(is_widget_visible_on_dock(
+        &settings,
+        "clock",
+        &reconnected,
+        "DISPLAY3"
+    ));
 }

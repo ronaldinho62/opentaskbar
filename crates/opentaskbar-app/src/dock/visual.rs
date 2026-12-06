@@ -678,6 +678,9 @@ impl DockState {
             if let Some(summary_node) = &wv.summary_node {
                 self.pill_scroll_container.add_child(summary_node);
             }
+            for node in &wv.wave_nodes {
+                self.pill_scroll_container.add_child(node);
+            }
         }
 
         self.sync_stack_visuals();
@@ -844,6 +847,13 @@ impl DockState {
 
     /// Collapsed layout width for `id`, or `0.0` when it does not collapse.
     pub(crate) fn widget_compact_dips_for(&self, id: &str) -> f32 {
+        if id == "media" {
+            return if media_compact_enabled(&self.settings) {
+                MEDIA_COMPACT_WIDTH_DIPS
+            } else {
+                0.0
+            };
+        }
         if !compact_ai_enabled(&self.settings) || widgets::telemetry::ai_provider_meta(id).is_none()
         {
             return 0.0;
@@ -906,6 +916,7 @@ impl DockState {
                 self.paint_dock_widget_chip(index);
             }
         }
+        self.update_media_wave_timer();
         moving
     }
 
@@ -931,7 +942,9 @@ impl DockState {
             .widget_runtime
             .chip_spec(id, &self.settings, self.is_dark);
         // A fully open chip is drawn exactly like one that cannot collapse.
-        let summary = (compact > 0.0).then(|| compact_ai_summary(&spec)).flatten();
+        let summary = (compact > 0.0)
+            .then(|| compact_chip_summary(&spec))
+            .flatten();
         let dual_surface = summary.is_some()
             && self.widget_visuals[index].summary_node.is_some()
             && self.widget_visuals[index].full_clip.is_some();
@@ -1046,11 +1059,18 @@ impl DockState {
 
     /// Live chip width before any ShrinkPriority overflow compaction.
     pub(crate) fn widget_full_width_for(&self, id: &str) -> f32 {
-        self.widget_runtime.widget_width_dips_for_density(
+        // The open compact media chip also shows the time left.
+        let time_left = if id == "media" && media_compact_enabled(&self.settings) {
+            MEDIA_TIME_LEFT_EXTRA_DIPS
+        } else {
+            0.0
+        };
+        (self.widget_runtime.widget_width_dips_for_density(
             id,
             &self.settings,
             self.effective.widget_density(id),
-        ) * self.widget_fit_scale()
+        ) + time_left)
+            * self.widget_fit_scale()
     }
 
     /// Visible pill thickness for this monitor.
@@ -1119,15 +1139,15 @@ impl DockState {
     pub(crate) fn sync_widget_visuals(&mut self) -> bool {
         let active = self.ordered_dock_widgets();
         let same = self.widget_visuals.len() == active.len()
-            && self
-                .widget_visuals
-                .iter()
-                .zip(active.iter())
-                .all(|(v, d)| v.id == d.id);
+            && self.widget_visuals.iter().zip(active.iter()).all(|(v, d)| {
+                // A chip that starts or stops collapsing needs other layers.
+                v.id == d.id && (v.compact_dips > 0.0) == (self.widget_compact_dips_for(d.id) > 0.0)
+            });
         if same {
             return false;
         }
         self.widget_visuals.clear();
+        self.media_wave_color = None;
         for wd in active {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();
@@ -1139,6 +1159,23 @@ impl DockState {
                     }
                 } else {
                     (None, None)
+                };
+                // A chip whose collapsed layer could not be created stays open.
+                let compact_dips = if summary_node.is_some() {
+                    compact_dips
+                } else {
+                    0.0
+                };
+                let wave_nodes = if wd.id == "media" && compact_dips > 0.0 {
+                    let nodes: Vec<VisualNode> = (0..4)
+                        .filter_map(|_| self.dcomp.create_node().ok())
+                        .collect();
+                    for node in &nodes {
+                        node.hide();
+                    }
+                    if nodes.len() == 4 { nodes } else { Vec::new() }
+                } else {
+                    Vec::new()
                 };
                 let open = self.widget_open_width_for(wd.id);
                 let width_dips = if compact_dips > 0.0 {
@@ -1168,6 +1205,8 @@ impl DockState {
                     expand_velocity: 0.0,
                     glass_hover: None,
                     pulsing: false,
+                    wave_nodes,
+                    wave_origin_px: None,
                 });
             }
         }
@@ -1354,7 +1393,134 @@ impl DockState {
         if self.settings.show_recycle_bin && self.sync_recycle_bin_state() {
             changed = true;
         }
+        self.update_media_wave_timer();
         changed
+    }
+
+    /// Whether the collapsed media chip's sound wave should move: only while a
+    /// track plays, the dock is on screen and animations are on.
+    fn media_wave_wanted(&self) -> bool {
+        self.widget_visuals.iter().any(|wv| {
+            !wv.wave_nodes.is_empty()
+                && wv.wave_origin_px.is_some()
+                && media_wave_opacity(wv.expand) > 0.0
+        }) && self.animations_effective()
+            && !self.is_suspended()
+            && self.hide_progress < 0.98
+            && self.widget_runtime.is_media_playing()
+    }
+
+    /// Starts or stops the 15 Hz wave timer; a stopped wave settles flat.
+    pub(crate) fn update_media_wave_timer(&mut self) {
+        let wanted = self.media_wave_wanted();
+        if !wanted {
+            if self.media_wave_timer {
+                // SAFETY: `self.hwnd` is this dock's live window.
+                unsafe { KillTimer(self.hwnd as HWND, TIMER_MEDIA_WAVE) };
+            }
+            self.media_wave_timer = false;
+            self.media_wave_retry_after = None;
+            if self.media_wave_bars != [0; 4] {
+                self.media_wave_bars = [0; 4];
+                self.position_media_wave();
+                self.dcomp.commit_if_dirty();
+            }
+            return;
+        }
+
+        if self.media_wave_timer {
+            return;
+        }
+        let now = Instant::now();
+        if !media_wave_retry_allowed(self.media_wave_retry_after, now) {
+            return;
+        }
+
+        // SAFETY: `self.hwnd` is this dock's live window.
+        let timer = unsafe {
+            SetTimer(
+                self.hwnd as HWND,
+                TIMER_MEDIA_WAVE,
+                MEDIA_WAVE_INTERVAL_MS,
+                None,
+            )
+        };
+        if timer == 0 {
+            self.media_wave_retry_after = now.checked_add(Duration::from_secs(1));
+            opentaskbar_core::log::warn(
+                "Could not start compact media waveform timer; retrying shortly",
+            );
+        } else {
+            self.media_wave_timer = true;
+            self.media_wave_retry_after = None;
+        }
+    }
+
+    pub(crate) fn step_media_wave(&mut self) {
+        if !self.media_wave_wanted() {
+            self.update_media_wave_timer();
+            return;
+        }
+        if dynamic_island::is_modal_flyout_active() {
+            return;
+        }
+        let bars = self.widget_runtime.compact_media_wave_bars();
+        if bars != self.media_wave_bars {
+            self.media_wave_bars = bars;
+            self.position_media_wave();
+            self.dcomp.commit_if_dirty();
+        }
+    }
+
+    /// Colours and places the wave bars of a collapsed media chip. They fade out
+    /// as the chip opens, and hide while it is being dragged.
+    pub(crate) fn position_media_wave(&mut self) {
+        if self
+            .widget_visuals
+            .iter()
+            .all(|wv| wv.wave_nodes.is_empty())
+        {
+            return;
+        }
+        let accent = design::active_palette(self.is_dark).widget_accent;
+        if self.media_wave_color != Some(accent)
+            && let Ok(surface) = self.dcomp.create_rounded_rect_surface(
+                8,
+                16,
+                4.0,
+                (accent.0, accent.1, accent.2, 0.92),
+            )
+        {
+            for node in self.widget_visuals.iter().flat_map(|wv| &wv.wave_nodes) {
+                node.set_content(Some(&surface));
+            }
+            self.media_wave_color = Some(accent);
+        }
+        let fit = self.widget_fit_scale();
+        let chip_height = self.size_profile().cell / fit;
+        for wv in &self.widget_visuals {
+            let opacity = media_wave_opacity(wv.expand);
+            match wv.wave_origin_px {
+                Some(origin) if opacity > 0.0 => {
+                    let transforms = media_wave_transforms(
+                        origin,
+                        fit,
+                        self.dpi,
+                        chip_height,
+                        self.media_wave_bars,
+                    );
+                    for (node, (sx, sy, tx, ty)) in wv.wave_nodes.iter().zip(transforms) {
+                        node.set_transform(sx, sy, tx, ty);
+                        node.set_opacity(opacity);
+                    }
+                }
+                _ => {
+                    for node in &wv.wave_nodes {
+                        node.hide();
+                    }
+                }
+            }
+        }
     }
 
     /// Mouse / hover paths run at up to 1000 Hz. Rebuilding widget chips is
@@ -1368,6 +1534,10 @@ impl DockState {
         self.last_widget_refresh = Some(now);
         self.refresh_widgets()
     }
+}
+
+pub(super) fn media_wave_opacity(expand: f32) -> f32 {
+    (1.0 - expand * 2.0).clamp(0.0, 1.0)
 }
 
 impl DockState {

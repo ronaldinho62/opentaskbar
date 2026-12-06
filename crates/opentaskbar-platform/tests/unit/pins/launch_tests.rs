@@ -156,13 +156,15 @@ fn argument_bearing_shortcuts_launch_through_the_shortcut() {
 
     let squirrel = resolve_app_target(with_args.to_string_lossy().into_owned(), None);
     let plain = resolve_app_target(without_args.to_string_lossy().into_owned(), None);
-    let _ = fs::remove_dir_all(&dir);
 
     // Dropping `--processStart Discord.exe` would start a bare `Update.exe` that
     // exits without opening anything.
     assert_eq!(squirrel, with_args.to_string_lossy());
-    assert!(
-        plain.eq_ignore_ascii_case(&target.to_string_lossy()),
-        "{plain}"
+    // Compare canonical paths: CI's `%TEMP%` may be an 8.3 alias while the shell
+    // returns the long form for the same file.
+    assert_eq!(
+        fs::canonicalize(&plain).expect("plain target resolves"),
+        fs::canonicalize(&target).expect("fixture target exists"),
     );
+    let _ = fs::remove_dir_all(&dir);
 }

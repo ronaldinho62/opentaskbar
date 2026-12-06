@@ -10,13 +10,18 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duration_suboptimal_units, clippy::map_unwrap_or)]
 
+#[cfg(not(feature = "store"))]
 use std::ffi::OsString;
+#[cfg(not(feature = "store"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(not(feature = "store"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[cfg(not(feature = "store"))]
 use super::http::{self, Proxy};
 
 pub const REPOSITORY: &str = "alztrk/opentaskbar";
@@ -25,7 +30,9 @@ pub const RELEASES_PAGE: &str = "https://github.com/alztrk/opentaskbar/releases/
 pub const CURRENT_VERSION: &str = env!("OT_RELEASE_VERSION");
 /// User-facing version label shown in Settings → About and update status text.
 pub const DISPLAY_VERSION: &str = env!("OT_DISPLAY_VERSION");
+#[cfg(not(feature = "store"))]
 const MAX_METADATA_BYTES: usize = 512 * 1024;
+#[cfg(not(feature = "store"))]
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +78,7 @@ fn is_newer_for(candidate: &str, current: Version) -> bool {
 /// Release binaries are ~10+ MB, so send/receive keep the full five-minute
 /// budget while resolve/connect stay short. The shared core owns the WinHTTP
 /// handles; only the caller-specific policy is configured here.
+#[cfg(not(feature = "store"))]
 fn http_get<F: FnMut(&[u8])>(
     host: &str,
     path: &str,
@@ -256,6 +264,14 @@ pub fn find_newer_packaged_guard() -> Result<Option<Release>, ()> {
 
 /// Testable core of the packaged guard: a Store build always reports "no
 /// update" without touching the network.
+#[cfg(feature = "store")]
+fn find_newer_with_packaged(_packaged: bool) -> Result<Option<Release>, ()> {
+    Ok(None)
+}
+
+/// Testable core of the packaged guard: a Store build always reports "no
+/// update" without touching the network.
+#[cfg(not(feature = "store"))]
 fn find_newer_with_packaged(packaged: bool) -> Result<Option<Release>, ()> {
     if packaged {
         return Ok(None);
@@ -263,6 +279,7 @@ fn find_newer_with_packaged(packaged: bool) -> Result<Option<Release>, ()> {
     find_newer_github()
 }
 
+#[cfg(not(feature = "store"))]
 fn find_newer_github() -> Result<Option<Release>, ()> {
     let current = Version::current();
     // Stable installs follow `/releases/latest` (prereleases excluded by GitHub).
@@ -301,6 +318,7 @@ fn find_newer_github() -> Result<Option<Release>, ()> {
     Ok(parse_releases_list(&json, current))
 }
 
+#[cfg(not(feature = "store"))]
 fn fetch_release_json(endpoint: &str) -> Result<String, ()> {
     let mut body = Vec::new();
     let status = http_get(
@@ -328,6 +346,7 @@ fn valid_digest(digest: Option<&str>) -> bool {
     is_valid_sha256_digest(digest)
 }
 
+#[cfg(not(feature = "store"))]
 fn escape_batch(value: &str) -> Result<String, &'static str> {
     escape_batch_value(value).map_err(|_| "ErrorUpdatePath")
 }
@@ -600,6 +619,13 @@ pub fn is_packaged() -> bool {
 }
 
 /// Store-managed installs have no in-app updater.
+#[cfg(feature = "store")]
+pub fn supports_in_app_updates() -> bool {
+    false
+}
+
+/// Store-managed installs have no in-app updater.
+#[cfg(not(feature = "store"))]
 pub fn supports_in_app_updates() -> bool {
     !is_packaged()
 }
@@ -725,6 +751,10 @@ pub fn apply_with_elevation(release: &DetailedRelease) -> UpdateOutcome {
     apply_update(release, true, false)
 }
 
+/// Store builds receive updates through Microsoft Store; the background updater is compiled out.
+#[cfg(feature = "store")]
+pub fn start_background_watcher() {}
+
 /// Starts the lightweight background update watcher thread (0% idle CPU).
 ///
 /// Checks shortly after startup and every 4 hours thereafter while `CheckUpdates` is enabled.
@@ -733,6 +763,7 @@ pub fn apply_with_elevation(release: &DetailedRelease) -> UpdateOutcome {
 ///   `OpenTaskbarUpdater.exe` which gracefully closes the app, swaps the binary with `.bak`
 ///   rollback protection, and launches the new version;
 /// - otherwise: displays a single deduplicated Action Center toast notification.
+#[cfg(not(feature = "store"))]
 pub fn start_background_watcher() {
     if !supports_in_app_updates() {
         return;
@@ -785,6 +816,16 @@ pub fn start_background_watcher() {
         });
 }
 
+#[cfg(feature = "store")]
+fn apply_update(
+    _release: &DetailedRelease,
+    _force_elevation: bool,
+    _automatic: bool,
+) -> UpdateOutcome {
+    UpdateOutcome::failure("UpdateFailed", None)
+}
+
+#[cfg(not(feature = "store"))]
 fn apply_update(
     release: &DetailedRelease,
     force_elevation: bool,
@@ -884,6 +925,7 @@ pub fn is_valid_sha256_digest(digest: Option<&str>) -> bool {
 }
 
 /// Rejects control characters, quotes and newlines in batch paths (`EscapeBatchValue`).
+#[cfg(not(feature = "store"))]
 pub fn escape_batch_value(value: &str) -> Result<String, &'static str> {
     if value.trim().is_empty() {
         return Err("Updater path must not be empty.");
@@ -898,6 +940,7 @@ pub fn escape_batch_value(value: &str) -> Result<String, &'static str> {
 }
 
 /// `GenerateUpdaterScript`: no BOM (a BOM corrupts `@echo off` on line 1).
+#[cfg(not(feature = "store"))]
 pub fn generate_updater_script(temp_exe: &Path, target_exe: &Path) -> Result<String, &'static str> {
     let src = escape_batch_value(temp_exe.to_string_lossy().as_ref())?;
     let dst = escape_batch_value(target_exe.to_string_lossy().as_ref())?;
@@ -927,6 +970,7 @@ pub fn generate_updater_script(temp_exe: &Path, target_exe: &Path) -> Result<Str
 }
 
 /// Writes the batch script as plain UTF-8 bytes (no BOM: a BOM breaks `@echo off` on line 1).
+#[cfg(not(feature = "store"))]
 pub fn write_updater_script(
     path: &Path,
     temp_exe: &Path,
@@ -936,7 +980,7 @@ pub fn write_updater_script(
     fs::write(path, script).map_err(|_| "ErrorUpdateFailed")
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
@@ -949,10 +993,10 @@ fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
         .is_ok()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 const UPDATER_BYTES: &[u8] = include_bytes!(env!("OT_UPDATER_EXE"));
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn create_update_dir() -> std::io::Result<PathBuf> {
     // SAFETY: CoCreateGuid has no preconditions and does not require a COM apartment.
     let nonce =
@@ -962,7 +1006,7 @@ fn create_update_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
@@ -976,7 +1020,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn stage_and_launch_updater(
     bytes: &[u8],
     digest: &str,
@@ -999,14 +1043,14 @@ fn stage_and_launch_updater(
     spawned
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(feature = "store")))]
 fn stage_and_launch_updater(_: &[u8], _: &str, _: &Path, _: bool) -> bool {
     false
 }
 
 /// Discovers the running dock process PID (via its `OpenTaskBarDock` top-level window) so an
 /// update triggered from `--settings` still closes the dock cleanly before replacing the binary.
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn find_dock_pid() -> u32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
     let class: Vec<u16> = "OpenTaskBarDock\0".encode_utf16().collect();
@@ -1024,6 +1068,7 @@ fn find_dock_pid() -> u32 {
 }
 
 /// Builds the command-line arguments consumed by `tools/updater/updater.c`.
+#[cfg(not(feature = "store"))]
 pub fn build_updater_args(
     dock_pid: u32,
     settings_pid: Option<u32>,
@@ -1049,7 +1094,7 @@ pub fn build_updater_args(
     args
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn updater_parameters(args: &[OsString]) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -1071,7 +1116,7 @@ fn updater_parameters(args: &[OsString]) -> Option<Vec<u16>> {
     Some(params)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 fn launch_updater(
     updater_exe: &Path,
     temp_exe: &Path,
@@ -1151,6 +1196,7 @@ fn launch_updater(
 }
 
 /// Minimal synchronous HTTPS GET via the shared WinHTTP core (status + body).
+#[cfg(not(feature = "store"))]
 fn http_get_detailed(
     url: &str,
     expected_size: Option<i64>,

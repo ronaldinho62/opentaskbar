@@ -3,67 +3,78 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
 
-const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
-const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+// `cc` is used in non-Store builds to compile the embedded native updater.
+#[cfg(feature = "store")]
+use cc as _;
 
-mod native {
-    include!("../../tools/build-support/native_exe.rs");
-}
+#[cfg(not(feature = "store"))]
+mod updater {
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-fn pe_machine(path: &Path) -> Option<u16> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" {
-        return None;
+    const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
+    const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+
+    mod native {
+        include!("../../tools/build-support/native_exe.rs");
     }
-    let offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().ok()?) as usize;
-    let pe_end = offset.checked_add(4)?;
-    let machine_end = offset.checked_add(6)?;
-    if machine_end > bytes.len() || &bytes[offset..pe_end] != b"PE\0\0" {
-        return None;
+
+    fn pe_machine(path: &Path) -> Option<u16> {
+        let bytes = fs::read(path).ok()?;
+        if bytes.len() < 0x40 || &bytes[..2] != b"MZ" {
+            return None;
+        }
+        let offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().ok()?) as usize;
+        let pe_end = offset.checked_add(4)?;
+        let machine_end = offset.checked_add(6)?;
+        if machine_end > bytes.len() || &bytes[offset..pe_end] != b"PE\0\0" {
+            return None;
+        }
+        Some(u16::from_le_bytes(
+            bytes[pe_end..machine_end].try_into().ok()?,
+        ))
     }
-    Some(u16::from_le_bytes(
-        bytes[pe_end..machine_end].try_into().ok()?,
-    ))
-}
 
-fn build_native_updater() {
-    let target = env::var("TARGET").expect("TARGET");
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    let expected_machine = match target_arch.as_str() {
-        "x86_64" => IMAGE_FILE_MACHINE_AMD64,
-        "x86" => IMAGE_FILE_MACHINE_I386,
-        other => panic!("No native updater build rule for target architecture `{other}`"),
-    };
+    pub fn build_native_updater() {
+        let target = env::var("TARGET").expect("TARGET");
+        let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        let expected_machine = match target_arch.as_str() {
+            "x86_64" => IMAGE_FILE_MACHINE_AMD64,
+            "x86" => IMAGE_FILE_MACHINE_I386,
+            other => panic!("No native updater build rule for target architecture `{other}`"),
+        };
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let source = std::path::absolute(manifest_dir.join("../../tools/updater/updater.c"))
-        .expect("Bad updater source path");
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+        let manifest_dir =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        let source = std::path::absolute(manifest_dir.join("../../tools/updater/updater.c"))
+            .expect("Bad updater source path");
+        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
-    // A wrong-architecture helper must fail the build instead of shipping a
-    // binary that cannot update an installation of the same architecture.
-    let updater = native::build(&native::Spec {
-        name: "OpenTaskbarUpdater",
-        source: &source,
-        out_dir: &out_dir,
-        target: &target,
-        libs: &["user32", "shell32", "bcrypt"],
-    });
+        // A wrong-architecture helper must fail the build instead of shipping a
+        // binary that cannot update an installation of the same architecture.
+        let updater = native::try_build(&native::Spec {
+            name: "OpenTaskbarUpdater",
+            source: &source,
+            out_dir: &out_dir,
+            target: &target,
+            libs: &["user32", "shell32", "bcrypt"],
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
 
-    let actual = pe_machine(&updater).unwrap_or(0);
-    assert!(
-        actual == expected_machine,
-        "updater PE machine mismatch: expected 0x{expected_machine:04X}, got 0x{actual:04X}"
-    );
+        let actual = pe_machine(&updater).unwrap_or(0);
+        assert!(
+            actual == expected_machine,
+            "updater PE machine mismatch: expected 0x{expected_machine:04X}, got 0x{actual:04X}"
+        );
 
-    println!(
-        "cargo:rustc-env=OT_UPDATER_EXE={}",
-        updater.to_string_lossy()
-    );
-    println!("cargo:rerun-if-changed={}", source.to_string_lossy());
+        println!(
+            "cargo:rustc-env=OT_UPDATER_EXE={}",
+            updater.to_string_lossy()
+        );
+        println!("cargo:rerun-if-changed={}", source.to_string_lossy());
+    }
 }
 
 fn main() {
@@ -74,12 +85,14 @@ fn main() {
     println!("cargo:rustc-env=OT_RELEASE_VERSION={version}");
     println!("cargo:rustc-env=OT_DISPLAY_VERSION=v{version}");
     println!("cargo:rerun-if-changed=resources/opentaskbar.rc");
+    println!("cargo:rerun-if-changed=resources/opentaskbar.exe.manifest");
     println!("cargo:rerun-if-changed=resources/OpenTaskBar.ico");
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed_resource::compile("resources/opentaskbar.rc", embed_resource::NONE)
             .manifest_optional()
             .unwrap();
-        build_native_updater();
+        #[cfg(not(feature = "store"))]
+        updater::build_native_updater();
     }
 }

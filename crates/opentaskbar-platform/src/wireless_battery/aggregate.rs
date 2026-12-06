@@ -221,7 +221,7 @@ pub struct WirelessPollOutcome {
     pub had_native_bluetooth: bool,
 }
 
-/// Whether the PowerShell Bluetooth PnP fallback is allowed under `settings` (returns
+/// Whether the Bluetooth PnP fallback is allowed under `settings` (returns
 /// `false` when `"bluetooth"` / `"ble"` is in `WirelessDisabledVendors`).
 pub fn allows_bluetooth_fallback(settings: &DockSettings) -> bool {
     AggregatorSettings::from(settings).allows(BatterySource::Bluetooth)

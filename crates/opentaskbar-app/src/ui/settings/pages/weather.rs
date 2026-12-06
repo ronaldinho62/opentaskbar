@@ -64,7 +64,7 @@ impl SettingsView {
             self.weather_city_index,
         ) = weather_picker_selection(&self.settings);
         self.weather_reload_generation = self.weather_reload_generation.wrapping_add(1);
-        self.weather_auto_applied = false;
+        self.reset_weather_location_detection();
         if matches!(
             self.open_dropdown.as_deref(),
             Some("weather-country" | "weather-city")
@@ -105,6 +105,7 @@ impl SettingsView {
         let Some(city) = self.weather_cities.get(self.weather_city_index).cloned() else {
             return;
         };
+        self.reset_weather_location_detection();
         self.settings.weather_city = if self.weather_country.is_empty() {
             city
         } else {
@@ -113,31 +114,48 @@ impl SettingsView {
         self.auto_save(cx);
     }
 
-    /// Fills an empty saved location from Windows geolocation. The probe runs off the UI thread;
-    /// if the user types a city before it finishes, the result is discarded.
-    pub(crate) fn auto_detect_location(&mut self, cx: &mut Context<Self>) {
-        let generation = self.weather_reload_generation;
+    fn reset_weather_location_detection(&mut self) {
+        self.weather_location_generation = self.weather_location_generation.wrapping_add(1);
+        self.weather_location_detection = WeatherLocationDetection::Idle;
+    }
+
+    fn detect_weather_location(&mut self, cx: &mut Context<Self>) {
+        if self.weather_location_detection == WeatherLocationDetection::Pending {
+            return;
+        }
+        self.weather_location_detection = WeatherLocationDetection::Pending;
+        let generation = self.weather_location_generation;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let detected = cx
-                .background_executor()
-                .spawn(async { country_city::geolocate() })
-                .await;
+            let detected = match country_city::geolocation_sample().await {
+                Ok(sample) => {
+                    let current =
+                        this.update(cx, |view, _| view.weather_location_generation == generation);
+                    if !matches!(current, Ok(true)) {
+                        return;
+                    }
+                    cx.background_executor()
+                        .spawn(async move { country_city::resolve_detected_location(sample) })
+                        .await
+                }
+                Err(error) => {
+                    opentaskbar_core::log::info(format!(
+                        "Weather location detection failed: {error:?}"
+                    ));
+                    None
+                }
+            };
             let _ = this.update(cx, |view, cx| {
-                if view.weather_reload_generation != generation {
+                if view.weather_location_generation != generation {
                     return;
                 }
-                if let Some(value) =
-                    location_auto_fill_value(&view.settings.weather_city, &detected)
-                {
-                    view.settings.weather_city = value.clone();
+                if let Some((country, city)) = detected {
+                    view.settings.weather_city = format!("{city}, {country}");
                     view.sync_weather_picker(cx);
-                    view.weather_auto_applied = true;
+                    view.weather_location_detection = WeatherLocationDetection::Applied;
                     view.auto_save(cx);
-                    opentaskbar_core::log::info("Automatic weather location applied");
                 } else {
-                    opentaskbar_core::log::info(
-                        "Automatic weather location skipped (saved city or permission)",
-                    );
+                    view.weather_location_detection = WeatherLocationDetection::Failed;
                 }
                 cx.notify();
             });
@@ -228,9 +246,13 @@ impl SettingsView {
                     }
                 },
             );
-        if self.weather_auto_applied {
-            label.push_str(" · ");
-            label.push_str(&loc::t("WeatherLocationUsed"));
+        match self.weather_location_detection {
+            WeatherLocationDetection::Applied => {
+                label.push_str(" · ");
+                label.push_str(&loc::t("WeatherLocationUsed"));
+            }
+            WeatherLocationDetection::Failed => label = loc::t("ErrorWeatherLocation"),
+            WeatherLocationDetection::Idle | WeatherLocationDetection::Pending => {}
         }
 
         let country_opts: Vec<DropdownOption> = countries
@@ -250,7 +272,7 @@ impl SettingsView {
                             this.weather_country = country_name.clone();
                             this.weather_cities = city_list(&this.weather_country);
                             this.weather_city_index = usize::MAX;
-                            this.weather_auto_applied = false;
+                            this.reset_weather_location_detection();
                             this.refresh_weather_cities(cx);
                             cx.notify();
                         });
@@ -286,7 +308,6 @@ impl SettingsView {
                             }
                             this.weather_city_index =
                                 select_weather_city(&mut this.weather_cities, &city_name);
-                            this.weather_auto_applied = false;
                             this.apply_weather_location(cx);
                             cx.notify();
                         });
@@ -364,6 +385,25 @@ impl SettingsView {
                 ),
             )
             .into_any_element(),
+            setting_row_desc(
+                t,
+                Some("\u{E81D}"),
+                loc::t("WeatherDetectLocation"),
+                loc::t("SettingDescWeatherDetectLocation"),
+                button_with_state(
+                    "btn-weather-detect-location",
+                    t,
+                    if self.weather_location_detection == WeatherLocationDetection::Pending {
+                        loc::t("QuickLoading")
+                    } else {
+                        loc::t("WeatherDetectLocation")
+                    },
+                    ButtonVariant::Secondary,
+                    self.weather_location_detection != WeatherLocationDetection::Pending,
+                    cx.listener(|this, _, _, cx| this.detect_weather_location(cx)),
+                ),
+            )
+            .into_any_element(),
             self.target_row(
                 "WeatherUnit",
                 t,
@@ -382,7 +422,6 @@ impl SettingsView {
                     loc::t("Apply"),
                     ButtonVariant::Primary,
                     cx.listener(|this, _, _, cx| {
-                        this.weather_auto_applied = false;
                         this.apply_weather_location(cx);
                     }),
                 ),

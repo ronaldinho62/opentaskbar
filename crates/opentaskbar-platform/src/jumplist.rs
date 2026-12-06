@@ -46,15 +46,24 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use opentaskbar_core::i18n as loc;
-use windows::core::GUID;
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellLinkW, SHCreateItemFromIDList, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_URL,
+};
+use windows::core::{GUID, Interface};
 
 // ---------------------------------------------------------------------------
 // Raw Win32 entry points (kept local so this file is self-contained).
 // ---------------------------------------------------------------------------
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, size: u32) -> u32;
+}
 
 #[link(name = "ole32")]
 unsafe extern "system" {
@@ -112,7 +121,6 @@ const VT_BSTR: u16 = 8;
 const VT_BOOL: u16 = 11;
 const VT_LPWSTR: u16 = 31;
 const SLGP_RAWPATH: u32 = 4;
-const SIGDN_NORMALDISPLAY: u32 = 0;
 const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
 const SW_SHOWNORMAL: i32 = 1;
 
@@ -136,11 +144,13 @@ const IID_ISHELLITEM: GUID = GUID::from_u128(0x4382_6d1e_e718_42ee_bc55_a1e2_61c
 const IID_IPROPERTYSTORE: GUID = GUID::from_u128(0x886d_8eeb_8cf2_4446_8d02_cdba_1dbd_cf99);
 const IID_ISHELLLINKW: GUID = GUID::from_u128(0x0002_14f9_0000_0000_c000_0000_0000_0046);
 
-// PKEY_AppUserModel_ID, pid 5 / separator pid 6 / host environment pid 14 /
-// activation context pid 20.
+// PKEY_AppUserModel_ID, pid 5 / separator pid 6 / relaunch icon pid 3 /
+// activation context pid 20 / UWP JumpListItem.Logo pid 29.
 const FMTID_APP_USER_MODEL: GUID = GUID::from_u128(0x9f4c_2855_9f79_4b39_a8d0_e1d4_2de1_d5f3);
+const KEY_RELAUNCH_ICON: PropertyKey = PropertyKey::new(FMTID_APP_USER_MODEL, 3);
 const KEY_APP_ID: PropertyKey = PropertyKey::new(FMTID_APP_USER_MODEL, 5);
 const KEY_SEPARATOR: PropertyKey = PropertyKey::new(FMTID_APP_USER_MODEL, 6);
+const KEY_PACKAGE_LOGO: PropertyKey = PropertyKey::new(FMTID_APP_USER_MODEL, 29);
 // PKEY_Title.
 const KEY_TITLE: PropertyKey = PropertyKey::new(
     GUID::from_u128(0xf29f_85e0_4ff9_1068_ab91_0800_2b27_b3d9),
@@ -151,6 +161,11 @@ const KEY_TITLE: PropertyKey = PropertyKey::new(
 const KEY_LINK_ARGUMENTS: PropertyKey = PropertyKey::new(
     GUID::from_u128(0x436f_2667_14e2_4feb_b30a_146c_53b5_b674),
     100,
+);
+// PKEY_Link_TargetParsingPath — fallback target path published by shell links.
+const KEY_LINK_TARGET_PARSING_PATH: PropertyKey = PropertyKey::new(
+    GUID::from_u128(0xb9b4_b3fc_2b51_4a42_b5d8_3241_46af_cf25),
+    2,
 );
 
 // ---------------------------------------------------------------------------
@@ -172,15 +187,119 @@ pub enum JumpListStatus {
     Unavailable,
 }
 
+/// Extracted top-down straight-BGRA32 icon bitmap for a Jump List entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpListIcon {
+    pub width: u32,
+    pub height: u32,
+    /// Top-down straight (unpremultiplied) BGRA32 pixels.
+    pub pixels: Arc<[u8]>,
+}
+
+impl JumpListIcon {
+    #[must_use]
+    fn from_raw(raw: super::icon_cache::RawIcon) -> Self {
+        Self {
+            width: raw.width,
+            height: raw.height,
+            pixels: raw.pixels,
+        }
+    }
+}
+
+/// Owned, thread-safe icon source metadata extracted from a Windows Jump List entry.
+///
+/// No COM objects or GDI handles are retained here; icons can be looked up from
+/// the in-memory cache immediately on the UI thread or resolved asynchronously on
+/// a background STA worker thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct JumpListIconSource {
+    /// Explicit icon resource path from `IShellLinkW::GetIconLocation` (env-expanded).
+    pub icon_path: String,
+    /// 0-based icon index or negative Win32 resource ID from `IShellLinkW::GetIconLocation`.
+    pub icon_index: i32,
+    /// Resolved target path, shell parsing name (`::{...}`, `shell:AppsFolder\...`), or URL.
+    pub target_path: String,
+    /// Packaged `AppUserModelID` when present on the item's `IPropertyStore`.
+    pub app_user_model_id: String,
+    /// Whether this entry belongs to the `Tasks` category (used only for last-resort fallback).
+    pub is_task: bool,
+    /// Parent application's resolved AUMID or launch path as last-resort fallback for tasks.
+    pub fallback_app_id: String,
+}
+
+impl JumpListIconSource {
+    /// Returns a deterministic, normalized cache key for this icon source, or
+    /// `None` when the source carries no resolvable metadata.
+    #[must_use]
+    pub fn cache_key(&self) -> Option<String> {
+        let icon_path = self.icon_path.trim();
+        if !icon_path.is_empty() {
+            let lower = icon_path.to_ascii_lowercase();
+            if lower.starts_with("ms-appx://") || lower.starts_with("ms-appdata://") {
+                let pkg = if !self.app_user_model_id.trim().is_empty() {
+                    self.app_user_model_id.trim().to_ascii_lowercase()
+                } else {
+                    self.fallback_app_id.trim().to_ascii_lowercase()
+                };
+                return Some(format!("jl:pkg:{pkg}|{lower}"));
+            }
+            return Some(format!("jl:loc:{lower}#{}", self.icon_index));
+        }
+        let target = self.target_path.trim();
+        if !target.is_empty() {
+            return Some(format!("jl:tgt:{}", target.to_ascii_lowercase()));
+        }
+        let aumid = self.app_user_model_id.trim();
+        if !aumid.is_empty() {
+            return Some(format!("jl:aumid:{}", aumid.to_ascii_lowercase()));
+        }
+        let fallback = self.fallback_app_id.trim();
+        if self.is_task && !fallback.is_empty() {
+            return Some(format!("jl:app:{}", fallback.to_ascii_lowercase()));
+        }
+        None
+    }
+
+    /// Pure in-memory cache lookup (zero disk I/O, zero COM); safe on the UI thread.
+    #[must_use]
+    pub fn lookup_cached_icon(&self, size: u32) -> Option<JumpListIcon> {
+        let key = self.cache_key()?;
+        super::icon_cache::lookup_memory_cached_raw_sized(&key, size).map(JumpListIcon::from_raw)
+    }
+
+    /// Resolves this icon source on a background worker thread and caches the
+    /// result in the shared bounded in-memory icon cache.
+    #[must_use]
+    pub fn resolve_icon(&self, size: u32) -> Option<JumpListIcon> {
+        let key = self.cache_key()?;
+        if let Some(hit) = super::icon_cache::lookup_memory_cached_raw_sized(&key, size) {
+            return Some(JumpListIcon::from_raw(hit));
+        }
+        let extracted = super::icon_cache::extract_jumplist_icon(
+            &self.icon_path,
+            self.icon_index,
+            &self.target_path,
+            &self.app_user_model_id,
+            self.is_task,
+            &self.fallback_app_id,
+            size,
+        )?;
+        super::icon_cache::insert_memory_cache_sized(&key, size, &extracted);
+        Some(JumpListIcon::from_raw(extracted))
+    }
+}
+
 /// One command of a jump list. `command_id` is only valid for the session id
 /// returned by [`read_jump_list`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JumpListEntry {
     pub command_id: i32,
     pub title: String,
-    /// Reserved for BGRA32 pixels. Icon extraction is deliberately not done
-    /// here; the icon location is retained internally for launch fallback.
-    pub icon: Option<Vec<u8>>,
+    /// Top-down straight-BGRA32 pixels when already available from cache.
+    pub icon: Option<JumpListIcon>,
+    /// Owned icon metadata for cache lookup and asynchronous resolution.
+    pub icon_source: Option<JumpListIconSource>,
     pub is_separator: bool,
 }
 
@@ -460,6 +579,35 @@ impl Drop for ComPtr {
     }
 }
 
+/// Transfers one owned reference from a raw [`ComPtr`] into a typed Windows
+/// interface so new call sites use the generated safe wrappers instead of
+/// indexing the COM vtable manually.
+fn take_typed_com<T: Interface>(com: ComPtr) -> Option<T> {
+    if com.0.is_null() {
+        return None;
+    }
+    // SAFETY: `com` owns a live reference; `from_raw` adopts that reference and
+    // `forget` prevents the raw wrapper from releasing it a second time.
+    let typed = unsafe { T::from_raw(com.0) };
+    std::mem::forget(com);
+    Some(typed)
+}
+
+/// RAII wrapper for a `PIDLIST_ABSOLUTE` allocated by Shell COM APIs
+/// (`IShellLinkW::GetIDList`), freed via `CoTaskMemFree` on drop.
+#[repr(transparent)]
+struct OwnedPidl(*mut c_void);
+
+impl Drop for OwnedPidl {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: PIDL was allocated by the shell task allocator.
+            unsafe { CoTaskMemFree(self.0) };
+            self.0 = null_mut();
+        }
+    }
+}
+
 fn release(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
@@ -577,6 +725,56 @@ fn from_wide_buffer(buffer: &[u16]) -> String {
         .position(|&unit| unit == 0)
         .unwrap_or(buffer.len());
     String::from_utf16_lossy(&buffer[..len])
+}
+
+/// Expands `%ENV%` references in paths returned by `IShellLinkW` (`SLGP_RAWPATH`,
+/// `GetWorkingDirectory`, `GetIconLocation`). Leaves strings without `%` untouched.
+fn expand_env_vars(text: &str) -> String {
+    if !text.contains('%') {
+        return text.to_owned();
+    }
+    let src = wide(text);
+    // SAFETY: `src` is NUL-terminated; first call queries required capacity.
+    let needed = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), null_mut(), 0) };
+    if needed == 0 || needed > 32_768 {
+        return text.to_owned();
+    }
+    let mut dst = vec![0u16; needed as usize];
+    // SAFETY: `dst` has capacity `needed` wide chars including NUL terminator.
+    let written = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), dst.as_mut_ptr(), needed) };
+    if written == 0 {
+        return text.to_owned();
+    }
+    from_wide_buffer(&dst)
+}
+
+/// Normalizes an icon path from `IShellLinkW::GetIconLocation`: strips surrounding
+/// quotes, expands environment variables, and resolves relative paths with a
+/// directory component against `working_dir` or `target`'s parent directory.
+fn normalize_icon_path(raw: &str, working_dir: &str, target: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let expanded = expand_env_vars(trimmed);
+    let candidate = Path::new(&expanded);
+    if !candidate.is_absolute() && expanded.contains(['\\', '/']) {
+        if !working_dir.is_empty() {
+            let joined = Path::new(working_dir).join(candidate);
+            if joined.exists() {
+                return joined.to_string_lossy().into_owned();
+            }
+        }
+        if let Some(parent) = Path::new(target).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let joined = parent.join(candidate);
+            if joined.exists() {
+                return joined.to_string_lossy().into_owned();
+            }
+        }
+    }
+    expanded
 }
 
 /// Expands indirect strings such as `@%SystemRoot%\system32\shell32.dll,-id`.
@@ -742,10 +940,13 @@ fn read_inner(
     };
     *activation_hwnd = window;
 
-    if app_id.eq_ignore_ascii_case(EXPLORER_APP_ID) {
+    if app_id.eq_ignore_ascii_case(EXPLORER_APP_ID)
+        && let Some(folders) = read_quick_access_folders()
+    {
         let mut next_command = 1i32;
         groups.extend(quick_access_groups(
-            read_quick_access_folders(),
+            folders,
+            &app_id,
             commands,
             &mut next_command,
         ));
@@ -765,6 +966,14 @@ fn read_inner(
         unsafe { com_method(destination.as_ptr(), 4) };
     hr_ok(unsafe { set_app_id(destination.as_ptr(), app_id_wide.as_ptr()) })?;
 
+    let fallback_app_id = if app_id.contains('!') {
+        app_id.clone()
+    } else if let Some(path) = shortcut.filter(|s| !s.trim().is_empty()) {
+        path.trim().to_owned()
+    } else {
+        app_id.clone()
+    };
+
     let mut next_command = 1i32;
     let automatic = unsafe { ComPtr::create(&CLSID_AUTOMATIC, &IID_AUTOMATIC_LIST) }.ok();
     if let Some(auto) = automatic.as_ref() {
@@ -777,7 +986,15 @@ fn read_inner(
         ) -> i32 = unsafe { com_method(auto.as_ptr(), 3) };
         let _ = unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
         let pinned_title = loc::t("JumpListPinnedDestinations");
-        add_automatic(auto, 0, &pinned_title, groups, commands, &mut next_command);
+        add_automatic(
+            auto,
+            0,
+            &pinned_title,
+            &fallback_app_id,
+            groups,
+            commands,
+            &mut next_command,
+        );
     }
 
     // GetCount (slot 6).
@@ -825,6 +1042,7 @@ fn read_inner(
                                 auto,
                                 3 - kind,
                                 &title,
+                                &fallback_app_id,
                                 groups,
                                 commands,
                                 &mut next_command,
@@ -864,7 +1082,15 @@ fn read_inner(
                     } else {
                         JumpListGroupKind::Custom
                     };
-                    add_group(kind, &title, &array, groups, commands, &mut next_command)?;
+                    add_group(
+                        kind,
+                        &title,
+                        &array,
+                        &fallback_app_id,
+                        groups,
+                        commands,
+                        &mut next_command,
+                    )?;
                 }
             }
             _ => {}
@@ -877,7 +1103,15 @@ fn read_inner(
 
     if !has_known_category && let Some(auto) = automatic.as_ref() {
         let recent_title = loc::t("Recent");
-        add_automatic(auto, 1, &recent_title, groups, commands, &mut next_command);
+        add_automatic(
+            auto,
+            1,
+            &recent_title,
+            &fallback_app_id,
+            groups,
+            commands,
+            &mut next_command,
+        );
     }
 
     Ok(if groups.is_empty() {
@@ -910,6 +1144,7 @@ struct QuickAccessFolder {
 /// Splits Quick Access folders into the Pinned and Frequent groups Explorer shows.
 fn quick_access_groups(
     folders: Vec<QuickAccessFolder>,
+    fallback_app_id: &str,
     commands: &mut HashMap<i32, Launch>,
     next_command: &mut i32,
 ) -> Vec<JumpListGroup> {
@@ -931,6 +1166,12 @@ fn quick_access_groups(
         }
         let id = *next_command;
         *next_command += 1;
+        let icon_source = JumpListIconSource {
+            target_path: folder.target.clone(),
+            app_user_model_id: fallback_app_id.to_owned(),
+            fallback_app_id: fallback_app_id.to_owned(),
+            ..Default::default()
+        };
         commands.insert(
             id,
             Launch {
@@ -943,6 +1184,7 @@ fn quick_access_groups(
             command_id: id,
             title: folder.title,
             icon: None,
+            icon_source: Some(icon_source),
             is_separator: false,
         });
     }
@@ -964,9 +1206,10 @@ fn quick_access_groups(
     .collect()
 }
 
-/// Reads Explorer's Quick Access folders. Failures yield an empty list: the jump
-/// list then simply has no folder groups.
-fn read_quick_access_folders() -> Vec<QuickAccessFolder> {
+/// Reads Explorer's Quick Access folders. `None` means the query failed, so the
+/// caller can fall back to Explorer's normal jump list; `Some(empty)` means the
+/// Quick Access view really has no folders.
+fn read_quick_access_folders() -> Option<Vec<QuickAccessFolder>> {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::CoTaskMemFree as co_task_mem_free;
     use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
@@ -992,10 +1235,10 @@ fn read_quick_access_folders() -> Vec<QuickAccessFolder> {
             &HSTRING::from(QUICK_ACCESS_FOLDERS),
             None,
         ) else {
-            return folders;
+            return None;
         };
         let Ok(items) = root.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
-            return folders;
+            return None;
         };
         let mut pinned_key = PROPERTYKEY::default();
         let has_pinned_key =
@@ -1003,8 +1246,13 @@ fn read_quick_access_folders() -> Vec<QuickAccessFolder> {
         while folders.len() < MAX_GROUP_ENTRIES + MAX_FREQUENT_FOLDERS {
             let mut slot = [None];
             let mut fetched = 0u32;
-            if items.Next(&mut slot, Some(&mut fetched)).is_err() || fetched == 0 {
-                break;
+            match items.Next(&mut slot, Some(&mut fetched)) {
+                Ok(()) if fetched > 0 => {}
+                // Exhausted normally.
+                Ok(()) => break,
+                // A partial enumeration is a failed query; the caller must fall
+                // back to Explorer's normal jump list rather than show half of it.
+                Err(_) => return None,
             }
             let Some(item) = slot[0].take() else {
                 break;
@@ -1027,7 +1275,7 @@ fn read_quick_access_folders() -> Vec<QuickAccessFolder> {
             });
         }
     }
-    folders
+    Some(folders)
 }
 
 /// Reads one of the automatic categories: 0 = pinned, 1 = recent, 2 = frequent.
@@ -1035,6 +1283,7 @@ fn add_automatic(
     automatic: &ComPtr,
     kind: i32,
     title: &str,
+    fallback_app_id: &str,
     groups: &mut Vec<JumpListGroup>,
     commands: &mut HashMap<i32, Launch>,
     next_command: &mut i32,
@@ -1071,13 +1320,37 @@ fn add_automatic(
         2 => JumpListGroupKind::Frequent,
         _ => return,
     };
-    let _ = add_group(group_kind, title, &array, groups, commands, next_command);
+    let _ = add_group(
+        group_kind,
+        title,
+        &array,
+        fallback_app_id,
+        groups,
+        commands,
+        next_command,
+    );
+}
+
+fn read_shell_item_display_name(shell_item: &IShellItem, sigdn: SIGDN) -> Option<String> {
+    // SAFETY: `shell_item` is a live typed shell item; the returned string is
+    // owned by the caller and released with `CoTaskMemFree`.
+    let name = unsafe { shell_item.GetDisplayName(sigdn) }.ok()?;
+    let value = unsafe { name.to_string() }.ok();
+    unsafe { CoTaskMemFree(name.0.cast()) };
+    value.filter(|value| !value.trim().is_empty())
+}
+
+fn read_shell_item_target(shell_item: &IShellItem) -> Option<String> {
+    read_shell_item_display_name(shell_item, SIGDN_FILESYSPATH)
+        .or_else(|| read_shell_item_display_name(shell_item, SIGDN_DESKTOPABSOLUTEPARSING))
+        .or_else(|| read_shell_item_display_name(shell_item, SIGDN_URL))
 }
 
 fn add_group(
     kind: JumpListGroupKind,
     title: &str,
     array: &ComPtr,
+    fallback_app_id: &str,
     groups: &mut Vec<JumpListGroup>,
     commands: &mut HashMap<i32, Launch>,
     next_command: &mut i32,
@@ -1130,31 +1403,35 @@ fn add_group(
                     command_id: 0,
                     title: String::new(),
                     icon: None,
+                    icon_source: None,
                     is_separator: true,
                 });
             }
             continue;
         }
 
+        let shell_item: Option<IShellItem> = item.query(&IID_ISHELLITEM).and_then(take_typed_com);
+        let link: Option<IShellLinkW> = item.query(&IID_ISHELLLINKW).and_then(take_typed_com);
+
         let mut label = store
             .as_ref()
             .and_then(|s| unsafe { read_prop_string(s, &KEY_TITLE) })
             .map(resolve_text);
         if label.as_deref().is_none_or(|value| value.trim().is_empty())
-            && let Some(shell_item) = item.query(&IID_ISHELLITEM)
+            && let Some(si) = shell_item.as_ref()
         {
-            let get_display_name: unsafe extern "system" fn(
-                *mut c_void,
-                u32,
-                *mut *mut u16,
-            ) -> i32 = unsafe { com_method(shell_item.as_ptr(), 5) };
-            let mut name_ptr = null_mut();
-            if unsafe { get_display_name(shell_item.as_ptr(), SIGDN_NORMALDISPLAY, &mut name_ptr) }
-                >= 0
-                && !name_ptr.is_null()
-            {
-                label = Some(from_wide(name_ptr));
-                unsafe { CoTaskMemFree(name_ptr.cast()) };
+            label = read_shell_item_display_name(si, SIGDN_NORMALDISPLAY);
+        }
+        if label.as_deref().is_none_or(|value| value.trim().is_empty())
+            && let Some(link_ref) = link.as_ref()
+        {
+            // IShellLinkW::GetDescription as last-resort display title.
+            let mut desc_buf = vec![0u16; 1024];
+            if unsafe { link_ref.GetDescription(&mut desc_buf) }.is_ok() {
+                let desc = resolve_text(from_wide_buffer(&desc_buf));
+                if !desc.trim().is_empty() {
+                    label = Some(desc);
+                }
             }
         }
         let Some(title) = label.filter(|value| !value.trim().is_empty()) else {
@@ -1163,7 +1440,13 @@ fn add_group(
 
         let id = *next_command;
         *next_command += 1;
-        let launch = read_launch(&item, store.as_ref());
+        let (launch, icon_source) = read_launch_and_icon(
+            link.as_ref(),
+            shell_item.as_ref(),
+            store.as_ref(),
+            kind == JumpListGroupKind::Tasks,
+            fallback_app_id,
+        );
         if launch.target.is_empty() {
             commands.remove(&id);
         } else {
@@ -1173,6 +1456,7 @@ fn add_group(
             command_id: id,
             title,
             icon: None,
+            icon_source,
             is_separator: false,
         });
     }
@@ -1193,76 +1477,75 @@ fn add_group(
     Ok(())
 }
 
-/// Extracts an owned launch description from a shell link task.
-fn read_launch(item: &ComPtr, store: Option<&ComPtr>) -> Launch {
+/// Extracts an owned launch description and icon source metadata from a Jump List item
+/// (`IShellLinkW`, `IShellItem`, and `IPropertyStore`).
+fn read_launch_and_icon(
+    link: Option<&IShellLinkW>,
+    shell_item: Option<&IShellItem>,
+    store: Option<&ComPtr>,
+    is_task: bool,
+    fallback_app_id: &str,
+) -> (Launch, Option<JumpListIconSource>) {
     let mut target = String::new();
     let mut args = String::new();
     let mut working_dir = String::new();
-    let mut icon_location = String::new();
+    let mut raw_icon_path = String::new();
+    let mut icon_index = 0i32;
 
-    if let Some(link) = item.query(&IID_ISHELLLINKW) {
+    if let Some(link) = link {
         let mut buffer = vec![0u16; 4096];
 
-        // IShellLinkW::GetPath (slot 3).
-        let get_path: unsafe extern "system" fn(
-            *mut c_void,
-            *mut u16,
-            i32,
-            *mut c_void,
-            u32,
-        ) -> i32 = unsafe { com_method(link.as_ptr(), 3) };
-        if unsafe {
-            get_path(
-                link.as_ptr(),
-                buffer.as_mut_ptr(),
-                buffer.len() as i32,
-                null_mut(),
-                SLGP_RAWPATH,
-            )
-        } >= 0
-        {
-            target = from_wide_buffer(&buffer);
+        // IShellLinkW::GetPath: try SLGP_RAWPATH first, then default flags.
+        for flags in [SLGP_RAWPATH, 0] {
+            buffer.fill(0);
+            if unsafe { link.GetPath(&mut buffer, std::ptr::null_mut(), flags) }.is_ok() {
+                let candidate = expand_env_vars(&from_wide_buffer(&buffer));
+                if !candidate.trim().is_empty() {
+                    target = candidate;
+                    break;
+                }
+            }
         }
 
-        // IShellLinkW::GetWorkingDirectory (slot 8).
         buffer.fill(0);
-        let get_dir: unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32 =
-            unsafe { com_method(link.as_ptr(), 8) };
-        if unsafe { get_dir(link.as_ptr(), buffer.as_mut_ptr(), buffer.len() as i32) } >= 0 {
-            working_dir = from_wide_buffer(&buffer);
+        if unsafe { link.GetWorkingDirectory(&mut buffer) }.is_ok() {
+            working_dir = expand_env_vars(&from_wide_buffer(&buffer));
         }
 
-        // IShellLinkW::GetArguments (slot 10).
         buffer.fill(0);
-        let get_args: unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32 =
-            unsafe { com_method(link.as_ptr(), 10) };
-        if unsafe { get_args(link.as_ptr(), buffer.as_mut_ptr(), buffer.len() as i32) } >= 0 {
+        if unsafe { link.GetArguments(&mut buffer) }.is_ok() {
             args = from_wide_buffer(&buffer);
         }
 
-        // IShellLinkW::GetIconLocation (slot 16).
         buffer.fill(0);
-        let mut icon_index = 0i32;
-        let get_icon: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> i32 =
-            unsafe { com_method(link.as_ptr(), 16) };
-        if unsafe {
-            get_icon(
-                link.as_ptr(),
-                buffer.as_mut_ptr(),
-                buffer.len() as i32,
-                &mut icon_index,
-            )
-        } >= 0
+        if unsafe { link.GetIconLocation(&mut buffer, &mut icon_index) }.is_ok() {
+            raw_icon_path = from_wide_buffer(&buffer);
+        }
+
+        // Virtual shell targets (e.g. This PC, Downloads, Quick Access) have no
+        // GetPath but do carry a PIDL.
+        if target.trim().is_empty()
+            && let Ok(pidl_raw) = unsafe { link.GetIDList() }
+            && !pidl_raw.is_null()
         {
-            let path = from_wide_buffer(&buffer);
-            if !path.is_empty() {
-                icon_location = if icon_index == 0 {
-                    path
-                } else {
-                    format!("{path},{icon_index}")
-                };
+            let pidl = OwnedPidl(pidl_raw.cast());
+            // SAFETY: `pidl.0` is a valid PIDL owned for the duration of the call.
+            if let Ok(pidl_item) =
+                unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0.cast_const().cast()) }
+                && let Some(resolved) = read_shell_item_target(&pidl_item)
+            {
+                target = resolved;
             }
         }
+    }
+
+    // Direct IShellItem destinations (Recent/Pinned/Frequent documents & folders)
+    // do not always implement IShellLinkW.
+    if target.trim().is_empty()
+        && let Some(si) = shell_item
+        && let Some(resolved) = read_shell_item_target(si)
+    {
+        target = resolved;
     }
 
     // The reference uses vtable slots 9/11 for arguments/working directory,
@@ -1275,30 +1558,76 @@ fn read_launch(item: &ComPtr, store: Option<&ComPtr>) -> Launch {
         args = fallback;
     }
 
-    let packaged = store
+    if target.trim().is_empty()
+        && let Some(store) = store
+        && let Some(fallback) = unsafe { read_prop_string(store, &KEY_LINK_TARGET_PARSING_PATH) }
+    {
+        target = expand_env_vars(&fallback);
+    }
+
+    let item_aumid = store
         .and_then(|s| unsafe { read_prop_string(s, &KEY_APP_ID) })
-        .is_some_and(|id| id.contains('!'));
-    if packaged {
-        let app_id = store
-            .and_then(|s| unsafe { read_prop_string(s, &KEY_APP_ID) })
-            .unwrap_or_default();
-        target = format!("shell:AppsFolder\\{app_id}");
+        .unwrap_or_default();
+
+    // UWP/MSIX Jump List items (e.g. Windows Terminal profiles) publish per-item
+    // logos via `FMTID_APP_USER_MODEL` pid 29 (`ms-appx:///...` / `ms-appdata:///...`)
+    // or `PKEY_AppUserModel_RelaunchIconResource` (pid 3) when `GetIconLocation` is empty.
+    if raw_icon_path.trim().is_empty()
+        && let Some(store) = store
+    {
+        if let Some(pkg_logo) = unsafe { read_prop_string(store, &KEY_PACKAGE_LOGO) }
+            && !pkg_logo.trim().is_empty()
+        {
+            raw_icon_path = pkg_logo;
+            icon_index = 0;
+        } else if let Some(relaunch_icon) = unsafe { read_prop_string(store, &KEY_RELAUNCH_ICON) }
+            && !relaunch_icon.trim().is_empty()
+        {
+            if let Some((path_part, idx_part)) = relaunch_icon.rsplit_once(',')
+                && let Ok(parsed_idx) = idx_part.trim().parse::<i32>()
+            {
+                path_part.trim().clone_into(&mut raw_icon_path);
+                icon_index = parsed_idx;
+            } else {
+                raw_icon_path = relaunch_icon;
+                icon_index = 0;
+            }
+        }
+    }
+
+    let icon_path = normalize_icon_path(&raw_icon_path, &working_dir, &target);
+
+    if item_aumid.contains('!') {
+        target = format!("shell:AppsFolder\\{item_aumid}");
     }
 
     if target.trim().is_empty() {
-        target = icon_executable_fallback(&icon_location);
+        target = icon_executable_fallback(&icon_path);
     }
 
-    Launch {
-        target,
-        args,
-        working_dir,
-    }
+    let icon_source = JumpListIconSource {
+        icon_path,
+        icon_index,
+        target_path: target.clone(),
+        app_user_model_id: item_aumid,
+        is_task,
+        fallback_app_id: fallback_app_id.to_owned(),
+    };
+    let icon_source = icon_source.cache_key().is_some().then_some(icon_source);
+
+    (
+        Launch {
+            target,
+            args,
+            working_dir,
+        },
+        icon_source,
+    )
 }
 
 /// Some synthetic tasks have no `GetPath` but do have an `.exe` icon resource.
-fn icon_executable_fallback(icon_location: &str) -> String {
-    let path = icon_location.split(',').next().unwrap_or("").trim();
+fn icon_executable_fallback(icon_path: &str) -> String {
+    let path = icon_path.trim();
     if path.to_ascii_lowercase().ends_with(".exe") {
         path.to_owned()
     } else {

@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Verberg de Windows-taakbalk terwijl OpenTaskbar actief is. Wijzigingen worden toegepast nadat OpenTaskbar opnieuw is gestart.",
     "SettingsPageAnimationsDescription": "Kies en verfijn de effecten van dockpictogrammen.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Gebruik de volume-indicator van Dynamic Island wanneer u op de volumetoetsen drukt.",
     "SettingDescTrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps verschijnen bovenaan het menu met achtergrond-apps in plaats van op de taakbalk.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Kies Celsius of Fahrenheit voor weertemperaturen.",
     "SettingDescWeatherCountry": "Selecteer het land om weersteden te filteren.",
     "SettingDescWeatherCity": "Selecteer de stad die in de weerwidget wordt getoond.",
+    "SettingDescWeatherDetectLocation": "Gebruikt Windows-locatieservices. Indien nodig worden je coördinaten naar api.bigdatacloud.net verzonden om je stad te vinden.",
     "SettingDescWeatherRefreshCities": "Herlaad de stedenlijst voor het geselecteerde land.",
     "SettingDescAiUsageCursorAccount": "Koppel of ontkoppel je Cursor-account voor gebruiksstatistieken.",
     "SettingDescAiUsageAccount": "Beheer de API-sleutel of aanmeldstatus voor deze AI-aanbieder.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Pas de totale grootte van het dock en de pictogrammen aan.",
     "SettingDescDockIconScale": "Maak dockpictogrammen groter of kleiner zonder het dock zelf te wijzigen.",
     "SettingDescAiUsageCompact": "Toon AI-limieten als logo met wat er over is van de limiet van 5 uur. Beweeg eroverheen om uit te vouwen.",
+    "SettingDescMediaCompact": "Toon de huidige media als albumhoes met een geluidsgolf. Beweeg erover om titel, artiest en resterende tijd te zien.",
     "SettingDescDockIconPadding": "Pas de horizontale ruimte tussen pictogrammen op het dock aan.",
     "SettingDescResetDockWidth": "Herstel de dockbreedte naar de automatische standaardgrootte.",
     "SettingDescLayoutFullWidth": "Rek het dock uit over de volledige breedte van het scherm.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Beheer de indeling van Dock en Dynamic Island op je verbonden schermen."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "De Windows-taakbalk vervangen",
     "TaskViewButtonColor": "Kleur van het taakweergavepictogram",
     "AnimMagnifySection": "Vergroting bij aanwijzen",
     "AnimMagnifySize": "Vergrote grootte",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "In widgets",
     "WheelVolume": "Volumeregeling met muiswiel",
     "WheelVolumeDescription": "Het muiswiel boven de geluidswidget wijzigt het volume.",
+    "StoreUpdates": "Microsoft Store-updates",
     "CheckUpdatesSetting": "Automatisch op updates controleren",
     "CheckUpdatesSettingDescription": "Melden wanneer een nieuwere versie van OpenTaskbar beschikbaar is.",
     "Country": "Land",
@@ -511,6 +516,7 @@
     "SourceCode": "Broncode",
     "Gradient": "Verloop",
     "Preferences": "Voorkeuren",
+    "PrivacyPolicy": "Privacybeleid",
     "About": "Info",
     "Windows": "Windows",
     "Today": "Vandaag",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Compact AI-gebruik",
+    "WidgetMediaCompact": "Compacte media",
     "WidgetDeviceHeadset": "Koptelefoon",
     "WidgetDeviceGamepad": "Spelcontroller",
     "WidgetDeviceSpeaker": "Luidspreker",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Kan het back-up niet lezen",
     "BackupSummary": "Back-upsamenvatting",
     "BackupValid": "Het back-up is geldig",
+    "OpenMicrosoftStore": "Microsoft Store openen",
     "OpenRepository": "Repository openen",
     "SearchMatchesCount": "Overeenkomende resultaten",
     "SearchSectionDockUtilities": "Dockhulpprogramma's",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Vandaag",
     "WeatherForecast3Days": "3-daagse weersverwachting",
     "WeatherCity": "Stad voor weer",
-    "WeatherCityHint": "Laat leeg om Windows-locatieservices te gebruiken.",
+    "WeatherCityHint": "Selecteer een stad voor het weerbericht.",
+    "WeatherDetectLocation": "Locatie detecteren",
     "NetworkDownload": "Downloaden",
     "NetworkUpload": "Uploaden",
     "NetworkTotalReceived": "Totaal gedownload",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Dockbreedte (px)",
     "TrayAppNameFallback": "App",
     "TrayFallbackAppName": "App",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Windows-taakbalk vervangen?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar kan de Windows-taakbalk verbergen en het dock in plaats daarvan gebruiken.\n\nDe Windows-taakbalk komt automatisch terug wanneer OpenTaskbar wordt afgesloten, en je kunt hem op elk moment terughalen met \"Windows-taakbalk herstellen\" in Instellingen.\n\nKies Ja om de Windows-taakbalk te verbergen, of Nee om hem te houden en het dock ernaast te gebruiken."
   },
   "themes": {
     "Theme": "Thema",

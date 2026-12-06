@@ -5,6 +5,7 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::dock::*;
+use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_MOUSEACTIVATE,
 };
@@ -153,7 +154,32 @@ pub(crate) fn screen_point_from_dock(left: i32, top: i32, dpi: f32, mx: f32, my:
     }
 }
 
+/// Dock window procedure. Dispatches to [`dock_wnd_proc`], then scopes the
+/// Escape keyboard hook to dock item drags: a message that started (or armed)
+/// a drag installs it and the one that ended or cancelled the last drag
+/// removes it, so no global keyboard hook runs while nothing is dragged.
 pub unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let result = unsafe { dock_wnd_proc(hwnd, msg, wparam, lparam) };
+    // A nested call for a window whose outer frame still owns its state must
+    // not read it; the outer frame reconciles once it returns.
+    if !DockWndProcGuard::is_entered(hwnd as usize) {
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const DockState };
+        let drag_active = !ptr.is_null()
+            && msg != WM_DESTROY
+            // SAFETY: the pointer is the live `DockState` owned by this window
+            // and no other frame on this thread is borrowing it.
+            && unsafe { &*ptr }.any_drag_active();
+        sync_escape_hook_for_drag(hwnd as usize, drag_active);
+    }
+    result
+}
+
+unsafe extern "system" fn dock_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -535,7 +561,7 @@ pub unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_DOCK_ESCAPE => {
-            // Posted by the always-on Escape hook: the dock rarely owns
+            // Posted by the drag-scoped Escape hook: the dock rarely owns
             // `WM_KEYDOWN` mid-drag. Cancels a dock item gesture only; with no
             // gesture active it does nothing (flyouts keep their keyed path).
             if state.cancel_active_drag() {
@@ -832,6 +858,10 @@ pub unsafe extern "system" fn wnd_proc(
             state.settle_live_resize();
             0
         }
+        WM_TIMER if wparam == TIMER_MEDIA_WAVE => {
+            state.step_media_wave();
+            0
+        }
         WM_TIMER if wparam == TIMER_DRAG_MERGE => {
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_DRAG_MERGE);
@@ -1114,9 +1144,9 @@ pub unsafe extern "system" fn wnd_proc(
         WM_DESTROY => {
             state.cancel_genie(false);
             crate::ui::flyout::dismiss_active_flyout();
+            sync_escape_hook_for_drag(hwnd as usize, false);
             if !state.is_secondary {
                 sync_keyboard_hook(false);
-                sync_escape_hook(false);
             }
             unsafe {
                 KillTimer(hwnd, TIMER_POLL);
@@ -1133,6 +1163,7 @@ pub unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_HOTKEY_CAPTURE);
                 KillTimer(hwnd, TIMER_DRAG_MERGE);
                 KillTimer(hwnd, TIMER_WINDOW_CREATION);
+                KillTimer(hwnd, TIMER_MEDIA_WAVE);
                 WTSUnRegisterSessionNotification(hwnd);
                 if state.power_notify != 0 {
                     let _ = UnregisterPowerSettingNotification(state.power_notify);
@@ -1159,43 +1190,6 @@ impl DockState {
     pub(crate) fn click_screen_point(&self, mx: f32, my: f32) -> POINT {
         let (left, top, _, _) = self.dock_screen_rect();
         screen_point_from_dock(left, top, self.dpi, mx, my)
-    }
-
-    /// Cached app button image for a dock slot, used as the icon of the app's
-    /// own labelled row in its context menu. Returns `None` when no cached
-    /// pixels exist, which leaves that row without an icon.
-    pub(crate) fn app_context_menu_bitmap(
-        &self,
-        slot: &crate::dock::DockSlot,
-    ) -> Option<crate::ui::menu::MenuBitmap> {
-        let mut candidates: Vec<String> = Vec::new();
-        for cand in &slot.icon_candidates {
-            if !cand.trim().is_empty() && !candidates.iter().any(|c| c.eq_ignore_ascii_case(cand)) {
-                candidates.push(cand.clone());
-            }
-        }
-        if !slot.icon_source.trim().is_empty()
-            && !candidates
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&slot.icon_source))
-        {
-            candidates.push(slot.icon_source.clone());
-        }
-        if !slot.launch_path.trim().is_empty()
-            && !candidates
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&slot.launch_path))
-        {
-            candidates.push(slot.launch_path.clone());
-        }
-        for cand in candidates {
-            if let Some(raw) = crate::platform::icon_cache::read_cached_raw(&cand) {
-                return Some(crate::ui::menu::MenuBitmap::new(
-                    raw.width, raw.height, raw.pixels,
-                ));
-            }
-        }
-        None
     }
 
     /// Menu anchor for a right click: the clicked icon's column on a bottom/top
@@ -1555,23 +1549,17 @@ impl DockState {
                 .first()
                 .and_then(|first| resolve_terminate_exe(&slot, first, &self.running_windows))
                 .map(str::to_owned);
-            // Show the clicked app's own cached button image on its labelled menu
-            // row. Resolving from the cache mirrors the dock/flyout icon path; no
-            // image means that row simply has no icon (never a generic glyph).
-            let app_image = self.app_context_menu_bitmap(&slot);
             // The app's own menu commands are merged into the normal right-click
             // menu by show_app_context_menu; no Ctrl modifier is required.
             let action = win32::show_app_context_menu(
                 self.hwnd,
                 window,
                 self.is_dark,
-                &slot.label,
                 &slot.launch_path,
                 slot.pinned,
                 running,
                 &self.settings,
                 self.dock_menu_anchor(),
-                app_image,
             );
             self.reassert_taskbar_hidden_after_modal();
             match action {
@@ -1812,13 +1800,15 @@ impl DockState {
             ContextAction::EventViewer => pins::launch("eventvwr.msc".to_owned()),
             ContextAction::NetworkConnections => pins::launch("ncpa.cpl".to_owned()),
             ContextAction::LockWorkstation => {
-                pins::launch_with_args(
-                    "rundll32.exe".to_owned(),
-                    "user32.dll,LockWorkStation".to_owned(),
-                );
+                if !opentaskbar_platform::privacy_dots::lock_workstation() {
+                    opentaskbar_core::log::error("Could not lock the workstation");
+                }
             }
             ContextAction::SignOut => {
-                pins::launch_with_args("shutdown.exe".to_owned(), "/l".to_owned());
+                // SAFETY: logs off the current interactive session without forcing applications closed.
+                if unsafe { ExitWindowsEx(EWX_LOGOFF, 0) } == 0 {
+                    opentaskbar_core::log::error("Could not sign out of the current session");
+                }
             }
             ContextAction::RestartComputer => {
                 pins::launch_with_args("shutdown.exe".to_owned(), "/r /t 0".to_owned());
@@ -1827,11 +1817,18 @@ impl DockState {
                 pins::launch_with_args("shutdown.exe".to_owned(), "/s /t 0".to_owned());
             }
             ContextAction::SleepComputer => {
-                // bHibernate=0 (sleep/S3), bForce=1, bWakeupEventsDisabled=0.
-                pins::launch_with_args(
-                    "rundll32.exe".to_owned(),
-                    "powrprof.dll,SetSuspendState 0,1,0".to_owned(),
-                );
+                if let Err(error) = std::thread::Builder::new()
+                    .name("opentaskbar-suspend".to_owned())
+                    .spawn(|| {
+                        if !opentaskbar_platform::privacy_dots::sleep_system() {
+                            opentaskbar_core::log::error("Could not suspend the system");
+                        }
+                    })
+                {
+                    opentaskbar_core::log::error(format!(
+                        "Could not start the suspend worker: {error}"
+                    ));
+                }
             }
             ContextAction::ShowDesktop => opentaskbar_shell::taskbar::show_desktop(),
             ContextAction::RestoreTaskbar => {

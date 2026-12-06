@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "OpenTaskbar가 실행되는 동안 Windows 작업 표시줄을 숨깁니다. 변경 사항은 OpenTaskbar를 다시 시작한 후 적용됩니다.",
     "SettingsPageAnimationsDescription": "독 아이콘 효과를 선택하고 조정합니다.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "볼륨 키를 누를 때 Dynamic Island의 볼륨 표시를 사용합니다.",
     "SettingDescTrayPinsInFlyoutOnly": "고정한 백그라운드 앱을 작업 표시줄 대신 백그라운드 앱 메뉴 맨 위에 표시합니다.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "날씨 온도 단위를 섭씨 또는 화씨로 선택합니다.",
     "SettingDescWeatherCountry": "날씨 도시를 필터링할 국가를 선택합니다.",
     "SettingDescWeatherCity": "날씨 위젯에 표시할 도시를 선택합니다.",
+    "SettingDescWeatherDetectLocation": "Windows 위치 서비스를 사용합니다. 필요한 경우 도시를 찾기 위해 좌표를 api.bigdatacloud.net으로 전송합니다.",
     "SettingDescWeatherRefreshCities": "선택한 국가의 도시 목록을 다시 불러옵니다.",
     "SettingDescAiUsageCursorAccount": "사용량 추적을 위해 Cursor 계정을 연결하거나 해제합니다.",
     "SettingDescAiUsageAccount": "이 AI 공급자의 API 키 또는 로그인 상태를 관리합니다.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "독과 아이콘의 전체 크기를 조정합니다.",
     "SettingDescDockIconScale": "독 자체는 그대로 두고 독 아이콘만 키우거나 줄입니다.",
     "SettingDescAiUsageCompact": "AI 한도를 로고와 5시간 한도의 남은 양으로 표시합니다. 마우스를 올리면 펼쳐집니다.",
+    "SettingDescMediaCompact": "재생 중인 미디어를 앨범 아트와 사운드 웨이브로 표시합니다. 마우스를 올리면 제목, 아티스트, 남은 시간이 표시됩니다.",
     "SettingDescDockIconPadding": "독 아이콘 사이의 가로 간격을 조정합니다.",
     "SettingDescResetDockWidth": "독 너비를 자동 기본 크기로 복원합니다.",
     "SettingDescLayoutFullWidth": "독을 모니터 전체 너비로 확장합니다.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "연결된 모니터에서 Dock과 Dynamic Island의 배치를 관리합니다."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Windows 작업 표시줄 바꾸기",
     "TaskViewButtonColor": "작업 보기 아이콘 색",
     "AnimMagnifySection": "마우스 오버 확대",
     "AnimMagnifySize": "확대 크기",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "위젯 안에",
     "WheelVolume": "마우스 휠 볼륨 조절",
     "WheelVolumeDescription": "사운드 위젯 위에서 마우스 휠을 돌리면 볼륨이 바뀝니다.",
+    "StoreUpdates": "Microsoft Store 업데이트",
     "CheckUpdatesSetting": "업데이트 자동 확인",
     "CheckUpdatesSettingDescription": "OpenTaskbar의 새 버전이 있으면 알립니다.",
     "Country": "국가",
@@ -511,6 +516,7 @@
     "SourceCode": "소스 코드",
     "Gradient": "그라데이션",
     "Preferences": "설정",
+    "PrivacyPolicy": "개인정보 처리방침",
     "About": "정보",
     "Windows": "Windows",
     "Today": "오늘",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "AI 사용량 간단히 보기",
+    "WidgetMediaCompact": "간단한 미디어",
     "WidgetDeviceHeadset": "헤드셋",
     "WidgetDeviceGamepad": "게임패드",
     "WidgetDeviceSpeaker": "스피커",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "백업을 읽을 수 없습니다",
     "BackupSummary": "백업 요약",
     "BackupValid": "백업이 유효합니다",
+    "OpenMicrosoftStore": "Microsoft Store 열기",
     "OpenRepository": "저장소 열기",
     "SearchMatchesCount": "일치하는 결과",
     "SearchSectionDockUtilities": "독 유틸리티",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "오늘",
     "WeatherForecast3Days": "3일 일기 예보",
     "WeatherCity": "날씨 도시",
-    "WeatherCityHint": "비워 두면 Windows 위치 서비스를 사용합니다.",
+    "WeatherCityHint": "날씨를 표시할 도시를 선택하세요.",
+    "WeatherDetectLocation": "위치 감지",
     "NetworkDownload": "다운로드",
     "NetworkUpload": "업로드",
     "NetworkTotalReceived": "총 다운로드",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "독 너비 (px)",
     "TrayAppNameFallback": "앱",
     "TrayFallbackAppName": "앱",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Windows 작업 표시줄을 대체할까요?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar는 Windows 작업 표시줄을 숨기고 그 자리에 Dock을 사용할 수 있습니다.\n\nOpenTaskbar를 종료하면 Windows 작업 표시줄이 자동으로 다시 나타나며, 설정의 \"Windows 작업 표시줄 복원\"으로 언제든지 되돌릴 수 있습니다.\n\nWindows 작업 표시줄을 숨기려면 [예]를, 그대로 두고 Dock을 함께 사용하려면 [아니요]를 선택하세요."
   },
   "themes": {
     "Theme": "테마",

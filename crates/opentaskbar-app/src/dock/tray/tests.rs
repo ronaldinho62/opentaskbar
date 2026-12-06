@@ -182,21 +182,21 @@ fn hwnd_fallback_fills_only_rows_without_a_window() {
             exe_path: r"C:\Apps\One.exe".into(),
             hwnd: 10,
             pid: 1,
-            key: None,
+            ..Default::default()
         },
         BackgroundApp {
             name: "Tray only".into(),
             exe_path: r"C:\Apps\Two.exe".into(),
             hwnd: 0,
             pid: 2,
-            key: None,
+            ..Default::default()
         },
         BackgroundApp {
             name: "No process".into(),
             exe_path: r"C:\Apps\Three.exe".into(),
             hwnd: 0,
             pid: 0,
-            key: None,
+            ..Default::default()
         },
     ];
     let windows = vec![
@@ -213,7 +213,7 @@ fn hwnd_fallback_fills_only_rows_without_a_window() {
         exe_path: r"C:\Apps\Two.exe".into(),
         hwnd: 0,
         pid: 2,
-        key: None,
+        ..Default::default()
     }];
     apply_hwnd_fallback(&mut fresh, &windows, &[0]);
     assert_eq!(
@@ -301,13 +301,14 @@ fn match_pinned_app_resolves_both_path_and_registry_guid_keys() {
             hwnd: 0,
             pid: 5150,
             key: Some(guid.into()),
+            ..Default::default()
         },
         BackgroundApp {
             name: "OBS".into(),
             exe_path: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".into(),
             hwnd: 42,
             pid: 6260,
-            key: None,
+            ..Default::default()
         },
     ];
     assert_eq!(
@@ -421,4 +422,297 @@ fn pinned_fallback_menu_exposes_open_unpin_and_live_process_actions() {
             ..
         }
     )));
+}
+
+#[test]
+fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or_helpers() {
+    let live = vec![
+        LiveTrayIcon {
+            hwnd: 0x1001,
+            uid: 1,
+            guid: None,
+            callback_message: 0x8001,
+            version: 0,
+            tooltip: "Steam - eşitleme".into(),
+            hidden: false,
+            pid: 25480,
+            exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        },
+        // Duplicate of the same (hwnd, uid) must be dropped.
+        LiveTrayIcon {
+            hwnd: 0x1001,
+            uid: 1,
+            guid: None,
+            callback_message: 0x8001,
+            version: 0,
+            tooltip: "Steam - eşitleme".into(),
+            hidden: false,
+            pid: 25480,
+            exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        },
+        // Second distinct icon (uid 2) from the same exe must be preserved.
+        LiveTrayIcon {
+            hwnd: 0x1001,
+            uid: 2,
+            guid: None,
+            callback_message: 0x8002,
+            version: 4,
+            tooltip: "Steam Secondary".into(),
+            hidden: false,
+            pid: 25480,
+            exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        },
+        // Hidden icon (NIS_HIDDEN) must not be listed.
+        LiveTrayIcon {
+            hwnd: 0x2001,
+            uid: 1,
+            guid: None,
+            callback_message: 0x8003,
+            version: 0,
+            tooltip: "Hidden Icon".into(),
+            hidden: true,
+            pid: 3000,
+            exe_path: r"C:\Apps\Hidden.exe".into(),
+        },
+        // Known helper executable must not be listed.
+        LiveTrayIcon {
+            hwnd: 0x3001,
+            uid: 1,
+            guid: None,
+            callback_message: 0x8004,
+            version: 0,
+            tooltip: "Explorer".into(),
+            hidden: false,
+            pid: 4000,
+            exe_path: r"C:\Windows\explorer.exe".into(),
+        },
+    ];
+    let windows = vec![window(
+        r"C:\Program Files (x86)\Steam\steam.exe",
+        25480,
+        918_308,
+    )];
+    let apps = build_background_apps_from_live(live, &windows, |path, _tip| {
+        if path.to_ascii_lowercase().ends_with("steam.exe") {
+            "Steam".to_owned()
+        } else {
+            stem_name(path)
+        }
+    });
+    assert_eq!(apps.len(), 2);
+    assert!(apps.iter().all(|a| a.name == "Steam"));
+    assert_eq!(apps[0].hwnd, 918_308);
+    assert_eq!(apps[0].tray_hwnd, 0x1001);
+    assert_eq!(apps[0].tooltip.as_deref(), Some("Steam - eşitleme"));
+    let mut uids: Vec<Option<u32>> = apps.iter().map(|a| a.tray_uid).collect();
+    uids.sort();
+    assert_eq!(uids, vec![Some(1), Some(2)]);
+}
+
+#[test]
+fn protected_system_processes_cannot_be_terminated() {
+    assert!(is_protected_system_process(0, r"C:\Apps\User.exe"));
+    assert!(is_protected_system_process(4, r"C:\Apps\User.exe"));
+    assert!(is_protected_system_process(
+        std::process::id(),
+        r"C:\Apps\User.exe"
+    ));
+    assert!(is_protected_system_process(
+        999_999,
+        r"C:\Windows\explorer.exe"
+    ));
+    assert!(is_protected_system_process(
+        999_999,
+        r"C:\Windows\System32\svchost.exe"
+    ));
+    assert!(is_protected_system_process(
+        999_999,
+        r"C:\Windows\System32\lsass.exe"
+    ));
+    assert!(!is_protected_system_process(
+        999_999,
+        r"C:\Program Files (x86)\Steam\steam.exe"
+    ));
+}
+
+#[test]
+fn canonical_row_pin_spec_prefers_guid_over_path_and_never_uses_tooltip() {
+    let app_with_guid = BackgroundApp {
+        name: "Tailscale".into(),
+        tooltip: Some("Tailscale: Connected".into()),
+        exe_path: r"C:\Program Files\Tailscale\tailscale-ipn.exe".into(),
+        key: Some("guid:fbed1924-0f0e-4ae6-87d3-246dcd41eee1".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        canonical_row_pin_spec(Some(&app_with_guid), &app_with_guid.exe_path),
+        "guid:fbed1924-0f0e-4ae6-87d3-246dcd41eee1"
+    );
+
+    let app_without_guid = BackgroundApp {
+        name: "Steam".into(),
+        tooltip: Some("Steam - eşitleme".into()),
+        exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        key: Some(r"path:c:\program files (x86)\steam\steam.exe".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        canonical_row_pin_spec(Some(&app_without_guid), &app_without_guid.exe_path),
+        r"C:\Program Files (x86)\Steam\steam.exe"
+    );
+}
+
+#[test]
+fn merge_live_and_registry_apps_preserves_unobserved_apps_without_duplicating_live_icons() {
+    let live = vec![BackgroundApp {
+        name: "Steam".into(),
+        exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        pid: 25480,
+        tray_hwnd: 0x1001,
+        tray_uid: Some(1),
+        callback_message: 0x8001,
+        ..Default::default()
+    }];
+    let registry = vec![
+        // Same app as live -> must not be duplicated.
+        BackgroundApp {
+            name: "Steam".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            pid: 25480,
+            tray_uid: Some(1),
+            ..Default::default()
+        },
+        // App that missed TaskbarCreated -> must be preserved!
+        BackgroundApp {
+            name: "Wallpaper Engine".into(),
+            exe_path:
+                r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"
+                    .into(),
+            pid: 6940,
+            tray_uid: Some(1000),
+            ..Default::default()
+        },
+    ];
+    let merged = merge_live_and_registry_apps(live, registry);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].name, "Steam");
+    assert_eq!(merged[0].tray_hwnd, 0x1001);
+    assert_eq!(merged[1].name, "Wallpaper Engine");
+    assert_eq!(merged[1].pid, 6940);
+}
+
+#[test]
+#[ignore = "live interactive Windows desktop diagnostic"]
+fn live_background_apps_and_resource_benchmark() {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessHandleCount, GetProcessTimes,
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetGuiResources(hprocess: windows_sys::Win32::Foundation::HANDLE, uiflags: u32) -> u32;
+    }
+    const GR_GDIOBJECTS: u32 = 0;
+    const GR_USEROBJECTS: u32 = 1;
+
+    #[derive(Clone, Copy)]
+    struct Sample {
+        private_kb: u64,
+        working_set_kb: u64,
+        handles: u32,
+        gdi: u32,
+        user: u32,
+        cpu_100ns: u64,
+    }
+
+    fn sample_resources() -> Sample {
+        let proc = unsafe { GetCurrentProcess() };
+        let mut mem: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+        mem.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        unsafe {
+            GetProcessMemoryInfo(
+                proc,
+                (&raw mut mem).cast(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            );
+        }
+        let mut handles = 0u32;
+        unsafe { GetProcessHandleCount(proc, &raw mut handles) };
+        let gdi = unsafe { GetGuiResources(proc, GR_GDIOBJECTS) };
+        let user = unsafe { GetGuiResources(proc, GR_USEROBJECTS) };
+        let mut ct = FILETIME::default();
+        let mut et = FILETIME::default();
+        let mut kt = FILETIME::default();
+        let mut ut = FILETIME::default();
+        unsafe { GetProcessTimes(proc, &raw mut ct, &raw mut et, &raw mut kt, &raw mut ut) };
+        let cpu_100ns = (u64::from(kt.dwHighDateTime) << 32 | u64::from(kt.dwLowDateTime))
+            + (u64::from(ut.dwHighDateTime) << 32 | u64::from(ut.dwLowDateTime));
+        Sample {
+            private_kb: (mem.PrivateUsage as u64) / 1024,
+            working_set_kb: (mem.WorkingSetSize as u64) / 1024,
+            handles,
+            gdi,
+            user,
+            cpu_100ns,
+        }
+    }
+
+    // Warm-up: start live_tray and perform initial enumeration so cold OS/DLL
+    // one-time handles are separated from steady-state leak detection.
+    assert!(live_tray::start());
+    std::thread::sleep(std::time::Duration::from_millis(1_500));
+    let initial = enumerate_background_apps();
+
+    let warm = sample_resources();
+    let t_stress = std::time::Instant::now();
+    for _ in 0..1_000 {
+        let _ = enumerate_background_apps();
+    }
+    let stress_ms = t_stress.elapsed().as_secs_f64() * 1000.0;
+    let after_stress = sample_resources();
+
+    // 10 consecutive start/stop lifecycle cycles.
+    for _ in 0..10 {
+        live_tray::stop();
+        assert!(live_tray::start());
+    }
+    live_tray::stop();
+    let after_cycles = sample_resources();
+
+    println!(
+        "=== 1000x ENUMERATE STRESS ({:.2} ms total, {:.3} ms/call, {} rows) ===\n  private_kb: {} -> {} (delta {:+} KB)\n  working_set_kb: {} -> {} (delta {:+} KB)\n  handles: {} -> {} (delta {:+})\n  gdi: {} -> {} (delta {:+})\n  user: {} -> {} (delta {:+})",
+        stress_ms,
+        stress_ms / 1000.0,
+        initial.len(),
+        warm.private_kb,
+        after_stress.private_kb,
+        after_stress.private_kb as i64 - warm.private_kb as i64,
+        warm.working_set_kb,
+        after_stress.working_set_kb,
+        after_stress.working_set_kb as i64 - warm.working_set_kb as i64,
+        warm.handles,
+        after_stress.handles,
+        i64::from(after_stress.handles) - i64::from(warm.handles),
+        warm.gdi,
+        after_stress.gdi,
+        i64::from(after_stress.gdi) - i64::from(warm.gdi),
+        warm.user,
+        after_stress.user,
+        i64::from(after_stress.user) - i64::from(warm.user),
+    );
+    println!(
+        "=== AFTER 10x START/STOP CYCLES ===\n  private_kb: {} (delta {:+} KB)\n  handles: {} (delta {:+})\n  gdi: {} (delta {:+})\n  user: {} (delta {:+})",
+        after_cycles.private_kb,
+        after_cycles.private_kb as i64 - after_stress.private_kb as i64,
+        after_cycles.handles,
+        i64::from(after_cycles.handles) - i64::from(after_stress.handles),
+        after_cycles.gdi,
+        i64::from(after_cycles.gdi) - i64::from(after_stress.gdi),
+        after_cycles.user,
+        i64::from(after_cycles.user) - i64::from(after_stress.user),
+    );
+    let _ = warm.cpu_100ns;
 }

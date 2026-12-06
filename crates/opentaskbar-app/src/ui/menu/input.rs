@@ -82,11 +82,10 @@ pub fn menu_wheel_target(
 pub fn create_pane_window(
     info: SessionInfo,
     entries: Vec<MenuEntry>,
-    width_dips: f32,
-    viewport_h: i32,
+    layout: MenuLayout,
     x: i32,
     y: i32,
-    is_submenu: bool,
+    depth: usize,
     formats: Option<MenuTextFormats>,
 ) -> Option<Box<MenuPane>> {
     let SessionInfo {
@@ -97,14 +96,13 @@ pub fn create_pane_window(
         is_dark,
         border,
     } = info;
+    let is_submenu = depth > 0;
     let dpi = dpi.max(0.5);
     // DWrite is mandatory: without text formats every row would render blank.
     // Bail before creating any HWND (and before the modal loop) on failure.
     let formats = formats.or_else(create_menu_formats)?;
-    let (menu_w, content_h, row_rects) = measure_entries(&entries, width_dips, dpi);
-    // The window is only as tall as the capped viewport; row_rects and
-    // `content_h` still describe the full unscrolled menu.
-    let viewport_h = viewport_h.max(1).min(content_h.max(1));
+    let menu_w = layout.menu_w.max(1);
+    let viewport_h = layout.viewport_h.max(1);
     let use_spatial_glass = border.glass_config.enabled;
     let base_ex_style =
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if is_submenu { WS_EX_NOACTIVATE } else { 0 };
@@ -221,10 +219,13 @@ pub fn create_pane_window(
             bottom: y + viewport_h,
         },
         entries,
-        content_h,
+        top_count: layout.top_count,
+        top_content_h: layout.top_content_h,
+        top_viewport_h: layout.top_viewport_h,
+        divider_y: layout.divider_y,
         viewport_h,
         scroll_y: 0,
-        row_rects,
+        row_rects: layout.row_rects,
         hovered: None,
         keyboard_index: None,
         open_submenu_idx: None,
@@ -233,7 +234,7 @@ pub fn create_pane_window(
         spatial_glass,
         dcomp_fg,
         glass_formats,
-        is_submenu,
+        depth,
         border,
         session,
     });
@@ -270,18 +271,46 @@ pub fn destroy_pane(pane: &mut MenuPane) {
     }
 }
 
-/// Displays a popup menu anchored to an explicit physical screen point. Unlike
-/// [`show_popup_menu_with_anchor`], monitor selection, DPI, work area and popup
-/// alignment all come from the same point — the icon that was actually clicked.
-pub fn show_popup_menu_at_point(
+/// Displays a popup menu anchored to an explicit physical screen point, with an
+/// optional scrollable top section (`top_entries`) and a fixed non-scrolling
+/// bottom section (`footer_entries`) separated by a single divider when both
+/// sections are non-empty.
+pub fn show_popup_menu_at_point_with_sections(
     owner_hwnd: usize,
     is_dark: bool,
-    entries: &[MenuEntry],
+    top_entries: &[MenuEntry],
+    footer_entries: &[MenuEntry],
     border: BorderStyle,
     anchor: Option<MenuAnchor>,
     point: POINT,
 ) -> Option<u32> {
-    if entries.is_empty() {
+    show_popup_menu_at_point_with_sections_and_icons(
+        owner_hwnd,
+        is_dark,
+        top_entries,
+        footer_entries,
+        border,
+        anchor,
+        point,
+        None,
+    )
+}
+
+/// Like [`show_popup_menu_at_point_with_sections`], with an optional
+/// asynchronous icon loader that resolves Jump List bitmaps on a worker thread
+/// and posts [`WM_MENU_ICONS_READY`] without blocking the UI thread.
+#[allow(clippy::too_many_arguments)]
+pub fn show_popup_menu_at_point_with_sections_and_icons(
+    owner_hwnd: usize,
+    is_dark: bool,
+    top_entries: &[MenuEntry],
+    footer_entries: &[MenuEntry],
+    border: BorderStyle,
+    anchor: Option<MenuAnchor>,
+    point: POINT,
+    icon_loader: Option<MenuIconLoader>,
+) -> Option<u32> {
+    if top_entries.is_empty() && footer_entries.is_empty() {
         return None;
     }
     let class_name = wide("OpenTaskBarContextMenu");
@@ -299,26 +328,32 @@ pub fn show_popup_menu_at_point(
     // Without DWrite there is no text to render: refuse before any window is
     // created rather than showing a blank, modal popup.
     let formats = create_menu_formats()?;
+    let mut combined = Vec::with_capacity(top_entries.len() + footer_entries.len());
+    combined.extend_from_slice(top_entries);
+    combined.extend_from_slice(footer_entries);
+
     let menu_width_dips = compute_menu_width_dips_with_formats(
-        entries,
+        &combined,
         MENU_W_DIPS,
         menu_max_width_dips(),
         Some(&formats),
     );
-    let (menu_w, content_h, _) = measure_entries(entries, menu_width_dips, dpi);
     let work = ScreenRect {
         left: work_area.left,
         top: work_area.top,
         right: work_area.right,
         bottom: work_area.bottom,
     };
-    // Cap the viewport before placement: a menu taller than the monitor must
-    // still be placed inside the work area, with its lower rows reachable by
-    // scrolling instead of leaving the screen.
     let margin = (8.0 * dpi).round() as i32;
-    let menu_h =
-        capped_viewport_height_px(content_h, work.bottom.saturating_sub(work.top), margin, dpi);
-    let (x, y) = compute_popup_origin(point, menu_w, menu_h, work, dpi, anchor);
+    let layout = compute_menu_layout(
+        top_entries,
+        footer_entries,
+        menu_width_dips,
+        work.bottom.saturating_sub(work.top),
+        margin,
+        dpi,
+    );
+    let (x, y) = compute_popup_origin(point, layout.menu_w, layout.viewport_h, work, dpi, anchor);
 
     let mut session = Box::new(MenuSession {
         hinstance,
@@ -327,37 +362,109 @@ pub fn show_popup_menu_at_point(
         is_dark,
         border,
         root: std::ptr::null_mut(),
-        submenu: None,
-        submenu_opened_at: None,
-        submenu_parent_rect: None,
-        submenu_parent_row: None,
+        submenus: Vec::new(),
         selected_id: None,
         done: AtomicBool::new(false),
+        icon_rx: None,
     });
     let session_info = session.info();
-    let mut root = create_pane_window(
-        session_info,
-        entries.to_vec(),
-        menu_width_dips,
-        menu_h,
-        x,
-        y,
-        false,
-        Some(formats),
-    )?;
+    let mut root = create_pane_window(session_info, combined, layout, x, y, 0, Some(formats))?;
     session.root = (&mut *root) as *mut MenuPane;
+
+    let icon_cancel = std::sync::Arc::new(AtomicBool::new(false));
+    if let Some(loader) = icon_loader {
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.icon_rx = Some(rx);
+        loader(
+            root.hwnd as usize,
+            dpi,
+            tx,
+            std::sync::Arc::clone(&icon_cancel),
+        );
+    }
 
     modal_loop(
         || session.done.load(Ordering::Acquire),
         |_| ModalStep::Continue,
     );
 
+    icon_cancel.store(true, Ordering::Release);
+    session.icon_rx = None;
+
     let selected = session.selected_id;
-    if let Some(mut sub) = session.submenu.take() {
-        destroy_pane(&mut sub);
+    while let Some(mut sub) = session.submenus.pop() {
+        destroy_pane(&mut sub.pane);
     }
     destroy_pane(&mut root);
     selected
+}
+
+/// Displays a popup menu anchored to an explicit physical screen point. Unlike
+/// [`show_popup_menu_with_anchor`], monitor selection, DPI, work area and popup
+/// alignment all come from the same point — the icon that was actually clicked.
+pub fn show_popup_menu_at_point(
+    owner_hwnd: usize,
+    is_dark: bool,
+    entries: &[MenuEntry],
+    border: BorderStyle,
+    anchor: Option<MenuAnchor>,
+    point: POINT,
+) -> Option<u32> {
+    show_popup_menu_at_point_with_sections(owner_hwnd, is_dark, entries, &[], border, anchor, point)
+}
+
+/// Displays a two-section popup menu (scrollable top section + fixed non-scrolling
+/// bottom footer) using either the explicit origin or the live cursor position.
+pub fn show_popup_menu_with_sections(
+    owner_hwnd: usize,
+    is_dark: bool,
+    top_entries: &[MenuEntry],
+    footer_entries: &[MenuEntry],
+    border: BorderStyle,
+    anchor: Option<MenuAnchor>,
+) -> Option<u32> {
+    show_popup_menu_with_sections_and_icons(
+        owner_hwnd,
+        is_dark,
+        top_entries,
+        footer_entries,
+        border,
+        anchor,
+        None,
+    )
+}
+
+/// Like [`show_popup_menu_with_sections`], with an optional asynchronous icon loader.
+pub fn show_popup_menu_with_sections_and_icons(
+    owner_hwnd: usize,
+    is_dark: bool,
+    top_entries: &[MenuEntry],
+    footer_entries: &[MenuEntry],
+    border: BorderStyle,
+    anchor: Option<MenuAnchor>,
+    icon_loader: Option<MenuIconLoader>,
+) -> Option<u32> {
+    let explicit = take_explicit_menu_origin();
+    let (point, anchor) = match explicit {
+        Some(origin) => (origin.point, origin.anchor.or(anchor)),
+        None => {
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut pt);
+            }
+            (pt, anchor)
+        }
+    };
+    show_popup_menu_at_point_with_sections_and_icons(
+        owner_hwnd,
+        is_dark,
+        top_entries,
+        footer_entries,
+        border,
+        anchor,
+        point,
+        icon_loader,
+    )
 }
 
 /// Displays a popup menu with an explicit border style and optional dock/bar
@@ -371,18 +478,27 @@ pub fn show_popup_menu_with_anchor(
     border: BorderStyle,
     anchor: Option<MenuAnchor>,
 ) -> Option<u32> {
-    let explicit = take_explicit_menu_origin();
-    let (point, anchor) = match explicit {
-        Some(origin) => (origin.point, origin.anchor.or(anchor)),
-        None => {
-            let mut pt = POINT { x: 0, y: 0 };
-            unsafe {
-                GetCursorPos(&mut pt);
-            }
-            (pt, anchor)
-        }
-    };
-    show_popup_menu_at_point(owner_hwnd, is_dark, entries, border, anchor, point)
+    show_popup_menu_with_sections(owner_hwnd, is_dark, entries, &[], border, anchor)
+}
+
+/// Like [`show_popup_menu_with_anchor`], with an optional asynchronous icon loader.
+pub fn show_popup_menu_with_anchor_and_icons(
+    owner_hwnd: usize,
+    is_dark: bool,
+    entries: &[MenuEntry],
+    border: BorderStyle,
+    anchor: Option<MenuAnchor>,
+    icon_loader: Option<MenuIconLoader>,
+) -> Option<u32> {
+    show_popup_menu_with_sections_and_icons(
+        owner_hwnd,
+        is_dark,
+        entries,
+        &[],
+        border,
+        anchor,
+        icon_loader,
+    )
 }
 
 unsafe extern "system" fn menu_wnd_proc(
@@ -428,6 +544,37 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        WM_MENU_ICONS_READY => {
+            if !session_ptr.is_null() {
+                let mut updates = Vec::new();
+                // SAFETY: `session_ptr` is live while the modal loop runs, and
+                // we do not hold any borrow of `pane_ptr` in this arm.
+                unsafe {
+                    if let Some(ref rx) = (*session_ptr).icon_rx {
+                        while let Ok(update) = rx.try_recv() {
+                            updates.push(update);
+                        }
+                    }
+                    if !updates.is_empty() {
+                        let root_ptr = (*session_ptr).root;
+                        if !root_ptr.is_null()
+                            && apply_menu_icon_updates(&mut (*root_ptr).entries, &updates)
+                        {
+                            InvalidateRect((*root_ptr).hwnd, std::ptr::null(), 0);
+                        }
+                        // Apply to every open submenu level, not only the
+                        // deepest one, so a late result still reaches a parent
+                        // or child pane that is on screen.
+                        for sub in &mut (*session_ptr).submenus {
+                            if apply_menu_icon_updates(&mut sub.pane.entries, &updates) {
+                                InvalidateRect(sub.pane.hwnd, std::ptr::null(), 0);
+                            }
+                        }
+                    }
+                }
+            }
+            0
+        }
         WM_SETCURSOR => {
             let cur = if unsafe { (*pane_ptr).hovered.is_some() } {
                 IDC_HAND
@@ -461,17 +608,26 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             let next = unsafe {
                 let pane = &*pane_ptr;
-                hit_row_index(&pane.row_rects, pane.scroll_y, pane.viewport_h, x, y)
+                hit_row_index_with_sections(
+                    &pane.row_rects,
+                    pane.top_count,
+                    pane.scroll_y,
+                    pane.top_viewport_h,
+                    pane.viewport_h,
+                    x,
+                    y,
+                )
             };
             if next != unsafe { (*pane_ptr).hovered } {
                 unsafe {
                     (*pane_ptr).hovered = next;
                 }
-                if !unsafe { (*pane_ptr).is_submenu } && !session_ptr.is_null() {
-                    // Clone before touching the session: `open_submenu` borrows
-                    // `session.root`, which aliases `pane_ptr` for the root menu.
+                if !session_ptr.is_null() {
+                    // Snapshot pane data before touching the session: `open_submenu_from` /
+                    // `close_submenus_from` borrow panes via `session`.
                     let pane = unsafe { pane_ptr.as_ref() }
                         .expect("menu pane pointer must be valid in its own wndproc");
+                    let pane_depth = pane.depth;
                     let sub_items: Option<Vec<MenuEntry>> = match next {
                         Some(idx) => match pane.entries.get(idx) {
                             Some(MenuEntry::Submenu { items, .. }) => Some(items.clone()),
@@ -479,21 +635,18 @@ unsafe extern "system" fn menu_wnd_proc(
                         },
                         None => None,
                     };
-                    let row_rect: Option<RECT> =
-                        next.and_then(|idx| pane.row_rects.get(idx).copied().flatten());
                     unsafe {
                         let session = &mut *session_ptr;
-                        match (next, sub_items, row_rect) {
-                            (Some(idx), Some(items), Some(rc)) => {
-                                session.open_submenu(idx, items, rc)
+                        match (next, sub_items) {
+                            (Some(idx), Some(items)) => {
+                                session.open_submenu_from(pane_depth, idx, items, false)
                             }
-                            // Moved to a different row: that is an explicit
-                            // intent change, not a transition into the submenu.
-                            (Some(_), _, _) => session.close_submenu(),
-                            // No hovered row: this is the padding gap between
-                            // the parent row and the submenu edge. The grace
-                            // policy below decides whether to keep it open.
-                            (None, _, _) => {}
+                            // Moved to a different row: explicit intent change, close any
+                            // child submenus anchored to this pane.
+                            (Some(_), None) => session.close_submenus_from(pane_depth),
+                            // No hovered row: padding strip between the parent row and
+                            // submenu edge; the hover grace policy below decides.
+                            (None, _) => {}
                         }
                     }
                 }
@@ -502,9 +655,8 @@ unsafe extern "system" fn menu_wnd_proc(
                 }
             }
             // `hovered` stays `None` while the pointer crosses the padding strip
-            // on its way to the submenu, so a hover-change-only check would
-            // destroy the submenu too early. Re-evaluate every move instead.
-            if !unsafe { (*pane_ptr).is_submenu } && !session_ptr.is_null() {
+            // on its way to a child submenu, so re-evaluate on every move.
+            if !session_ptr.is_null() {
                 let origin = unsafe { ((*pane_ptr).screen_rect.left, (*pane_ptr).screen_rect.top) };
                 unsafe {
                     (*session_ptr).refresh_submenu_hover(Some((x + origin.0, y + origin.1)));
@@ -525,9 +677,9 @@ unsafe extern "system" fn menu_wnd_proc(
             if !session_ptr.is_null() {
                 let mut pt = POINT { x: 0, y: 0 };
                 let pointer = unsafe { GetCursorPos(&mut pt) != 0 }.then_some((pt.x, pt.y));
-                // Leaving the parent pane is normal when the pointer enters the
+                // Leaving a parent pane is normal when the pointer enters its
                 // submenu; the pure policy keeps it alive if the pointer is on
-                // the submenu (or still on its parent row during the grace).
+                // the submenu, bridge, or parent row during the grace window.
                 unsafe {
                     (*session_ptr).refresh_submenu_hover(pointer);
                 }
@@ -539,21 +691,29 @@ unsafe extern "system" fn menu_wnd_proc(
             let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
             let idx = unsafe {
                 let pane = &*pane_ptr;
-                hit_row_index(&pane.row_rects, pane.scroll_y, pane.viewport_h, x, y)
+                hit_row_index_with_sections(
+                    &pane.row_rects,
+                    pane.top_count,
+                    pane.scroll_y,
+                    pane.top_viewport_h,
+                    pane.viewport_h,
+                    x,
+                    y,
+                )
             };
             if let Some(idx) = idx {
                 enum ClickAction {
                     Select(u32),
-                    Submenu(Vec<MenuEntry>, RECT),
+                    Submenu(usize, Vec<MenuEntry>),
                 }
                 let action = unsafe {
+                    let depth = (*pane_ptr).depth;
                     match &(&(*pane_ptr).entries)[idx] {
                         MenuEntry::Item { id, .. } => Some(ClickAction::Select(*id)),
-                        MenuEntry::Submenu { items, .. } if !(*pane_ptr).is_submenu => {
-                            (&(*pane_ptr).row_rects)[idx]
-                                .map(|rc| ClickAction::Submenu(items.clone(), rc))
+                        MenuEntry::Submenu { items, .. } => {
+                            Some(ClickAction::Submenu(depth, items.clone()))
                         }
-                        _ => None,
+                        MenuEntry::Separator => None,
                     }
                 };
                 if !session_ptr.is_null() {
@@ -564,8 +724,8 @@ unsafe extern "system" fn menu_wnd_proc(
                                 session.selected_id = Some(id);
                                 session.done.store(true, Ordering::Release);
                             }
-                            Some(ClickAction::Submenu(items, rc)) => {
-                                session.open_submenu(idx, items, rc);
+                            Some(ClickAction::Submenu(depth, items)) => {
+                                session.open_submenu_from(depth, idx, items, false);
                             }
                             None => {}
                         }
@@ -579,58 +739,39 @@ unsafe extern "system" fn menu_wnd_proc(
             0
         }
         WM_MOUSEWHEEL => {
-            // Wheel scrolling over a capped menu reveals the rows below the
-            // viewport (including the final Exit command).
+            // Wheel scrolling over a capped pane scrolls only its top section
+            // (never a fixed bottom footer) and keeps any open child submenu
+            // aligned with its anchored row, closing it if scrolled out of view.
             let mut cursor = POINT { x: 0, y: 0 };
             if unsafe { GetCursorPos(&mut cursor) } == 0 || session_ptr.is_null() {
                 return 0;
             }
-            let (target_ptr, is_submenu) = unsafe {
-                let session = &mut *session_ptr;
-                let root = session.root;
-                if root.is_null() {
-                    return 0;
-                }
-                let root_rect = (*root).screen_rect;
-                let submenu_rect = session.submenu.as_ref().map(|pane| pane.screen_rect);
-                match menu_wheel_target((cursor.x, cursor.y), root_rect, submenu_rect) {
-                    Some(MenuWheelTarget::Root) => (root, false),
-                    Some(MenuWheelTarget::Submenu) => (
-                        session
-                            .submenu
-                            .as_mut()
-                            .map_or(std::ptr::null_mut(), |pane| &mut **pane as *mut MenuPane),
-                        true,
-                    ),
-                    None => return 0,
-                }
+            let Some((target_ptr, target_depth)) =
+                (unsafe { (*session_ptr).wheel_target_pane((cursor.x, cursor.y)) })
+            else {
+                return 0;
             };
             if target_ptr.is_null() {
                 return 0;
             }
             let (_, _, row_h_px, _) = snapped_metrics_px(unsafe { (*target_ptr).dpi });
-            let max_scroll = unsafe { (*target_ptr).content_h - (*target_ptr).viewport_h }.max(0);
+            let max_scroll =
+                unsafe { (*target_ptr).top_content_h - (*target_ptr).top_viewport_h }.max(0);
             if max_scroll > 0 {
                 let delta = ((wparam >> 16) & 0xffff) as i16;
                 let step = wheel_scroll_delta_px(delta, row_h_px);
                 let next = unsafe {
                     clamp_scroll_y(
                         (*target_ptr).scroll_y.saturating_add(step),
-                        (*target_ptr).content_h,
-                        (*target_ptr).viewport_h,
+                        (*target_ptr).top_content_h,
+                        (*target_ptr).top_viewport_h,
                     )
                 };
                 if next != unsafe { (*target_ptr).scroll_y } {
                     unsafe {
                         (*target_ptr).scroll_y = next;
                         (*target_ptr).hovered = None;
-                    }
-                    if submenu_should_close_on_scroll(is_submenu, true) {
-                        unsafe {
-                            (*session_ptr).close_submenu();
-                        }
-                    }
-                    unsafe {
+                        (*session_ptr).sync_submenus_after_scroll(target_depth);
                         InvalidateRect((*target_ptr).hwnd, std::ptr::null(), 0);
                     }
                 }
@@ -642,116 +783,111 @@ unsafe extern "system" fn menu_wnd_proc(
             if action == MenuKeyAction::Other {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
-            // Snapshot pane data before touching the session: `open_submenu` /
-            // `close_submenu` can synchronously re-enter this WndProc, so no
-            // borrow of `pane_ptr` may be alive across those calls.
-            let is_submenu = unsafe { (*pane_ptr).is_submenu };
-            let entries = unsafe { (&*pane_ptr).entries.clone() };
-            let cursor = unsafe { (*pane_ptr).keyboard_index.or((*pane_ptr).hovered) };
-            let submenu_open =
-                !session_ptr.is_null() && unsafe { (*session_ptr).submenu.is_some() };
-            let mut invalidate = false;
+            if session_ptr.is_null() {
+                return 0;
+            }
+            // Keyboard input always lands on the focused root HWND, but acts on
+            // the deepest open submenu when one is open.
+            let Some((active_ptr, active_depth)) =
+                (unsafe { (*session_ptr).active_keyboard_pane() })
+            else {
+                return 0;
+            };
+            let active_hwnd = unsafe { (*active_ptr).hwnd };
+            let entries = unsafe { (&*active_ptr).entries.clone() };
+            let cursor = unsafe { (*active_ptr).keyboard_index.or((*active_ptr).hovered) };
+            let mut invalidate_active = false;
 
             match action {
-                MenuKeyAction::Escape => {
-                    if !session_ptr.is_null() {
-                        unsafe {
-                            let session = &mut *session_ptr;
-                            if session.submenu.is_some() {
-                                // First Escape closes the submenu, second ends the menu.
-                                session.close_submenu();
-                            } else {
-                                session.selected_id = None;
-                                session.done.store(true, Ordering::Release);
-                            }
-                        }
-                        invalidate = true;
+                MenuKeyAction::Escape => unsafe {
+                    let session = &mut *session_ptr;
+                    if let Some(last_level) = session.submenus.len().checked_sub(1) {
+                        // Close deepest submenu one level at a time.
+                        session.close_submenus_from(last_level);
+                    } else {
+                        session.selected_id = None;
+                        session.done.store(true, Ordering::Release);
                     }
-                }
+                },
                 MenuKeyAction::Up
                 | MenuKeyAction::Down
                 | MenuKeyAction::PageUp
                 | MenuKeyAction::PageDown
                 | MenuKeyAction::Home
                 | MenuKeyAction::End => {
-                    let (_, _, row_h_px, _) = snapped_metrics_px(unsafe { (*pane_ptr).dpi });
+                    let dpi = unsafe { (*active_ptr).dpi };
+                    let (_, _, row_h_px, _) = snapped_metrics_px(dpi);
                     let page_rows =
-                        ((unsafe { (*pane_ptr).viewport_h }).max(1) / row_h_px.max(1)).max(1);
+                        ((unsafe { (*active_ptr).viewport_h }).max(1) / row_h_px.max(1)).max(1);
                     let next = menu_keyboard_target(&entries, cursor, action, page_rows as usize);
-                    let pad_y = (PAD_Y_DIPS * (unsafe { (*pane_ptr).dpi }).max(0.5)).round() as i32;
+                    let pad_y = (PAD_Y_DIPS * dpi.max(0.5)).round() as i32;
+                    let mut scrolled_changed = false;
                     if let Some(next) = next
+                        && next < unsafe { (*active_ptr).top_count }
                         && let Some(rc) =
-                            unsafe { (&*pane_ptr).row_rects.get(next).copied().flatten() }
+                            unsafe { (&*active_ptr).row_rects.get(next).copied().flatten() }
                     {
                         let scrolled = scroll_y_for_row(
                             &rc,
-                            unsafe { (*pane_ptr).scroll_y },
-                            unsafe { (*pane_ptr).viewport_h },
+                            unsafe { (*active_ptr).scroll_y },
+                            unsafe { (*active_ptr).top_viewport_h },
                             pad_y,
                         );
-                        let scrolled =
-                            clamp_scroll_y(scrolled, unsafe { (*pane_ptr).content_h }, unsafe {
-                                (*pane_ptr).viewport_h
-                            });
-                        if scrolled != unsafe { (*pane_ptr).scroll_y } {
+                        let scrolled = clamp_scroll_y(
+                            scrolled,
+                            unsafe { (*active_ptr).top_content_h },
+                            unsafe { (*active_ptr).top_viewport_h },
+                        );
+                        if scrolled != unsafe { (*active_ptr).scroll_y } {
                             unsafe {
-                                (*pane_ptr).scroll_y = scrolled;
+                                (*active_ptr).scroll_y = scrolled;
                             }
+                            scrolled_changed = true;
                         }
                     }
                     unsafe {
-                        (*pane_ptr).keyboard_index = next;
-                    }
-                    // Moving the highlight is explicit intent: abandon any open submenu.
-                    if !session_ptr.is_null() && submenu_open {
-                        unsafe {
-                            (*session_ptr).close_submenu();
+                        (*active_ptr).keyboard_index = next;
+                        if scrolled_changed {
+                            (*session_ptr).sync_submenus_after_scroll(active_depth);
                         }
                     }
-                    invalidate = true;
+                    invalidate_active = true;
                 }
-                MenuKeyAction::Left => {
-                    if !session_ptr.is_null() && submenu_open {
-                        unsafe {
-                            (*session_ptr).close_submenu();
-                        }
-                        invalidate = true;
+                MenuKeyAction::Left => unsafe {
+                    let session = &mut *session_ptr;
+                    if let Some(last_level) = session.submenus.len().checked_sub(1) {
+                        session.close_submenus_from(last_level);
                     }
-                }
+                },
                 MenuKeyAction::Right => {
-                    if !session_ptr.is_null()
-                        && !is_submenu
-                        && let Some(idx) = cursor
+                    if let Some(idx) = cursor
                         && let Some(MenuEntry::Submenu { items, .. }) = entries.get(idx)
-                        && let Some(rect) =
-                            unsafe { (&*pane_ptr).row_rects.get(idx).copied().flatten() }
                     {
                         let items = items.clone();
                         unsafe {
-                            (*session_ptr).open_submenu(idx, items, rect);
+                            (*session_ptr).open_submenu_from(active_depth, idx, items, true);
                         }
-                        invalidate = true;
+                        invalidate_active = true;
                     }
                 }
                 MenuKeyAction::Confirm => {
                     if let Some(idx) = cursor {
                         match entries.get(idx) {
-                            Some(MenuEntry::Item { id, .. }) if !session_ptr.is_null() => unsafe {
+                            Some(MenuEntry::Item { id, .. }) => unsafe {
                                 (*session_ptr).selected_id = Some(*id);
                                 (*session_ptr).done.store(true, Ordering::Release);
                             },
-                            Some(MenuEntry::Submenu { items, .. }) if !is_submenu => {
-                                if let Some(rect) =
-                                    unsafe { (&*pane_ptr).row_rects.get(idx).copied().flatten() }
-                                {
-                                    let items = items.clone();
-                                    if !session_ptr.is_null() {
-                                        unsafe {
-                                            (*session_ptr).open_submenu(idx, items, rect);
-                                        }
-                                        invalidate = true;
-                                    }
+                            Some(MenuEntry::Submenu { items, .. }) => {
+                                let items = items.clone();
+                                unsafe {
+                                    (*session_ptr).open_submenu_from(
+                                        active_depth,
+                                        idx,
+                                        items,
+                                        true,
+                                    );
                                 }
+                                invalidate_active = true;
                             }
                             _ => {}
                         }
@@ -759,23 +895,18 @@ unsafe extern "system" fn menu_wnd_proc(
                 }
                 MenuKeyAction::Other => unreachable!("classified as Other above"),
             }
-            if invalidate {
+            if invalidate_active {
                 unsafe {
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    InvalidateRect(active_hwnd, std::ptr::null(), 0);
                 }
             }
             0
         }
-        WM_ACTIVATE if (wparam & 0xffff) == 0 && unsafe { !(*pane_ptr).is_submenu } => {
+        WM_ACTIVATE if (wparam & 0xffff) == 0 && unsafe { !(*pane_ptr).is_submenu() } => {
             let other = lparam as HWND;
             if !session_ptr.is_null() {
-                let is_own_sub = unsafe {
-                    (*session_ptr)
-                        .submenu
-                        .as_ref()
-                        .is_some_and(|sub| sub.hwnd == other)
-                };
-                if !is_own_sub && !screen_capture_keeps_menu_open(other) {
+                let is_own = unsafe { (*session_ptr).is_own_pane(other) };
+                if !is_own && !screen_capture_keeps_menu_open(other) {
                     unsafe {
                         (*session_ptr).done.store(true, Ordering::Release);
                     }
@@ -783,16 +914,11 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
-        WM_KILLFOCUS if unsafe { !(*pane_ptr).is_submenu } => {
+        WM_KILLFOCUS if unsafe { !(*pane_ptr).is_submenu() } => {
             let other = wparam as HWND;
             if !session_ptr.is_null() {
-                let is_own_sub = unsafe {
-                    (*session_ptr)
-                        .submenu
-                        .as_ref()
-                        .is_some_and(|sub| sub.hwnd == other)
-                };
-                if !is_own_sub && !screen_capture_keeps_menu_open(other) {
+                let is_own = unsafe { (*session_ptr).is_own_pane(other) };
+                if !is_own && !screen_capture_keeps_menu_open(other) {
                     unsafe {
                         (*session_ptr).done.store(true, Ordering::Release);
                     }

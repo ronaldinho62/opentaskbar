@@ -325,6 +325,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "DockBottomGap" => "DockBottomGapDescription",
         "DockIconScale" => "SettingDescDockIconScale",
         "AiUsageCompact" => "SettingDescAiUsageCompact",
+        "WidgetMediaCompact" => "SettingDescMediaCompact",
         "DockIconPadding" => "SettingDescDockIconPadding",
         "LayoutFullWidth" => "SettingDescLayoutFullWidth",
         "AutoHide" => "SettingDescAutoHide",
@@ -752,6 +753,15 @@ pub struct HotkeyRecording {
     pub generation: u64,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum WeatherLocationDetection {
+    #[default]
+    Idle,
+    Pending,
+    Applied,
+    Failed,
+}
+
 pub struct SettingsView {
     pub page: SettingsPage,
     pub(crate) widget_tree_open: bool,
@@ -833,8 +843,8 @@ pub struct SettingsView {
     pub city_picker: SearchableDropdownState,
     pub country_picker_focus: FocusHandle,
     pub city_picker_focus: FocusHandle,
-    /// True while the displayed location came from the automatic geolocation probe.
-    pub weather_auto_applied: bool,
+    pub(crate) weather_location_detection: WeatherLocationDetection,
+    pub(crate) weather_location_generation: u64,
     pub weather_reload_generation: u64,
     /// Independent searchable picker state for Prayer Times (separate from Weather).
     pub prayer_country_picker: SearchableDropdownState,

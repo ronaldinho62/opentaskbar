@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "OpenTaskbar の実行中に Windows タスクバーを非表示にします。変更は OpenTaskbar の再起動後に反映されます。",
     "SettingsPageAnimationsDescription": "ドックのアイコン効果を選んで調整します。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "音量キーを押したときに Dynamic Island の音量表示を使います。",
     "SettingDescTrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをタスクバーではなく、バックグラウンド アプリ メニューの先頭に表示します。",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "天気の温度単位を摂氏または華氏から選択します。",
     "SettingDescWeatherCountry": "天気の都市を絞り込む国を選択します。",
     "SettingDescWeatherCity": "天気ウィジェットに表示する都市を選択します。",
+    "SettingDescWeatherDetectLocation": "Windows の位置情報サービスを使用します。必要に応じて、都市を特定するために座標を api.bigdatacloud.net に送信します。",
     "SettingDescWeatherRefreshCities": "選択した国の都市一覧を再読み込みします。",
     "SettingDescAiUsageCursorAccount": "使用量追跡のためCursorアカウントを接続または解除します。",
     "SettingDescAiUsageAccount": "このAIプロバイダーのAPIキーまたはサインイン状態を管理します。",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "ドックとアイコン全体のサイズを調整します。",
     "SettingDescDockIconScale": "ドックの大きさを変えずに、ドックのアイコンを拡大または縮小します。",
     "SettingDescAiUsageCompact": "AI の上限をロゴと 5 時間枠の残量で表示します。ポインターを合わせると展開します。",
+    "SettingDescMediaCompact": "再生中のメディアをアルバムアートとサウンドウェーブで表示します。ポインターを合わせると、タイトル、アーティスト、残り時間が表示されます。",
     "SettingDescDockIconPadding": "ドック上のアイコン間の横間隔を調整します。",
     "SettingDescResetDockWidth": "ドック幅を自動の既定サイズに戻します。",
     "SettingDescLayoutFullWidth": "ドックをモニター全幅に広げます。",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "接続されたモニター全体で Dock と Dynamic Island の配置を管理します。"
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Windows タスクバーを置き換える",
     "TaskViewButtonColor": "タスク ビュー アイコンの色",
     "AnimMagnifySection": "ポインターを合わせたときの拡大",
     "AnimMagnifySize": "拡大後のサイズ",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "ウィジェット内",
     "WheelVolume": "ホイールで音量を変更",
     "WheelVolumeDescription": "サウンドウィジェット上でマウスホイールを回すと音量が変わります。",
+    "StoreUpdates": "Microsoft Store の更新プログラム",
     "CheckUpdatesSetting": "更新プログラムを自動的に確認",
     "CheckUpdatesSettingDescription": "OpenTaskbar の新しいバージョンが利用可能なときに通知します。",
     "Country": "国",
@@ -511,6 +516,7 @@
     "SourceCode": "ソース コード",
     "Gradient": "グラデーション",
     "Preferences": "設定",
+    "PrivacyPolicy": "プライバシー ポリシー",
     "About": "情報",
     "Windows": "Windows",
     "Today": "今日",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "AI 使用状況をコンパクト表示",
+    "WidgetMediaCompact": "コンパクトなメディア",
     "WidgetDeviceHeadset": "ヘッドセット",
     "WidgetDeviceGamepad": "ゲームパッド",
     "WidgetDeviceSpeaker": "スピーカー",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "バックアップを読み取れませんでした",
     "BackupSummary": "バックアップの概要",
     "BackupValid": "バックアップは有効です",
+    "OpenMicrosoftStore": "Microsoft Store を開く",
     "OpenRepository": "リポジトリを開く",
     "SearchMatchesCount": "一致する結果",
     "SearchSectionDockUtilities": "ドック ユーティリティ",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "今日",
     "WeatherForecast3Days": "3 日間予報",
     "WeatherCity": "天気の都市",
-    "WeatherCityHint": "空欄にすると Windows の位置情報サービスを使用します。",
+    "WeatherCityHint": "天気を表示する都市を選択してください。",
+    "WeatherDetectLocation": "現在地を検出",
     "NetworkDownload": "ダウンロード",
     "NetworkUpload": "アップロード",
     "NetworkTotalReceived": "合計ダウンロード",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "ドックの幅 (px)",
     "TrayAppNameFallback": "アプリ",
     "TrayFallbackAppName": "アプリ",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Windows タスクバーを置き換えますか？",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar は Windows タスクバーを非表示にして、代わりに Dock を使用できます。\n\nWindows タスクバーは OpenTaskbar の終了時に自動的に元に戻ります。また、設定の「Windows タスクバーを復元」でいつでも元に戻せます。\n\nWindows タスクバーを非表示にする場合は [はい]、残したまま Dock を併用する場合は [いいえ] を選んでください。"
   },
   "themes": {
     "Theme": "テーマ",

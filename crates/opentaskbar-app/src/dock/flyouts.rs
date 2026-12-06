@@ -759,6 +759,7 @@ impl DockState {
                         media_chip_radius_px,
                     );
                 }
+                wv.wave_origin_px = None;
                 wv.set_chip_opacity(0.92);
                 wv.node.set_transform(
                     1.0,
@@ -828,6 +829,7 @@ impl DockState {
                     }
                 }
                 wv.set_chip_opacity(1.0);
+                wv.wave_origin_px = Some(((wx * dpi).round(), (widget_top * dpi).round()));
                 wv.node
                     .set_transform(1.0, 1.0, (wx * dpi).round(), (widget_top * dpi).round());
                 if let Some(summary_node) = &wv.summary_node {
@@ -840,6 +842,9 @@ impl DockState {
                 }
             }
         }
+
+        self.position_media_wave();
+        self.update_media_wave_timer();
 
         // 4a. Trailing shell group pinned to the right edge (`[Divider] [PinnedTray...] [Tray] [Bin]`).
         // The background-apps group (`[PinnedTray...] [Tray]`) is a movable

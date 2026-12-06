@@ -592,7 +592,7 @@ fn production_accuracy_fixes_are_wired() {
         TELEMETRY,
         &[
             "pub fn apply_bluetooth_snapshot(",
-            "pub fn query_bluetooth_battery_powershell(",
+            "pub fn query_bluetooth_battery_pnp(",
         ],
     );
     common::assert_source_has(

@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
+use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
 use crate::platform::{icon_cache, pins};
 use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
@@ -130,16 +131,30 @@ fn remap_entries_inner(
     items
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BackgroundApp {
+    /// Stable display name (PE `FileDescription`/`ProductName`, or tooltip when
+    /// PE version info is absent, or capitalized file stem).
     pub name: String,
+    /// Optional live/transient tooltip text, kept independent from identity.
+    pub tooltip: Option<String>,
     pub exe_path: String,
     /// Actionable top-level window; `0` when the tray owner has no eligible window.
     pub hwnd: usize,
     /// Owning process; `0` when no live process could be matched.
     pub pid: u32,
-    /// Canonical registry pin key, when this row came from `NotifyIconSettings`.
+    /// Canonical stable pin key (`guid:<D>` or `path:<lower>`).
     pub key: Option<String>,
+    /// Exact tray icon owner window handle from `Shell_NotifyIcon`, if observed.
+    pub tray_hwnd: usize,
+    /// Application-assigned tray icon ID (`NOTIFYICONDATA.uID`).
+    pub tray_uid: Option<u32>,
+    /// Canonical `D`-format tray icon GUID (`NIF_GUID`).
+    pub tray_guid: Option<String>,
+    /// Registered tray callback message (`NOTIFYICONDATA.uCallbackMessage`).
+    pub callback_message: u32,
+    /// Notification icon protocol version (`0`, `3`, or `NOTIFYICON_VERSION_4`).
+    pub tray_version: u32,
 }
 
 fn process_image_path(pid: u32) -> Option<String> {
@@ -230,6 +245,56 @@ fn select_version_name(mut lookup: impl FnMut(&str) -> Option<String>) -> Option
         .find_map(|key| lookup(key).filter(|s| !s.trim().is_empty()))
 }
 
+/// Resolves a stable display name for a background app without hardcoded app
+/// tables: prefers PE `VERSIONINFO` (`FileDescription` / `ProductName`) so
+/// transient status tooltips (such as `"Steam - eşitleme"`) never overwrite the
+/// app's identity, falls back to the cleaned tooltip when the executable has no
+/// PE version strings (such as generic container hosts), and finally uses the
+/// capitalized file stem.
+fn resolve_stable_app_name(exe_path: &str, tooltip: Option<&str>) -> String {
+    if let Some(version) = version_name_cached(exe_path) {
+        return version;
+    }
+    if let Some(tip) = clean_tooltip_line(tooltip) {
+        return tip;
+    }
+    stem_name(exe_path)
+}
+
+fn clean_tooltip_line(raw: Option<&str>) -> Option<String> {
+    raw.and_then(|text| {
+        text.split(['\r', '\n'])
+            .map(|line| {
+                line.trim_matches(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\u{202a}' | '\u{202c}' | '\u{200e}' | '\u{200f}')
+                })
+            })
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn version_name_cached(exe_path: &str) -> Option<String> {
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    static VERSION_NAMES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = VERSION_NAMES.get_or_init(Default::default);
+    let key = exe_path.to_lowercase();
+    if let Some(cached) = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
+        return cached.clone();
+    }
+    let resolved = version_name(exe_path);
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, resolved.clone());
+    resolved
+}
+
 /// Friendly app name for tray rows and pinned tray icons: the executable's PE
 /// `FileDescription` / `ProductName`, cached per path, falling back to the
 /// capitalized file stem.
@@ -245,8 +310,7 @@ pub(super) fn friendly_name(exe_path: &str) -> String {
     {
         return name.clone();
     }
-    // Resolve outside the lock: version-info reads touch the disk.
-    let name = version_name(exe_path).unwrap_or_else(|| stem_name(exe_path));
+    let name = version_name_cached(exe_path).unwrap_or_else(|| stem_name(exe_path));
     names
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -335,6 +399,58 @@ unsafe extern "system" {
     fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HWND;
     fn Process32FirstW(snapshot: HWND, entry: *mut ProcessEntry32W) -> i32;
     fn Process32NextW(snapshot: HWND, entry: *mut ProcessEntry32W) -> i32;
+    fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
+}
+
+fn process_session_id(pid: u32) -> Option<u32> {
+    if pid == 0 {
+        return None;
+    }
+    let mut session = 0u32;
+    // SAFETY: `session` is a valid out-parameter for the read-only session query.
+    let ok = unsafe { ProcessIdToSessionId(pid, &mut session) };
+    (ok != 0).then_some(session)
+}
+
+/// Returns `true` for critical Windows system processes, Session 0 services,
+/// or OpenTaskbar itself so the Terminate button and `terminate_pid` never
+/// target them.
+#[must_use]
+fn is_protected_system_process(pid: u32, exe_path: &str) -> bool {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return true;
+    }
+    if process_session_id(pid) == Some(0) {
+        return true;
+    }
+    let file = file_lower(exe_path);
+    const PROTECTED: &[&str] = &[
+        "system",
+        "registry",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "lsass.exe",
+        "services.exe",
+        "svchost.exe",
+        "dwm.exe",
+        "explorer.exe",
+        "fontdrvhost.exe",
+        "sihost.exe",
+        "taskhostw.exe",
+        "ctfmon.exe",
+        "runtimebroker.exe",
+        "applicationframehost.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "searchhost.exe",
+        "securityhealthservice.exe",
+        "msmpeng.exe",
+        "nissrv.exe",
+        "opentaskbar.exe",
+    ];
+    PROTECTED.iter().any(|name| file == *name)
 }
 
 /// Process snapshot built once per enumeration (`CreateToolhelp32Snapshot`),
@@ -404,7 +520,16 @@ impl RunningProcessMap {
         };
         let wanted_full = exe_lower(exe_path);
         let mut fallback_unknown_path_pid = 0u32;
+        let current_session = process_session_id(std::process::id());
         for pid in pids {
+            // Only processes in the current interactive user session can own a
+            // tray icon in this desktop; Session 0 services (such as
+            // `OfficeClickToRun.exe` or `NVDisplay.Container.exe`) and
+            // inaccessible SYSTEM processes are excluded.
+            let pid_session = process_session_id(pid);
+            if current_session.is_some() && pid_session != current_session {
+                continue;
+            }
             match self.full_path_lower(pid) {
                 Some(live_full) if live_full == wanted_full => return (pid, true),
                 Some(_) => {}
@@ -466,18 +591,19 @@ fn attach_hwnd_fallbacks_with_snapshot(
 }
 
 /// Pure: removes stale non-running rows (`pid == 0`) and deduplicates identical
-/// executables and aliases for the same process, keeping the best live entry
-/// (preferring an entry with a live `hwnd` and an existing executable path).
+/// icon identities, while preserving legitimate multi-icon entries (distinct
+/// `tray_guid` or `tray_uid`) from the same executable.
 fn filter_and_deduplicate_live_apps(
     apps: Vec<BackgroundApp>,
     path_exists: impl Fn(&str) -> bool,
 ) -> Vec<BackgroundApp> {
     let mut out: Vec<BackgroundApp> = Vec::with_capacity(apps.len());
-    let mut by_exe: HashMap<String, usize> = HashMap::new();
-    let mut by_process: HashMap<(u32, String, String), usize> = HashMap::new();
+    let mut by_identity: HashMap<(String, Option<String>, Option<u32>), usize> = HashMap::new();
+    let mut by_process: HashMap<(u32, String, Option<u32>, String), usize> = HashMap::new();
 
-    let score = |app: &BackgroundApp| -> (u8, u8, u8) {
+    let score = |app: &BackgroundApp| -> (u8, u8, u8, u8) {
         (
+            u8::from(app.tray_hwnd != 0 && app.callback_message != 0),
             u8::from(path_exists(&app.exe_path)),
             u8::from(app.hwnd != 0),
             u8::from(app.key.is_some()),
@@ -489,13 +615,16 @@ fn filter_and_deduplicate_live_apps(
             continue;
         }
         let exe_key = exe_lower(&app.exe_path);
+        let guid_key = app.tray_guid.as_ref().map(|g| g.to_ascii_lowercase());
+        let identity_key = (exe_key, guid_key, app.tray_uid);
         let process_key = (
             app.pid,
             file_lower(&app.exe_path),
+            app.tray_uid,
             app.name.trim().to_lowercase(),
         );
-        let existing_idx = by_exe
-            .get(&exe_key)
+        let existing_idx = by_identity
+            .get(&identity_key)
             .copied()
             .or_else(|| by_process.get(&process_key).copied());
         if let Some(idx) = existing_idx {
@@ -504,7 +633,7 @@ fn filter_and_deduplicate_live_apps(
             }
         } else {
             let idx = out.len();
-            by_exe.insert(exe_key, idx);
+            by_identity.insert(identity_key, idx);
             by_process.insert(process_key, idx);
             out.push(app);
         }
@@ -539,17 +668,18 @@ fn extra_flag(settings: &DockSettings, key: &str) -> bool {
 enum AppRowMenu {
     /// The target's own `GetMenu` / `GetSystemMenu` entries.
     Native,
-    /// The target exposes no Win32 menu: open nothing (never our own menu).
-    None,
+    /// Consistent fallback menu when the target exposes no native context menu
+    /// or native delivery is blocked (e.g., UIPI).
+    Fallback,
 }
 
-/// Pure policy for the row context menu: only the target's own Win32 menu.
+/// Pure policy for the row context menu after live tray callback dispatch.
 #[must_use]
 fn app_row_menu(has_native_menu: bool) -> AppRowMenu {
     if has_native_menu {
         AppRowMenu::Native
     } else {
-        AppRowMenu::None
+        AppRowMenu::Fallback
     }
 }
 
@@ -662,15 +792,24 @@ pub(crate) fn merge_background_apps(
         let win = by_path.get(&lower).copied();
         let (hwnd, pid) = win.map_or((0, 0), |win| (win.hwnd, win.pid));
         let row = BackgroundApp {
+            // Defer disk PE `VERSIONINFO` reads until after non-running
+            // historical rows (`pid == 0`) are filtered out; keep the cleaned
+            // tooltip/name here so `merge_background_apps` stays pure and fast.
             name: if icon.name.trim().is_empty() {
-                friendly_name(path)
+                stem_name(path)
             } else {
-                icon.name
+                icon.name.clone()
             },
+            tooltip: clean_tooltip_line(Some(&icon.name)),
             exe_path: path.to_owned(),
             hwnd,
             pid,
             key: Some(icon.key),
+            tray_hwnd: 0,
+            tray_uid: icon.uid,
+            tray_guid: icon.guid,
+            callback_message: 0,
+            tray_version: 0,
         };
         seen.insert(lower.clone(), apps.len());
         apps.push(row);
@@ -695,10 +834,16 @@ pub(crate) fn merge_background_apps(
                 } else {
                     win.title.clone()
                 },
+                tooltip: None,
                 exe_path: path.to_owned(),
                 hwnd: win.hwnd,
                 pid: win.pid,
                 key: None,
+                tray_hwnd: 0,
+                tray_uid: None,
+                tray_guid: None,
+                callback_message: 0,
+                tray_version: 0,
             });
         }
     }
@@ -706,10 +851,112 @@ pub(crate) fn merge_background_apps(
     apps
 }
 
-/// Enumerates live background apps from the `NotifyIconSettings` snapshot,
-/// merged with running windows and a single `CreateToolhelp32Snapshot` process map.
-/// Historical non-running ghost entries (`pid == 0`) are filtered out and duplicate
-/// entries (same executable or same process and display name) are collapsed.
+/// Pure construction of `BackgroundApp` rows from live `Shell_NotifyIcon`
+/// observations merged with eligible top-level windows.
+///
+/// - Preserves legitimate multiple tray icons from the same executable when
+///   they carry distinct GUIDs or `(hwnd, uid)` pairs.
+/// - Drops hidden (`NIS_HIDDEN`) icons and known helper executables.
+/// - Keeps permanent display name (`resolve_name`) independent of transient
+///   tooltip text.
+pub(crate) fn build_background_apps_from_live(
+    live: Vec<LiveTrayIcon>,
+    windows: &[RunningWindow],
+    resolve_name: impl Fn(&str, Option<&str>) -> String,
+) -> Vec<BackgroundApp> {
+    let mut by_pid: HashMap<u32, usize> = HashMap::new();
+    let mut by_path: HashMap<String, usize> = HashMap::new();
+    for win in windows {
+        let path = win.exe_path.trim();
+        if path.is_empty() || tray_host::is_helper_executable(path) {
+            continue;
+        }
+        if win.pid != 0 {
+            by_pid.entry(win.pid).or_insert(win.hwnd);
+        }
+        by_path.entry(exe_lower(path)).or_insert(win.hwnd);
+    }
+
+    let mut apps = Vec::with_capacity(live.len());
+    let mut seen_keys = std::collections::HashSet::new();
+    for icon in live {
+        if icon.hidden || icon.hwnd == 0 || icon.pid == 0 {
+            continue;
+        }
+        let path = icon.exe_path.trim();
+        if path.is_empty() || tray_host::is_helper_executable(path) {
+            continue;
+        }
+        if !seen_keys.insert(icon.identity_key()) {
+            continue;
+        }
+        let tooltip = clean_tooltip_line(Some(&icon.tooltip));
+        let hwnd = by_pid
+            .get(&icon.pid)
+            .copied()
+            .or_else(|| by_path.get(&exe_lower(path)).copied())
+            .unwrap_or(0);
+        let pin_key = icon.pin_key();
+        apps.push(BackgroundApp {
+            name: resolve_name(path, tooltip.as_deref()),
+            tooltip,
+            exe_path: path.to_owned(),
+            hwnd,
+            pid: icon.pid,
+            key: (!pin_key.is_empty()).then_some(pin_key),
+            tray_hwnd: icon.hwnd,
+            tray_uid: Some(icon.uid),
+            tray_guid: icon.guid,
+            callback_message: icon.callback_message,
+            tray_version: icon.version,
+        });
+    }
+    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps
+}
+
+/// Pure merge of live `Shell_NotifyIcon` observations with interactive
+/// `NotifyIconSettings` fallback rows.
+///
+/// Live icons are authoritative (they carry exact `tray_hwnd`, `tray_uid`,
+/// `callback_message`, and `tray_version`). Any interactive registry app that
+/// did not re-register after `TaskbarCreated` (for example an elevated app or
+/// an app that ignores `TaskbarCreated`) is preserved instead of being dropped,
+/// while avoiding duplicates by GUID, `(exe_path, uid)`, or `exe_path`.
+pub(crate) fn merge_live_and_registry_apps(
+    live_apps: Vec<BackgroundApp>,
+    registry_apps: Vec<BackgroundApp>,
+) -> Vec<BackgroundApp> {
+    if live_apps.is_empty() {
+        return registry_apps;
+    }
+    let mut out = live_apps;
+    for reg in registry_apps {
+        let reg_exe = exe_lower(&reg.exe_path);
+        let reg_guid = reg.tray_guid.as_deref().map(str::to_ascii_lowercase);
+        let already_live = out.iter().any(|live| {
+            let same_guid = reg_guid.is_some()
+                && live.tray_guid.as_deref().map(str::to_ascii_lowercase) == reg_guid;
+            let same_exe = !reg_exe.is_empty() && exe_lower(&live.exe_path) == reg_exe;
+            let same_exe_and_uid = same_exe
+                && match (live.tray_uid, reg.tray_uid) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+            same_guid || same_exe_and_uid
+        });
+        if !already_live {
+            out.push(reg);
+        }
+    }
+    out.sort_by_key(|app| app.name.to_lowercase());
+    out
+}
+
+/// Enumerates live background apps by merging the event-driven `live_tray`
+/// snapshot (exact `Shell_NotifyIcon` registrations) with interactive
+/// `NotifyIconSettings` fallback rows so apps that missed `TaskbarCreated`
+/// are never dropped.
 pub fn enumerate_background_apps() -> Vec<BackgroundApp> {
     let windows: Vec<RunningWindow> = tracker::enumerate_windows();
     // Only eligible windows may become app rows, but the unfiltered snapshot is
@@ -719,10 +966,61 @@ pub fn enumerate_background_apps() -> Vec<BackgroundApp> {
         .filter(|win| !is_utility_window(win.hwnd as HWND))
         .cloned()
         .collect();
+
+    let live = live_tray::snapshot();
+    let live_apps = if live.is_empty() {
+        Vec::new()
+    } else {
+        let mut apps = build_background_apps_from_live(live, &app_windows, resolve_stable_app_name);
+        let preferred: Vec<usize> = apps
+            .iter()
+            .map(|app| {
+                if app.hwnd != 0 || app.pid == 0 {
+                    0
+                } else {
+                    tracker::find_app_window(app.pid).unwrap_or(0)
+                }
+            })
+            .collect();
+        apply_hwnd_fallback(&mut apps, &windows, &preferred);
+        apps
+    };
+
+    // When the event-driven `live_tray` spy is running and has observed active
+    // icons, it is the authoritative source of currently registered tray icons
+    // (preventing historical `NotifyIconSettings` entries for browsers, shells,
+    // or non-tray background processes from appearing as phantom tray icons).
+    // We still merge promoted (`IsPromoted == 1`) interactive-session registry
+    // icons so elevated apps whose `TaskbarCreated` was blocked by UIPI stay visible.
+    if !live_apps.is_empty() {
+        let promoted_registry: Vec<TrayIconInfo> = tray_host::enumerate_tray_icons()
+            .into_iter()
+            .filter(|icon| icon.is_promoted)
+            .collect();
+        if promoted_registry.is_empty() {
+            return live_apps;
+        }
+        let mut processes = RunningProcessMap::capture();
+        let mut reg_apps = merge_background_apps(promoted_registry, app_windows);
+        attach_hwnd_fallbacks_with_snapshot(&mut reg_apps, &windows, &mut processes);
+        let mut reg_apps =
+            filter_and_deduplicate_live_apps(reg_apps, |path| Path::new(path).exists());
+        for app in &mut reg_apps {
+            app.name = resolve_stable_app_name(&app.exe_path, app.tooltip.as_deref());
+        }
+        return merge_live_and_registry_apps(live_apps, reg_apps);
+    }
+
     let mut processes = RunningProcessMap::capture();
-    let mut apps = merge_background_apps(tray_host::enumerate_tray_icons(), app_windows);
-    attach_hwnd_fallbacks_with_snapshot(&mut apps, &windows, &mut processes);
-    filter_and_deduplicate_live_apps(apps, |path| Path::new(path).exists())
+    let mut registry_apps = merge_background_apps(tray_host::enumerate_tray_icons(), app_windows);
+    attach_hwnd_fallbacks_with_snapshot(&mut registry_apps, &windows, &mut processes);
+    let mut registry_apps =
+        filter_and_deduplicate_live_apps(registry_apps, |path| Path::new(path).exists());
+    for app in &mut registry_apps {
+        app.name = resolve_stable_app_name(&app.exe_path, app.tooltip.as_deref());
+    }
+    registry_apps.sort_by_key(|app| app.name.to_lowercase());
+    registry_apps
 }
 
 /// Title Qt (5 and 6) gives the hidden top-level window that receives its tray
@@ -823,7 +1121,7 @@ pub(super) fn open_pinned_app(owner_hwnd: usize, pin_key: &str) {
             exe_path: window.exe_path,
             hwnd: window.hwnd,
             pid: window.pid,
-            key: None,
+            ..Default::default()
         });
     } else if let Some(app) = enumerate_background_apps()
         .into_iter()
@@ -937,10 +1235,37 @@ fn pack_point_wparam(point: POINT) -> usize {
     (y << 16) | x
 }
 
-/// Fallback menu for a pinned background icon on the dock when the app exposes
-/// no Jump List, Win32 window menu, or Walk/Qt/Electron tray callback.
+/// Posts a right-click directly through the real `Shell_NotifyIcon` callback
+/// captured by `live_tray` (exact `hWnd`, `uID`, `uCallbackMessage`, and
+/// protocol `version`). Works universally for Steam, NVIDIA, Wallpaper Engine,
+/// Tailscale, Discord, OBS, Microsoft 365, and all standard Win32/v4 tray apps.
+fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayContextMenuResult {
+    if app.tray_hwnd == 0 || app.callback_message == 0 {
+        return TrayContextMenuResult::Unavailable;
+    }
+    let live = LiveTrayIcon {
+        hwnd: app.tray_hwnd,
+        uid: app.tray_uid.unwrap_or(0),
+        guid: app.tray_guid.clone(),
+        callback_message: app.callback_message,
+        version: app.tray_version,
+        tooltip: app.tooltip.clone().unwrap_or_default(),
+        hidden: false,
+        pid: app.pid,
+        exe_path: app.exe_path.clone(),
+    };
+    live_tray::post_tray_context_menu(&live, click_point)
+}
+
+/// Builds the consistent fallback context menu for a flyout row when the app
+/// exposes no native tray/window context menu or native delivery is blocked
+/// (for example by UIPI for an elevated process).
 #[must_use]
-fn build_pinned_fallback_entries(has_window: bool, can_terminate: bool) -> Vec<MenuEntry> {
+fn build_row_fallback_entries(
+    has_window: bool,
+    can_terminate: bool,
+    pinned: bool,
+) -> Vec<MenuEntry> {
     let mut entries = vec![MenuEntry::item(1, MenuIcon::Play, loc::t("Open"))];
     if has_window {
         entries.push(MenuEntry::item(3, MenuIcon::Close, loc::t("CloseWindow")));
@@ -953,8 +1278,38 @@ fn build_pinned_fallback_entries(has_window: bool, can_terminate: bool) -> Vec<M
         ));
     }
     entries.push(MenuEntry::Separator);
-    entries.push(MenuEntry::item(2, MenuIcon::Pin, loc::t("UnpinTrayIcon")));
+    let pin_label = if pinned {
+        loc::t("UnpinTrayIcon")
+    } else {
+        loc::t("PinApplication")
+    };
+    entries.push(MenuEntry::item(2, MenuIcon::Pin, pin_label));
     entries
+}
+
+/// Canonical persistent pin specification for a row: prefers a stable `guid:`
+/// identity when present, otherwise falls back to the executable path (never
+/// transient tooltip text).
+#[must_use]
+fn canonical_row_pin_spec(app: Option<&BackgroundApp>, fallback_path: &str) -> String {
+    if let Some(app) = app {
+        if let Some(key) = app.key.as_deref()
+            && key.starts_with("guid:")
+        {
+            return key.to_owned();
+        }
+        if !app.exe_path.trim().is_empty() {
+            return app.exe_path.clone();
+        }
+    }
+    fallback_path.to_owned()
+}
+
+/// Fallback menu for a pinned background icon on the dock when the app exposes
+/// no Jump List, Win32 window menu, or Walk/Qt/Electron tray callback.
+#[must_use]
+fn build_pinned_fallback_entries(has_window: bool, can_terminate: bool) -> Vec<MenuEntry> {
+    build_row_fallback_entries(has_window, can_terminate, true)
 }
 
 pub(super) fn show_pinned_app_menu(
@@ -1002,7 +1357,15 @@ pub(super) fn show_pinned_app_menu(
 
     let placement = pinned_menu_anchor_point(click_point, anchor);
 
-    // 1) App's native Windows Jump List + shell footer (Unpin / Close window).
+    // 1) Real Windows notification-icon right-click protocol (exact owner HWND,
+    // uID, uCallbackMessage, and version).
+    if let Some(ref live_app) = app
+        && post_live_tray_context_menu(live_app, placement.point) == TrayContextMenuResult::Posted
+    {
+        return false;
+    }
+
+    // 2) App's native Windows Jump List + shell footer (Unpin / Close window).
     if !exe_path.is_empty() {
         let outcome = crate::platform::win32::show_app_jump_list_menu_at(
             owner_hwnd,
@@ -1063,7 +1426,7 @@ pub(super) fn show_pinned_app_menu(
 
     // 4) Fallback dock menu so every pinned background icon stays actionable
     // (Open / Close / Terminate / Unpin) even when the app exposes no native menu.
-    let can_terminate = pid != 0 && pid != std::process::id() && !exe_path.is_empty();
+    let can_terminate = !is_protected_system_process(pid, &exe_path) && !exe_path.is_empty();
     let entries = build_pinned_fallback_entries(live_hwnd != 0, can_terminate);
     match menu::show_popup_menu_with_anchor(
         owner_hwnd,
@@ -1077,7 +1440,10 @@ pub(super) fn show_pinned_app_menu(
         Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, hwnd_pid, &exe_path) => {
             show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
         }
-        Some(4) if can_terminate && !terminate_pid(pid, &exe_path) => {
+        Some(4)
+            if can_terminate
+                && !terminate_pid(pid, &exe_path, app.as_ref().map_or(0, |a| a.tray_hwnd)) =>
+        {
             show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
         }
         _ => {}
@@ -1376,15 +1742,24 @@ pub(super) fn show_action_error(owner_hwnd: usize, message: &str) {
     };
 }
 
-/// Force-terminates `pid` after verifying it still matches `expected_exe`.
+/// Force-terminates `pid` after verifying it is not a protected system process,
+/// still matches `expected_exe`, and (when `tray_hwnd` is known) still owns that
+/// tray window — preventing PID reuse from killing an unrelated process.
 /// Returns `false` when there is no safe target or the terminate request failed,
 /// so callers can surface a `show_action_error` message.
-fn terminate_pid(pid: u32, expected_exe: &str) -> bool {
-    if pid == 0
-        || pid == std::process::id()
+fn terminate_pid(pid: u32, expected_exe: &str, tray_hwnd: usize) -> bool {
+    if is_protected_system_process(pid, expected_exe)
         || process_image_path(pid).is_none_or(|path| !path.eq_ignore_ascii_case(expected_exe))
     {
         return false;
+    }
+    if tray_hwnd != 0 {
+        let mut owner_pid = 0u32;
+        // SAFETY: `GetWindowThreadProcessId` validates the window handle safely.
+        unsafe { GetWindowThreadProcessId(tray_hwnd as HWND, &mut owner_pid) };
+        if owner_pid != pid {
+            return false;
+        }
     }
     unsafe {
         let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -1400,7 +1775,7 @@ fn terminate_pid(pid: u32, expected_exe: &str) -> bool {
 /// Shared handler for the row's explicit "stop" pill: terminate the app process
 /// and report a failure through the same error path used by graceful close.
 fn stop_background_app(owner_hwnd: usize, app: &BackgroundApp) {
-    if !terminate_pid(app.pid, &app.exe_path) {
+    if !terminate_pid(app.pid, &app.exe_path, app.tray_hwnd) {
         show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
     }
 }
@@ -1491,7 +1866,7 @@ pub(super) fn open_background_apps_flyout(
             let (open_id, pin_id, stop_id, _) = app_row_ids(id);
             let has_process = app
                 .as_ref()
-                .is_some_and(|app| app.pid != 0 && app.pid != std::process::id());
+                .is_some_and(|app| !is_protected_system_process(app.pid, &app.exe_path));
             blocks.push(FlyoutBlock::AppRow {
                 id: open_id,
                 title: app
@@ -1547,10 +1922,54 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or(row_path.as_str(), |app| app.exe_path.as_str());
         let live_hwnd = live_app.as_ref().map_or(0, |app| app.hwnd);
-
-        // 1) The app's own Windows Jump List plus the shell footer Windows adds
-        // (Pin/Unpin, Close window), in a native Win32 menu.
         let pinned = pinned_spec_for(index, exe_path).is_some();
+
+        // 1) Real Windows notification-icon right-click protocol (exact owner
+        // HWND, uID, uCallbackMessage, and version). Works natively for Steam,
+        // NVIDIA, Wallpaper Engine, Tailscale, Discord, OBS, Microsoft 365, etc.
+        if let Some(app) = live_app.as_ref() {
+            match post_live_tray_context_menu(app, click_point) {
+                TrayContextMenuResult::Posted => {
+                    flyout::hold_external_context_menu();
+                    return false;
+                }
+                TrayContextMenuResult::AccessDenied | TrayContextMenuResult::Unavailable => {}
+            }
+
+            // 2) Framework fallbacks for apps whose `NIM_ADD` pre-dated the spy
+            // and that ignored the startup `TaskbarCreated` broadcast.
+            if app.pid != 0 && post_walk_tray_context_menu(app.pid) {
+                flyout::hold_external_context_menu();
+                place_external_menu_at(click_point);
+                return false;
+            }
+            let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
+                || post_electron_tray_menu(&app.exe_path);
+            if posted {
+                flyout::hold_external_context_menu();
+                return false;
+            }
+        }
+
+        // 3) Target window's own Win32 menu (`GetMenu` / `GetSystemMenu`).
+        if let Some(app) = live_app.as_ref() {
+            let (native_commands, native_items) =
+                remap_native_menu_entries(menu::native_app_menu_entries(app.hwnd));
+            if let AppRowMenu::Native = app_row_menu(!native_items.is_empty()) {
+                show_row_native_menu(
+                    owner_hwnd,
+                    is_dark,
+                    settings,
+                    click_point,
+                    app,
+                    &native_commands,
+                    native_items,
+                );
+                return false;
+            }
+        }
+
+        // 4) Windows Jump List + shell footer (Pin/Unpin, Close window).
         let outcome = crate::platform::win32::show_app_jump_list_menu(
             owner_hwnd,
             (live_hwnd != 0).then_some(live_hwnd),
@@ -1560,51 +1979,68 @@ pub(super) fn open_background_apps_flyout(
         );
         if outcome.shown {
             if outcome.close_window && live_hwnd != 0 {
-                // SAFETY: `live_hwnd` is the app's live top-level window.
-                unsafe {
-                    PostMessageW(live_hwnd as HWND, WM_CLOSE, 0, 0);
-                }
+                let _ = close_window_if_matching(
+                    live_hwnd,
+                    live_app.as_ref().map_or(0, |a| a.pid),
+                    exe_path,
+                );
             }
             if outcome.toggle_pin {
                 let existing = pinned_spec_for(index, exe_path);
-                let pin_spec = existing.map_or_else(|| exe_path.to_owned(), str::to_owned);
+                let pin_spec = existing.map_or_else(
+                    || canonical_row_pin_spec(live_app.as_ref(), exe_path),
+                    str::to_owned,
+                );
                 right_click_pin = Some((pin_spec, existing.is_none()));
             }
             return false;
         }
 
-        let Some(app) = live_app.as_ref() else {
-            return false;
-        };
-
-        // 2) Fall back to the window's own Win32 menu, then its tray menu.
-        // Anything else opens nothing (never OpenTaskBar's own menu).
-        let (native_commands, native_items) =
-            remap_native_menu_entries(menu::native_app_menu_entries(app.hwnd));
-        if let AppRowMenu::Native = app_row_menu(!native_items.is_empty()) {
-            show_row_native_menu(
+        // 5) Consistent fallback menu when the app exposes no native tray or
+        // window context menu (or native delivery was blocked by UIPI).
+        let pid = live_app.as_ref().map_or(0, |a| a.pid);
+        let can_terminate = !is_protected_system_process(pid, exe_path) && !exe_path.is_empty();
+        let fallback_entries = build_row_fallback_entries(live_hwnd != 0, can_terminate, pinned);
+        let chosen = menu::with_explicit_menu_origin(click_point, None, || {
+            menu::show_popup_menu_with_anchor(
                 owner_hwnd,
                 is_dark,
-                settings,
-                click_point,
-                app,
-                &native_commands,
-                native_items,
-            );
-            return false;
-        }
-        // External tray menus open asynchronously in the target process, after
-        // this callback returns. Keep the flyout open until the existing
-        // menu-candidate hook sees the click leave the menu.
-        if app.pid != 0 && post_walk_tray_context_menu(app.pid) {
-            flyout::hold_external_context_menu();
-            place_external_menu_at(click_point);
-            return false;
-        }
-        let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
-            || post_electron_tray_menu(&app.exe_path);
-        if posted {
-            flyout::hold_external_context_menu();
+                &fallback_entries,
+                BorderStyle::from_menu_settings(is_dark, settings),
+                None,
+            )
+        });
+        match chosen {
+            Some(1) => {
+                if let Some(app) = live_app.as_ref() {
+                    activate_or_relaunch(app);
+                } else {
+                    open_pinned_app(owner_hwnd, exe_path);
+                }
+            }
+            Some(2) => {
+                let existing = pinned_spec_for(index, exe_path);
+                let pin_spec = existing.map_or_else(
+                    || canonical_row_pin_spec(live_app.as_ref(), exe_path),
+                    str::to_owned,
+                );
+                right_click_pin = Some((pin_spec, existing.is_none()));
+                return true;
+            }
+            Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, pid, exe_path) => {
+                show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
+            }
+            Some(4)
+                if can_terminate
+                    && !terminate_pid(
+                        pid,
+                        exe_path,
+                        live_app.as_ref().map_or(0, |a| a.tray_hwnd),
+                    ) =>
+            {
+                show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
+            }
+            _ => {}
         }
         false
     };
@@ -1643,7 +2079,10 @@ pub(super) fn open_background_apps_flyout(
                     }
                     APP_ROW_PIN_OFFSET => {
                         let existing = pinned_spec_for(index, path);
-                        let pin_spec = existing.map_or_else(|| path.clone(), str::to_owned);
+                        let pin_spec = existing.map_or_else(
+                            || canonical_row_pin_spec(app.as_ref(), path),
+                            str::to_owned,
+                        );
                         return Some((pin_spec, existing.is_none()));
                     }
                     APP_ROW_STOP_OFFSET => {
@@ -1674,13 +2113,11 @@ mod tray_fix_tests {
     };
     use opentaskbar_core::settings::DockSettings;
 
-    /// The background-app row context menu: the target's own menu exclusively
-    /// by default, and nothing at all when the app exposes no Win32 menu.
+    /// The background-app row context menu: prefers the target's own native
+    /// menu and provides a consistent fallback when no native menu exists.
     #[test]
-    fn background_rows_open_only_the_targets_own_menu() {
-        // Electron / Qt background apps expose no `GetMenu` commands: nothing.
-        assert_eq!(app_row_menu(false), AppRowMenu::None);
-        // A classic Win32 app exposes its own menu, so it must be shown.
+    fn background_rows_prefer_native_menu_and_provide_consistent_fallback() {
+        assert_eq!(app_row_menu(false), AppRowMenu::Fallback);
         assert_eq!(app_row_menu(true), AppRowMenu::Native);
     }
 
@@ -1693,6 +2130,7 @@ mod tray_fix_tests {
                 hwnd: 0,
                 pid: 0,
                 key: Some("guid:1".into()),
+                ..Default::default()
             },
             BackgroundApp {
                 name: "Discord".into(),
@@ -1700,6 +2138,7 @@ mod tray_fix_tests {
                 hwnd: 0,
                 pid: 4242,
                 key: Some("guid:2".into()),
+                ..Default::default()
             },
             BackgroundApp {
                 name: "Discord".into(),
@@ -1707,6 +2146,7 @@ mod tray_fix_tests {
                 hwnd: 777,
                 pid: 4242,
                 key: Some("guid:3".into()),
+                ..Default::default()
             },
         ];
         let live = filter_and_deduplicate_live_apps(apps, |path| path.contains("app-1.0.9200"));
@@ -1714,6 +2154,36 @@ mod tray_fix_tests {
         assert_eq!(live[0].name, "Discord");
         assert!(live[0].exe_path.contains("app-1.0.9200"));
         assert_eq!(live[0].hwnd, 777);
+    }
+
+    #[test]
+    fn filter_and_deduplicate_preserves_distinct_icons_from_same_executable() {
+        let apps = vec![
+            BackgroundApp {
+                name: "Sensor Monitor".into(),
+                exe_path: r"C:\Apps\Sensors.exe".into(),
+                hwnd: 100,
+                pid: 9001,
+                key: Some("path:c:\\apps\\sensors.exe".into()),
+                tray_uid: Some(1),
+                ..Default::default()
+            },
+            BackgroundApp {
+                name: "Sensor Monitor".into(),
+                exe_path: r"C:\Apps\Sensors.exe".into(),
+                hwnd: 100,
+                pid: 9001,
+                key: Some("path:c:\\apps\\sensors.exe".into()),
+                tray_uid: Some(2),
+                ..Default::default()
+            },
+        ];
+        let live = filter_and_deduplicate_live_apps(apps, |_| true);
+        assert_eq!(
+            live.len(),
+            2,
+            "legitimate multi-icon apps with distinct UIDs must not be collapsed"
+        );
     }
 
     #[test]

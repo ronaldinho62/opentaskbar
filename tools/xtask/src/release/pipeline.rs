@@ -42,7 +42,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             msi.push("--install-tool");
         }
         commands.push(msi);
-        commands.push(vec!["msix", "--tag", tag, "--arch", arch]);
+        let mut msix = vec!["msix", "--tag", tag, "--arch", arch];
+        if skip_target_install {
+            msix.push("--skip-target-install");
+        }
+        commands.push(msix);
     }
     let mut package = vec!["package", "--tag", tag, "--complete"];
     if let Some(commit) = commit {

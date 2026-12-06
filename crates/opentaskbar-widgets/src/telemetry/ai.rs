@@ -655,25 +655,7 @@ pub fn json_has_non_empty_str(val: &serde_json::Value, keys: &[&str]) -> bool {
 }
 
 pub fn claude_cli_file_has_token(home: Option<&PathBuf>) -> bool {
-    let Some(path) = home.map(|h| h.join(".claude").join(".credentials.json")) else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    let auth = v.get("claudeAiOauth").unwrap_or(&v);
-    json_has_non_empty_str(
-        auth,
-        &[
-            "accessToken",
-            "access_token",
-            "refreshToken",
-            "refresh_token",
-        ],
-    )
+    home.is_some_and(|path| read_claude_cli_token(path, unix_now_ms()).is_some())
 }
 
 pub fn codex_cli_file_has_token(home: Option<&PathBuf>) -> bool {
@@ -977,88 +959,25 @@ pub(crate) fn claude_oauth_expired(auth: &serde_json::Value, now_ms: i64) -> boo
         .is_some_and(|expires_ms| expires_ms <= now_ms.saturating_add(60_000))
 }
 
-/// Exchanges a Claude OAuth refresh token for a fresh access token. The refreshed token is
-/// written back to the credentials file for the next fetch (never logged or sent anywhere else).
-pub fn refresh_claude_oauth(path: &std::path::Path, auth: &serde_json::Value) -> Option<String> {
-    let refresh = auth
-        .get("refreshToken")
-        .or_else(|| auth.get("refresh_token"))
-        .and_then(|v| v.as_str())?
-        .trim()
-        .to_owned();
-    let body = serde_json::json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh,
-        "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
-    })
-    .to_string();
-    let (status, response, _) = winhttp_json(
-        "POST",
-        "api.anthropic.com",
-        "/v1/oauth/token",
-        &[("Content-Type", "application/json")],
-        Some(&body),
-    )?;
-    if status != 200 {
-        return None;
-    }
-    let root: serde_json::Value = serde_json::from_str(&response).ok()?;
-    let token = root.get("access_token")?.as_str()?.trim().to_owned();
-    if token.is_empty() {
-        return None;
-    }
-    if let Ok(mut file) = serde_json::from_str::<serde_json::Value>(
-        &std::fs::read_to_string(path).unwrap_or_default(),
-    ) && let Some(object) = file.as_object_mut()
-    {
-        let target = if object.contains_key("claudeAiOauth") {
-            object
-                .get_mut("claudeAiOauth")
-                .and_then(|v| v.as_object_mut())
-        } else {
-            Some(object)
-        };
-        if let Some(target) = target {
-            target.insert("accessToken".to_owned(), serde_json::json!(token));
-            if let Some(new_refresh) = root.get("refresh_token").and_then(|v| v.as_str()) {
-                target.insert("refreshToken".to_owned(), serde_json::json!(new_refresh));
-            }
-            // Always refresh the deadline: leaving a stale `expiresAt` behind
-            // would make every later read think the fresh token is expired.
-            let expires_at = root
-                .get("expires_in")
-                .and_then(serde_json::Value::as_i64)
-                .map_or_else(
-                    || unix_now_ms().saturating_add(60 * 60 * 1000),
-                    |expires_in| unix_now_ms().saturating_add(expires_in.saturating_mul(1000)),
-                );
-            target.insert("expiresAt".to_owned(), serde_json::json!(expires_at));
-            // Atomic replace so a crash mid-write cannot corrupt the CLI's
-            // credentials file (this now runs on every token expiry).
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(
-                &tmp,
-                serde_json::to_string_pretty(&file).unwrap_or_default(),
-            )
-            .is_ok()
-            {
-                let _ = opentaskbar_core::settings::replace_file_with_retry(&tmp, path);
-            }
-        }
-    }
-    Some(token)
-}
-
-/// Refreshes the on-disk Claude OAuth token after a 401, regardless of the
-/// stored `expiresAt` (which may be missing on credentials written by old CLI
-/// versions). Returns the new access token.
-fn refresh_claude_oauth_from_disk() -> Option<String> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+/// Reads Claude Code's current access token. Claude Code owns renewal of this file.
+pub(crate) fn read_claude_cli_token(home: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
     let path = home.join(".claude").join(".credentials.json");
-    let raw = std::fs::read_to_string(&path).ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let auth = value.get("claudeAiOauth").unwrap_or(&value);
-    refresh_claude_oauth(&path, auth)
+    if claude_oauth_expired(auth, now_ms) {
+        return None;
+    }
+    let token = auth
+        .get("accessToken")
+        .or_else(|| auth.get("access_token"))
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    let plan = auth
+        .get("subscriptionType")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    (!token.is_empty()).then(|| (token.to_owned(), plan))
 }
 
 pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)> {
@@ -1080,39 +999,10 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
         .or_else(|| read_dpapi_secret("api-key:opencode"))
         .or_else(|| opencode_cli_file_token(home.as_ref(), local.as_ref()))
         .map(|t| (t, None)),
-        "aiusage_claude" => {
-            if let Some(key) = env_token(&["ANTHROPIC_API_KEY"]) {
-                return Some((key, None));
-            }
-            if let Some(path) = home
-                .as_ref()
-                .map(|h| h.join(".claude").join(".credentials.json"))
-                && let Ok(raw) = std::fs::read_to_string(&path)
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-            {
-                let auth = v.get("claudeAiOauth").unwrap_or(&v).clone();
-                let mut tok = auth
-                    .get("accessToken")
-                    .or_else(|| auth.get("access_token"))
-                    .and_then(|s| s.as_str())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if (tok.is_empty() || claude_oauth_expired(&auth, unix_now_ms()))
-                    && let Some(refreshed) = refresh_claude_oauth(&path, &auth)
-                {
-                    tok = refreshed;
-                }
-                let plan = auth
-                    .get("subscriptionType")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned);
-                if !tok.is_empty() {
-                    return Some((tok, plan));
-                }
-            }
-            read_dpapi_secret("api-key:claude").map(|t| (t, None))
-        }
+        "aiusage_claude" => env_token(&["ANTHROPIC_API_KEY"])
+            .map(|key| (key, None))
+            .or_else(|| read_claude_cli_token(home.as_deref()?, unix_now_ms()))
+            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
         "aiusage_codex" => {
             if let Some(key) = env_token(&["CODEX_API_KEY"]) {
                 return Some((key, None));
@@ -1244,10 +1134,9 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
 }
 
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
-    let detected = ai_provider_detected(provider_id);
     let Some((token, extra)) = read_provider_token(provider_id) else {
         return AiUsageSnapshot {
-            has_cred: detected,
+            has_cred: provider_id != "aiusage_claude" && ai_provider_detected(provider_id),
             last_fetch: Some(Instant::now()),
             ..Default::default()
         };
@@ -1311,26 +1200,18 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
         }
         "aiusage_claude" => {
-            snap.plan = extra;
-            let beta = "oauth-2025-04-20";
-            let mut response = winhttp_get(
+            let response = winhttp_get(
                 "api.anthropic.com",
                 "/api/oauth/usage",
-                &[("Authorization", &auth_hdr), ("anthropic-beta", beta)],
+                &[
+                    ("Authorization", &auth_hdr),
+                    ("anthropic-beta", "oauth-2025-04-20"),
+                ],
             );
-            // A credentials file without `expiresAt` never looks expired, so a
-            // stale token can surface as 401/403. Refresh once and retry.
-            if response
-                .as_ref()
-                .is_some_and(|(status, _)| *status == 401 || *status == 403)
-                && let Some(new_token) = refresh_claude_oauth_from_disk()
-            {
-                let retry_hdr = format!("Bearer {new_token}");
-                response = winhttp_get(
-                    "api.anthropic.com",
-                    "/api/oauth/usage",
-                    &[("Authorization", &retry_hdr), ("anthropic-beta", beta)],
-                );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            } else {
+                snap.plan = extra;
             }
             if let Some((200, body)) = response
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
@@ -1737,7 +1618,9 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     if let Some(err) = &detail.error {
         let reason = match err.as_str() {
             "sign_in" => {
-                if !probe.has_token {
+                if !probe.has_token
+                    || (canonical == "aiusage_claude" && probe.source == AiAuthSource::CliFile)
+                {
                     let hint = meta.map_or(probe.env_var_hint, |m| m.signin_hint);
                     format!("{} ({hint})", loc::t("AiUsageAccountSignInRequired"))
                 } else {

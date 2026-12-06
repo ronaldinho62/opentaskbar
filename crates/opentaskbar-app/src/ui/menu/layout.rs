@@ -175,6 +175,204 @@ pub fn scroll_y_for_row(row: &RECT, scroll_y: i32, viewport_h: i32, pad_y: i32) 
     scroll_y.max(top_limit).min(bottom_limit).max(0)
 }
 
+/// Pure layout snapshot for a menu pane, supporting an optional non-scrolling
+/// bottom footer separated from the scrollable top section by a single divider.
+#[derive(Clone)]
+pub struct MenuLayout {
+    pub menu_w: i32,
+    /// Full unscrolled content height of the top section in physical pixels.
+    pub top_content_h: i32,
+    /// Visible viewport height of the top section in physical pixels (`0..top_viewport_h`).
+    pub top_viewport_h: i32,
+    /// Pane-local Y coordinate of the fixed divider between top and footer sections, if both exist.
+    pub divider_y: Option<i32>,
+    /// Total height of the fixed footer region (divider + footer rows + bottom padding), 0 if none.
+    pub footer_h: i32,
+    /// Total pane window height (`top_viewport_h + footer_h`).
+    pub viewport_h: i32,
+    /// Number of entries in the top (scrollable) section. Entries `0..top_count`
+    /// use top content-space coordinates; entries `top_count..` use fixed
+    /// viewport-space coordinates that never shift on scroll.
+    pub top_count: usize,
+    /// Per-entry row rects for all entries (`top_entries` followed by `footer_entries`).
+    pub row_rects: Vec<Option<RECT>>,
+}
+
+/// Computes the combined layout for a menu with optional scrollable `top_entries`
+/// and fixed non-scrolling `footer_entries`.
+///
+/// - When `top_entries` is empty, `footer_entries` are laid out directly with no
+///   empty top region and no divider.
+/// - When `footer_entries` is empty, `top_entries` are laid out as a normal
+///   single-section scrollable menu.
+/// - When both are non-empty, `footer_entries` stay pinned to the bottom of the
+///   pane below a single divider and never scroll, while `top_entries` scroll
+///   within the remaining viewport height inside the monitor work area.
+#[must_use]
+pub fn compute_menu_layout(
+    top_entries: &[MenuEntry],
+    footer_entries: &[MenuEntry],
+    width_dips: f32,
+    work_h: i32,
+    margin: i32,
+    dpi: f32,
+) -> MenuLayout {
+    let dpi = dpi.max(0.5);
+    let (pad_x, pad_y, row_h, sep_h) = snapped_metrics_px(dpi);
+    let menu_w = (width_dips * dpi).round() as i32;
+
+    if top_entries.is_empty() || footer_entries.is_empty() {
+        let entries = if top_entries.is_empty() {
+            footer_entries
+        } else {
+            top_entries
+        };
+        let (w, content_h, row_rects) = measure_entries(entries, width_dips, dpi);
+        let viewport_h = capped_viewport_height_px(content_h, work_h, margin, dpi);
+        return MenuLayout {
+            menu_w: w,
+            top_content_h: content_h,
+            top_viewport_h: viewport_h,
+            divider_y: None,
+            footer_h: 0,
+            viewport_h,
+            top_count: entries.len(),
+            row_rects,
+        };
+    }
+
+    let mut y_cursor = pad_y;
+    let mut row_rects = Vec::with_capacity(top_entries.len() + footer_entries.len());
+    for entry in top_entries {
+        match entry {
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => {
+                row_rects.push(Some(RECT {
+                    left: pad_x,
+                    top: y_cursor,
+                    right: menu_w - pad_x,
+                    bottom: y_cursor + row_h,
+                }));
+                y_cursor += row_h;
+            }
+            MenuEntry::Separator => {
+                row_rects.push(None);
+                y_cursor += sep_h;
+            }
+        }
+    }
+    let top_content_h = y_cursor;
+
+    let footer_rows_h: i32 = footer_entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => sep_h,
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => row_h,
+        })
+        .sum();
+    let footer_h = sep_h + footer_rows_h + pad_y;
+    let total_content_h = top_content_h.saturating_add(footer_h);
+    let max_pane_h = capped_viewport_height_px(total_content_h, work_h, margin, dpi);
+
+    // If the monitor is too short to hold the fixed footer plus at least one top
+    // row, fall back to scrolling the entire menu so no footer row is clipped off-screen.
+    if max_pane_h < footer_h.saturating_add(row_h) {
+        let mut all_y = top_content_h + sep_h;
+        for entry in footer_entries {
+            match entry {
+                MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => {
+                    row_rects.push(Some(RECT {
+                        left: pad_x,
+                        top: all_y,
+                        right: menu_w - pad_x,
+                        bottom: all_y + row_h,
+                    }));
+                    all_y += row_h;
+                }
+                MenuEntry::Separator => {
+                    row_rects.push(None);
+                    all_y += sep_h;
+                }
+            }
+        }
+        let full_h = all_y + pad_y;
+        let viewport_h = capped_viewport_height_px(full_h, work_h, margin, dpi);
+        return MenuLayout {
+            menu_w,
+            top_content_h: full_h,
+            top_viewport_h: viewport_h,
+            divider_y: None,
+            footer_h: 0,
+            viewport_h,
+            top_count: top_entries.len() + footer_entries.len(),
+            row_rects,
+        };
+    }
+
+    let top_viewport_h = max_pane_h.saturating_sub(footer_h).max(1);
+    let divider_y = top_viewport_h;
+    let mut footer_y = divider_y + sep_h;
+    for entry in footer_entries {
+        match entry {
+            MenuEntry::Item { .. } | MenuEntry::Submenu { .. } => {
+                row_rects.push(Some(RECT {
+                    left: pad_x,
+                    top: footer_y,
+                    right: menu_w - pad_x,
+                    bottom: footer_y + row_h,
+                }));
+                footer_y += row_h;
+            }
+            MenuEntry::Separator => {
+                row_rects.push(None);
+                footer_y += sep_h;
+            }
+        }
+    }
+
+    MenuLayout {
+        menu_w,
+        top_content_h,
+        top_viewport_h,
+        divider_y: Some(divider_y),
+        footer_h,
+        viewport_h: top_viewport_h + footer_h,
+        top_count: top_entries.len(),
+        row_rects,
+    }
+}
+
+/// Hit-tests client coordinates against a two-section menu layout. Footer rows
+/// are tested in fixed viewport coordinates; top rows are tested in scrolled
+/// content coordinates and clipped to `0..top_viewport_h`.
+#[must_use]
+pub fn hit_row_index_with_sections(
+    row_rects: &[Option<RECT>],
+    top_count: usize,
+    scroll_y: i32,
+    top_viewport_h: i32,
+    viewport_h: i32,
+    x: i32,
+    y: i32,
+) -> Option<usize> {
+    if y < 0 || y >= viewport_h {
+        return None;
+    }
+    let split = top_count.min(row_rects.len());
+    if split < row_rects.len() && y >= top_viewport_h {
+        return row_rects[split..]
+            .iter()
+            .position(|rect| rect.as_ref().is_some_and(|rc| pt_in_rect(rc, x, y)))
+            .map(|offset| split + offset);
+    }
+    if y >= top_viewport_h {
+        return None;
+    }
+    row_rects[..split].iter().position(|rect| {
+        rect.as_ref()
+            .is_some_and(|rc| pt_in_rect(rc, x, y.saturating_add(scroll_y)))
+    })
+}
+
 /// Hit-tests client coordinates against unshifted row rects, applying `scroll_y`
 /// first. Rows outside the viewport are not hit.
 #[must_use]
@@ -185,11 +383,118 @@ pub fn hit_row_index(
     x: i32,
     y: i32,
 ) -> Option<usize> {
-    if y < 0 || y >= viewport_h {
+    hit_row_index_with_sections(
+        row_rects,
+        row_rects.len(),
+        scroll_y,
+        viewport_h,
+        viewport_h,
+        x,
+        y,
+    )
+}
+
+/// Converts a pane-local row rect into its visible pane-local rect after
+/// applying `scroll_y` (for scrollable top rows). Returns `None` if a
+/// scrollable row has scrolled completely outside `0..top_viewport_h`.
+#[must_use]
+pub fn visible_row_local_rect(
+    row_rect: RECT,
+    is_footer: bool,
+    scroll_y: i32,
+    top_viewport_h: i32,
+) -> Option<RECT> {
+    if is_footer {
+        return Some(row_rect);
+    }
+    let top = row_rect.top.saturating_sub(scroll_y);
+    let bottom = row_rect.bottom.saturating_sub(scroll_y);
+    if bottom <= 0 || top >= top_viewport_h {
         return None;
     }
-    row_rects.iter().position(|rect| {
-        rect.as_ref()
-            .is_some_and(|rc| pt_in_rect(rc, x, y.saturating_add(scroll_y)))
+    Some(RECT {
+        left: row_rect.left,
+        top,
+        right: row_rect.right,
+        bottom,
     })
+}
+
+/// Placement result for a cascading submenu pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubmenuPlacement {
+    pub rect: ScreenRect,
+    pub side: PopupSide,
+}
+
+/// Computes the physical-pixel screen rect for a cascading submenu anchored to
+/// `anchor_row_screen` inside `parent_rect`.
+///
+/// - Aligns the submenu's first row top with `anchor_row_screen.top` (`top - pad_y`)
+///   when vertical room permits, applying only the minimum shift needed to stay
+///   inside `work_area` (minus `margin`).
+/// - Opens on `preferred_side` (default `PopupSide::Right`), flipping to the
+///   opposite side when `preferred_side` lacks space for `sub_w` (and choosing
+///   whichever side has more room if neither fits completely).
+/// - Supports negative monitor coordinates, fractional DPI scales, and nested
+///   submenus regardless of which screen edge the dock occupies.
+#[must_use]
+pub fn compute_submenu_placement(
+    parent_rect: ScreenRect,
+    anchor_row_screen: ScreenRect,
+    sub_w: i32,
+    sub_h: i32,
+    work_area: ScreenRect,
+    dpi: f32,
+    preferred_side: PopupSide,
+) -> SubmenuPlacement {
+    let dpi = dpi.max(0.5);
+    let margin = (8.0 * dpi).round() as i32;
+    let pad_y = (PAD_Y_DIPS * dpi).round() as i32;
+    let ideal_y = anchor_row_screen.top.saturating_sub(pad_y);
+
+    // Pick horizontal side: prefer `preferred_side`, flip when it cannot fit
+    // `sub_w` and the opposite side either fits or has strictly more room.
+    let right_room = work_area
+        .right
+        .saturating_sub(parent_rect.right)
+        .saturating_sub(margin)
+        .max(0);
+    let left_room = parent_rect
+        .left
+        .saturating_sub(work_area.left)
+        .saturating_sub(margin)
+        .max(0);
+    let chosen_preferred = match preferred_side {
+        PopupSide::Left => {
+            if left_room >= sub_w || left_room >= right_room {
+                PopupSide::Left
+            } else {
+                PopupSide::Right
+            }
+        }
+        _ => {
+            if right_room >= sub_w || right_room >= left_room {
+                PopupSide::Right
+            } else {
+                PopupSide::Left
+            }
+        }
+    };
+
+    let result = place_popup(PlacementRequest {
+        anchor: parent_rect,
+        work_area,
+        popup_width: sub_w,
+        popup_height: sub_h,
+        preferred_side: chosen_preferred,
+        alignment: PopupAlignment::At(ideal_y),
+        gap: 0,
+        margin,
+        flip_when_needed: false,
+    });
+    SubmenuPlacement {
+        rect: result.rect,
+        side: result.side,
+    }
 }

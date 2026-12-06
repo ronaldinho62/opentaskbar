@@ -821,6 +821,15 @@ pub struct DockSettings {
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
+    /// Whether the user answered the first-run prompt that asks before the
+    /// Windows taskbar is hidden. Older settings without this key are unknown,
+    /// not proof of consent.
+    #[serde(default)]
+    pub taskbar_replacement_consented: bool,
+    /// Whether the dock hides and replaces the Windows taskbar. `false` keeps the
+    /// native taskbar visible and runs the dock alongside it.
+    #[serde(default = "default_true")]
+    pub replace_windows_taskbar: bool,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1119,6 +1128,8 @@ impl Default for DockSettings {
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,
+            taskbar_replacement_consented: false,
+            replace_windows_taskbar: true,
 
             language: default_language(),
             ui_font_family: String::new(),
@@ -1257,6 +1268,23 @@ impl Default for DockSettings {
 
             extra: Map::new(),
         }
+    }
+}
+
+impl DockSettings {
+    /// True when startup must ask the user before hiding the Windows taskbar.
+    ///
+    #[must_use]
+    pub const fn taskbar_replacement_consent_required(&self) -> bool {
+        !self.taskbar_replacement_consented
+    }
+
+    /// Records the answer to the first-run taskbar prompt. Both answers mark the
+    /// prompt as answered so it is never shown again; declining keeps the native
+    /// Windows taskbar visible.
+    pub const fn record_taskbar_replacement_answer(&mut self, accepted: bool) {
+        self.taskbar_replacement_consented = true;
+        self.replace_windows_taskbar = accepted;
     }
 }
 

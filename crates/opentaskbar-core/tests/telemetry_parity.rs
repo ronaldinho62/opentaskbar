@@ -61,6 +61,8 @@ const FEATURE_KEYS: &[&str] = &[
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
     "WeatherLocationUsed",
+    "WeatherDetectLocation",
+    "SettingDescWeatherDetectLocation",
     // Window picker and magnification labels.
     "WindowPickerTitle",
     "WindowPickerPrevious",
@@ -133,7 +135,7 @@ fn prayer_reminder_templates_keep_their_placeholders_replaceable() {
 #[test]
 fn locale_key_counts_stay_at_the_contract_value() {
     for tag in LANGS {
-        assert_eq!(i18n::key_count(tag), 2074, "{tag} key count drifted");
+        assert_eq!(i18n::key_count(tag), 2085, "{tag} key count drifted");
     }
 }
 

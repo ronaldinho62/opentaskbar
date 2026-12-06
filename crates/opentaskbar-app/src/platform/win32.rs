@@ -145,21 +145,41 @@ pub const MENU_STACK_ADD_CUSTOM: u32 = 6304;
 const MENU_STACK_REMOVE_BASE: u32 = 6400;
 const MENU_STACK_REMOVE_MAX: u32 = 6499;
 
-const APP_MENU_OPEN: u32 = 2001;
 const APP_MENU_NEW_WINDOW: u32 = 2002;
 const APP_MENU_ADMIN: u32 = 2003;
 const APP_MENU_TOGGLE_PIN: u32 = 2004;
 const APP_MENU_CLOSE: u32 = 2005;
 const APP_MENU_TERMINATE: u32 = 2006;
-const APP_MENU_GROUP_CREATE: u32 = 2100;
-const APP_MENU_GROUP_TOGGLE_BASE: u32 = 2200;
-const APP_MENU_GROUP_TOGGLE_MAX: u32 = 2299;
 const JUMPLIST_ID_BASE: u32 = 2300;
 const JUMPLIST_ID_MAX: u32 = 2399;
 /// The clicked app's own `GetMenu` / `GetSystemMenu` commands are remapped into
 /// this range so they cannot collide with dock/jumplist ids.
 const APP_NATIVE_MENU_ID_BASE: u32 = 2400;
 const APP_NATIVE_MENU_ID_MAX: u32 = 2599;
+/// One Jump List icon worker at a time across menus. Rapid open/close cannot keep
+/// spawning threads when a shell icon lookup is temporarily blocked.
+static JUMPLIST_ICON_WORKER_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// One Jump List metadata worker at a time. A shell call stuck past the metadata
+/// wait must not let every subsequent right-click spawn another 250 ms worker.
+static JUMPLIST_READ_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct JumpListReadGuard;
+
+impl Drop for JumpListReadGuard {
+    fn drop(&mut self) {
+        JUMPLIST_READ_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+struct JumpListIconWorkerGuard;
+
+impl Drop for JumpListIconWorkerGuard {
+    fn drop(&mut self) {
+        JUMPLIST_ICON_WORKER_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 thread_local! {
     static APP_NATIVE_MENU_COMMANDS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
@@ -1723,63 +1743,81 @@ pub fn show_app_jump_list_menu_at(
     outcome
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn show_app_context_menu(
-    hwnd: usize,
-    app_window: Option<usize>,
-    is_dark: bool,
-    app_name: &str,
-    app_launch_path: &str,
+/// Recursively remaps native app menu command IDs into
+/// `APP_NATIVE_MENU_ID_BASE..=APP_NATIVE_MENU_ID_MAX` while preserving nested
+/// submenu hierarchy and collapsing orphan separators.
+fn remap_app_native_entries(
+    entries: Vec<MenuEntry>,
+    next_id: &mut u32,
+    commands: &mut HashMap<u32, u32>,
+) -> Vec<MenuEntry> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Item { id, label, .. } => {
+                if *next_id > APP_NATIVE_MENU_ID_MAX {
+                    break;
+                }
+                let mapped = *next_id;
+                *next_id += 1;
+                commands.insert(mapped, id);
+                out.push(MenuEntry::item(mapped, MenuIcon::None, label));
+            }
+            MenuEntry::Submenu { label, items, .. } => {
+                let mapped_items = remap_app_native_entries(items, next_id, commands);
+                if !mapped_items.is_empty() {
+                    out.push(MenuEntry::submenu(MenuIcon::None, label, mapped_items));
+                }
+            }
+            MenuEntry::Separator => {
+                if !out.is_empty() && !matches!(out.last(), Some(MenuEntry::Separator)) {
+                    out.push(MenuEntry::Separator);
+                }
+            }
+        }
+    }
+    while matches!(out.last(), Some(MenuEntry::Separator)) {
+        out.pop();
+    }
+    out
+}
+
+/// Builds the two-section app context menu:
+/// - Top (scrollable): Jump List entries/submenus followed by filtered
+///   app-specific native menu entries. Empty when the app exposes no custom
+///   actions (no empty top area and no orphan divider).
+/// - Bottom (fixed, non-scrolling): OpenTaskbar standard actions in fixed order:
+///   1. New window
+///   2. Run as administrator
+///   3. Pin / Unpin
+///   4. Close window (when running)
+///   5. Terminate (when running)
+pub(crate) fn build_app_context_menu_sections(
+    jump_entries: Vec<MenuEntry>,
+    native_entries: Vec<MenuEntry>,
     pinned: bool,
     running: bool,
-    settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
-    app_image: Option<menu::MenuBitmap>,
-) -> AppContextAction {
-    let mut group_items: Vec<MenuEntry> = settings
-        .app_groups
-        .iter()
-        .enumerate()
-        .take(20)
-        .map(|(i, g)| {
-            let member = g
-                .executable_paths
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(app_launch_path));
-            if member {
-                MenuEntry::with_shortcut(
-                    APP_MENU_GROUP_TOGGLE_BASE + i as u32,
-                    MenuIcon::None,
-                    g.name.clone(),
-                    loc::t("WidgetInstalled"),
-                )
-            } else {
-                MenuEntry::item(
-                    APP_MENU_GROUP_TOGGLE_BASE + i as u32,
-                    MenuIcon::None,
-                    g.name.clone(),
-                )
-            }
-        })
-        .collect();
-    if !group_items.is_empty() {
-        group_items.push(MenuEntry::Separator);
+) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
+    let mut top = Vec::new();
+    for entry in jump_entries {
+        if matches!(entry, MenuEntry::Separator)
+            && (top.is_empty() || matches!(top.last(), Some(MenuEntry::Separator)))
+        {
+            continue;
+        }
+        top.push(entry);
     }
-    group_items.push(MenuEntry::item(
-        APP_MENU_GROUP_CREATE,
-        MenuIcon::None,
-        loc::t("NewGroup"),
-    ));
+    while matches!(top.last(), Some(MenuEntry::Separator)) {
+        top.pop();
+    }
+    if !native_entries.is_empty() {
+        if !top.is_empty() {
+            top.push(MenuEntry::Separator);
+        }
+        top.extend(native_entries);
+    }
 
-    // The app-labelled row is the only app-specific entry that shows an image:
-    // the clicked app's own button icon when one was loaded, otherwise nothing.
-    let mut entries = vec![MenuEntry::item_with_image(
-        APP_MENU_OPEN,
-        MenuIcon::None,
-        app_image,
-        app_name,
-    )];
-    entries.extend([
+    let mut bottom = vec![
         MenuEntry::with_shortcut(
             APP_MENU_NEW_WINDOW,
             MenuIcon::Plus,
@@ -1792,7 +1830,6 @@ pub fn show_app_context_menu(
             loc::t("RunAsAdmin"),
             "Ctrl+Shift",
         ),
-        MenuEntry::Separator,
         MenuEntry::item(
             APP_MENU_TOGGLE_PIN,
             MenuIcon::Pin,
@@ -1802,29 +1839,81 @@ pub fn show_app_context_menu(
                 loc::t("PinApplication")
             },
         ),
-        MenuEntry::submenu(MenuIcon::Layers, loc::t("AppGroups"), group_items),
-    ]);
+    ];
     if running {
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::item(
+        bottom.push(MenuEntry::item(
             APP_MENU_CLOSE,
             MenuIcon::Close,
             loc::t("CloseWindow"),
         ));
-        entries.push(MenuEntry::destructive(
+        bottom.push(MenuEntry::destructive(
             APP_MENU_TERMINATE,
             MenuIcon::Close,
             loc::t("Terminate"),
         ));
     }
+
+    (top, bottom)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_app_context_menu(
+    hwnd: usize,
+    app_window: Option<usize>,
+    is_dark: bool,
+    app_launch_path: &str,
+    pinned: bool,
+    running: bool,
+    settings: &DockSettings,
+    anchor: Option<crate::ui::menu::MenuAnchor>,
+) -> AppContextAction {
     // Keep the command map and session local to this popup, including cancellation.
+    let mut jump_entries = Vec::new();
     let mut jump_commands = HashMap::new();
     let mut jump_session = None;
+    let mut pending_jump_icons: Vec<(u32, crate::platform::jumplist::JumpListIconSource)> =
+        Vec::new();
     // A closed pinned app must resolve its shortcut, not the dock's own HWND.
     let identity_hwnd = app_window.unwrap_or(0);
-    if let Some(list) =
-        crate::platform::jumplist::read_jump_list(identity_hwnd, Some(app_launch_path))
+    // Read Jump List metadata on a clean worker STA thread with a bounded wait
+    // so COM apartment mismatches never drop entries and a slow shell never hangs
+    // the dock UI thread.
+    let jump_list = if JUMPLIST_READ_ACTIVE
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
     {
+        // A previous read is still stuck inside the shell; open the menu now
+        // without Jump List data instead of blocking again.
+        None
+    } else {
+        let launch_path = app_launch_path.to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("opentaskbar-jumplist-read".into())
+            .spawn(move || {
+                let _guard = JumpListReadGuard;
+                let list =
+                    crate::platform::jumplist::read_jump_list(identity_hwnd, Some(&launch_path));
+                if let Err(std::sync::mpsc::SendError(Some(list))) = tx.send(list) {
+                    crate::platform::jumplist::release_session(list.session_id);
+                }
+            });
+        if spawned.is_err() {
+            JUMPLIST_READ_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+            None
+        } else {
+            rx.recv_timeout(std::time::Duration::from_millis(250))
+                .ok()
+                .flatten()
+        }
+    };
+    let initial_icon_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(dpi_scale(hwnd));
+    if let Some(list) = jump_list {
         use crate::platform::jumplist::JumpListGroupKind;
 
         jump_session = Some(list.session_id);
@@ -1852,9 +1941,23 @@ pub fn show_app_context_menu(
                     continue;
                 }
                 jump_commands.insert(next_id, entry.command_id);
-                items.push(MenuEntry::item(
+                let cached_icon = entry.icon.clone().or_else(|| {
+                    entry
+                        .icon_source
+                        .as_ref()
+                        .and_then(|src| src.lookup_cached_icon(initial_icon_px))
+                });
+                let bitmap = cached_icon
+                    .map(|icon| menu::MenuBitmap::new(icon.width, icon.height, icon.pixels));
+                if bitmap.is_none()
+                    && let Some(source) = entry.icon_source.clone()
+                {
+                    pending_jump_icons.push((next_id, source));
+                }
+                items.push(MenuEntry::item_with_image(
                     next_id,
                     MenuIcon::None,
+                    bitmap,
                     entry.title.clone(),
                 ));
                 next_id += 1;
@@ -1866,10 +1969,12 @@ pub fn show_app_context_menu(
                 continue;
             }
             if group.kind == JumpListGroupKind::Tasks {
-                entries.push(MenuEntry::Separator);
-                entries.extend(items);
+                if !jump_entries.is_empty() {
+                    jump_entries.push(MenuEntry::Separator);
+                }
+                jump_entries.extend(items);
             } else {
-                entries.push(MenuEntry::submenu(
+                jump_entries.push(MenuEntry::submenu(
                     MenuIcon::Layers,
                     group.title.clone(),
                     items,
@@ -1877,68 +1982,84 @@ pub fn show_app_context_menu(
             }
         }
     }
-    // Merge the clicked application's own menu commands into the normal
-    // right-click menu (the app's "File/Edit/..." and system menu items).
+
+    // Merge the clicked application's own custom menu commands (filtering out
+    // standard Windows system menu commands like Restore/Move/Size/Minimize/
+    // Maximize/Close by stable Win32 SC_* command IDs).
     APP_NATIVE_MENU_COMMANDS.with(|commands| commands.borrow_mut().clear());
-    if let Some(target) = app_window {
-        let native = menu::native_app_menu_entries(target);
-        if !native.is_empty() {
-            let mut native_items = Vec::new();
-            for entry in native {
-                let (command_id, label) = match entry {
-                    menu::MenuEntry::Item { id, label, .. } => (id, label),
-                    menu::MenuEntry::Submenu { label, items, .. } => {
-                        // Keep submenus intact by flattening their commands into
-                        // this section; ids are already encoded for the target.
-                        for child in items {
-                            if let menu::MenuEntry::Item { id, label, .. } = child {
-                                let new_id = APP_NATIVE_MENU_ID_BASE + native_items.len() as u32;
-                                if new_id > APP_NATIVE_MENU_ID_MAX {
-                                    break;
-                                }
-                                APP_NATIVE_MENU_COMMANDS
-                                    .with(|commands| commands.borrow_mut().insert(new_id, id));
-                                native_items.push(MenuEntry::item(new_id, MenuIcon::None, label));
+    let native_entries = if let Some(target) = app_window {
+        let filtered = menu::filter_standard_system_commands(menu::native_app_menu_entries(target));
+        let mut next_id = APP_NATIVE_MENU_ID_BASE;
+        let mut mapped_commands = HashMap::new();
+        let remapped = remap_app_native_entries(filtered, &mut next_id, &mut mapped_commands);
+        APP_NATIVE_MENU_COMMANDS.with(|commands| *commands.borrow_mut() = mapped_commands);
+        remapped
+    } else {
+        Vec::new()
+    };
+
+    let (top_entries, bottom_entries) =
+        build_app_context_menu_sections(jump_entries, native_entries, pinned, running);
+
+    let icon_loader: Option<menu::MenuIconLoader> = if pending_jump_icons.is_empty() {
+        None
+    } else {
+        Some(Box::new(move |root_hwnd, menu_dpi, tx, cancel| {
+            if JUMPLIST_ICON_WORKER_ACTIVE
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_err()
+            {
+                // A previous menu's worker still owns a blocked shell call. Show
+                // cached icons for this menu instead of stacking another thread.
+                return;
+            }
+            let target_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(menu_dpi);
+            let spawned = std::thread::Builder::new()
+                .name("opentaskbar-jumplist-icons".into())
+                .spawn(move || {
+                    let _guard = JumpListIconWorkerGuard;
+                    for (menu_id, source) in pending_jump_icons {
+                        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                            break;
+                        }
+                        if let Some(icon) = source.resolve_icon(target_px) {
+                            let bitmap =
+                                menu::MenuBitmap::new(icon.width, icon.height, icon.pixels);
+                            if tx.send((menu_id, bitmap)).is_err() {
+                                break;
+                            }
+                            // SAFETY: `PostMessageW` to a closed HWND is a safe no-op;
+                            // `WM_MENU_ICONS_READY` carries no pointers in wparam/lparam.
+                            unsafe {
+                                PostMessageW(root_hwnd as HWND, menu::WM_MENU_ICONS_READY, 0, 0);
                             }
                         }
-                        let _ = label;
-                        continue;
                     }
-                    menu::MenuEntry::Separator => continue,
-                };
-                let id = APP_NATIVE_MENU_ID_BASE + native_items.len() as u32;
-                if id > APP_NATIVE_MENU_ID_MAX {
-                    break;
-                }
-                APP_NATIVE_MENU_COMMANDS
-                    .with(|commands| commands.borrow_mut().insert(id, command_id));
-                native_items.push(MenuEntry::item(id, MenuIcon::None, label));
+                });
+            if spawned.is_err() {
+                JUMPLIST_ICON_WORKER_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             }
-            if !native_items.is_empty() {
-                // App's own menu items live directly in this context menu, never
-                // behind another submenu.
-                entries.push(MenuEntry::Separator);
-                entries.extend(native_items);
-            }
-        }
-    }
-    let chosen = menu::show_popup_menu_with_anchor(
+        }))
+    };
+    let chosen = menu::show_popup_menu_with_sections_and_icons(
         hwnd,
         is_dark,
-        &entries,
+        &top_entries,
+        &bottom_entries,
         BorderStyle::from_menu_settings(is_dark, settings),
         anchor,
+        icon_loader,
     )
     .unwrap_or(0);
     let action = match chosen {
-        APP_MENU_OPEN => AppContextAction::Open,
         APP_MENU_NEW_WINDOW => AppContextAction::NewWindow,
         APP_MENU_ADMIN => AppContextAction::RunAsAdmin,
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
-        APP_MENU_GROUP_CREATE => AppContextAction::CreateGroup,
-        APP_MENU_GROUP_TOGGLE_BASE..=APP_MENU_GROUP_TOGGLE_MAX => {
-            AppContextAction::ToggleGroup((chosen - APP_MENU_GROUP_TOGGLE_BASE) as usize)
-        }
         APP_MENU_CLOSE => AppContextAction::Close,
         APP_MENU_TERMINATE => AppContextAction::Terminate,
         id if (JUMPLIST_ID_BASE..=JUMPLIST_ID_MAX).contains(&id) => {

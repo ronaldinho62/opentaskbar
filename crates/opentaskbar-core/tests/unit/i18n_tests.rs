@@ -68,7 +68,7 @@ fn set_language_normalizes_and_rejects_unknown_tags() {
 #[test]
 fn all_catalogs_share_one_identical_key_set() {
     let reference = keys(DEFAULT_LANGUAGE);
-    assert_eq!(reference.len(), 2074);
+    assert_eq!(reference.len(), 2085);
     for (tag, _) in LANGUAGES {
         assert_eq!(key_count(tag), reference.len(), "{tag} key count differs");
         assert_eq!(keys(tag), reference, "{tag} key set differs");
@@ -85,6 +85,9 @@ fn contract_keys_resolve_in_every_catalog() {
         "AppGroupDefaultName",
         "HudNumLockOn",
         "HudNumLockOff",
+        "OpenMicrosoftStore",
+        "StoreUpdates",
+        "PrivacyPolicy",
         // Window picker and magnification labels.
         "WindowPickerTitle",
         "WindowPickerPrevious",
@@ -170,10 +173,12 @@ fn contract_keys_resolve_in_every_catalog() {
         "PrayerDismiss",
         "OpenLocation",
         "GpuEngine",
-        // Searchable location pickers + automatic geolocation.
+        // Searchable location pickers and opt-in geolocation.
         "DropdownSearchPlaceholder",
         "DropdownNoResults",
         "WeatherLocationUsed",
+        "WeatherDetectLocation",
+        "SettingDescWeatherDetectLocation",
         // Theme gallery / shell-style slice T1.
         "ThemeGallery",
         "QuickThemeSwitcher",

@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Приховувати панель завдань Windows під час роботи OpenTaskbar. Зміни наберуть чинності після перезапуску OpenTaskbar.",
     "SettingsPageAnimationsDescription": "Виберіть і налаштуйте ефекти значків дока.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показувати індикатор гучності Dynamic Island після натискання клавіш гучності.",
     "SettingDescTrayPinsInFlyoutOnly": "Закріплені фонові програми показуються вгорі меню фонових програм, а не на панелі завдань.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Оберіть Цельсій або Фаренгейт для температури погоди.",
     "SettingDescWeatherCountry": "Оберіть країну для фільтрації списку міст.",
     "SettingDescWeatherCity": "Оберіть місто, яке відображається у віджеті погоди.",
+    "SettingDescWeatherDetectLocation": "Використовує служби визначення розташування Windows. За потреби ваші координати надсилаються на api.bigdatacloud.net для визначення міста.",
     "SettingDescWeatherRefreshCities": "Перезавантажити список міст для обраної країни.",
     "SettingDescAiUsageCursorAccount": "Підключіть або відключіть акаунт Cursor для обліку.",
     "SettingDescAiUsageAccount": "Керуйте API-ключем або входом для цього провайдера ШІ.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Налаштуйте загальний масштаб дока та його значків.",
     "SettingDescDockIconScale": "Збільшуйте або зменшуйте значки дока, не змінюючи сам док.",
     "SettingDescAiUsageCompact": "Показувати ліміти ШІ як логотип і залишок 5-годинного ліміту. Наведіть вказівник, щоб розгорнути.",
+    "SettingDescMediaCompact": "Показувати поточне відтворення як обкладинку альбому та звукову хвилю. Наведіть вказівник, щоб побачити назву, виконавця та час, що залишився.",
     "SettingDescDockIconPadding": "Налаштуйте горизонтальний відступ між значками дока.",
     "SettingDescResetDockWidth": "Скинути ширину дока до автоматичного значення.",
     "SettingDescLayoutFullWidth": "Розтягнути док на всю ширину монітора.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Налаштуйте розташування Dock і Dynamic Island на підключених моніторах."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Замінити панель завдань Windows",
     "TaskViewButtonColor": "Колір значка подання завдань",
     "AnimMagnifySection": "Збільшення при наведенні",
     "AnimMagnifySize": "Розмір після збільшення",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "У віджетах",
     "WheelVolume": "Регулювання гучності коліщатком миші",
     "WheelVolumeDescription": "Коліщатко миші над віджетом звуку змінює гучність.",
+    "StoreUpdates": "Оновлення Microsoft Store",
     "CheckUpdatesSetting": "Автоматично перевіряти оновлення",
     "CheckUpdatesSettingDescription": "Сповіщати про наявність нової версії OpenTaskbar.",
     "Country": "Країна",
@@ -511,6 +516,7 @@
     "SourceCode": "Вихідний код",
     "Gradient": "Градієнт",
     "Preferences": "Налаштування",
+    "PrivacyPolicy": "Політика конфіденційності",
     "About": "Про програму",
     "Windows": "Windows",
     "Today": "Сьогодні",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Компактне використання ШІ",
+    "WidgetMediaCompact": "Компактний медіаплеєр",
     "WidgetDeviceHeadset": "Гарнітура",
     "WidgetDeviceGamepad": "Геймпад",
     "WidgetDeviceSpeaker": "Динамік",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Не вдалося прочитати резервну копію",
     "BackupSummary": "Підсумок резервної копії",
     "BackupValid": "Резервну копію перевірено",
+    "OpenMicrosoftStore": "Відкрити Microsoft Store",
     "OpenRepository": "Відкрити репозиторій",
     "SearchMatchesCount": "Відповідні результати",
     "SearchSectionDockUtilities": "Утиліти панелі",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Сьогодні",
     "WeatherForecast3Days": "Прогноз на 3 дні",
     "WeatherCity": "Місто для погоди",
-    "WeatherCityHint": "Залиште поле порожнім, щоб використовувати служби визначення розташування Windows.",
+    "WeatherCityHint": "Виберіть місто для прогнозу погоди.",
+    "WeatherDetectLocation": "Визначити місцезнаходження",
     "NetworkDownload": "Завантаження",
     "NetworkUpload": "Відвантаження",
     "NetworkTotalReceived": "Всього завантажено",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Ширина панелі (px)",
     "TrayAppNameFallback": "Застосунок",
     "TrayFallbackAppName": "Застосунок",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "Замінити панель задач Windows?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar може приховати панель задач Windows і використовувати замість неї док.\n\nПанель задач Windows автоматично повернеться після виходу з OpenTaskbar, а будь-коли її можна повернути кнопкою «Відновити панель задач Windows» у налаштуваннях.\n\nВиберіть «Так», щоб приховати панель задач Windows, або «Ні», щоб залишити її та використовувати док поруч."
   },
   "themes": {
     "Theme": "Тема",

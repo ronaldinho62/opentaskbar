@@ -1,0 +1,208 @@
+//! Explicit first-run consent before OpenTaskbar hides the Windows taskbar.
+//!
+//! A brand-new install asks once with a native Yes/No dialog. Both answers are
+//! persisted so the question is never repeated; declining keeps the native
+//! taskbar visible and runs the dock alongside it. The decision is frozen for
+//! the process lifetime so a dock rebuild can never start (or abandon) a
+//! taskbar replacement halfway through a session.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+
+/// Environment switch for automated and headless runs: the consent dialog is
+/// skipped, the Windows taskbar stays visible and nothing is persisted.
+pub(crate) const HEADLESS_ENV: &str = "OPENTASKBAR_HEADLESS";
+
+/// Session-wide decision consumed by the dock (`begin_replacement`) and the
+/// keyboard hook gating (`Win+1..9` dock slot shortcuts).
+static REPLACE_WINDOWS_TASKBAR: AtomicBool = AtomicBool::new(false);
+
+/// Answer to the first-run consent dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConsentAnswer {
+    Accepted,
+    Declined,
+    /// The dialog could not be shown (headless run or `MessageBoxW` failure).
+    Unavailable,
+}
+
+/// What startup does with a consent answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConsentOutcome {
+    /// Whether the updated settings must be written to `settings.json`.
+    pub(crate) persist: bool,
+    /// Whether this session hides and replaces the Windows taskbar.
+    pub(crate) replace_taskbar: bool,
+}
+
+/// Maps a `MessageBoxW` result to a consent answer.
+#[must_use]
+pub(crate) const fn answer_from_message_box(result: i32) -> ConsentAnswer {
+    // IDYES = 6, IDNO = 7; 0 means the dialog could not be created.
+    match result {
+        6 => ConsentAnswer::Accepted,
+        7 => ConsentAnswer::Declined,
+        _ => ConsentAnswer::Unavailable,
+    }
+}
+
+/// Applies `answer` to `settings` and reports whether to persist it and
+/// whether this session may hide the Windows taskbar. An unavailable answer
+/// never hides the taskbar and is not saved, so the next interactive launch
+/// still asks.
+pub(crate) const fn apply_consent_answer(
+    settings: &mut DockSettings,
+    answer: ConsentAnswer,
+) -> ConsentOutcome {
+    match answer {
+        ConsentAnswer::Accepted => {
+            settings.record_taskbar_replacement_answer(true);
+            ConsentOutcome {
+                persist: true,
+                replace_taskbar: true,
+            }
+        }
+        ConsentAnswer::Declined => {
+            settings.record_taskbar_replacement_answer(false);
+            ConsentOutcome {
+                persist: true,
+                replace_taskbar: false,
+            }
+        }
+        ConsentAnswer::Unavailable => ConsentOutcome {
+            persist: false,
+            replace_taskbar: false,
+        },
+    }
+}
+
+/// True when this session hides and replaces the Windows taskbar.
+#[must_use]
+pub(crate) fn replacement_enabled() -> bool {
+    REPLACE_WINDOWS_TASKBAR.load(Ordering::Relaxed)
+}
+
+fn headless_requested() -> bool {
+    std::env::var_os(HEADLESS_ENV).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+#[cfg(windows)]
+fn prompt() -> ConsentAnswer {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+
+    let title: Vec<u16> = loc::t("TaskbarReplacementConsentTitle")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let message: Vec<u16> = loc::t("TaskbarReplacementConsentMessage")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: both buffers are null-terminated UTF-16 strings that outlive the
+    // modal call; a null owner is valid for a top-level message box.
+    let result = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    answer_from_message_box(result)
+}
+
+/// Resolves the session's taskbar-replacement decision before the dock starts,
+/// asking the user on a brand-new install. `settings` is updated in place so
+/// the dock runs with the recorded answer.
+#[cfg(windows)]
+pub(crate) fn resolve_at_startup(settings: &mut DockSettings) {
+    let replace = if settings.taskbar_replacement_consent_required() {
+        let answer = if headless_requested() {
+            ConsentAnswer::Unavailable
+        } else {
+            prompt()
+        };
+        let outcome = apply_consent_answer(settings, answer);
+        opentaskbar_core::log::info(format!(
+            "Taskbar replacement consent: {answer:?} (replace={}).",
+            outcome.replace_taskbar
+        ));
+        if outcome.persist {
+            let path = opentaskbar_core::paths::settings_path();
+            if let Err(error) =
+                opentaskbar_core::settings::save_preserving_unreadable(&path, settings)
+            {
+                opentaskbar_core::log::warn(format!(
+                    "Could not save the taskbar replacement answer: {error}"
+                ));
+            }
+        }
+        outcome.replace_taskbar
+    } else {
+        settings.replace_windows_taskbar
+    };
+    REPLACE_WINDOWS_TASKBAR.store(replace, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_box_results_map_to_answers() {
+        assert_eq!(answer_from_message_box(6), ConsentAnswer::Accepted);
+        assert_eq!(answer_from_message_box(7), ConsentAnswer::Declined);
+        assert_eq!(answer_from_message_box(0), ConsentAnswer::Unavailable);
+        assert_eq!(answer_from_message_box(2), ConsentAnswer::Unavailable);
+    }
+
+    #[test]
+    fn accepting_persists_consent_and_replaces_the_taskbar() {
+        let mut settings = DockSettings::default();
+        let outcome = apply_consent_answer(&mut settings, ConsentAnswer::Accepted);
+        assert_eq!(
+            outcome,
+            ConsentOutcome {
+                persist: true,
+                replace_taskbar: true
+            }
+        );
+        assert!(settings.taskbar_replacement_consented);
+        assert!(settings.replace_windows_taskbar);
+        assert!(!settings.taskbar_replacement_consent_required());
+    }
+
+    #[test]
+    fn declining_persists_the_answer_and_keeps_the_native_taskbar() {
+        let mut settings = DockSettings::default();
+        let outcome = apply_consent_answer(&mut settings, ConsentAnswer::Declined);
+        assert_eq!(
+            outcome,
+            ConsentOutcome {
+                persist: true,
+                replace_taskbar: false
+            }
+        );
+        assert!(settings.taskbar_replacement_consented);
+        assert!(!settings.replace_windows_taskbar);
+        assert!(!settings.taskbar_replacement_consent_required());
+    }
+
+    #[test]
+    fn unavailable_dialog_never_hides_the_taskbar_and_asks_again_later() {
+        let mut settings = DockSettings::default();
+        let outcome = apply_consent_answer(&mut settings, ConsentAnswer::Unavailable);
+        assert_eq!(
+            outcome,
+            ConsentOutcome {
+                persist: false,
+                replace_taskbar: false
+            }
+        );
+        assert!(settings.taskbar_replacement_consent_required());
+    }
+}

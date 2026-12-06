@@ -18,6 +18,11 @@ impl DockWndProcGuard {
             }
         })
     }
+
+    /// True while a `wnd_proc` frame for `hwnd` is running on this thread.
+    pub(crate) fn is_entered(hwnd: usize) -> bool {
+        DOCK_WNDPROC_ACTIVE.with(|active| active.borrow().contains(&hwnd))
+    }
 }
 impl Drop for DockWndProcGuard {
     fn drop(&mut self) {

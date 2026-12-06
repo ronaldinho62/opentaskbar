@@ -14,9 +14,11 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
+#[cfg(not(feature = "store"))]
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::os::windows::process::CommandExt;
+#[cfg(not(feature = "store"))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -42,6 +44,9 @@ unsafe extern "system" {
 const WAIT_OBJECT_0: u32 = 0;
 
 // build.rs compiles the PE for this exact target arch and exports its path.
+// Store builds never embed an unsigned PE and instead launch the packaged
+// side-by-side OpenTaskbarWatchdog.exe next to OpenTaskBar.exe.
+#[cfg(not(feature = "store"))]
 const WATCHDOG_BYTES: &[u8] = include_bytes!(env!("OT_WATCHDOG_EXE"));
 const EVENT_PREFIX: &str = r"Local\OpenTaskbar.CleanExit.";
 const HEARTBEAT_PREFIX: &str = r"Local\OpenTaskbar.Heartbeat.";
@@ -172,6 +177,7 @@ fn create_event(name: &str, manual_reset: bool) -> Option<EventHandle> {
 
 /// Byte-exact update check. A file with the right length but different bytes is
 /// stale/corrupt and must be rewritten (`SequenceEqual` parity).
+#[cfg(not(feature = "store"))]
 fn needs_watchdog_refresh(existing: Option<&[u8]>, expected: &[u8]) -> bool {
     existing != Some(expected)
 }
@@ -179,10 +185,12 @@ fn needs_watchdog_refresh(existing: Option<&[u8]>, expected: &[u8]) -> bool {
 /// App-directory priority, but only for a byte-identical PE. A stale or
 /// wrong-architecture file left beside the EXE must never silently replace the
 /// architecture-matched binary built by `build.rs`.
+#[cfg(not(feature = "store"))]
 fn app_dir_watchdog_matches(path: &Path) -> bool {
     fs::read(path).is_ok_and(|bytes| bytes == WATCHDOG_BYTES)
 }
 
+#[cfg(not(feature = "store"))]
 fn select_watchdog_path(app_dir_candidate: Option<PathBuf>, data_dir_path: PathBuf) -> PathBuf {
     app_dir_candidate
         .filter(|path| app_dir_watchdog_matches(path))
@@ -196,6 +204,7 @@ fn app_dir_watchdog() -> Option<PathBuf> {
         .map(|dir| dir.join("OpenTaskbarWatchdog.exe"))
 }
 
+#[cfg(not(feature = "store"))]
 fn ensure_watchdog_exe() -> Option<PathBuf> {
     let data_dir = opentaskbar_core::paths::shared_app_data_dir();
     let data_path = opentaskbar_core::paths::watchdog_path();
@@ -216,6 +225,33 @@ fn ensure_watchdog_exe() -> Option<PathBuf> {
         }
     }
     path.exists().then_some(path)
+}
+
+/// Store/MSIX builds only launch the signed side-by-side binary shipped next to
+/// `OpenTaskBar.exe` and never drop an executable into `%LOCALAPPDATA%`.
+#[cfg(feature = "store")]
+fn select_packaged_watchdog_path(app_dir_candidate: Option<PathBuf>) -> Option<PathBuf> {
+    app_dir_candidate.filter(|path| path.is_file())
+}
+
+#[cfg(feature = "store")]
+fn ensure_watchdog_exe() -> Option<PathBuf> {
+    let candidate = app_dir_watchdog();
+    let resolved = select_packaged_watchdog_path(candidate.clone());
+    if resolved.is_none() {
+        match candidate {
+            Some(path) => log::warn(format!(
+                "Packaged OpenTaskbarWatchdog.exe not found next to executable ({}); \
+                 skipping watchdog launch in Store build.",
+                path.display()
+            )),
+            None => log::warn(
+                "Could not resolve executable directory for packaged OpenTaskbarWatchdog.exe; \
+                 skipping watchdog launch in Store build.",
+            ),
+        }
+    }
+    resolved
 }
 
 /// Pulses the named heartbeat event until `stop` is set. Factored out of the
@@ -260,6 +296,7 @@ pub fn arm() {
         return;
     }
     let Some(exe) = ensure_watchdog_exe() else {
+        #[cfg(not(feature = "store"))]
         log::warn("Failed to materialize native OpenTaskbarWatchdog.exe.");
         return;
     };

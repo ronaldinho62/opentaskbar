@@ -110,6 +110,7 @@ fn write_cache_key_incorporates_visual_side_channel_hints() {
         position_text: "0:10".to_owned(),
         duration_text: "3:45".to_owned(),
         progress: 0.05,
+        time_left: None,
     };
     crate::widgets::set_chip_media_hint(crate::widgets::MediaChipHint {
         playing: false,

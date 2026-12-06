@@ -250,15 +250,43 @@ pub fn compute_menu_width_dips_with_formats(
     }
 }
 
-/// Uploads a straight-BGRA32 app icon into a D2D bitmap and draws it in the
-/// row's icon column. The bitmap is render-target-bound, so it is created per
-/// paint (the payload is small, ~16 KiB, and only app-labelled rows carry one).
+/// Computes the pixel-snapped DIP destination rect for a menu row bitmap icon.
+///
+/// Matches the 16 DIP optical weight of Windows 11 context menu icons and
+/// centers the bitmap inside the same 24 DIP icon column (`left + 6 .. left + 30`)
+/// used by Fluent glyphs so mixed glyph/bitmap rows align cleanly across DPIs.
+#[must_use]
+pub(crate) fn menu_item_image_rect(left: f32, top: f32, bottom: f32, dpi: f32) -> D2D_RECT_F {
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi.max(0.5)
+    } else {
+        1.0
+    };
+    let row_h = (bottom - top).max(0.0);
+    let max_side = (row_h - 8.0).clamp(12.0, 22.0);
+    let side_dips = fonts::scaled_size(16.0).clamp(14.0, max_side);
+    // Snap size and top-left to physical pixels to avoid half-pixel resampling blur.
+    let side = ((side_dips * dpi).round().max(1.0)) / dpi;
+    let icon_left = ((left + 6.0 + (24.0 - side) * 0.5) * dpi).round() / dpi;
+    let icon_top = ((top + (row_h - side) * 0.5) * dpi).round() / dpi;
+    D2D_RECT_F {
+        left: icon_left,
+        top: icon_top,
+        right: icon_left + side,
+        bottom: icon_top + side,
+    }
+}
+
+/// Uploads a straight-BGRA32 app or Jump List icon into a D2D bitmap and draws
+/// it in the row's icon column. The bitmap is render-target-bound and released
+/// automatically when this function returns.
 fn draw_menu_item_image(
     rt: &ID2D1RenderTarget,
     image: &MenuBitmap,
     left: f32,
     top: f32,
     bottom: f32,
+    dpi: f32,
 ) {
     if !image.is_usable() {
         return;
@@ -298,14 +326,7 @@ fn draw_menu_item_image(
     }) else {
         return;
     };
-    let side = (bottom - top).clamp(12.0, 24.0);
-    let icon_left = left + 6.0;
-    let dst = D2D_RECT_F {
-        left: icon_left,
-        top: top + ((bottom - top) - side) * 0.5,
-        right: icon_left + side,
-        bottom: bottom - ((bottom - top) - side) * 0.5,
-    };
+    let dst = menu_item_image_rect(left, top, bottom, dpi);
     unsafe {
         rt.DrawBitmap(
             &bitmap,
@@ -356,6 +377,10 @@ pub fn draw_menu_entries_rt(
     fmts: &MenuTextFormats,
     entries: &[MenuEntry],
     row_rects: &[Option<RECT>],
+    top_count: usize,
+    top_content_h: i32,
+    top_viewport_h: i32,
+    divider_y: Option<i32>,
     is_dark: bool,
     acrylic: bool,
     transparent_glass_bg: bool,
@@ -420,21 +445,13 @@ pub fn draw_menu_entries_rt(
     let row_h_dips = (row_h_px as f32) * inv_dpi;
     let scroll_dips = (scroll_y.max(0) as f32) * inv_dpi;
     let viewport_h_dips = (viewport_h.max(1) as f32) * inv_dpi;
+    let top_viewport_h_dips = (top_viewport_h.max(0) as f32) * inv_dpi;
+    let split = top_count.min(entries.len());
 
     unsafe {
         if !transparent_glass_bg {
             rt.Clear(Some(&clear_col));
         }
-
-        // Rows are laid out in full content space but drawn in the capped
-        // viewport. Clip so a partially scrolled row never bleeds past the rim.
-        let clip = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: width_dips,
-            bottom: height_dips.min(viewport_h_dips),
-        };
-        rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
         let hover_br = rt.CreateSolidColorBrush(&hover_col, None)?;
         let danger_hover_br = rt.CreateSolidColorBrush(&danger_hover_col, None)?;
@@ -447,267 +464,287 @@ pub fn draw_menu_entries_rt(
         let sep_br = rt.CreateSolidColorBrush(&sep_col, None)?;
         let accent_br = rt.CreateSolidColorBrush(&accent_col, None)?;
 
-        let mut y_px = pad_y_px;
-        for (idx, entry) in entries.iter().enumerate() {
-            match entry {
-                MenuEntry::Item {
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                    ..
-                } => {
-                    let (left, top_content, right, bottom_content) =
-                        if let Some(rc) = row_rects.get(idx).copied().flatten() {
-                            y_px = rc.bottom;
-                            let l = (rc.left as f32) * inv_dpi;
-                            let r = (width_dips - pad_x_dips).max(l);
-                            (
-                                l,
-                                (rc.top as f32) * inv_dpi,
-                                r,
-                                (rc.bottom as f32) * inv_dpi,
-                            )
-                        } else {
-                            let t = (y_px as f32) * inv_dpi;
-                            y_px += row_h_px;
-                            let r = (width_dips - pad_x_dips).max(pad_x_dips);
-                            (pad_x_dips, t, r, t + row_h_dips)
-                        };
-                    let Some((top, bottom)) = visible_row_bounds_dips(
-                        top_content,
-                        bottom_content,
-                        scroll_dips,
-                        viewport_h_dips,
-                    ) else {
-                        continue;
-                    };
-                    let (hovered, keyboard_focused) =
-                        menu_row_emphasis(idx, pointer_hover, keyboard_focus);
-                    if hovered {
-                        let rr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left,
-                                top,
-                                right,
-                                bottom,
-                            },
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        rt.FillRoundedRectangle(
-                            &rr,
-                            if *destructive {
-                                &danger_hover_br
+        let draw_section = |range: std::ops::Range<usize>,
+                            section_scroll_dips: f32,
+                            clip_top_dips: f32,
+                            clip_bottom_dips: f32,
+                            initial_y_px: i32| {
+            let clip = D2D_RECT_F {
+                left: 0.0,
+                top: clip_top_dips,
+                right: width_dips,
+                bottom: clip_bottom_dips,
+            };
+            rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            let mut y_px = initial_y_px;
+            for idx in range {
+                let entry = &entries[idx];
+                match entry {
+                    MenuEntry::Item {
+                        icon,
+                        image,
+                        label,
+                        shortcut,
+                        destructive,
+                        ..
+                    } => {
+                        let (left, top_content, right, bottom_content) =
+                            if let Some(rc) = row_rects.get(idx).copied().flatten() {
+                                y_px = rc.bottom;
+                                let l = (rc.left as f32) * inv_dpi;
+                                let r = (width_dips - pad_x_dips).max(l);
+                                (
+                                    l,
+                                    (rc.top as f32) * inv_dpi,
+                                    r,
+                                    (rc.bottom as f32) * inv_dpi,
+                                )
                             } else {
-                                &hover_br
-                            },
-                        );
-                        if *destructive {
-                            rt.DrawRoundedRectangle(&rr, &danger_hover_border_br, 1.0, None);
+                                let t = (y_px as f32) * inv_dpi;
+                                y_px += row_h_px;
+                                let r = (width_dips - pad_x_dips).max(pad_x_dips);
+                                (pad_x_dips, t, r, t + row_h_dips)
+                            };
+                        let Some((top, bottom)) = visible_row_bounds_dips(
+                            top_content,
+                            bottom_content,
+                            section_scroll_dips,
+                            clip_bottom_dips,
+                        ) else {
+                            continue;
+                        };
+                        if bottom <= clip_top_dips {
+                            continue;
                         }
-                        if keyboard_focused {
-                            rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
+                        let (hovered, keyboard_focused) =
+                            menu_row_emphasis(idx, pointer_hover, keyboard_focus);
+                        if hovered {
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left,
+                                    top,
+                                    right,
+                                    bottom,
+                                },
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            rt.FillRoundedRectangle(
+                                &rr,
+                                if *destructive {
+                                    &danger_hover_br
+                                } else {
+                                    &hover_br
+                                },
+                            );
+                            if *destructive {
+                                rt.DrawRoundedRectangle(&rr, &danger_hover_border_br, 1.0, None);
+                            }
+                            if keyboard_focused {
+                                rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
+                            }
                         }
-                    }
 
-                    let active_danger = *destructive && hovered;
-                    let glyph_brush = if active_danger {
-                        &danger_br
-                    } else if *destructive {
-                        &danger_idle_br
-                    } else if hovered {
-                        &text_br
-                    } else {
-                        &icon_br
-                    };
-                    if let Some(image) = image.as_ref().filter(|img| img.is_usable()) {
-                        draw_menu_item_image(rt, image, left, top, bottom);
-                    } else {
-                        draw_menu_icon_glyph(rt, fmts, *icon, left, top, bottom, glyph_brush);
-                    }
-
-                    let label_w: Vec<u16> = label.encode_utf16().collect();
-                    let text_rect = D2D_RECT_F {
-                        left: left + 36.0,
-                        top,
-                        right: (right - 10.0).max(left + 36.0),
-                        bottom,
-                    };
-                    let label_right = match shortcut.as_deref() {
-                        Some(sc) if !sc.is_empty() => {
-                            let sc_w = measure_text_width_dwrite(&fmts.dwrite, &fmts.hint_fmt, sc)
-                                .unwrap_or_else(|| {
-                                    estimate_text_width_dips(sc, fonts::scaled_size(11.0))
-                                });
-                            (text_rect.right - sc_w - MENU_LABEL_SHORTCUT_GAP_DIPS)
-                                .max(text_rect.left + 20.0)
-                        }
-                        _ => text_rect.right,
-                    };
-                    let label_rect = D2D_RECT_F {
-                        right: label_right.min(text_rect.right),
-                        ..text_rect
-                    };
-                    rt.DrawText(
-                        &label_w,
-                        &fmts.text_fmt,
-                        &label_rect,
-                        if active_danger {
+                        let active_danger = *destructive && hovered;
+                        let glyph_brush = if active_danger {
                             &danger_br
                         } else if *destructive {
                             &danger_idle_br
-                        } else {
+                        } else if hovered {
                             &text_br
-                        },
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                        } else {
+                            &icon_br
+                        };
+                        if let Some(image) = image.as_ref().filter(|img| img.is_usable()) {
+                            draw_menu_item_image(rt, image, left, top, bottom, dpi);
+                        } else {
+                            draw_menu_icon_glyph(rt, fmts, *icon, left, top, bottom, glyph_brush);
+                        }
 
-                    if let Some(sc) = shortcut {
-                        let sc_w: Vec<u16> = sc.encode_utf16().collect();
+                        let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let text_rect = D2D_RECT_F {
+                            left: left + 36.0,
+                            top,
+                            right: (right - 10.0).max(left + 36.0),
+                            bottom,
+                        };
+                        let label_right = match shortcut.as_deref() {
+                            Some(sc) if !sc.is_empty() => {
+                                let sc_w =
+                                    measure_text_width_dwrite(&fmts.dwrite, &fmts.hint_fmt, sc)
+                                        .unwrap_or_else(|| {
+                                            estimate_text_width_dips(sc, fonts::scaled_size(11.0))
+                                        });
+                                (text_rect.right - sc_w - MENU_LABEL_SHORTCUT_GAP_DIPS)
+                                    .max(text_rect.left + 20.0)
+                            }
+                            _ => text_rect.right,
+                        };
+                        let label_rect = D2D_RECT_F {
+                            right: label_right.min(text_rect.right),
+                            ..text_rect
+                        };
                         rt.DrawText(
-                            &sc_w,
-                            &fmts.hint_fmt,
+                            &label_w,
+                            &fmts.text_fmt,
+                            &label_rect,
+                            if active_danger {
+                                &danger_br
+                            } else if *destructive {
+                                &danger_idle_br
+                            } else {
+                                &text_br
+                            },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+
+                        if let Some(sc) = shortcut {
+                            let sc_w: Vec<u16> = sc.encode_utf16().collect();
+                            rt.DrawText(
+                                &sc_w,
+                                &fmts.hint_fmt,
+                                &text_rect,
+                                &hint_br,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    }
+                    MenuEntry::Submenu { icon, label, .. } => {
+                        let (left, top_content, right, bottom_content) =
+                            if let Some(rc) = row_rects.get(idx).copied().flatten() {
+                                y_px = rc.bottom;
+                                let l = (rc.left as f32) * inv_dpi;
+                                let r = (width_dips - pad_x_dips).max(l);
+                                (
+                                    l,
+                                    (rc.top as f32) * inv_dpi,
+                                    r,
+                                    (rc.bottom as f32) * inv_dpi,
+                                )
+                            } else {
+                                let t = (y_px as f32) * inv_dpi;
+                                y_px += row_h_px;
+                                let r = (width_dips - pad_x_dips).max(pad_x_dips);
+                                (pad_x_dips, t, r, t + row_h_dips)
+                            };
+                        let Some((top, bottom)) = visible_row_bounds_dips(
+                            top_content,
+                            bottom_content,
+                            section_scroll_dips,
+                            clip_bottom_dips,
+                        ) else {
+                            continue;
+                        };
+                        if bottom <= clip_top_dips {
+                            continue;
+                        }
+                        let (highlighted, keyboard_focused) =
+                            menu_row_emphasis(idx, pointer_hover, keyboard_focus);
+                        let active = highlighted || open_submenu_idx == Some(idx);
+                        if active {
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left,
+                                    top,
+                                    right,
+                                    bottom,
+                                },
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            };
+                            rt.FillRoundedRectangle(&rr, &hover_br);
+                            if keyboard_focused {
+                                rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
+                            }
+                        }
+
+                        draw_menu_icon_glyph(
+                            rt,
+                            fmts,
+                            *icon,
+                            left,
+                            top,
+                            bottom,
+                            if active { &text_br } else { &icon_br },
+                        );
+
+                        let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let text_rect = D2D_RECT_F {
+                            left: left + 36.0,
+                            top,
+                            right: (right - 24.0).max(left + 36.0),
+                            bottom,
+                        };
+                        rt.DrawText(
+                            &label_w,
+                            &fmts.text_fmt,
                             &text_rect,
-                            &hint_br,
+                            &text_br,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+
+                        let chev_w: Vec<u16> = "\u{E76C}".encode_utf16().collect();
+                        rt.DrawText(
+                            &chev_w,
+                            &fmts.chevron_fmt,
+                            &D2D_RECT_F {
+                                left: (right - 24.0).max(left),
+                                top,
+                                right: (right - 8.0).max(left),
+                                bottom,
+                            },
+                            if open_submenu_idx == Some(idx) {
+                                &accent_br
+                            } else {
+                                &hint_br
+                            },
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
-                }
-                MenuEntry::Submenu { icon, label, .. } => {
-                    let (left, top_content, right, bottom_content) =
-                        if let Some(rc) = row_rects.get(idx).copied().flatten() {
-                            y_px = rc.bottom;
-                            let l = (rc.left as f32) * inv_dpi;
-                            let r = (width_dips - pad_x_dips).max(l);
-                            (
-                                l,
-                                (rc.top as f32) * inv_dpi,
-                                r,
-                                (rc.bottom as f32) * inv_dpi,
-                            )
-                        } else {
-                            let t = (y_px as f32) * inv_dpi;
-                            y_px += row_h_px;
-                            let r = (width_dips - pad_x_dips).max(pad_x_dips);
-                            (pad_x_dips, t, r, t + row_h_dips)
-                        };
-                    let Some((top, bottom)) = visible_row_bounds_dips(
-                        top_content,
-                        bottom_content,
-                        scroll_dips,
-                        viewport_h_dips,
-                    ) else {
-                        continue;
-                    };
-                    let (highlighted, keyboard_focused) =
-                        menu_row_emphasis(idx, pointer_hover, keyboard_focus);
-                    let active = highlighted || open_submenu_idx == Some(idx);
-                    if active {
-                        let rr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left,
-                                top,
-                                right,
-                                bottom,
-                            },
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        };
-                        rt.FillRoundedRectangle(&rr, &hover_br);
-                        if keyboard_focused {
-                            rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
+                    MenuEntry::Separator => {
+                        let sy = ((y_px as f32 + sep_h_px as f32 * 0.5).floor() + 0.5) * inv_dpi
+                            - section_scroll_dips;
+                        y_px += sep_h_px;
+                        if sy < clip_top_dips || sy >= clip_bottom_dips {
+                            continue;
                         }
+                        rt.DrawLine(
+                            Vector2 {
+                                X: pad_x_dips + 8.0,
+                                Y: sy,
+                            },
+                            Vector2 {
+                                X: (width_dips - pad_x_dips - 8.0).max(pad_x_dips + 8.0),
+                                Y: sy,
+                            },
+                            &sep_br,
+                            inv_dpi,
+                            None,
+                        );
                     }
-
-                    draw_menu_icon_glyph(
-                        rt,
-                        fmts,
-                        *icon,
-                        left,
-                        top,
-                        bottom,
-                        if active { &text_br } else { &icon_br },
-                    );
-
-                    let label_w: Vec<u16> = label.encode_utf16().collect();
-                    let text_rect = D2D_RECT_F {
-                        left: left + 36.0,
-                        top,
-                        right: (right - 24.0).max(left + 36.0),
-                        bottom,
-                    };
-                    rt.DrawText(
-                        &label_w,
-                        &fmts.text_fmt,
-                        &text_rect,
-                        &text_br,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let chev_w: Vec<u16> = "\u{E76C}".encode_utf16().collect();
-                    rt.DrawText(
-                        &chev_w,
-                        &fmts.chevron_fmt,
-                        &D2D_RECT_F {
-                            left: (right - 24.0).max(left),
-                            top,
-                            right: (right - 8.0).max(left),
-                            bottom,
-                        },
-                        if open_submenu_idx == Some(idx) {
-                            &accent_br
-                        } else {
-                            &hint_br
-                        },
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-                MenuEntry::Separator => {
-                    let sy = ((y_px as f32 + sep_h_px as f32 * 0.5).floor() + 0.5) * inv_dpi
-                        - scroll_dips;
-                    if sy < 0.0 || sy >= viewport_h_dips {
-                        continue;
-                    }
-                    rt.DrawLine(
-                        Vector2 {
-                            X: pad_x_dips + 8.0,
-                            Y: sy,
-                        },
-                        Vector2 {
-                            X: (width_dips - pad_x_dips - 8.0).max(pad_x_dips + 8.0),
-                            Y: sy,
-                        },
-                        &sep_br,
-                        inv_dpi,
-                        None,
-                    );
-                    y_px += sep_h_px;
                 }
             }
-        }
 
-        rt.PopAxisAlignedClip();
+            rt.PopAxisAlignedClip();
+        };
 
-        let content_h = (entries
-            .iter()
-            .map(|entry| match entry {
-                MenuEntry::Separator => sep_h_px,
-                _ => row_h_px,
-            })
-            .sum::<i32>()
-            + pad_y_px * 2)
-            .max(viewport_h);
-        if content_h > viewport_h {
-            let track_h = (viewport_h_dips - 12.0).max(1.0);
-            let thumb_h = (track_h * viewport_h as f32 / content_h as f32)
+        // 1. Scrollable top section.
+        let top_clip_bottom = height_dips.min(top_viewport_h_dips);
+        draw_section(0..split, scroll_dips, 0.0, top_clip_bottom, pad_y_px);
+
+        // 2. Scrollbar thumb strictly inside the scrollable top region.
+        let effective_top_content_h = top_content_h.max(top_viewport_h);
+        if effective_top_content_h > top_viewport_h && top_viewport_h > 0 {
+            let track_h = (top_viewport_h_dips - 12.0).max(1.0);
+            let thumb_h = (track_h * top_viewport_h as f32 / effective_top_content_h as f32)
                 .clamp(12.0_f32.min(track_h), track_h);
-            let offset = (scroll_y as f32 / (content_h - viewport_h) as f32).clamp(0.0, 1.0);
+            let offset = (scroll_y as f32 / (effective_top_content_h - top_viewport_h) as f32)
+                .clamp(0.0, 1.0);
             let top = 6.0 + (track_h - thumb_h) * offset;
             let thumb = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -720,6 +757,33 @@ pub fn draw_menu_entries_rt(
                 radiusY: 1.5,
             };
             rt.FillRoundedRectangle(&thumb, &hint_br);
+        }
+
+        // 3. Fixed divider and non-scrolling bottom footer section (when present).
+        if let Some(dy) = divider_y {
+            let sy = ((dy as f32 + sep_h_px as f32 * 0.5).floor() + 0.5) * inv_dpi;
+            rt.DrawLine(
+                Vector2 {
+                    X: pad_x_dips + 8.0,
+                    Y: sy,
+                },
+                Vector2 {
+                    X: (width_dips - pad_x_dips - 8.0).max(pad_x_dips + 8.0),
+                    Y: sy,
+                },
+                &sep_br,
+                inv_dpi,
+                None,
+            );
+            if split < entries.len() {
+                draw_section(
+                    split..entries.len(),
+                    0.0,
+                    top_clip_bottom,
+                    height_dips.min(viewport_h_dips),
+                    dy + sep_h_px,
+                );
+            }
         }
 
         // Draw a crisp rounded outline matching Win11 `DWMWCP_ROUND` (8 DIP radius):

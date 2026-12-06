@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "OpenTaskbar 运行时隐藏 Windows 任务栏。更改将在重新启动 OpenTaskbar 后生效。",
     "SettingsPageAnimationsDescription": "选择并调整停靠栏图标的效果。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "按下音量键时，显示 Dynamic Island 的音量浮层。",
     "SettingDescTrayPinsInFlyoutOnly": "固定的后台应用显示在后台应用菜单顶部，而不是任务栏上。",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "选择天气温度单位（摄氏度或华氏度）。",
     "SettingDescWeatherCountry": "选择用于筛选天气城市的国家或地区。",
     "SettingDescWeatherCity": "选择天气小组件中显示的城市。",
+    "SettingDescWeatherDetectLocation": "使用 Windows 位置服务。必要时会将您的坐标发送到 api.bigdatacloud.net 以确定您所在的城市。",
     "SettingDescWeatherRefreshCities": "重新加载所选国家的城市列表。",
     "SettingDescAiUsageCursorAccount": "连接或断开 Cursor 账户以跟踪使用额度。",
     "SettingDescAiUsageAccount": "管理此 AI 提供商的 API 密钥或登录状态。",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "调整 Dock 及其图标的整体大小。",
     "SettingDescDockIconScale": "放大或缩小停靠栏图标，而不改变停靠栏本身。",
     "SettingDescAiUsageCompact": "将 AI 限额显示为徽标和 5 小时限额的剩余量。将鼠标悬停在上面即可展开。",
+    "SettingDescMediaCompact": "将正在播放的媒体显示为专辑封面和声波。将鼠标悬停在上面可查看标题、艺术家和剩余时间。",
     "SettingDescDockIconPadding": "调整 Dock 上图标之间的水平间距。",
     "SettingDescResetDockWidth": "将 Dock 宽度重置为自动默认大小。",
     "SettingDescLayoutFullWidth": "将 Dock 拉伸至显示器全宽。",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "在已连接的显示器上统一管理 Dock 和灵动岛的布局。"
   },
   "other": {
+    "ReplaceWindowsTaskbar": "替换 Windows 任务栏",
     "TaskViewButtonColor": "任务视图图标颜色",
     "AnimMagnifySection": "悬停放大",
     "AnimMagnifySize": "放大后的大小",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "在小组件中",
     "WheelVolume": "滚轮调节音量",
     "WheelVolumeDescription": "在声音小组件上滚动鼠标滚轮可调节音量。",
+    "StoreUpdates": "Microsoft Store 更新",
     "CheckUpdatesSetting": "自动检查可用版本更新",
     "CheckUpdatesSettingDescription": "当有新版本的 OpenTaskbar 可用时通知。",
     "Country": "国家/地区",
@@ -511,6 +516,7 @@
     "SourceCode": "源代码",
     "Gradient": "渐变",
     "Preferences": "首选项",
+    "PrivacyPolicy": "隐私政策",
     "About": "关于",
     "Windows": "Windows",
     "Today": "今天",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "紧凑显示 AI 用量",
+    "WidgetMediaCompact": "紧凑媒体",
     "WidgetDeviceHeadset": "耳机",
     "WidgetDeviceGamepad": "游戏手柄",
     "WidgetDeviceSpeaker": "扬声器",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "无法读取备份",
     "BackupSummary": "备份摘要",
     "BackupValid": "备份有效",
+    "OpenMicrosoftStore": "打开 Microsoft Store",
     "OpenRepository": "打开仓库",
     "SearchMatchesCount": "匹配结果",
     "SearchSectionDockUtilities": "任务栏工具",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "今天",
     "WeatherForecast3Days": "未来 3 天天气预报",
     "WeatherCity": "天气城市",
-    "WeatherCityHint": "留空以使用 Windows 位置服务。",
+    "WeatherCityHint": "请选择要查看天气的城市。",
+    "WeatherDetectLocation": "检测位置",
     "NetworkDownload": "下载",
     "NetworkUpload": "上传",
     "NetworkTotalReceived": "总下载量",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "任务栏宽度 (px)",
     "TrayAppNameFallback": "应用",
     "TrayFallbackAppName": "应用",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "要替换 Windows 任务栏吗？",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar 可以隐藏 Windows 任务栏，并用 Dock 代替它。\n\n退出 OpenTaskbar 时，Windows 任务栏会自动恢复；你也可以随时在设置中使用“还原 Windows 任务栏”将其恢复。\n\n选择“是”隐藏 Windows 任务栏，或选择“否”保留它并同时使用 Dock。"
   },
   "themes": {
     "Theme": "主题",

@@ -40,6 +40,7 @@ pub mod icon_cache;
 pub mod icon_pack;
 pub use opentaskbar_core::json as json_ext;
 pub mod jumplist;
+pub mod live_tray;
 pub mod logon_task;
 pub mod net_monitor;
 pub mod notification_listener;

@@ -61,10 +61,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSystemMenu,
     GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, MF_BYPOSITION, SW_SHOW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowPos,
-    ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SYSCOMMAND,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use opentaskbar_core::settings::{DockSettings, SurfaceBackground, clear_crystal_tint_alpha};
@@ -83,6 +84,9 @@ use opentaskbar_core::placement::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Posted by background icon loaders to wake the open popup menu when new
+/// Jump List bitmaps are ready on `MenuSession::icon_rx`.
+pub(crate) const WM_MENU_ICONS_READY: u32 = 0x8001;
 const DWMWCP_ROUND: u32 = 2;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Windows 11 Acrylic backdrop
@@ -102,6 +106,47 @@ const MENU_MAX_H_DIPS: f32 = 600.0;
 /// Time the pointer is allowed to travel from a parent row into the submenu
 /// before the submenu is considered abandoned.
 const SUBMENU_HOVER_GRACE_MS: u64 = 200;
+
+/// Asynchronous icon update delivered to an open popup menu: `(entry_id, bitmap)`.
+pub type MenuIconUpdate = (u32, MenuBitmap);
+
+/// Callback invoked once the popup menu HWND exists, receiving `(root_hwnd, dpi, tx, cancel)`
+/// so callers can resolve icons off the UI thread and post [`WM_MENU_ICONS_READY`].
+pub type MenuIconLoader = Box<
+    dyn FnOnce(usize, f32, std::sync::mpsc::Sender<MenuIconUpdate>, std::sync::Arc<AtomicBool>)
+        + Send,
+>;
+
+/// Applies incoming icon updates to matching `MenuEntry::Item` rows (top-level
+/// and inside nested submenus). Returns `true` if any visible entry changed.
+pub(crate) fn apply_menu_icon_updates(
+    entries: &mut [MenuEntry],
+    updates: &[MenuIconUpdate],
+) -> bool {
+    if updates.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for entry in entries {
+        match entry {
+            MenuEntry::Item { id, image, .. } => {
+                if let Some((_, bitmap)) = updates.iter().rev().find(|(uid, _)| *uid == *id)
+                    && bitmap.is_usable()
+                {
+                    *image = Some(bitmap.clone());
+                    changed = true;
+                }
+            }
+            MenuEntry::Submenu { items, .. } => {
+                if apply_menu_icon_updates(items, updates) {
+                    changed = true;
+                }
+            }
+            MenuEntry::Separator => {}
+        }
+    }
+    changed
+}
 
 /// Optional icon image for a menu row, supplied by the caller when the row
 /// should show an app's own button image instead of a Fluent glyph. Pixels are
@@ -379,11 +424,18 @@ pub(crate) struct MenuPane {
     acrylic: bool,
     screen_rect: RECT,
     entries: Vec<MenuEntry>,
-    /// Full, unscrolled content height in physical pixels (all rows).
-    content_h: i32,
-    /// Viewport height in physical pixels; the HWND is never taller than this.
+    /// Number of entries in the scrollable top section (the remainder, if any,
+    /// belong to the fixed non-scrolling bottom section).
+    top_count: usize,
+    /// Full, unscrolled content height of the top section in physical pixels.
+    top_content_h: i32,
+    /// Visible viewport height of the top section in physical pixels.
+    top_viewport_h: i32,
+    /// Pane-local Y coordinate of the fixed divider between top and bottom sections.
+    divider_y: Option<i32>,
+    /// Total viewport height of the pane window in physical pixels.
     viewport_h: i32,
-    /// Scroll offset in physical pixels into `content_h`.
+    /// Scroll offset in physical pixels into `top_content_h`.
     scroll_y: i32,
     row_rects: Vec<Option<RECT>>,
     hovered: Option<usize>,
@@ -398,9 +450,30 @@ pub(crate) struct MenuPane {
     spatial_glass: Option<SpatialGlassHost>,
     dcomp_fg: Option<DCompForeground>,
     glass_formats: Option<MenuTextFormats>,
-    is_submenu: bool,
+    /// Nesting depth: `0` for the root popup menu, `1+` for cascading submenus.
+    depth: usize,
     border: BorderStyle,
     session: *mut MenuSession,
+}
+
+impl MenuPane {
+    fn is_submenu(&self) -> bool {
+        self.depth > 0
+    }
+}
+
+pub(crate) struct OpenSubmenu {
+    pane: Box<MenuPane>,
+    /// Monotonic open time, used for the parent-to-submenu travel grace window.
+    opened_at: Instant,
+    /// Row index in the parent pane that owns this submenu.
+    parent_idx: usize,
+    /// Cached parent pane rect (screen coords).
+    parent_pane_rect: RECT,
+    /// Cached visible anchor row rect (screen coords).
+    parent_row_rect: RECT,
+    /// Horizontal side on which this submenu opened relative to its parent.
+    side: PopupSide,
 }
 
 pub(crate) struct MenuSession {
@@ -410,15 +483,12 @@ pub(crate) struct MenuSession {
     is_dark: bool,
     border: BorderStyle,
     root: *mut MenuPane,
-    submenu: Option<Box<MenuPane>>,
-    /// Monotonic open time, used for the parent-to-submenu travel grace window.
-    submenu_opened_at: Option<Instant>,
-    /// Cached parent geometry (screen coords) so hover checks never need to
-    /// hold a borrow of `root` while closing the submenu.
-    submenu_parent_rect: Option<RECT>,
-    submenu_parent_row: Option<RECT>,
+    /// Cascading stack of open submenus: `submenus[0]` is a child of `root`,
+    /// `submenus[k]` is a child of `submenus[k - 1]`.
+    submenus: Vec<OpenSubmenu>,
     selected_id: Option<u32>,
     done: AtomicBool,
+    icon_rx: Option<std::sync::mpsc::Receiver<MenuIconUpdate>>,
 }
 
 use opentaskbar_core::wide;
@@ -480,37 +550,89 @@ impl MenuSession {
 }
 
 impl MenuSession {
-    fn close_submenu(&mut self) {
-        if let Some(mut sub) = self.submenu.take() {
-            destroy_pane(&mut sub);
+    fn pane_ptr_at_depth(&mut self, depth: usize) -> *mut MenuPane {
+        if depth == 0 {
+            self.root
+        } else {
+            self.submenus
+                .get_mut(depth - 1)
+                .map_or(std::ptr::null_mut(), |sub| &mut *sub.pane as *mut MenuPane)
         }
-        self.submenu_opened_at = None;
-        self.submenu_parent_rect = None;
-        self.submenu_parent_row = None;
-        if !self.root.is_null() {
-            let root = unsafe { &mut *self.root };
-            if root.open_submenu_idx.take().is_some() {
+    }
+
+    fn is_own_pane(&self, hwnd: HWND) -> bool {
+        if !self.root.is_null() && unsafe { (*self.root).hwnd == hwnd } {
+            return true;
+        }
+        self.submenus.iter().any(|sub| sub.pane.hwnd == hwnd)
+    }
+
+    /// Closes open submenus from `from_level` (0 = child of root) onward,
+    /// clearing `open_submenu_idx` on the parent pane at depth `from_level`.
+    fn close_submenus_from(&mut self, from_level: usize) {
+        while self.submenus.len() > from_level {
+            if let Some(mut sub) = self.submenus.pop() {
+                destroy_pane(&mut sub.pane);
+            }
+        }
+        let parent_ptr = self.pane_ptr_at_depth(from_level);
+        if !parent_ptr.is_null() {
+            let parent = unsafe { &mut *parent_ptr };
+            if parent.open_submenu_idx.take().is_some() {
                 unsafe {
-                    InvalidateRect(root.hwnd, std::ptr::null(), 0);
+                    InvalidateRect(parent.hwnd, std::ptr::null(), 0);
                 }
             }
         }
     }
 
-    fn open_submenu(&mut self, parent_idx: usize, items: Vec<MenuEntry>, row_rect: RECT) {
-        if self.root.is_null() || items.is_empty() {
+    /// Opens (or keeps) a cascading submenu attached to row `parent_idx` of the
+    /// pane at `parent_depth` (0 = root, 1+ = nested submenu).
+    fn open_submenu_from(
+        &mut self,
+        parent_depth: usize,
+        parent_idx: usize,
+        items: Vec<MenuEntry>,
+        focus_first: bool,
+    ) {
+        if self.root.is_null() || items.is_empty() || parent_depth >= NATIVE_MENU_MAX_DEPTH {
             return;
         }
-        // Snapshot before borrowing the root pane: `create_pane_window` can
-        // synchronously dispatch messages, so it must not borrow `self`.
+        let parent_ptr = self.pane_ptr_at_depth(parent_depth);
+        if parent_ptr.is_null() {
+            return;
+        }
+        // Snapshot immutable session info and parent geometry before creating
+        // any HWND (`create_pane_window` can synchronously dispatch messages).
         let info = self.info();
-        let root = unsafe { &mut *self.root };
-        if root.open_submenu_idx == Some(parent_idx) && self.submenu.is_some() {
+        let (already_open, parent_screen_rect, anchor_row_screen) = unsafe {
+            let parent = &*parent_ptr;
+            let already = parent.open_submenu_idx == Some(parent_idx)
+                && self.submenus.len() > parent_depth
+                && self.submenus[parent_depth].parent_idx == parent_idx;
+            (
+                already,
+                parent.screen_rect,
+                visible_row_screen_rect(parent, parent_idx),
+            )
+        };
+        if already_open {
+            if focus_first && let Some(child) = self.submenus.get_mut(parent_depth) {
+                child.pane.keyboard_index =
+                    selectable_indices(&child.pane.entries).first().copied();
+                unsafe {
+                    InvalidateRect(child.pane.hwnd, std::ptr::null(), 0);
+                }
+            }
             return;
         }
-        if let Some(mut old) = self.submenu.take() {
-            destroy_pane(&mut old);
-        }
+        let Some(anchor_row_screen) = anchor_row_screen else {
+            return;
+        };
+
+        // Close any existing submenu at this depth or deeper.
+        self.close_submenus_from(parent_depth);
+
         let sub_formats = create_menu_formats();
         let sub_width_dips = compute_menu_width_dips_with_formats(
             &items,
@@ -519,99 +641,239 @@ impl MenuSession {
             sub_formats.as_ref(),
         );
         let dpi = self.dpi.max(0.5);
-        let (sub_w, sub_content_h, _) = measure_entries(&items, sub_width_dips, dpi);
-        let (work_area, _) =
-            crate::ui::flyout::monitor_work_area_at(root.screen_rect.left, root.screen_rect.top);
+        let probe_x =
+            anchor_row_screen.left + (anchor_row_screen.right - anchor_row_screen.left) / 2;
+        let probe_y =
+            anchor_row_screen.top + (anchor_row_screen.bottom - anchor_row_screen.top) / 2;
+        let (work_area, _) = crate::ui::flyout::monitor_work_area_at(probe_x, probe_y);
         let margin = (8.0 * dpi).round() as i32;
-        // Submenus use the same capped viewport as root menus; a deeply nested
-        // menu never grows past the monitor it is shown on.
-        let sub_h = capped_viewport_height_px(
-            sub_content_h,
+        let layout = compute_menu_layout(
+            &items,
+            &[],
+            sub_width_dips,
             work_area.bottom.saturating_sub(work_area.top),
             margin,
             dpi,
         );
-        let pad_y = (PAD_Y_DIPS * dpi).round() as i32;
-        let ideal_y = root.screen_rect.top + row_rect.top - pad_y;
-        let placement = place_popup(PlacementRequest {
-            anchor: ScreenRect {
-                left: root.screen_rect.left,
-                top: root.screen_rect.top,
-                right: root.screen_rect.right,
-                bottom: root.screen_rect.bottom,
+        let preferred_side = if parent_depth == 0 {
+            PopupSide::Right
+        } else {
+            self.submenus
+                .get(parent_depth - 1)
+                .map_or(PopupSide::Right, |parent_sub| parent_sub.side)
+        };
+        let placement = compute_submenu_placement(
+            ScreenRect {
+                left: parent_screen_rect.left,
+                top: parent_screen_rect.top,
+                right: parent_screen_rect.right,
+                bottom: parent_screen_rect.bottom,
             },
-            work_area: ScreenRect {
+            ScreenRect {
+                left: anchor_row_screen.left,
+                top: anchor_row_screen.top,
+                right: anchor_row_screen.right,
+                bottom: anchor_row_screen.bottom,
+            },
+            layout.menu_w,
+            layout.viewport_h,
+            ScreenRect {
                 left: work_area.left,
                 top: work_area.top,
                 right: work_area.right,
                 bottom: work_area.bottom,
             },
-            popup_width: sub_w,
-            popup_height: sub_h,
-            preferred_side: PopupSide::Right,
-            alignment: PopupAlignment::At(ideal_y),
-            gap: 0,
-            margin,
-            flip_when_needed: true,
-        });
+            dpi,
+            preferred_side,
+        );
 
-        if let Some(sub_pane) = create_pane_window(
+        let initial_keyboard = if focus_first {
+            selectable_indices(&items).first().copied()
+        } else {
+            None
+        };
+        if let Some(mut sub_pane) = create_pane_window(
             info,
             items,
-            sub_width_dips,
-            sub_h,
+            layout,
             placement.rect.left,
             placement.rect.top,
-            true,
+            parent_depth + 1,
             sub_formats,
         ) {
-            self.submenu = Some(sub_pane);
-            root.open_submenu_idx = Some(parent_idx);
-            self.submenu_opened_at = Some(Instant::now());
-            self.submenu_parent_rect = Some(root.screen_rect);
-            self.submenu_parent_row = row_rects_row(root, parent_idx);
-            unsafe {
-                InvalidateRect(root.hwnd, std::ptr::null(), 0);
+            if initial_keyboard.is_some() {
+                sub_pane.keyboard_index = initial_keyboard;
+                unsafe {
+                    InvalidateRect(sub_pane.hwnd, std::ptr::null(), 0);
+                }
+            }
+            self.submenus.push(OpenSubmenu {
+                pane: sub_pane,
+                opened_at: Instant::now(),
+                parent_idx,
+                parent_pane_rect: parent_screen_rect,
+                parent_row_rect: anchor_row_screen,
+                side: placement.side,
+            });
+            let parent_ptr = self.pane_ptr_at_depth(parent_depth);
+            if !parent_ptr.is_null() {
+                let parent = unsafe { &mut *parent_ptr };
+                parent.open_submenu_idx = Some(parent_idx);
+                unsafe {
+                    InvalidateRect(parent.hwnd, std::ptr::null(), 0);
+                }
             }
         }
     }
 
-    /// Re-evaluates the hovered submenu against the current pointer position.
-    ///
-    /// Only owned geometry is read from the panes: `root` aliases the pane
-    /// pointer used by `WndProc`, so no `&MenuPane` may be alive while
-    /// `close_submenu` takes `&mut MenuSession` and mutates the root pane.
-    fn refresh_submenu_hover(&mut self, pointer_screen: Option<(i32, i32)>) {
-        if self.submenu.is_none() {
-            return;
+    /// Updates open submenu anchor positions when the pane at `scrolled_depth`
+    /// scrolls. Closes the child submenu (and any deeper descendants) as soon
+    /// as its anchored row leaves the parent's visible scrollable viewport.
+    fn sync_submenus_after_scroll(&mut self, scrolled_depth: usize) {
+        let mut level = scrolled_depth;
+        while level < self.submenus.len() {
+            let parent_ptr = self.pane_ptr_at_depth(level);
+            if parent_ptr.is_null() {
+                self.close_submenus_from(level);
+                return;
+            }
+            let parent_idx = self.submenus[level].parent_idx;
+            let (parent_screen_rect, anchor_row_screen) = unsafe {
+                let parent = &*parent_ptr;
+                (
+                    parent.screen_rect,
+                    visible_row_screen_rect(parent, parent_idx),
+                )
+            };
+            let Some(anchor_row_screen) = anchor_row_screen else {
+                self.close_submenus_from(level);
+                return;
+            };
+            let sub_w = self.submenus[level].pane.screen_rect.right
+                - self.submenus[level].pane.screen_rect.left;
+            let sub_h = self.submenus[level].pane.screen_rect.bottom
+                - self.submenus[level].pane.screen_rect.top;
+            let probe_x =
+                anchor_row_screen.left + (anchor_row_screen.right - anchor_row_screen.left) / 2;
+            let probe_y =
+                anchor_row_screen.top + (anchor_row_screen.bottom - anchor_row_screen.top) / 2;
+            let (work_area, _) = crate::ui::flyout::monitor_work_area_at(probe_x, probe_y);
+            let preferred_side = if level == 0 {
+                PopupSide::Right
+            } else {
+                self.submenus[level - 1].side
+            };
+            let placement = compute_submenu_placement(
+                ScreenRect {
+                    left: parent_screen_rect.left,
+                    top: parent_screen_rect.top,
+                    right: parent_screen_rect.right,
+                    bottom: parent_screen_rect.bottom,
+                },
+                ScreenRect {
+                    left: anchor_row_screen.left,
+                    top: anchor_row_screen.top,
+                    right: anchor_row_screen.right,
+                    bottom: anchor_row_screen.bottom,
+                },
+                sub_w,
+                sub_h,
+                ScreenRect {
+                    left: work_area.left,
+                    top: work_area.top,
+                    right: work_area.right,
+                    bottom: work_area.bottom,
+                },
+                self.dpi,
+                preferred_side,
+            );
+            let sub = &mut self.submenus[level];
+            let new_rect = RECT {
+                left: placement.rect.left,
+                top: placement.rect.top,
+                right: placement.rect.left + sub_w,
+                bottom: placement.rect.top + sub_h,
+            };
+            if new_rect.left != sub.pane.screen_rect.left
+                || new_rect.top != sub.pane.screen_rect.top
+            {
+                sub.pane.screen_rect = new_rect;
+                unsafe {
+                    SetWindowPos(
+                        sub.pane.hwnd,
+                        HWND_TOPMOST,
+                        new_rect.left,
+                        new_rect.top,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            sub.parent_pane_rect = parent_screen_rect;
+            sub.parent_row_rect = anchor_row_screen;
+            sub.side = placement.side;
+            level += 1;
         }
-        let elapsed_ms = self
-            .submenu_opened_at
-            .map(|opened| opened.elapsed().as_millis().min(u64::MAX as u128) as u64);
-        let submenu_rect = self.submenu.as_ref().map(|sub| sub.screen_rect);
-        if should_close_submenu(
-            true,
-            elapsed_ms,
-            pointer_screen,
-            self.submenu_parent_rect,
-            self.submenu_parent_row,
-            submenu_rect,
-            SUBMENU_HOVER_GRACE_MS,
-        ) {
-            self.close_submenu();
+    }
+
+    /// Re-evaluates open submenus from deepest to shallowest against the
+    /// current screen pointer position.
+    fn refresh_submenu_hover(&mut self, pointer_screen: Option<(i32, i32)>) {
+        while let Some(level) = self.submenus.len().checked_sub(1) {
+            let sub = &self.submenus[level];
+            let elapsed_ms = Some(sub.opened_at.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            let close = should_close_submenu(
+                true,
+                elapsed_ms,
+                pointer_screen,
+                Some(sub.parent_pane_rect),
+                Some(sub.parent_row_rect),
+                Some(sub.pane.screen_rect),
+                SUBMENU_HOVER_GRACE_MS,
+            );
+            if close {
+                self.close_submenus_from(level);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn wheel_target_pane(&mut self, point: (i32, i32)) -> Option<(*mut MenuPane, usize)> {
+        for level in (0..self.submenus.len()).rev() {
+            if pt_in_rect(&self.submenus[level].pane.screen_rect, point.0, point.1) {
+                return Some((&mut *self.submenus[level].pane as *mut MenuPane, level + 1));
+            }
+        }
+        if !self.root.is_null() {
+            let root_rect = unsafe { (*self.root).screen_rect };
+            if pt_in_rect(&root_rect, point.0, point.1) {
+                return Some((self.root, 0));
+            }
+        }
+        None
+    }
+
+    fn active_keyboard_pane(&mut self) -> Option<(*mut MenuPane, usize)> {
+        if let Some(level) = self.submenus.len().checked_sub(1) {
+            Some((&mut *self.submenus[level].pane as *mut MenuPane, level + 1))
+        } else if !self.root.is_null() {
+            Some((self.root, 0))
+        } else {
+            None
         }
     }
 }
 
-/// Copies the screen-space rect of a parent pane's row (if any), shifted by the
-/// current scroll offset so submenus align with the row the user actually sees.
-fn row_rects_row(pane: &MenuPane, idx: usize) -> Option<RECT> {
-    pane.row_rects.get(idx).copied().flatten().map(|row| {
-        let mut shifted = row;
-        shifted.top -= pane.scroll_y;
-        shifted.bottom -= pane.scroll_y;
-        screen_row_rect(&pane.screen_rect, &shifted)
-    })
+/// Computes the screen-space rect of a pane's row, shifted by `scroll_y` for
+/// scrollable top rows and returning `None` if a top row has scrolled out of
+/// the visible scrollable viewport.
+fn visible_row_screen_rect(pane: &MenuPane, idx: usize) -> Option<RECT> {
+    let row = pane.row_rects.get(idx).copied().flatten()?;
+    let is_footer = idx >= pane.top_count;
+    let visible = visible_row_local_rect(row, is_footer, pane.scroll_y, pane.top_viewport_h)?;
+    Some(screen_row_rect(&pane.screen_rect, &visible))
 }
 
 impl MenuPane {
@@ -642,6 +904,10 @@ impl MenuPane {
         let open_submenu_idx = self.open_submenu_idx;
         let scroll_y = self.scroll_y;
         let viewport_h = self.viewport_h;
+        let top_count = self.top_count;
+        let top_content_h = self.top_content_h;
+        let top_viewport_h = self.top_viewport_h;
+        let divider_y = self.divider_y;
         let entries = &self.entries;
         let row_rects = &self.row_rects;
         if let Some(ref mut fg) = self.dcomp_fg {
@@ -652,6 +918,10 @@ impl MenuPane {
                     fmts,
                     entries,
                     row_rects,
+                    top_count,
+                    top_content_h,
+                    top_viewport_h,
+                    divider_y,
                     is_dark,
                     true,
                     true,
@@ -699,6 +969,10 @@ impl MenuPane {
             &d2d.formats,
             &self.entries,
             &self.row_rects,
+            self.top_count,
+            self.top_content_h,
+            self.top_viewport_h,
+            self.divider_y,
             self.is_dark,
             self.acrylic,
             false,

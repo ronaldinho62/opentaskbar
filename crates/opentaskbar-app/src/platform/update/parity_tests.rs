@@ -105,6 +105,7 @@ fn parses_release_and_selects_arch_asset() {
     );
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn batch_script_is_safe_and_bom_free() {
     assert!(escape_batch_value("C:\\a\"b").is_err());
@@ -151,6 +152,7 @@ fn digest_validation_never_panics_on_multibyte_input() {
     )));
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn write_updater_script_handles_unicode_spaces_and_percent() {
     let dir = std::env::temp_dir().join(format!("opentaskbar-update-test-{}", std::process::id()));
@@ -177,7 +179,7 @@ fn write_updater_script_handles_unicode_spaces_and_percent() {
     assert!(text.contains("goto launch"));
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 #[test]
 fn embedded_updater_is_staged_exclusively_in_separate_directories() {
     assert!(UPDATER_BYTES.len() > 2048);
@@ -197,6 +199,7 @@ fn embedded_updater_is_staged_exclusively_in_separate_directories() {
     fs::remove_dir(second).unwrap();
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn build_updater_args_formats_pids_paths_and_digest() {
     let args = build_updater_args(
@@ -228,7 +231,7 @@ fn build_updater_args_formats_pids_paths_and_digest() {
     assert_eq!(same.len(), 4);
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "store")))]
 #[test]
 fn updater_parameters_preserve_unicode_spaced_paths() {
     let args = [
@@ -242,4 +245,29 @@ fn updater_parameters_preserve_unicode_spaced_paths() {
         r#""--pid=4200" "--dst=C:\Gürev üubugu\OpenTaskBar.exe""#
     );
     assert!(updater_parameters(&[OsString::from("bad\"argument")]).is_none());
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn store_build_disables_self_updater_and_returns_safe_noops() {
+    assert!(!supports_in_app_updates());
+    assert_eq!(find_newer(), Ok(None));
+    assert_eq!(find_newer_packaged_guard(), Ok(None));
+    start_background_watcher();
+    let release = DetailedRelease {
+        version: Version::parse("v9.9.9-stable").unwrap(),
+        tag: "v9.9.9-stable".to_owned(),
+        url: RELEASES_PAGE.to_owned(),
+        download_url: Some("https://example.com/OpenTaskbar-x64.exe".to_owned()),
+        size: Some(2_000_000),
+        sha256: Some(
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned(),
+        ),
+    };
+    let in_place = apply_in_place(&release);
+    assert!(!in_place.success);
+    assert_eq!(in_place.error_key, Some("UpdateFailed"));
+    let elevated = apply_with_elevation(&release);
+    assert!(!elevated.success);
+    assert_eq!(elevated.error_key, Some("UpdateFailed"));
 }

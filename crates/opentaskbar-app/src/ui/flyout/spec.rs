@@ -471,12 +471,7 @@ pub unsafe extern "system" fn external_menu_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code == HC_ACTION as i32
-        && matches!(
-            wparam as u32,
-            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
-        )
-    {
+    if code == HC_ACTION as i32 && matches!(wparam as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
         // SAFETY: for HC_ACTION mouse messages the system supplies a valid
         // MSLLHOOKSTRUCT pointer for the lifetime of this callback.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };

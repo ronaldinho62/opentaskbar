@@ -156,12 +156,14 @@ static void RestoreNativeTaskbars(DWORD dockPid) {
     WCHAR journalPath[WATCHDOG_PATH_CAPACITY] = {0};
     BOOL hasJournal = GetJournalPath(L"taskbar-state.txt", journalPath, WATCHDOG_PATH_CAPACITY);
     DWORD state = 0;
+    BOOL journalLoaded = FALSE;
     if (hasJournal) {
         FILE *jf = _wfopen(journalPath, L"r");
         if (jf) {
             unsigned int readVal = 0;
             if (fwscanf(jf, L"%u", &readVal) == 1) {
                 state = (DWORD)readVal & (ABS_AUTOHIDE | ABS_ALWAYSONTOP);
+                journalLoaded = TRUE;
             }
             fclose(jf);
         }
@@ -171,6 +173,24 @@ static void RestoreNativeTaskbars(DWORD dockPid) {
     HWND hPrimary = FindWindowW(L"Shell_TrayWnd", NULL);
     if (!hPrimary) return;
     RestoreTaskbandProperty(hPrimary, dockPid);
+
+    // 2b. Missing or unreadable journal (e.g. the app data was removed by an MSIX uninstall while the
+    //     dock was running). A hidden taskbar must still come back, with the Windows defaults: visible,
+    //     auto-hide off. A taskbar that is already visible was never hidden by us, so leave the user's own
+    //     auto-hide preference untouched and only make sure the secondary taskbars are shown.
+    if (!journalLoaded) {
+        if (IsWindowVisible(hPrimary)) {
+            EnumWindows(EnumSecondaryTrays, 0);
+            if (hasFlyoutJournal && flyoutStatus == FLYOUT_JOURNAL_CLEAN
+                && DeleteFileW(flyoutPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
+                DebugLogW(L"Could not delete flyout position recovery journal.");
+            }
+            DebugLogW(L"No taskbar-state journal and the taskbar is visible; nothing to restore.");
+            return;
+        }
+        DebugLogW(L"No taskbar-state journal; restoring the hidden taskbar with default state.");
+        state = 0;
+    }
 
     // 3. Re-assert state and visibility with retries (defeats transient Explorer re-hides)
     for (int attempt = 0; attempt < 3; attempt++) {

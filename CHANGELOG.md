@@ -8,6 +8,11 @@ gated against it by `cargo xtask gate version`.
 
 - Added an optional Genie window transition for eligible single-window dock actions. The effect uses a short-lived window capture and respects the Windows animation preference.
 - Refined the Genie transition so the edge nearest the dock forms a curved neck before the rest of the window follows into the icon.
+- A fresh install now asks before hiding the Windows taskbar. Declining keeps the native taskbar and runs the dock next to it; existing settings files are treated as already answered, so upgrading users are not asked.
+- Packaged (MSIX / Store) builds no longer reposition the Windows Start, Search and Quick Settings flyouts unless `native_flyout_reposition` is set to `true`.
+- The low-level keyboard hooks are now scoped: the Escape hook runs only during a dock item drag, and the Win-key hook only while Win-key reveal, the Dynamic Island volume OSD or the `Win+1..9` dock shortcuts (taskbar replacement only) need it.
+- The crash watchdog restores a hidden Windows taskbar with default settings even when its recovery journal is missing, and no longer resets the user's own auto-hide preference when the taskbar is already visible.
+- Uninstalling the MSI now closes a running OpenTaskbar, restores the Windows taskbar and removes the per-user Run entry and logon task (`OpenTaskbar.exe --uninstall-cleanup`). The shortcut description is now trademark-neutral.
 
 - Development release tags now default to the first eight characters of Git HEAD (e.g. `v0.3.5-0123abcd`). Stable tags remain `vX.Y.Z-stable`; legacy `dev` and `dev.N` tags remain supported. Release binaries embed their exact tag, and the updater compares same-base commit builds by publication date rather than hash order.
 

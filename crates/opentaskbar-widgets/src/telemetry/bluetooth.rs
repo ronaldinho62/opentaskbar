@@ -367,7 +367,7 @@ pub struct BluetoothBatteryCache {
     pub last_fetch: Option<Instant>,
     pub loading: bool,
     /// Generation of the refresh whose result `devices` holds. A late, older refresh (e.g. a
-    /// slow PowerShell fallback) can never replace a newer snapshot.
+    /// slow PnP fallback) can never replace a newer snapshot.
     pub generation: u64,
     /// Hash of the summary-relevant device fields (`id`, `name`, `percent`, live flags).
     /// `sampled_at` is deliberately excluded so back-to-back refreshes with identical
@@ -434,63 +434,27 @@ pub fn apply_bluetooth_error(cache: &mut BluetoothBatteryCache, generation: u64)
     true
 }
 
-/// Synchronous PnP Bluetooth battery query (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`)
-/// used as the fallback when the native providers report nothing. Runs on the caller's
-/// (worker) thread — no extra thread. Only devices whose physical link is verified
-/// (`DEVPKEY_Device_IsConnected` = `{83DA6326-97A6-4088-9453-A1923F573B29} 15`) are live;
-/// rows are keyed by PnP instance id, never merged by name.
-///
-/// `Err` means the query itself failed (PowerShell missing / non-zero exit), which callers
-/// must not confuse with `Ok(vec![])` (no battery-reporting device).
-pub fn query_bluetooth_battery_powershell() -> Result<Vec<BluetoothBatteryDevice>, String> {
-    let ps = r#"Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue; $c = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue; if ($p -and $null -ne $p.Data) { "$($_.FriendlyName)|$($_.InstanceId)|$($c.Data)|$($p.Data)" } }"#;
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(format!("powershell exited with {}", out.status));
-    }
-    Ok(parse_bluetooth_powershell_lines(&String::from_utf8_lossy(
-        &out.stdout,
-    )))
+/// Reads the Bluetooth setup class on the caller's worker thread. An enumeration error leaves
+/// previous rows stale. An empty successful snapshot means no live PnP battery was found.
+pub fn query_bluetooth_battery_pnp() -> std::io::Result<Vec<BluetoothBatteryDevice>> {
+    opentaskbar_platform::wireless_battery::query_pnp_bluetooth_batteries().map(bluetooth_pnp_rows)
 }
 
-/// Parses `FriendlyName|InstanceId|IsConnected|Battery` lines. Unverified links are skipped
-/// (a paired, switched-off headset keeps its last PnP battery value).
-pub fn parse_bluetooth_powershell_lines(text: &str) -> Vec<BluetoothBatteryDevice> {
+fn bluetooth_pnp_rows(
+    properties: Vec<opentaskbar_platform::wireless_battery::PnpBluetoothBattery>,
+) -> Vec<BluetoothBatteryDevice> {
     let mut found: Vec<BluetoothBatteryDevice> = Vec::new();
-    for line in text.lines() {
-        let parts: Vec<&str> = line.trim().rsplitn(4, '|').collect();
-        if parts.len() != 4 {
+    for device in properties {
+        let id = opentaskbar_platform::wireless_battery::bt_id_from_instance(&device.instance)
+            .unwrap_or_else(|| format!("bt-pnp:{}", device.instance.to_ascii_uppercase()));
+        if found.iter().any(|row| row.id == id) {
             continue;
         }
-        let (level, connected, instance_id, raw_name) = (
-            parts[0].trim(),
-            parts[1].trim(),
-            parts[2].trim(),
-            parts[3].trim(),
-        );
-        let Ok(val) = level.parse::<u32>() else {
-            continue;
-        };
-        if val > 100 || raw_name.is_empty() || instance_id.is_empty() {
-            continue;
-        }
-        if !connected.eq_ignore_ascii_case("true") {
-            continue;
-        }
-        let id = opentaskbar_platform::wireless_battery::bt_id_from_instance(instance_id)
-            .unwrap_or_else(|| format!("bt-pnp:{}", instance_id.to_ascii_uppercase()));
-        if found.iter().any(|d| d.id == id) {
-            continue;
-        }
-        let kind = classify_bluetooth_device(raw_name, instance_id);
+        let kind = classify_bluetooth_device(&device.name, &device.instance);
         found.push(BluetoothBatteryDevice::new(
             id,
-            clean_bluetooth_name(raw_name),
-            val,
+            clean_bluetooth_name(&device.name),
+            device.percent,
             kind,
         ));
     }
@@ -531,7 +495,7 @@ pub fn refresh_bluetooth_battery(cache: &Arc<Mutex<BluetoothBatteryCache>>, forc
         .name("opentaskbar-bt-bat".into())
         .spawn(move || {
             let _loading = LoadingGuard(&worker_cache);
-            match query_bluetooth_battery_powershell() {
+            match query_bluetooth_battery_pnp() {
                 Ok(found) => {
                     if let Ok(mut g) = worker_cache.lock() {
                         apply_bluetooth_snapshot(&mut g, generation, found);
@@ -555,8 +519,57 @@ pub fn refresh_bluetooth_battery(cache: &Arc<Mutex<BluetoothBatteryCache>>, forc
 // --- Storage ---
 
 #[cfg(test)]
-mod kind_override_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn pnp_fallback_keys_by_instance_and_deduplicates_by_mac() {
+        use opentaskbar_platform::wireless_battery::PnpBluetoothBattery;
+
+        let property = |name: &str, instance: &str, percent| PnpBluetoothBattery {
+            instance: instance.to_owned(),
+            name: name.to_owned(),
+            percent,
+        };
+        let rows = bluetooth_pnp_rows(vec![
+            property(
+                "Buds Pro Hands-Free AG",
+                r"BTHENUM\{0000111E}_X\7&1&0&A0B1C2D3E4F5_C00000000",
+                80,
+            ),
+            property(
+                "Buds Pro Hands-Free AG",
+                r"BTHENUM\{0000111E}_X\7&1&0&112233445566_C00000000",
+                35,
+            ),
+            property("Other interface", r"BTHLE\DEV_A0B1C2D3E4F5\7&1&0", 40),
+        ]);
+        assert_eq!(
+            rows.len(),
+            2,
+            "same names remain distinct and duplicate MACs collapse"
+        );
+        assert_eq!(rows[0].percent, 80);
+        assert_eq!(rows[1].percent, 35);
+        assert_ne!(rows[0].id, rows[1].id);
+        assert!(rows.iter().all(BluetoothBatteryDevice::is_live));
+        assert!(rows[0].matches_ignore_entry(&rows[0].id.to_ascii_lowercase()));
+        assert!(!rows[1].matches_ignore_entry(&rows[0].id));
+        assert_eq!(rows[0].id, "bt:A0B1C2D3E4F5");
+        assert_eq!(rows[1].id, "bt:112233445566");
+        // DEV_<12 hex> also canonicalizes to bt:<MAC12_UPPER>; non-MAC instances keep bt-pnp:.
+        let extra_rows = bluetooth_pnp_rows(vec![
+            property("BLE Mouse", r"BTHLE\DEV_aabbccddeeff\7&1&0", 64),
+            property("HFP Audio", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97", 50),
+        ]);
+        assert_eq!(extra_rows.len(), 2);
+        assert_eq!(extra_rows[0].id, "bt:AABBCCDDEEFF");
+        assert!(extra_rows[0].matches_ignore_entry("bt-pnp:BTHLE\\DEV_AABBCCDDEEFF\\7&1&0"));
+        assert_eq!(
+            extra_rows[1].id,
+            "bt-pnp:BTHHFENUM\\BTHHFPAUDIO\\8&3A2B&0&97"
+        );
+    }
 
     #[test]
     fn parses_json_object_and_semicolon_string_overrides() {

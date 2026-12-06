@@ -6,10 +6,10 @@
 //! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
 pub use opentaskbar_platform::{
-    core_audio, cursor_auth, http, hud_monitor, icon_pack, json_ext, jumplist, logon_task,
-    notification_listener, pins, privacy_dots, radio, render_mode, shell_files, shell_shortcuts_ex,
-    start_menu_state, startup_registration, taskbar_overlay, taskbar_pin_monitor, toast, tray_host,
-    win32_ex, win32_helpers, wireless_battery,
+    core_audio, cursor_auth, http, hud_monitor, icon_pack, json_ext, jumplist, live_tray,
+    logon_task, notification_listener, pins, privacy_dots, radio, render_mode, shell_files,
+    shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
+    taskbar_pin_monitor, toast, tray_host, win32_ex, win32_helpers, wireless_battery,
 };
 
 pub mod gpu_preference;
@@ -17,9 +17,9 @@ pub mod gpu_preference;
 pub mod country_city {
     pub use opentaskbar_platform::country_city::*;
 
-    /// Best-effort Windows geolocation wired to the telemetry reverse geocoder.
-    pub fn geolocate() -> Option<(String, String)> {
-        opentaskbar_platform::country_city::geolocate_with(|lat, lon, lang| {
+    /// Resolves an explicit location fix off the UI thread.
+    pub fn resolve_detected_location(sample: GeolocationSample) -> Option<(String, String)> {
+        sample.resolve_with(|lat, lon, lang| {
             crate::widgets::telemetry::reverse_geocode(lat, lon, lang)
                 .map(|geo| (geo.country, geo.name))
         })

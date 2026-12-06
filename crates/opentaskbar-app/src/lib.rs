@@ -7,6 +7,8 @@
 //! - `--net-monitor`: elevated per-process network traffic helper (see
 //!   `opentaskbar_platform::net_monitor`); `--net-monitor-setup install|uninstall`
 //!   installs or removes it.
+//! - `--uninstall-cleanup`: closes a running dock, restores the taskbar and removes
+//!   the per-user startup entries (invoked by the MSI on uninstall).
 //! - default: acquires single-instance lock, loads settings, and runs the native dock.
 //!
 //! All data locations go through the `opentaskbar_core::paths` contract; the
@@ -53,7 +55,11 @@ mod dock;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod taskbar_consent;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod uninstall_cleanup;
 #[cfg(windows)]
 mod widgets;
 #[cfg(windows)]
@@ -211,17 +217,32 @@ pub(crate) fn on_shell_flyout_opened(
 }
 
 /// Single switch for native Start-flyout repositioning. PascalCase is the
-/// legacy settings key; the snake_case key is canonical and defaults to on.
+/// legacy settings key; the snake_case key is canonical. When neither key is
+/// set, portable builds default to on while packaged (MSIX / Store) builds
+/// default to off, so a Store install never moves the Windows shell flyout
+/// hosts without an explicit opt-in.
 #[cfg(windows)]
 pub(crate) fn native_flyout_reposition_enabled(
     settings: &opentaskbar_core::settings::DockSettings,
+) -> bool {
+    native_flyout_reposition_enabled_for(
+        settings,
+        opentaskbar_platform::app_identity::is_packaged(),
+    )
+}
+
+/// Pure form of [`native_flyout_reposition_enabled`] for an explicit package state.
+#[cfg(windows)]
+pub(crate) fn native_flyout_reposition_enabled_for(
+    settings: &opentaskbar_core::settings::DockSettings,
+    packaged: bool,
 ) -> bool {
     settings
         .extra
         .get("native_flyout_reposition")
         .or_else(|| settings.extra.get("NativeFlyoutReposition"))
         .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true)
+        .unwrap_or(!packaged)
 }
 
 /// Applies the same value to both shell writers so a disabled setting cannot
@@ -287,6 +308,13 @@ pub fn run() {
         if let Some(code) = run_net_monitor_mode(&args) {
             std::process::exit(code);
         }
+        if args
+            .iter()
+            .any(|a| a == uninstall_cleanup::UNINSTALL_CLEANUP_ARG)
+        {
+            uninstall_cleanup::run();
+            return;
+        }
         enable_dpi_awareness();
         if args
             .iter()
@@ -339,11 +367,17 @@ pub fn run() {
             opentaskbar_shell::taskbar::restore_from_journal();
         }
 
-        let settings =
-            opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
+        let loaded = opentaskbar_core::settings::load_with_recovery(
+            &opentaskbar_core::paths::settings_path(),
+        );
+        let mut settings = loaded.settings;
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
         let _palette_listener = apply_startup_context(&settings);
+        // Ask before the Windows taskbar is ever hidden (fresh installs only),
+        // and before the watchdog is armed so a slow answer cannot look like a
+        // hung dock.
+        taskbar_consent::resolve_at_startup(&mut settings);
         platform::startup_registration::sync_on_startup(false, false);
         opentaskbar_shell::watchdog::arm();
         apply_native_flyout_reposition(&settings);
@@ -400,5 +434,29 @@ pub fn run() {
         drop(_palette_listener);
         drop(_lock);
         std::process::exit(if panicked { 1 } else { 0 });
+    }
+}
+
+#[cfg(all(test, windows))]
+mod native_flyout_default_tests {
+    use super::native_flyout_reposition_enabled_for;
+    use opentaskbar_core::settings::DockSettings;
+
+    #[test]
+    fn packaged_builds_default_native_flyout_reposition_off() {
+        let settings = DockSettings::default();
+        assert!(!native_flyout_reposition_enabled_for(&settings, true));
+        assert!(native_flyout_reposition_enabled_for(&settings, false));
+    }
+
+    #[test]
+    fn explicit_native_flyout_reposition_choice_wins_over_the_default() {
+        for key in ["native_flyout_reposition", "NativeFlyoutReposition"] {
+            let mut settings = DockSettings::default();
+            settings.extra.insert(key.to_owned(), true.into());
+            assert!(native_flyout_reposition_enabled_for(&settings, true));
+            settings.extra.insert(key.to_owned(), false.into());
+            assert!(!native_flyout_reposition_enabled_for(&settings, false));
+        }
     }
 }

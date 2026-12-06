@@ -356,8 +356,17 @@ pub fn setupdi_prop_bool(
             0,
         )
     } != 0;
-    // DEVPROP_BOOLEAN is one byte: DEVPROP_TRUE = 0xFF, DEVPROP_FALSE = 0x00.
-    (ok && prop_type == DEVPROP_TYPE_BOOLEAN && required >= 1).then(|| buffer[0] != 0)
+    ok.then(|| parse_devprop_bool(prop_type, buffer.get(..required as usize)?))
+        .flatten()
+}
+
+fn parse_devprop_bool(prop_type: u32, bytes: &[u8]) -> Option<bool> {
+    // DEVPROP_BOOLEAN is one byte, with 0xFF for true and 0x00 for false.
+    match (prop_type, bytes) {
+        (DEVPROP_TYPE_BOOLEAN, [0xff]) => Some(true),
+        (DEVPROP_TYPE_BOOLEAN, [0]) => Some(false),
+        _ => None,
+    }
 }
 
 pub fn setupdi_prop_is_present(info_set: Handle, devinfo: &SpDevinfoData) -> Option<bool> {
@@ -415,17 +424,17 @@ pub fn setupdi_prop_bluetooth_battery(info_set: Handle, devinfo: &SpDevinfoData)
             0,
         )
     } != 0;
-    if !ok {
-        return None;
-    }
-    let value = match prop_type {
-        DEVPROP_TYPE_BYTE if required == 1 => i64::from(buffer[0]),
-        DEVPROP_TYPE_UINT32 if required == 4 => i64::from(u32::from_le_bytes([
-            buffer[0], buffer[1], buffer[2], buffer[3],
-        ])),
+    ok.then(|| parse_bluetooth_battery_property(prop_type, buffer.get(..required as usize)?))
+        .flatten()
+}
+
+fn parse_bluetooth_battery_property(prop_type: u32, bytes: &[u8]) -> Option<i32> {
+    let value = match (prop_type, bytes) {
+        (DEVPROP_TYPE_BYTE, [byte]) => u32::from(*byte),
+        (DEVPROP_TYPE_UINT32, &[a, b, c, d]) => u32::from_le_bytes([a, b, c, d]),
         _ => return None,
     };
-    (0..=100).contains(&value).then_some(value as i32)
+    (value <= 100).then_some(value.cast_signed())
 }
 
 pub fn is_bluetooth_instance(instance: &str) -> bool {
@@ -496,6 +505,90 @@ impl BtTopology {
             fnv1a_u32(node.instance.to_ascii_uppercase().as_bytes())
         )
     }
+}
+
+/// A battery property on a connected, healthy device in the Bluetooth setup class.
+pub struct PnpBluetoothBattery {
+    pub instance: String,
+    pub name: String,
+    pub percent: u32,
+}
+
+/// Enumerates live Bluetooth battery properties for the widget's PnP fallback. Keeping the
+/// device instance ID lets the caller preserve the existing MAC and legacy ID matching.
+pub fn query_pnp_bluetooth_batteries() -> std::io::Result<Vec<PnpBluetoothBattery>> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_Status, CR_SUCCESS, DN_HAS_PROBLEM,
+    };
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+
+    const BLUETOOTH_CLASS: Guid = Guid {
+        data1: 0xE0CB_F06C,
+        data2: 0xCD8B,
+        data3: 0x4647,
+        data4: [0xBB, 0x8A, 0x26, 0x3B, 0x43, 0xF0, 0xF9, 0x74],
+    };
+
+    struct DeviceSet(Handle);
+    impl Drop for DeviceSet {
+        fn drop(&mut self) {
+            // SAFETY: this is the valid set returned by SetupDiGetClassDevsW.
+            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+        }
+    }
+
+    // SAFETY: valid class GUID and no enumerator or parent window.
+    let set = unsafe { SetupDiGetClassDevsW(&BLUETOOTH_CLASS, std::ptr::null(), 0, DIGCF_PRESENT) };
+    if invalid(set) {
+        return Err(std::io::Error::last_os_error());
+    }
+    let set = DeviceSet(set);
+    let mut batteries = Vec::new();
+    for index in 0.. {
+        let mut devinfo = SpDevinfoData {
+            cb_size: size_of::<SpDevinfoData>() as u32,
+            // SAFETY: the remaining fields are integers and an integer-only GUID.
+            ..unsafe { std::mem::zeroed() }
+        };
+        // SAFETY: the set is live and devinfo is sized for SetupAPI.
+        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &raw mut devinfo) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_ITEMS.cast_signed()) {
+                break;
+            }
+            return Err(error);
+        }
+        let mut status = 0;
+        let mut problem = 0;
+        // SAFETY: dev_inst came from the enumerated node, with two valid output pointers.
+        if unsafe { CM_Get_DevNode_Status(&raw mut status, &raw mut problem, devinfo.dev_inst, 0) }
+            != CR_SUCCESS
+            || status & DN_HAS_PROBLEM != 0
+        {
+            continue;
+        }
+        let Some(percent) = setupdi_prop_bluetooth_battery(set.0, &devinfo) else {
+            continue;
+        };
+        if setupdi_prop_is_connected(set.0, &devinfo) != Some(true) {
+            continue;
+        }
+        let Some(instance) = setupdi_prop_string(set.0, &devinfo, &DEVPKEY_DEVICE_INSTANCE_ID)
+        else {
+            continue;
+        };
+        let Some(name) = setupdi_prop_string(set.0, &devinfo, &DEVPKEY_DEVICE_FRIENDLY_NAME)
+            .or_else(|| setupdi_prop_string(set.0, &devinfo, &DEVPKEY_NAME))
+        else {
+            continue;
+        };
+        batteries.push(PnpBluetoothBattery {
+            instance,
+            name,
+            percent: percent.cast_unsigned(),
+        });
+    }
+    Ok(batteries)
 }
 
 pub fn collect_bluetooth_topology(cancel: &AtomicBool) -> Option<BtTopology> {
@@ -788,4 +881,50 @@ pub fn bluetooth_pnp_readings(cancel: &AtomicBool) -> Vec<WirelessReading> {
         }
     }
     readings
+}
+
+#[cfg(test)]
+mod pnp_property_tests {
+    use super::*;
+
+    #[test]
+    fn native_battery_property_preserves_zero_and_rejects_invalid_levels() {
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_BYTE, &[0]),
+            Some(0)
+        );
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_UINT32, &[100, 0, 0, 0]),
+            Some(100)
+        );
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_BYTE, &[101]),
+            None
+        );
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_UINT32, &[0, 1, 0, 0]),
+            None
+        );
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_UINT32, &[80]),
+            None
+        );
+        assert_eq!(
+            parse_bluetooth_battery_property(DEVPROP_TYPE_BOOLEAN, &[0]),
+            None
+        );
+    }
+
+    #[test]
+    fn native_connection_property_requires_a_valid_devprop_boolean() {
+        assert_eq!(
+            parse_devprop_bool(DEVPROP_TYPE_BOOLEAN, &[0xff]),
+            Some(true)
+        );
+        assert_eq!(parse_devprop_bool(DEVPROP_TYPE_BOOLEAN, &[0]), Some(false));
+        assert_eq!(parse_devprop_bool(DEVPROP_TYPE_BOOLEAN, &[1]), None);
+        assert_eq!(parse_devprop_bool(DEVPROP_TYPE_BOOLEAN, &[]), None);
+        assert_eq!(parse_devprop_bool(DEVPROP_TYPE_BOOLEAN, &[0xff, 0]), None);
+        assert_eq!(parse_devprop_bool(DEVPROP_TYPE_BYTE, &[0xff]), None);
+    }
 }

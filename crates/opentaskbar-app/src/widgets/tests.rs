@@ -474,14 +474,14 @@ fn wireless_ignore_binds_to_the_stable_id() {
 }
 
 #[test]
-fn wireless_powershell_fallback_respects_disabled_vendors_and_ignores() {
+fn wireless_pnp_fallback_respects_disabled_vendors_and_ignores() {
     let mut settings = DockSettings::default();
-    assert!(should_run_powershell_fallback(&settings, true, false));
-    // Native Bluetooth saw a device (e.g. hidden via ignore list): do not spawn PowerShell.
-    assert!(!should_run_powershell_fallback(&settings, true, true));
-    // Explicitly disabling Bluetooth must also suppress the PowerShell fallback.
+    assert!(should_run_pnp_fallback(&settings, true, false));
+    // Native Bluetooth saw a device (e.g. hidden via ignore list): skip the fallback.
+    assert!(!should_run_pnp_fallback(&settings, true, true));
+    // Explicitly disabling Bluetooth must also suppress the PnP fallback.
     settings.set_wireless_disabled_vendors(vec!["bluetooth".to_owned()]);
-    assert!(!should_run_powershell_fallback(&settings, true, false));
+    assert!(!should_run_pnp_fallback(&settings, true, false));
 
     let mut policy_settings = DockSettings::default();
     policy_settings
@@ -490,11 +490,21 @@ fn wireless_powershell_fallback_respects_disabled_vendors_and_ignores() {
     policy_settings
         .wireless_device_aliases
         .insert("bt:112233445566".to_owned(), "Work Buds".to_owned());
-    let parsed = telemetry::parse_bluetooth_powershell_lines(
-        "Hidden|BTHLE\\DEV_AABBCCDDEEFF\\7&1&0|True|70\n\
-             Buds|BTHLE\\DEV_112233445566\\7&1&0|True|85",
-    );
-    let filtered = filter_powershell_fallback_rows(&policy_settings, parsed);
+    let rows = vec![
+        BluetoothBatteryDevice::new(
+            "bt:AABBCCDDEEFF".to_owned(),
+            "Hidden".to_owned(),
+            70,
+            BluetoothDeviceKind::Headphones,
+        ),
+        BluetoothBatteryDevice::new(
+            "bt:112233445566".to_owned(),
+            "Buds".to_owned(),
+            85,
+            BluetoothDeviceKind::Headphones,
+        ),
+    ];
+    let filtered = filter_pnp_fallback_rows(&policy_settings, rows);
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "bt:112233445566");
     assert_eq!(filtered[0].name, "Work Buds");

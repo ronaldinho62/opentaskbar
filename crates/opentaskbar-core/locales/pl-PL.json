@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Ukryj pasek zadań systemu Windows, gdy działa OpenTaskbar. Zmiany zostaną zastosowane po ponownym uruchomieniu OpenTaskbar.",
     "SettingsPageAnimationsDescription": "Wybierz i dostosuj efekty ikon doku.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Po naciśnięciu klawiszy głośności używaj wskaźnika głośności Dynamic Island.",
     "SettingDescTrayPinsInFlyoutOnly": "Przypięte aplikacje w tle są wyświetlane na górze menu aplikacji w tle zamiast na pasku zadań.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Wybierz stopnie Celsjusza lub Fahrenheita dla pogody.",
     "SettingDescWeatherCountry": "Wybierz kraj do filtrowania miast pogody.",
     "SettingDescWeatherCity": "Wybierz miasto wyświetlane w widgecie pogody.",
+    "SettingDescWeatherDetectLocation": "Korzysta z usług lokalizacji systemu Windows. W razie potrzeby współrzędne zostaną wysłane do api.bigdatacloud.net w celu ustalenia miasta.",
     "SettingDescWeatherRefreshCities": "Odśwież listę miast dla wybranego kraju.",
     "SettingDescAiUsageCursorAccount": "Połącz lub rozłącz konto Cursor do śledzenia użycia.",
     "SettingDescAiUsageAccount": "Zarządzaj kluczem API lub logowaniem tego dostawcy AI.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Dostosuj ogólny rozmiar docka i jego ikon.",
     "SettingDescDockIconScale": "Powiększ lub zmniejsz ikony doku bez zmiany samego doku.",
     "SettingDescAiUsageCompact": "Pokazuj limity AI jako logo i pozostałą część limitu z 5 godzin. Najedź kursorem, aby rozwinąć.",
+    "SettingDescMediaCompact": "Pokazuj odtwarzane multimedia jako okładkę albumu i falę dźwiękową. Najedź kursorem, aby zobaczyć tytuł, wykonawcę i pozostały czas.",
     "SettingDescDockIconPadding": "Dostosuj poziome odstępy między ikonami w docku.",
     "SettingDescResetDockWidth": "Przywróć automatyczną domyślną szerokość docka.",
     "SettingDescLayoutFullWidth": "Rozciągnij dock na pełną szerokość monitora.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Zarządzaj rozmieszczeniem Docka i Dynamic Island na podłączonych monitorach."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Zastąp pasek zadań systemu Windows",
     "TaskViewButtonColor": "Kolor ikony widoku zadań",
     "AnimMagnifySection": "Powiększenie po najechaniu",
     "AnimMagnifySize": "Rozmiar po powiększeniu",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "W widżetach",
     "WheelVolume": "Regulacja głośności kółkiem myszy",
     "WheelVolumeDescription": "Kółko myszy nad widżetem dźwięku zmienia głośność.",
+    "StoreUpdates": "Aktualizacje ze sklepu Microsoft Store",
     "CheckUpdatesSetting": "Sprawdzaj aktualizacje automatycznie",
     "CheckUpdatesSettingDescription": "Powiadom o dostępności nowszej wersji OpenTaskbar.",
     "Country": "Kraj",
@@ -511,6 +516,7 @@
     "SourceCode": "Kod źródłowy",
     "Gradient": "Gradient",
     "Preferences": "Preferencje",
+    "PrivacyPolicy": "Polityka prywatności",
     "About": "Informacje",
     "Windows": "Windows",
     "Today": "Dzisiaj",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",
+    "WidgetMediaCompact": "Kompaktowe multimedia",
     "WidgetDeviceHeadset": "Słuchawki",
     "WidgetDeviceGamepad": "Kontroler",
     "WidgetDeviceSpeaker": "Głośnik",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "Nie udało się odczytać kopii zapasowej",
     "BackupSummary": "Podsumowanie kopii zapasowej",
     "BackupValid": "Kopia zapasowa jest prawidłowa",
+    "OpenMicrosoftStore": "Otwórz Microsoft Store",
     "OpenRepository": "Otwórz repozytorium",
     "SearchMatchesCount": "Pasujące wyniki",
     "SearchSectionDockUtilities": "Narzędzia docku",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Dziś",
     "WeatherForecast3Days": "Prognoza na 3 dni",
     "WeatherCity": "Miasto pogody",
-    "WeatherCityHint": "Pozostaw pole puste, aby użyć usług lokalizacji systemu Windows.",
+    "WeatherCityHint": "Wybierz miasto, aby wyświetlić pogodę.",
+    "WeatherDetectLocation": "Wykryj lokalizację",
     "NetworkDownload": "Pobieranie",
     "NetworkUpload": "Wysyłanie",
     "NetworkTotalReceived": "Łącznie pobrano",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Szerokość docku (px)",
     "TrayAppNameFallback": "Aplikacja",
     "TrayFallbackAppName": "Aplikacja",
-    "DockWidthPixelsValue": "{0} ({1} px)"
+    "DockWidthPixelsValue": "{0} ({1} px)",
+    "TaskbarReplacementConsentTitle": "Zastąpić pasek zadań Windows?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar może ukryć pasek zadań Windows i używać zamiast niego docka.\n\nPasek zadań Windows wraca automatycznie po zamknięciu OpenTaskbar, a w każdej chwili możesz go przywrócić opcją „Przywróć pasek zadań Windows” w Ustawieniach.\n\nWybierz Tak, aby ukryć pasek zadań Windows, lub Nie, aby go zachować i używać docka obok niego."
   },
   "themes": {
     "Theme": "Motyw",

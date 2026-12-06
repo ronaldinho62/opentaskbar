@@ -116,7 +116,7 @@ impl DockState {
         window_picker::set_picker_enabled(self.settings.previews_enabled);
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
-        sync_keyboard_hook(true);
+        sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
         crate::apply_native_flyout_reposition(&self.settings);
         self.refresh_shell_button_anchors();
         // The Settings window runs in a separate process: apply its language change here too.

@@ -158,8 +158,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         let name = format!("OpenTaskbar_{version}.0_{arch}.msix");
         let source = root.join("artifacts/msix-rust").join(&name);
         if source.is_file() {
-            let payload = output.join(format!("OpenTaskbar-{arch}.exe"));
-            super::provenance::check(&root, &source, &commit, &tag, Some(&payload))?;
+            super::provenance::check(&root, &source, &commit, &tag, None)?;
             let destination = output.join(name);
             fs::copy(&source, &destination).map_err(|error| error.to_string())?;
             assets.push(asset(&destination, arch, "rust-msix")?);

@@ -1748,6 +1748,19 @@ impl DockState {
         })
     }
 
+    /// Whether the pointer should keep magnifying the app strip: over artwork,
+    /// or, while a hover session is running, anywhere on the dock's app strip.
+    pub(crate) fn app_fisheye_continues(&self, mx: f32, my: f32) -> bool {
+        let over_artwork = self.app_fisheye_hit(mx, my);
+        if over_artwork || self.hover_mouse_x.is_none() {
+            return over_artwork;
+        }
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+        let sm = self.scroll_metrics_for_pill(pill_left, pill_w);
+        let over_app_strip = mx >= sm.vp_left && mx <= sm.vp_right && self.hit_test_dips(mx, my);
+        layout::hover_session_continues(true, over_artwork, over_app_strip)
+    }
+
     pub(crate) fn hit_shell_button(&self, mx: f32, my: f32) -> Option<ShellButton> {
         let base = self.size_profile().cell;
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();

@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingDescReplaceWindowsTaskbar": "Oculta la barra de tareas de Windows mientras se ejecuta OpenTaskbar. Los cambios se aplican al reiniciar OpenTaskbar.",
     "SettingsPageAnimationsDescription": "Elige y ajusta los efectos de los iconos del dock.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Usa el indicador de volumen de Dynamic Island al pulsar las teclas de volumen.",
     "SettingDescTrayPinsInFlyoutOnly": "Las apps en segundo plano ancladas aparecen al principio del menú de apps en segundo plano en lugar de en la barra de tareas.",
@@ -165,6 +166,7 @@
     "SettingDescWeatherUnit": "Elige Celsius o Fahrenheit para las temperaturas del clima.",
     "SettingDescWeatherCountry": "Selecciona el país para filtrar las ciudades del clima.",
     "SettingDescWeatherCity": "Selecciona la ciudad mostrada en el widget del clima.",
+    "SettingDescWeatherDetectLocation": "Usa los servicios de ubicación de Windows. Si es necesario, se envían tus coordenadas a api.bigdatacloud.net para encontrar tu ciudad.",
     "SettingDescWeatherRefreshCities": "Recarga la lista de ciudades para el país seleccionado.",
     "SettingDescAiUsageCursorAccount": "Conecta o desconecta tu cuenta de Cursor para ver el uso.",
     "SettingDescAiUsageAccount": "Administra la clave API o el estado de sesión de este proveedor.",
@@ -178,6 +180,7 @@
     "SettingDescDockScale": "Ajusta el tamaño general del dock y sus iconos.",
     "SettingDescDockIconScale": "Agranda o reduce los iconos del dock sin cambiar el propio dock.",
     "SettingDescAiUsageCompact": "Muestra los límites de IA como el logotipo y lo que queda del límite de 5 horas. Pasa el cursor por encima para ampliarlo.",
+    "SettingDescMediaCompact": "Muestra el contenido que se reproduce como su carátula y una onda de sonido. Pasa el cursor por encima para ver el título, el artista y el tiempo restante.",
     "SettingDescDockIconPadding": "Ajusta el espacio horizontal entre los iconos del dock.",
     "SettingDescResetDockWidth": "Restablece el ancho del dock a su tamaño automático predeterminado.",
     "SettingDescLayoutFullWidth": "Extiende el dock a todo el ancho del monitor.",
@@ -282,6 +285,7 @@
     "SettingsPageDisplaysDescription": "Organiza el Dock y Dynamic Island en tus monitores conectados."
   },
   "other": {
+    "ReplaceWindowsTaskbar": "Reemplazar la barra de tareas de Windows",
     "TaskViewButtonColor": "Color del icono de Vista de tareas",
     "AnimMagnifySection": "Ampliación al pasar el cursor",
     "AnimMagnifySize": "Tamaño ampliado",
@@ -454,6 +458,7 @@
     "PlacementInWidgets": "En widgets",
     "WheelVolume": "Control de volumen con la rueda del ratón",
     "WheelVolumeDescription": "La rueda del ratón sobre el widget de sonido cambia el volumen.",
+    "StoreUpdates": "Actualizaciones de Microsoft Store",
     "CheckUpdatesSetting": "Buscar actualizaciones automáticamente",
     "CheckUpdatesSettingDescription": "Avisar cuando haya una versión más reciente de OpenTaskbar.",
     "Country": "País",
@@ -511,6 +516,7 @@
     "SourceCode": "Código fuente",
     "Gradient": "Degradado",
     "Preferences": "Preferencias",
+    "PrivacyPolicy": "Política de privacidad",
     "About": "Acerca de",
     "Windows": "Windows",
     "Today": "Hoy",
@@ -847,6 +853,7 @@
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",
+    "WidgetMediaCompact": "Medios compactos",
     "WidgetDeviceHeadset": "Auriculares",
     "WidgetDeviceGamepad": "Mando",
     "WidgetDeviceSpeaker": "Altavoz",
@@ -1435,6 +1442,7 @@
     "BackupReadFailed": "No se pudo leer la copia de seguridad",
     "BackupSummary": "Resumen de la copia de seguridad",
     "BackupValid": "La copia de seguridad es válida",
+    "OpenMicrosoftStore": "Abrir Microsoft Store",
     "OpenRepository": "Abrir repositorio",
     "SearchMatchesCount": "Resultados coincidentes",
     "SearchSectionDockUtilities": "Utilidades del dock",
@@ -1499,7 +1507,8 @@
     "WeatherToday": "Hoy",
     "WeatherForecast3Days": "Pronóstico a 3 días",
     "WeatherCity": "Ciudad para el tiempo",
-    "WeatherCityHint": "Déjelo en blanco para usar los servicios de ubicación de Windows.",
+    "WeatherCityHint": "Selecciona una ciudad para ver el tiempo.",
+    "WeatherDetectLocation": "Detectar ubicación",
     "NetworkDownload": "Descarga",
     "NetworkUpload": "Subida",
     "NetworkTotalReceived": "Total descargado",
@@ -1804,7 +1813,9 @@
     "DockWidthPixelsLabel": "Ancho del dock (px)",
     "TrayAppNameFallback": "Aplicación",
     "TrayFallbackAppName": "Aplicación",
-    "DockWidthPixelsValue": "{0} ({1}px)"
+    "DockWidthPixelsValue": "{0} ({1}px)",
+    "TaskbarReplacementConsentTitle": "¿Reemplazar la barra de tareas de Windows?",
+    "TaskbarReplacementConsentMessage": "OpenTaskbar puede ocultar la barra de tareas de Windows y usar el dock en su lugar.\n\nLa barra de tareas de Windows vuelve automáticamente al cerrar OpenTaskbar, y puedes recuperarla en cualquier momento con «Restaurar la barra de tareas de Windows» en Configuración.\n\nElige Sí para ocultar la barra de tareas de Windows o No para conservarla y usar el dock junto a ella."
   },
   "themes": {
     "Theme": "Tema",

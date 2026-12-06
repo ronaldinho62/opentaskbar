@@ -25,10 +25,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FreeLibrary, HWND,
-};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HWND};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_QWORD, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
@@ -231,33 +228,90 @@ pub fn lock_workstation() -> bool {
     unsafe { LockWorkStation() != 0 }
 }
 
-/// Puts the system to sleep via `powrprof!SetSuspendState(FALSE, FALSE, FALSE)`.
-///
-/// Loaded dynamically so the binary needs no `powrprof.lib` import. Returns after resume.
+/// Puts the system to sleep and returns after resume. Call on a worker thread.
 pub fn sleep_system() -> bool {
-    type SetSuspendStateFn = unsafe extern "system" fn(u8, u8, u8) -> u8;
-    let name = wide("powrprof.dll");
-    // SAFETY: NUL-terminated system DLL name.
-    let module = unsafe { LoadLibraryW(name.as_ptr()) };
-    if module.is_null() {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Power::SetSuspendState;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // The shutdown privilege belongs to the process token. Serialize its temporary use so
+    // repeated clicks cannot restore one another's privilege state.
+    static SUSPEND: Mutex<()> = Mutex::new(());
+    let Ok(_suspend) = SUSPEND.try_lock() else {
+        return false;
+    };
+
+    struct ProcessToken(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for ProcessToken {
+        fn drop(&mut self) {
+            // SAFETY: this token was opened by OpenProcessToken.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the process pseudo-handle is valid and token is a writable output.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &raw mut token,
+        )
+    } == 0
+    {
         return false;
     }
-    // SAFETY: `module` is loaded and the export name is NUL-terminated.
-    let proc = unsafe { GetProcAddress(module, c"SetSuspendState".as_ptr().cast()) };
-    let result = match proc {
-        Some(proc) => {
-            // SAFETY: `SetSuspendState(BOOLEAN, BOOLEAN, BOOLEAN) -> BOOLEAN`.
-            let set_suspend_state = unsafe {
-                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetSuspendStateFn>(proc)
-            };
-            // SAFETY: plain value arguments.
-            unsafe { set_suspend_state(0, 0, 0) != 0 }
-        }
-        None => false,
+    let token = ProcessToken(token);
+    let mut privilege = LUID_AND_ATTRIBUTES::default();
+    // SAFETY: SE_SHUTDOWN_NAME is NUL-terminated and Luid is a writable output.
+    if unsafe { LookupPrivilegeValueW(std::ptr::null(), SE_SHUTDOWN_NAME, &raw mut privilege.Luid) }
+        == 0
+    {
+        return false;
+    }
+    privilege.Attributes = SE_PRIVILEGE_ENABLED;
+    let requested = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [privilege],
     };
-    // SAFETY: balances `LoadLibraryW`; the function pointer is not used afterwards.
-    unsafe { FreeLibrary(module) };
-    result
+    let mut previous = TOKEN_PRIVILEGES::default();
+    let mut size = 0;
+    // SAFETY: both TOKEN_PRIVILEGES buffers have space for the one requested privilege.
+    let enabled = unsafe {
+        AdjustTokenPrivileges(
+            token.0,
+            0,
+            &raw const requested,
+            size_of::<TOKEN_PRIVILEGES>() as u32,
+            &raw mut previous,
+            &raw mut size,
+        ) != 0
+            && GetLastError() == ERROR_SUCCESS
+    };
+    if !enabled {
+        return false;
+    }
+    // SAFETY: requests suspend with wake events enabled and preserves Windows' power policy.
+    let suspended = unsafe { SetSuspendState(false, false, false) };
+    // SAFETY: previous contains the original state of the privilege, if it changed.
+    let restored = unsafe {
+        AdjustTokenPrivileges(
+            token.0,
+            0,
+            &raw const previous,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    if !restored {
+        opentaskbar_core::log::error("Could not restore the shutdown privilege after suspend");
+    }
+    suspended
 }
 
 /// Returns `true` when `hwnd` belongs to a Windows screen-capture overlay

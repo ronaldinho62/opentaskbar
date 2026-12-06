@@ -9,7 +9,10 @@ pub(super) fn validate(command: &str, args: &[String]) -> Result<(), String> {
             &["--skip-target-install", "--dry-run"],
         ),
         "msi" => (&["--arch", "--tag"], &["--install-tool", "--dry-run"]),
-        "msix" => (&["--arch", "--tag"], &["--dry-run"]),
+        "msix" => (
+            &["--arch", "--tag"],
+            &["--skip-target-install", "--dry-run"],
+        ),
         "package" => (
             &["--tag", "--commit"],
             &["--complete", "--prerelease", "--dry-run"],

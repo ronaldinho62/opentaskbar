@@ -495,6 +495,13 @@ impl SettingsView {
                 loc::t("AiUsageCompact"),
                 self.extra_bool_switch("sw-ai-compact", t, "AiUsageCompact", false, cx),
             ),
+            self.target_row(
+                "WidgetMediaCompact",
+                t,
+                Some("\u{E8D6}"),
+                loc::t("WidgetMediaCompact"),
+                self.extra_bool_switch("sw-media-compact", t, "MediaCompact", false, cx),
+            ),
             setting_row_desc(
                 t,
                 Some("\u{E72C}"),

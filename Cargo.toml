@@ -21,9 +21,8 @@ repository = "https://github.com/alztrk/opentaskbar"
 
 [workspace.dependencies]
 cc = "1.11"
-gpui = { version = "0.2.2", default-features = false, features = [
-  "windows-manifest",
-] }
+# Windows application manifest is embedded via crates/opentaskbar-app/resources/opentaskbar.rc.
+gpui = { version = "0.2.2", default-features = false }
 image = { version = "0.25", default-features = false }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }

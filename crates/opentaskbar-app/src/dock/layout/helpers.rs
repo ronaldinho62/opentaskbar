@@ -193,6 +193,18 @@ pub fn mouse_move_coalesce(last: &mut Option<(f32, f32)>, mx: f32, my: f32) -> b
     true
 }
 
+/// Whether the pointer keeps magnifying the app strip. A session starts only on
+/// icon artwork, but once it runs it must survive the padding between and around
+/// the icons: a fast pointer outruns the spring, lands on those gaps and would
+/// otherwise end the session, so the arch collapsed and restarted.
+pub fn hover_session_continues(
+    session_active: bool,
+    over_artwork: bool,
+    over_app_strip: bool,
+) -> bool {
+    over_artwork || (session_active && over_app_strip)
+}
+
 /// Claims the deferred-settings-reload request. Only the first claim posts
 /// `WM_APP_SETTINGS_RELOAD`; further ones coalesce into the pending flag.
 pub fn claim_deferred_reload(pending: &mut bool) -> bool {

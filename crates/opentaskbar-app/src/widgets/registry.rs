@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use super::catalog_ops::setting_value;
+use super::catalog_ops::{setting_bool, setting_value};
 
 /// `DockWidget.ShrinkPriority` — lower values shrink first when the dock overflows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -665,8 +665,16 @@ pub fn weather_width_dips(compact: bool) -> f32 {
     if compact { 152.0 } else { 196.0 }
 }
 
-/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `96` compact speeds only;
-/// the chip painter drops the lanes below `110`).
+/// Whether the Net Speed chip is in its compact, graph-free mode. The per-widget
+/// switch and the shared density setting both feed this one decision.
+#[must_use]
+pub fn netspeed_compact(settings: &DockSettings) -> bool {
+    setting_bool(settings, "NetSpeedCompactMode", false)
+        || opentaskbar_core::settings::resolve_widget_density(settings, "netspeed")
+            == opentaskbar_core::settings::WidgetDensityMode::Compact
+}
+
+/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `96` compact speeds only).
 pub fn netspeed_width_dips(compact: bool) -> f32 {
     if compact { 96.0 } else { 156.0 }
 }

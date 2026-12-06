@@ -142,7 +142,7 @@ fn bt_row(id: &str, percent: u32) -> BluetoothBatteryDevice {
 #[test]
 fn late_fallback_generation_never_reverts_a_fresh_reading() {
     let mut cache = BluetoothBatteryCache::default();
-    // Generation 1 started first (slow PowerShell fallback), generation 2 is the
+    // Generation 1 started first (slow PnP fallback), generation 2 is the
     // forced manual refresh that finished first with the fresh native reading.
     assert!(apply_bluetooth_snapshot(
         &mut cache,
@@ -160,39 +160,6 @@ fn late_fallback_generation_never_reverts_a_fresh_reading() {
     // A newer generation still applies (including an honest empty result).
     assert!(apply_bluetooth_snapshot(&mut cache, 3, Vec::new()));
     assert!(cache.devices.is_empty());
-}
-
-#[test]
-fn powershell_fallback_keys_by_instance_and_requires_a_live_link() {
-    let text = "Buds Pro Hands-Free AG|BTHENUM\\{0000111E}_X\\7&1&0&A0B1C2D3E4F5_C00000000|True|80\n\
-                    Buds Pro Hands-Free AG|BTHENUM\\{0000111E}_X\\7&1&0&112233445566_C00000000|True|35\n\
-                    Old Headset|BTHENUM\\{0000111E}_X\\7&1&0&665544332211_C00000000|False|90\n\
-                    Broken|BTHENUM\\X|True|abc";
-    let rows = parse_bluetooth_powershell_lines(text);
-    assert_eq!(
-        rows.len(),
-        2,
-        "same-name devices stay separate; offline is skipped"
-    );
-    assert_eq!(rows[0].percent, 80);
-    assert_eq!(rows[1].percent, 35);
-    assert_ne!(rows[0].id, rows[1].id);
-    assert!(rows.iter().all(BluetoothBatteryDevice::is_live));
-    assert!(rows[0].matches_ignore_entry(&rows[0].id.to_ascii_lowercase()));
-    assert!(!rows[1].matches_ignore_entry(&rows[0].id));
-    assert_eq!(rows[0].id, "bt:A0B1C2D3E4F5");
-    assert_eq!(rows[1].id, "bt:112233445566");
-    // DEV_<12 hex> also canonicalizes to bt:<MAC12_UPPER>; non-MAC instances keep bt-pnp:.
-    let extra = "BLE Mouse|BTHLE\\DEV_aabbccddeeff\\7&1&0|True|64\n\
-                     HFP Audio|BTHHFENUM\\BthHFPAudio\\8&3A2B&0&97|True|50";
-    let extra_rows = parse_bluetooth_powershell_lines(extra);
-    assert_eq!(extra_rows.len(), 2);
-    assert_eq!(extra_rows[0].id, "bt:AABBCCDDEEFF");
-    assert!(extra_rows[0].matches_ignore_entry("bt-pnp:BTHLE\\DEV_AABBCCDDEEFF\\7&1&0"));
-    assert_eq!(
-        extra_rows[1].id,
-        "bt-pnp:BTHHFENUM\\BTHHFPAUDIO\\8&3A2B&0&97"
-    );
 }
 
 #[test]

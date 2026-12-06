@@ -656,6 +656,7 @@ pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
         };
         let raw_path = read_reg_string(child, "ExecutablePath");
         let tooltip = read_reg_string(child, "InitialTooltip");
+        let icon_guid = read_reg_string(child, "IconGuid");
         let uid = read_uid(child);
         let is_promoted = read_is_promoted(child);
         // SAFETY: `child` bu döngü yinelemesinde bir kez açıldı.
@@ -673,10 +674,13 @@ pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
                 .entry(id.clone())
                 .or_insert_with(|| resolve_known_folder(&id).unwrap_or_default());
         }
+        // Windows 11 uses a 64-bit decimal hash subkey and stores the GUID in
+        // `IconGuid`; older Windows versions used the GUID as the subkey name.
+        let guid_candidate = icon_guid.as_deref().or(Some(subkey.as_str()));
         let Some(icon) = registry_icon_record(
             raw_path.as_deref(),
             tooltip.as_deref(),
-            Some(&subkey),
+            guid_candidate,
             uid,
             is_promoted,
             &folders,

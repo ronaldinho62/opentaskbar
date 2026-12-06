@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MSIX identity for the Rust-only application and its architecture-matched
-     native watchdog payload. -->
+<!-- MSIX identity for OpenTaskbar and its architecture-matched native watchdog payload. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
-  IgnorableNamespaces="uap rescap desktop">
+  IgnorableNamespaces="uap uap3 rescap desktop">
 
   <Identity
     Name="Alicanztrk.OpenTaskbar.Rust"
@@ -15,7 +15,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>OpenTaskbar (Rust)</DisplayName>
+    <DisplayName>OpenTaskbar</DisplayName>
     <PublisherDisplayName>Alican Öztürk</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -48,8 +48,8 @@
       Executable="OpenTaskBar.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="OpenTaskbar (Rust)"
-        Description="Rust port of the OpenTaskbar floating dock and widget shell."
+        DisplayName="OpenTaskbar"
+        Description="Customizable floating dock and widget shell for Windows."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
@@ -57,7 +57,7 @@
       </uap:VisualElements>
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="OpenTaskBar.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="OpenTaskbarRustStartup" Enabled="false" DisplayName="OpenTaskbar (Rust)" />
+          <desktop:StartupTask TaskId="OpenTaskbarStartup" Enabled="false" DisplayName="OpenTaskbar" />
         </desktop:Extension>
       </Extensions>
     </Application>
@@ -65,6 +65,8 @@
 
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
+    <uap3:Capability Name="userNotificationListener" />
     <DeviceCapability Name="radios" />
+    <DeviceCapability Name="location" />
   </Capabilities>
 </Package>

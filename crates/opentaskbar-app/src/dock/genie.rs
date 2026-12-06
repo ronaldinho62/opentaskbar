@@ -19,10 +19,14 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::{
     Foundation::RECT as RawRect,
-    Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+    Graphics::Dwm::{
+        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DwmGetWindowAttribute,
+        DwmSetWindowAttribute,
+    },
     UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowPlacement,
-        GetWindowThreadProcessId, IsIconic, SW_MINIMIZE, ShowWindow, WDA_NONE, WINDOWPLACEMENT,
+        GetWindowThreadProcessId, IsIconic, SW_MINIMIZE, SW_SHOWMAXIMIZED, ShowWindow, WDA_NONE,
+        WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     },
 };
 
@@ -35,6 +39,12 @@ const PREPARE_LIMIT: Duration = Duration::from_millis(450);
 const WINDOW_CAPTURE_FALLBACK: Duration = Duration::from_millis(140);
 /// Grace window for cross-process `ShowWindow(SW_MINIMIZE)` to flip `IsIconic`.
 const MINIMIZE_SETTLE: Duration = Duration::from_millis(180);
+/// Safety upper bound for the post-restore VSync handoff so a window that
+/// refuses to un-minimize can never strand the overlay or DWM suppression.
+const RESTORE_HANDOFF_LIMIT: Duration = Duration::from_millis(120);
+/// Number of VSync ticks to wait after `!IsIconic` so DWM composites the
+/// restored window underneath the unwarped overlay before teardown.
+const RESTORE_HANDOFF_VSYNC_FRAMES: u8 = 1;
 const TRAVEL: Duration = Duration::from_millis(360);
 /// How long a minimized window's snapshot can be reused for the restore genie.
 const SNAPSHOT_LIFETIME: Duration = Duration::from_mins(5);
@@ -196,6 +206,114 @@ struct Window {
     pid: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowPlacementSnapshot {
+    normal_position: RECT,
+    maximized: bool,
+}
+
+/// Reads the target window's current `DWMWA_TRANSITIONS_FORCEDISABLED` value.
+/// Returns `None` when DWM refuses the query (for example an elevated window),
+/// in which case callers must not mutate the target's animation policy.
+fn transitions_forced_disabled(window: Window) -> Option<i32> {
+    let mut disabled: i32 = 0;
+    // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` expects a 4-byte `BOOL`.
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            window.hwnd().0,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            (&raw mut disabled).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    (hr >= 0).then_some(disabled)
+}
+
+/// Suppresses Windows' native DWM minimize/restore transition animation on a
+/// target HWND while Genie drives the visual transition.
+///
+/// The previous value is read first so that a window which already disabled its
+/// own DWM transitions keeps that setting, and only the value OpenTaskbar
+/// actually changed is restored on drop.
+struct TransitionSuppression {
+    window: Window,
+    /// Value to restore, present only when OpenTaskbar changed the attribute.
+    restore: Option<i32>,
+    /// Whether native transitions are known to be disabled for the duration of
+    /// the animation (either by us or by the target application).
+    safe: bool,
+}
+
+impl TransitionSuppression {
+    fn disable(window: Window) -> Self {
+        let Some(previous) = transitions_forced_disabled(window) else {
+            // Unknown prior state: mutating the attribute could leave the target
+            // permanently without transitions, so fall back to a native
+            // transition instead of animating on top of an unknown policy.
+            return Self {
+                window,
+                restore: None,
+                safe: false,
+            };
+        };
+        if previous != 0 {
+            // The target already suppressed its own transitions; honour it and
+            // do not write anything, so Drop has nothing to restore.
+            return Self {
+                window,
+                restore: None,
+                safe: true,
+            };
+        }
+        let disabled: i32 = 1;
+        // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` takes a 4-byte `BOOL`.
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                window.hwnd().0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&raw const disabled).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        Self {
+            window,
+            restore: (hr >= 0).then_some(previous),
+            safe: hr >= 0,
+        }
+    }
+
+    fn safe(&self) -> bool {
+        self.safe
+    }
+}
+
+impl Drop for TransitionSuppression {
+    fn drop(&mut self) {
+        let Some(original) = self.restore else {
+            return;
+        };
+        // Revalidate the HWND/PID pair before writing: the window may have been
+        // destroyed or its handle reused while the animation owned the guard.
+        if !self.window.live() {
+            return;
+        }
+        // Do not clobber a policy another actor installed while we held the
+        // guard; restore only the value OpenTaskbar itself wrote.
+        if transitions_forced_disabled(self.window) != Some(1) {
+            return;
+        }
+        // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` takes a 4-byte `BOOL`.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                self.window.hwnd().0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&raw const original).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
 impl Window {
     fn hwnd(self) -> HWND {
         HWND(self.hwnd as _)
@@ -224,7 +342,7 @@ impl Window {
         read != 0 && affinity != WDA_NONE
     }
 
-    fn normal_position(self) -> Option<RECT> {
+    fn placement(self) -> Option<WindowPlacementSnapshot> {
         let mut placement = WINDOWPLACEMENT {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
@@ -232,11 +350,16 @@ impl Window {
         // SAFETY: the structure is initialized to its documented size before Win32 fills it.
         let success = unsafe { GetWindowPlacement(self.hwnd().0, &raw mut placement) };
         let rect = placement.rcNormalPosition;
-        (success != 0).then_some(RECT {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
+        let maximized = placement.showCmd == SW_SHOWMAXIMIZED as u32
+            || (placement.flags & WPF_RESTORETOMAXIMIZED) != 0;
+        (success != 0).then_some(WindowPlacementSnapshot {
+            normal_position: RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            maximized,
         })
     }
 
@@ -308,7 +431,7 @@ struct Image {
     gpu: Arc<Gpu>,
     snapshot: Snapshot,
     rect: RECT,
-    normal_position: RECT,
+    placement: WindowPlacementSnapshot,
 }
 
 /// Sets the capture worker's cancel flag as soon as `Stage::Capturing` is dropped
@@ -333,6 +456,10 @@ enum Stage {
     Minimizing {
         image: Image,
         overlay: Overlay,
+        /// Keeps native DWM minimize animation disabled while Genie animates.
+        /// Declared after `overlay` so the overlay tears down before DWM
+        /// transitions are re-enabled.
+        _suppression: TransitionSuppression,
         geometry: Geometry,
         start: Instant,
         minimized_confirmed: bool,
@@ -340,17 +467,42 @@ enum Stage {
     Restoring {
         image: Image,
         overlay: Overlay,
+        /// Keeps native DWM transitions disabled for the whole restore so the
+        /// final un-minimize cannot play a second animation. Declared after
+        /// `overlay` so the overlay tears down first.
+        _suppression: TransitionSuppression,
         geometry: Geometry,
         start: Instant,
         foreground: usize,
         dock_hwnd: usize,
     },
+    /// Holds the unwarped final (`progress = 0.0`) overlay frame and DWM
+    /// transition suppression across the VSync composition frame where the real
+    /// window un-minimizes, preventing Windows' native restore animation and
+    /// ensuring a 1:1 geometric handoff.
+    CompletingRestore {
+        /// Declared before `_suppression` so the overlay is removed while DWM
+        /// transitions remain suppressed, then `_suppression` restores DWM.
+        overlay: Overlay,
+        _suppression: TransitionSuppression,
+        started: Instant,
+        unminimized_seen: bool,
+        post_unminimize_frames: u8,
+    },
 }
 
 enum StepOutcome {
     Continue(Stage),
-    MinimizeComplete { image: Image, expires: Instant },
+    MinimizeComplete {
+        image: Image,
+        expires: Instant,
+    },
+    /// The window was confirmed restored and foreground handoff succeeded.
     RestoreComplete,
+    /// The animated handoff could not confirm a restored window (timeout,
+    /// re-minimize, render failure). Any native fallback has already run, but
+    /// this must not be recorded as a successful foreground change.
+    RestoreAbandoned,
     RefusedMinimize,
     Abort,
 }
@@ -459,6 +611,64 @@ enum MinimizeSettle {
     Continue { confirmed: bool },
     RestoredExternally,
     Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreHandoff {
+    Continue {
+        unminimized_seen: bool,
+        post_unminimize_frames: u8,
+    },
+    /// The window is confirmed un-minimized after a full composition frame.
+    Complete,
+    /// The window is still iconic at the safety cap.
+    TimedOut,
+    /// The window un-minimized and then became iconic again: a newer user
+    /// action superseded this handoff, so it must not restore or record anything.
+    Cancelled,
+}
+
+/// Pure handoff policy after `activate_window` is invoked at the end of a Genie
+/// restore: hold the unwarped `progress = 0.0` overlay and DWM transition
+/// suppression until the window is non-iconic AND at least
+/// `RESTORE_HANDOFF_VSYNC_FRAMES` VSync tick has elapsed so DWM has composited
+/// the real window underneath, bounded by `RESTORE_HANDOFF_LIMIT`.
+#[must_use]
+fn restore_handoff_decision(
+    unminimized_seen: bool,
+    is_minimized_now: bool,
+    post_unminimize_frames: u8,
+    elapsed: Duration,
+) -> RestoreHandoff {
+    if !is_minimized_now {
+        if unminimized_seen {
+            let next_frames = post_unminimize_frames.saturating_add(1);
+            if next_frames >= RESTORE_HANDOFF_VSYNC_FRAMES {
+                RestoreHandoff::Complete
+            } else {
+                RestoreHandoff::Continue {
+                    unminimized_seen: true,
+                    post_unminimize_frames: next_frames,
+                }
+            }
+        } else {
+            RestoreHandoff::Continue {
+                unminimized_seen: true,
+                post_unminimize_frames: 0,
+            }
+        }
+    } else if unminimized_seen {
+        // It was restored under us and then minimized again; the current state
+        // belongs to a newer user action, not to this restore.
+        RestoreHandoff::Cancelled
+    } else if elapsed >= RESTORE_HANDOFF_LIMIT {
+        RestoreHandoff::TimedOut
+    } else {
+        RestoreHandoff::Continue {
+            unminimized_seen: false,
+            post_unminimize_frames,
+        }
+    }
 }
 
 /// Pure settle policy for cross-process `ShowWindow(SW_MINIMIZE)`: tolerate brief
@@ -665,7 +875,7 @@ fn capture_image(
     {
         return Ok(false);
     }
-    let Some(normal_position) = window.normal_position() else {
+    let Some(placement) = window.placement() else {
         return Ok(false);
     };
     let use_monitor = prefer_monitor
@@ -680,7 +890,7 @@ fn capture_image(
                         gpu: Arc::clone(&gpu),
                         snapshot,
                         rect,
-                        normal_position,
+                        placement,
                     }));
                 }
                 std::thread::sleep(Duration::from_millis(2));
@@ -812,6 +1022,18 @@ impl DockState {
                     }
                 }
                 Stage::Minimizing { .. } => {}
+                Stage::CompletingRestore { .. } => {
+                    // `activate_window` was already called when entering this stage;
+                    // never invoke it a second time. If the window is still iconic
+                    // this handoff never succeeded, so only a finishing cancellation
+                    // may fall back to a native restore and no foreground success is
+                    // recorded.
+                    if finish_pending && transition.window.live() && transition.window.minimized() {
+                        super::tracker::activate_window(transition.window.hwnd);
+                    } else if !transition.window.minimized() {
+                        self.record_restored_foreground(transition.window.hwnd);
+                    }
+                }
             }
         }
     }
@@ -885,9 +1107,12 @@ impl DockState {
         // While this window already has a healthy transition in flight, swallow
         // further clicks instead of tearing the overlay down and starting a new
         // capture. A stalled transition (VSync stopped, capture hung) must not
-        // swallow clicks forever: past the timeout it is abandoned below.
+        // swallow clicks forever: past the timeout it is abandoned below. A
+        // completing restore is not swallowed, because a fresh click there is a
+        // new user action that must take priority over the old handoff.
         if let Some(transition) = &self.genie
             && transition.window == window
+            && !matches!(transition.stage, Stage::CompletingRestore { .. })
             && now.duration_since(transition.started) < TRANSITION_TIMEOUT
         {
             return true;
@@ -911,8 +1136,7 @@ impl DockState {
                 opentaskbar_core::log::info("Genie: no cached snapshot for restore");
                 return false;
             };
-            if window.capture_excluded() || window.normal_position() != Some(image.normal_position)
-            {
+            if window.capture_excluded() || window.placement() != Some(image.placement) {
                 return false;
             }
             let geometry = Geometry {
@@ -920,6 +1144,14 @@ impl DockState {
                 point,
                 edge,
             };
+            // Suppress the native restore animation for the whole flight. If the
+            // target's DWM policy cannot be read or disabled, skip the custom
+            // animation and let the caller perform a native restore instead of
+            // risking a second animation on top of it.
+            let suppression = TransitionSuppression::disable(window);
+            if !suppression.safe() {
+                return false;
+            }
             let overlay = match Overlay::new(&image.gpu, geometry.surface()).and_then(|overlay| {
                 overlay
                     .draw_first(
@@ -944,6 +1176,7 @@ impl DockState {
             Stage::Restoring {
                 image,
                 overlay,
+                _suppression: suppression,
                 geometry,
                 start: Instant::now(),
                 foreground,
@@ -1027,6 +1260,10 @@ impl DockState {
                 // `GetForegroundWindow` has not finished switching yet.
                 self.record_restored_foreground(window.hwnd);
             }
+            Ok(StepOutcome::RestoreAbandoned) => {
+                // The handoff never confirmed a restored window; only native
+                // resources were cleaned up, so do not report a foreground change.
+            }
             Ok(StepOutcome::RefusedMinimize) => {
                 self.genie_cache.retain(|cached| cached.window != window);
             }
@@ -1098,7 +1335,7 @@ fn step(
                     // right after a restore.
                     if window.bounds().is_none_or(|bounds| {
                         clamp_window_rect_to_monitor(bounds, monitor).is_none()
-                    }) || window.normal_position() != Some(image.normal_position)
+                    }) || window.placement() != Some(image.placement)
                     {
                         window.minimize(dock_hwnd, last_foreground);
                         return Ok(StepOutcome::Abort);
@@ -1128,6 +1365,16 @@ fn step(
                         }
                     };
                     overlay.show();
+                    // Suppress Windows' native DWM minimize animation before
+                    // `ShowWindow(SW_MINIMIZE)` so it cannot fight Genie or race
+                    // with an immediate follow-up restore. If the target's DWM
+                    // policy cannot be read or disabled, drop the overlay and let
+                    // the platform play its own single native animation.
+                    let suppression = TransitionSuppression::disable(window);
+                    if !suppression.safe() {
+                        window.minimize(dock_hwnd, last_foreground);
+                        return Ok(StepOutcome::Abort);
+                    }
                     window.minimize(dock_hwnd, last_foreground);
                     // Cross-process `ShowWindow(SW_MINIMIZE)` can update `IsIconic`
                     // asynchronously a few milliseconds later; let `Stage::Minimizing`
@@ -1136,6 +1383,7 @@ fn step(
                     Ok(StepOutcome::Continue(Stage::Minimizing {
                         image,
                         overlay,
+                        _suppression: suppression,
                         geometry,
                         start: Instant::now(),
                         minimized_confirmed: window.minimized(),
@@ -1169,6 +1417,7 @@ fn step(
         Stage::Minimizing {
             image,
             overlay,
+            _suppression,
             geometry,
             start,
             minimized_confirmed,
@@ -1198,6 +1447,7 @@ fn step(
             Ok(StepOutcome::Continue(Stage::Minimizing {
                 image,
                 overlay,
+                _suppression,
                 geometry,
                 start,
                 minimized_confirmed: confirmed,
@@ -1206,6 +1456,7 @@ fn step(
         Stage::Restoring {
             image,
             overlay,
+            _suppression,
             geometry,
             start,
             mut foreground,
@@ -1223,7 +1474,47 @@ fn step(
             }
             let elapsed = now.duration_since(start);
             if elapsed >= TRAVEL {
-                super::tracker::activate_window(window.hwnd);
+                // Present the exact unwarped final frame (`progress = 0.0`) so
+                // the overlay matches the target window's screen rect 1:1 before
+                // restoring the real HWND underneath it.
+                let final_frame = overlay.draw_first(
+                    &image.gpu,
+                    &image.snapshot,
+                    geometry.rect,
+                    geometry.point,
+                    geometry.edge,
+                    0.0,
+                );
+                match final_frame {
+                    Ok(true) => {
+                        // `activate_window` is called exactly once here; the
+                        // CompletingRestore stage never restores it again.
+                        super::tracker::activate_window(window.hwnd);
+                        return Ok(StepOutcome::Continue(Stage::CompletingRestore {
+                            overlay,
+                            _suppression,
+                            started: now,
+                            unminimized_seen: !window.minimized(),
+                            post_unminimize_frames: 0,
+                        }));
+                    }
+                    Ok(false) => {
+                        opentaskbar_core::log::warn(
+                            "Genie: final restore frame was not presented; using native restore",
+                        );
+                    }
+                    Err(error) => {
+                        log_error("presenting final restore frame", &error);
+                    }
+                }
+                // The final frame is unusable: tear the overlay down (which also
+                // restores the window's DWM transitions) before the native
+                // restore so nothing transparent can be left covering the app.
+                drop(overlay);
+                drop(_suppression);
+                if window.live() && window.minimized() {
+                    super::tracker::activate_window(window.hwnd);
+                }
                 return Ok(StepOutcome::RestoreComplete);
             }
             let progress = 1.0 - ease_in_out(elapsed.as_secs_f32() / TRAVEL.as_secs_f32());
@@ -1241,11 +1532,51 @@ fn step(
             Ok(StepOutcome::Continue(Stage::Restoring {
                 image,
                 overlay,
+                _suppression,
                 geometry,
                 start,
                 foreground,
                 dock_hwnd,
             }))
+        }
+        Stage::CompletingRestore {
+            overlay,
+            _suppression,
+            started,
+            unminimized_seen,
+            post_unminimize_frames,
+        } => {
+            let elapsed = now.duration_since(started);
+            match restore_handoff_decision(
+                unminimized_seen,
+                window.minimized(),
+                post_unminimize_frames,
+                elapsed,
+            ) {
+                RestoreHandoff::Complete => Ok(StepOutcome::RestoreComplete),
+                RestoreHandoff::Continue {
+                    unminimized_seen,
+                    post_unminimize_frames,
+                } => Ok(StepOutcome::Continue(Stage::CompletingRestore {
+                    overlay,
+                    _suppression,
+                    started,
+                    unminimized_seen,
+                    post_unminimize_frames,
+                })),
+                RestoreHandoff::TimedOut => {
+                    // The window refused to un-minimize within the cap. Release
+                    // the overlay/suppression and perform one native restore so
+                    // the app can never stay invisible or inert.
+                    drop(overlay);
+                    drop(_suppression);
+                    if window.live() && window.minimized() {
+                        super::tracker::activate_window(window.hwnd);
+                    }
+                    Ok(StepOutcome::RestoreAbandoned)
+                }
+                RestoreHandoff::Cancelled => Ok(StepOutcome::Abort),
+            }
         }
     }
 }
@@ -1435,6 +1766,96 @@ mod tests {
             slots
                 .try_acquire(t0 + CAPTURE_STALE_LIMIT + Duration::from_millis(20))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn restore_handoff_waits_for_unminimize_and_one_vsync_frame_with_safety_cap() {
+        // Case 1: synchronous un-minimize already observed when entering CompletingRestore.
+        // Next VSync tick (after 1 composition frame) completes immediately.
+        assert_eq!(
+            restore_handoff_decision(true, false, 0, Duration::from_millis(16)),
+            RestoreHandoff::Complete
+        );
+
+        // Case 2: cross-process ShowWindow(SW_RESTORE) hasn't flipped IsIconic yet.
+        assert_eq!(
+            restore_handoff_decision(false, true, 0, Duration::from_millis(8)),
+            RestoreHandoff::Continue {
+                unminimized_seen: false,
+                post_unminimize_frames: 0,
+            }
+        );
+        // Once IsIconic flips to false, hold for 1 full VSync composition frame.
+        assert_eq!(
+            restore_handoff_decision(false, false, 0, Duration::from_millis(16)),
+            RestoreHandoff::Continue {
+                unminimized_seen: true,
+                post_unminimize_frames: 0,
+            }
+        );
+        // Following VSync tick completes the handoff cleanly.
+        assert_eq!(
+            restore_handoff_decision(true, false, 0, Duration::from_millis(32)),
+            RestoreHandoff::Complete
+        );
+
+        // Case 3: wedged window refuses to un-minimize -> timeout is distinct
+        // from a successful restore.
+        assert_eq!(
+            restore_handoff_decision(false, true, 0, RESTORE_HANDOFF_LIMIT),
+            RestoreHandoff::TimedOut
+        );
+    }
+
+    #[test]
+    fn restore_handoff_cancels_when_a_newer_minimize_supersedes_it() {
+        // The window un-minimized, then became iconic again before the handoff
+        // completed: a newer user action owns the window now.
+        assert_eq!(
+            restore_handoff_decision(true, true, 0, Duration::from_millis(16)),
+            RestoreHandoff::Cancelled
+        );
+        assert_eq!(
+            restore_handoff_decision(true, true, 0, RESTORE_HANDOFF_LIMIT),
+            RestoreHandoff::Cancelled
+        );
+    }
+
+    #[test]
+    fn restore_handoff_delays_timeout_on_the_first_frames() {
+        assert_eq!(
+            restore_handoff_decision(false, true, 0, Duration::from_millis(100)),
+            RestoreHandoff::Continue {
+                unminimized_seen: false,
+                post_unminimize_frames: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn placement_snapshot_distinguishes_normal_and_maximized_restore_targets() {
+        let normal_rect = RECT {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        };
+        let normal = WindowPlacementSnapshot {
+            normal_position: normal_rect,
+            maximized: false,
+        };
+        let maximized = WindowPlacementSnapshot {
+            normal_position: normal_rect,
+            maximized: true,
+        };
+        assert_ne!(normal, maximized);
+        assert_eq!(
+            maximized,
+            WindowPlacementSnapshot {
+                normal_position: normal_rect,
+                maximized: true,
+            }
         );
     }
 }

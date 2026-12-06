@@ -95,6 +95,74 @@ fn bottom_edge_stays_bottom_and_honours_position() {
 }
 
 #[test]
+fn display_dock_scale_composes_with_dpi_without_scaling_physical_origin() {
+    use crate::dock::monitors::display_dock_dpi_scale;
+
+    let mut display = monitor();
+    display.left = -1920;
+    display.right = 0;
+    display.dpi_scale = 1.5;
+    let mut settings = DockSettings::default();
+    settings.set_display_dock_scale(&display.device_name, 0.5);
+
+    let dock_scale = display_dock_dpi_scale(&display, &settings);
+    assert!((dock_scale - 0.75).abs() < f32::EPSILON);
+
+    let rect = window_rect_for_edge(
+        DockEdge::Bottom,
+        MonitorInfo {
+            dpi_scale: dock_scale,
+            ..display.clone()
+        },
+        DockPosition::Center,
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(rect, (-1185, 1035, 450, 45));
+}
+
+#[test]
+fn display_dock_scale_preserves_each_dock_edge_geometry() {
+    let mut display = monitor();
+    display.dpi_scale = 1.25 * 1.5;
+
+    let bottom = window_rect_for_edge(
+        DockEdge::Bottom,
+        display.clone(),
+        DockPosition::Center,
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(bottom.1 + bottom.3, display.bottom);
+
+    let left = window_rect_for_edge(
+        DockEdge::Left,
+        display.clone(),
+        DockPosition::Center,
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(left.0, display.left + 12);
+
+    let right = window_rect_for_edge(
+        DockEdge::Right,
+        display.clone(),
+        DockPosition::Center,
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(right.0 + right.2, display.right - 12);
+}
+
+#[test]
 fn full_width_side_dock_fills_monitor_height() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
@@ -1166,6 +1234,18 @@ fn identical_mouse_moves_are_coalesced() {
     assert!(mouse_move_coalesce(&mut last, 120.5, 40.0));
     assert!(mouse_move_coalesce(&mut last, 120.5, 40.5));
     assert_eq!(last, Some((120.5, 40.5)));
+}
+
+#[test]
+fn hover_session_survives_gaps_but_starts_only_on_artwork() {
+    // Nothing is magnified yet: padding next to an icon must not start a session.
+    assert!(!hover_session_continues(false, false, true));
+    assert!(hover_session_continues(false, true, true));
+    // Running session: padding and gaps between icons keep the arch alive...
+    assert!(hover_session_continues(true, false, true));
+    assert!(hover_session_continues(true, true, true));
+    // ...but leaving the app strip still ends it.
+    assert!(!hover_session_continues(true, false, false));
 }
 
 #[test]

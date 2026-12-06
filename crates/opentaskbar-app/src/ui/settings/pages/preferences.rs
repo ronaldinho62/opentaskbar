@@ -397,73 +397,119 @@ impl SettingsView {
             .into_any_element(),
             section_card(
                 t,
-                loc::t("CheckForUpdates"),
-                vec![
-                    self.target_row(
-                        "CheckUpdatesSetting",
+                loc::t("ReplaceWindowsTaskbar"),
+                vec![self.target_row_desc(
+                    "ReplaceWindowsTaskbar",
+                    t,
+                    Some("\u{E8FB}"),
+                    loc::t("ReplaceWindowsTaskbar"),
+                    loc::t("SettingDescReplaceWindowsTaskbar"),
+                    self.bool_switch(
+                        "sw-replace-windows-taskbar",
                         t,
-                        Some("\u{E895}"),
-                        loc::t("CheckUpdatesSetting"),
-                        self.bool_switch(
-                            "sw-check-updates",
-                            t,
-                            self.settings.check_updates,
-                            |s| &mut s.check_updates,
-                            cx,
-                        ),
+                        self.settings.replace_windows_taskbar,
+                        |s| &mut s.replace_windows_taskbar,
+                        cx,
                     ),
-                    self.target_row_desc(
-                        "AutoUpdateSetting",
-                        t,
-                        Some("\u{E896}"),
-                        loc::t("AutoUpdateSetting"),
-                        loc::t("AutoUpdateSettingDescription"),
-                        self.bool_switch(
-                            "sw-auto-update",
+                )],
+            )
+            .into_any_element(),
+            if opentaskbar_platform::app_identity::is_packaged() {
+                section_card(
+                    t,
+                    loc::t("CheckForUpdates"),
+                    vec![
+                        self.target_row(
+                            "StoreUpdates",
                             t,
-                            self.settings.auto_update,
-                            |s| &mut s.auto_update,
-                            cx,
-                        ),
-                    ),
-                    {
-                        let mut controls = div()
-                            .w_full()
-                            .px(px(16.0))
-                            .py(px(10.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(button(
-                                "btn-check-update",
+                            Some("\u{E895}"),
+                            loc::t("StoreUpdates"),
+                            button(
+                                "btn-store-updates",
                                 t,
-                                loc::t("CheckForUpdates"),
+                                loc::t("OpenMicrosoftStore"),
                                 ButtonVariant::Secondary,
                                 cx.listener(|this, _, window, cx| this.check_updates(window, cx)),
-                            ))
-                            .when(!self.update_status.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(fonts::scaled_size(12.0)))
-                                        .text_color(rgba(t.text_secondary))
-                                        .child(self.update_status.clone()),
-                                )
-                            });
-                        if let Some(release) = &self.update_release {
-                            controls = controls.child(button(
-                                "btn-download-update",
+                            ),
+                        )
+                        .into_any_element(),
+                    ],
+                )
+            } else {
+                section_card(
+                    t,
+                    loc::t("CheckForUpdates"),
+                    vec![
+                        self.target_row(
+                            "CheckUpdatesSetting",
+                            t,
+                            Some("\u{E895}"),
+                            loc::t("CheckUpdatesSetting"),
+                            self.bool_switch(
+                                "sw-check-updates",
                                 t,
-                                loc::t_fmt("UpdateDownload", &[&release.version]),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, window, cx| this.download_update(window, cx)),
-                            ));
-                        }
-                        controls.into_any_element()
-                    },
-                ],
-            )
+                                self.settings.check_updates,
+                                |s| &mut s.check_updates,
+                                cx,
+                            ),
+                        ),
+                        self.target_row_desc(
+                            "AutoUpdateSetting",
+                            t,
+                            Some("\u{E896}"),
+                            loc::t("AutoUpdateSetting"),
+                            loc::t("AutoUpdateSettingDescription"),
+                            self.bool_switch(
+                                "sw-auto-update",
+                                t,
+                                self.settings.auto_update,
+                                |s| &mut s.auto_update,
+                                cx,
+                            ),
+                        ),
+                        {
+                            let mut controls = div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(button(
+                                    "btn-check-update",
+                                    t,
+                                    loc::t("CheckForUpdates"),
+                                    ButtonVariant::Secondary,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.check_updates(window, cx);
+                                    }),
+                                ))
+                                .when(!self.update_status.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(fonts::scaled_size(12.0)))
+                                            .text_color(rgba(t.text_secondary))
+                                            .child(self.update_status.clone()),
+                                    )
+                                });
+                            if let Some(release) = &self.update_release {
+                                controls = controls.child(button(
+                                    "btn-download-update",
+                                    t,
+                                    loc::t_fmt("UpdateDownload", &[&release.version]),
+                                    ButtonVariant::Secondary,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.download_update(window, cx);
+                                    }),
+                                ));
+                            }
+                            controls.into_any_element()
+                        },
+                    ],
+                )
+            }
             .into_any_element(),
             section_card(t, loc::t("SectionSystem"), {
                 let rows: Vec<AnyElement> = vec![

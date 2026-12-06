@@ -387,6 +387,16 @@ pub fn lookup_memory_cached(spec: &str, size: u32) -> Option<(u32, u32, Vec<u8>)
     lookup_memory_cached_raw(spec, size).map(raw_to_tuple)
 }
 
+/// Pure in-memory LRU lookup returning the shared [`RawIcon`] without copying pixels.
+pub(crate) fn lookup_memory_cached_raw_sized(spec: &str, size: u32) -> Option<RawIcon> {
+    lookup_memory_cached_raw(spec, size)
+}
+
+/// Inserts a validated icon into the bounded in-memory LRU cache at `size`.
+pub(crate) fn insert_memory_cache_sized(spec: &str, size: u32, icon: &RawIcon) {
+    insert_memory_cache(spec, size, icon);
+}
+
 fn raw_to_tuple(icon: RawIcon) -> (u32, u32, Vec<u8>) {
     (icon.width, icon.height, icon.pixels.to_vec())
 }
@@ -1173,7 +1183,28 @@ pub fn release_process_icon_cache() {
     }
 }
 
-/// Extracts directly from `.exe` / `.ico` / `.dll` via `PrivateExtractIconsW` (mirrors `GetExecutableIcon`).
+fn is_private_extract_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".exe")
+        || lower.ends_with(".ico")
+        || lower.ends_with(".dll")
+        || lower.ends_with(".icl")
+        || lower.ends_with(".cpl")
+        || lower.ends_with(".ocx")
+        || lower.ends_with(".scr")
+        || lower.ends_with(".mun")
+}
+
+fn is_image_icon_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+}
+
+/// Extracts directly from `.exe` / `.ico` / `.dll` (and other Win32 icon resource containers)
+/// via `PrivateExtractIconsW` (mirrors `GetExecutableIcon`).
 fn extract_private_icon(spec: &str, size: u32) -> Option<RawIcon> {
     extract_private_icon_with_upscale(spec, size, true)
 }
@@ -1184,8 +1215,19 @@ fn extract_private_icon_with_upscale(
     allow_upscale: bool,
 ) -> Option<RawIcon> {
     let (path, index) = split_icon_location(spec);
-    let lower = path.to_lowercase();
-    if !(lower.ends_with(".exe") || lower.ends_with(".ico") || lower.ends_with(".dll")) {
+    extract_private_icon_by_path_index(path, index, size, allow_upscale)
+}
+
+/// Extracts an icon from an explicit `(path, index)` pair without comma-splitting `path`,
+/// supporting both 0-based positive indices and negative Win32 resource IDs.
+fn extract_private_icon_by_path_index(
+    path: &str,
+    index: i32,
+    size: u32,
+    allow_upscale: bool,
+) -> Option<RawIcon> {
+    let path = path.trim();
+    if path.is_empty() || !is_private_extract_extension(path) {
         return None;
     }
     let wide_path = wide(path);
@@ -1764,6 +1806,264 @@ fn extract_best_sized(spec: &str, size: u32) -> Option<RawIcon> {
     extract_private_icon(trimmed, size)
         .or_else(|| extract_shell_image_factory(path, size))
         .or_else(|| extract_shell_icon_path(path, size))
+}
+
+/// Maps a monitor DPI scale factor to the physical pixel bucket used for
+/// Jump List menu icons (16 DIPs nominal), keeping cache keys bounded while
+/// preserving sharpness across 100%–400% DPI.
+#[must_use]
+pub fn jumplist_icon_px_for_dpi(dpi: f32) -> u32 {
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let desired = (16.0 * dpi).ceil() as u32;
+    if desired <= 32 {
+        32
+    } else if desired <= 48 {
+        48
+    } else {
+        ICON_PX
+    }
+}
+
+fn is_web_url(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Resolves `ms-appx:///...` and `ms-appdata:///...` URIs published by UWP/MSIX
+/// Jump List items (e.g. Windows Terminal per-profile icons) using the owning
+/// package's registered install root or Local/Roaming/TempState directory.
+fn extract_packaged_uri_icon(uri: &str, aumid_candidates: &[&str], size: u32) -> Option<RawIcon> {
+    let lower = uri.to_ascii_lowercase();
+    let family = aumid_candidates
+        .iter()
+        .find_map(|cand| cand.trim().split_once('!').map(|(fam, _)| fam))?;
+
+    if lower.starts_with("ms-appx://") {
+        let after_scheme = &uri["ms-appx://".len()..];
+        let rel = after_scheme
+            .strip_prefix('/')
+            .or_else(|| after_scheme.split_once('/').map(|(_, rest)| rest))?
+            .trim_start_matches('/');
+        if rel.is_empty() {
+            return None;
+        }
+        let rel_win = rel.replace('/', "\\");
+        let mut roots: Vec<(Option<String>, PathBuf)> = registered_package_entries(family)
+            .into_iter()
+            .map(|(full_name, root)| (Some(full_name), root))
+            .collect();
+        for fallback_root in package_install_roots(family) {
+            if !roots.iter().any(|(_, existing)| existing == &fallback_root) {
+                roots.push((None, fallback_root));
+            }
+        }
+        for (full_name, root) in &roots {
+            let direct = root.join(&rel_win);
+            if direct.is_file() {
+                if let Some(icon) = decode_image_file(&direct, size) {
+                    return Some(icon);
+                }
+                if let Some(s) = direct.to_str()
+                    && let Some(icon) = extract_private_icon_by_path_index(s, 0, size, true)
+                {
+                    return Some(icon);
+                }
+            }
+            for (_, candidate) in collect_mrt_candidates_scored(root, &rel_win, size) {
+                if let Some(icon) = decode_image_file(&candidate, size) {
+                    return Some(icon);
+                }
+            }
+            if let Some(pkg_full) = full_name.as_deref()
+                && let Some(indirect) = resolve_indirect_logo_path(pkg_full, &rel_win)
+                && let Some(icon) = decode_image_file(&indirect, size)
+            {
+                return Some(icon);
+            }
+        }
+        return None;
+    }
+
+    if lower.starts_with("ms-appdata://") {
+        let after_scheme = &uri["ms-appdata://".len()..];
+        let rel = after_scheme
+            .strip_prefix('/')
+            .or_else(|| after_scheme.split_once('/').map(|(_, rest)| rest))?
+            .trim_start_matches('/');
+        let (bucket, rest) = rel.split_once('/')?;
+        let state_dir = match bucket.to_ascii_lowercase().as_str() {
+            "local" => "LocalState",
+            "roaming" => "RoamingState",
+            "temp" => "TempState",
+            _ => return None,
+        };
+        let local_app_data = std::env::var("LOCALAPPDATA").ok()?;
+        let path = PathBuf::from(local_app_data)
+            .join("Packages")
+            .join(family)
+            .join(state_dir)
+            .join(rest.replace('/', "\\"));
+        if path.is_file() {
+            return decode_image_file(&path, size).or_else(|| {
+                path.to_str()
+                    .and_then(|s| extract_private_icon_by_path_index(s, 0, size, true))
+            });
+        }
+    }
+
+    None
+}
+
+/// Extracts an icon from an explicit `(icon_path, icon_index)` resource location.
+/// Handles `@` indirect resources, `ms-appx://` / `ms-appdata://` package URIs,
+/// `.exe`/`.dll`/`.ico`/`.mun` positive indices and negative resource IDs,
+/// direct image assets (`.png`/`.bmp`/`.jpg`), and Shell fallback when `icon_index == 0`.
+fn extract_explicit_icon_location(
+    icon_path: &str,
+    icon_index: i32,
+    aumid_candidates: &[&str],
+    size: u32,
+) -> Option<RawIcon> {
+    let trimmed = icon_path.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
+    if lower_trimmed.starts_with("ms-appx://") || lower_trimmed.starts_with("ms-appdata://") {
+        return extract_packaged_uri_icon(trimmed, aumid_candidates, size);
+    }
+    let resolved_owned;
+    let path = if trimmed.starts_with('@') {
+        resolved_owned = load_indirect_string(trimmed)?;
+        resolved_owned.as_str()
+    } else {
+        trimmed
+    };
+
+    if let Some(icon) = extract_private_icon_by_path_index(path, icon_index, size, true) {
+        return Some(icon);
+    }
+    let lower = path.to_ascii_lowercase();
+    if (is_image_icon_extension(path) || lower.ends_with(".ico"))
+        && let Some(icon) = decode_image_file(Path::new(path), size)
+    {
+        return Some(icon);
+    }
+    if icon_index == 0 && Path::new(path).exists() {
+        return extract_shell_image_factory(path, size)
+            .or_else(|| extract_shell_icon_path(path, size));
+    }
+    None
+}
+
+/// Extracts an icon for a Jump List target path, shell parsing name, URL, or
+/// offline/placeholder document without hydrating cloud files.
+fn extract_jumplist_target_icon(target_path: &str, size: u32) -> Option<RawIcon> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(aumid) = apps_folder_id(trimmed) {
+        let canonical = format!("shell:AppsFolder\\{aumid}");
+        return extract_manifest_mrt_icon(aumid, size)
+            .or_else(|| extract_shell_image_factory(&canonical, size))
+            .or_else(|| extract_shell_icon_pidl(&canonical, size));
+    }
+    if is_shell_spec(trimmed) {
+        return extract_shell_image_factory(trimmed, size)
+            .or_else(|| extract_shell_icon_pidl(trimmed, size));
+    }
+    if is_web_url(trimmed) {
+        return fetch_generic_shell_icon("link.url", FILE_ATTRIBUTE_NORMAL, size);
+    }
+
+    let path = Path::new(trimmed);
+    if path.exists() {
+        if is_private_extract_extension(trimmed) {
+            return extract_private_icon_by_path_index(trimmed, 0, size, true)
+                .or_else(|| extract_shell_image_factory(trimmed, size))
+                .or_else(|| extract_shell_icon_path(trimmed, size));
+        }
+        return extract_shell_image_factory(trimmed, size)
+            .or_else(|| extract_shell_icon_path(trimmed, size));
+    }
+
+    // Offline, deleted, or unmounted destination: use SHGFI_USEFILEATTRIBUTES
+    // so Windows supplies the default file/folder type icon without disk I/O.
+    let looks_like_dir = trimmed.ends_with(['\\', '/'])
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_none_or(str::is_empty);
+    if looks_like_dir {
+        return fetch_generic_shell_icon("folder", FILE_ATTRIBUTE_DIRECTORY, size)
+            .or_else(|| extract_private_icon(&imageres_spec(-3), size));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.len() <= 32);
+    let dummy = ext.map_or_else(|| "file".to_owned(), |e| format!("file.{e}"));
+    fetch_generic_shell_icon(&dummy, FILE_ATTRIBUTE_NORMAL, size)
+        .or_else(|| fetch_generic_shell_icon("file", FILE_ATTRIBUTE_NORMAL, size))
+}
+
+/// Resolves a Jump List item's icon following Windows native taskbar priority:
+/// 1. Explicit `IShellLinkW::GetIconLocation` `(icon_path, icon_index)`
+/// 2. Target path / shell parsing name / document type icon
+/// 3. Item `AppUserModelID` (`shell:AppsFolder\<aumid>`)
+/// 4. Parent application fallback (for `Tasks` without an explicit icon or target)
+///
+/// Must be called off the UI thread; acquires a balanced `ComApartment::sta()`.
+pub(crate) fn extract_jumplist_icon(
+    icon_path: &str,
+    icon_index: i32,
+    target_path: &str,
+    app_user_model_id: &str,
+    is_task: bool,
+    fallback_app_id: &str,
+    size: u32,
+) -> Option<RawIcon> {
+    if size == 0 || size > MAX_DIM {
+        return None;
+    }
+    let _com = ComApartment::sta();
+
+    if let Some(icon) = extract_explicit_icon_location(
+        icon_path,
+        icon_index,
+        &[app_user_model_id, fallback_app_id],
+        size,
+    ) {
+        return Some(icon);
+    }
+    if let Some(icon) = extract_jumplist_target_icon(target_path, size) {
+        return Some(icon);
+    }
+    let aumid = app_user_model_id.trim();
+    if !aumid.is_empty() {
+        let canonical = format!("shell:AppsFolder\\{aumid}");
+        if let Some(icon) = extract_best_sized(&canonical, size) {
+            return Some(icon);
+        }
+    }
+    let fallback = fallback_app_id.trim();
+    if is_task && !fallback.is_empty() {
+        if fallback.contains('!') && apps_folder_id(fallback).is_none() {
+            let canonical = format!("shell:AppsFolder\\{fallback}");
+            if let Some(icon) = extract_best_sized(&canonical, size) {
+                return Some(icon);
+            }
+        } else if let Some(icon) = extract_best_sized(fallback, size) {
+            return Some(icon);
+        }
+    }
+    None
 }
 
 // ============================================================================================

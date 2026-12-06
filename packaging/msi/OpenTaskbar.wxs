@@ -92,6 +92,29 @@
                Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
     </UI>
 
+    <!-- Clean uninstall. Before the files are removed, OpenTaskbar.exe
+         with its uninstall-cleanup argument (a windowless GUI-subsystem process, so nothing
+         flashes on screen) closes a running dock through its normal exit path,
+         restores the Windows taskbar from the recovery journal, and removes the
+         per-user startup entries: the HKCU Run value "OpenTaskbar", its
+         StartupApproved entry and the "OpenTaskbar-<USERNAME>" logon task.
+         A RemoveRegistryValue element is not used for the Run value because the
+         RemoveRegistry table is applied when a component is installed, not when
+         it is removed. Skipped during a major upgrade (UPGRADINGPRODUCTCODE) so
+         the new version keeps the user's startup choice; failures are ignored so
+         the uninstall itself can never be blocked. -->
+    <CustomAction Id="OpenTaskbarUninstallCleanup"
+                  FileRef="OpenTaskbarExe"
+                  ExeCommand="--uninstall-cleanup"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="OpenTaskbarUninstallCleanup"
+              Before="RemoveFiles"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="OpenTaskbar" />
@@ -130,7 +153,7 @@
       <Component Id="StartMenuShortcut" Guid="$(var.ShortcutGuid)">
         <Shortcut Id="OpenTaskbarShortcut"
                   Name="OpenTaskbar ($(var.Platform))"
-                  Description="A dock for Windows, like the one on macOS."
+                  Description="A customizable dock and taskbar for Windows."
                   Target="[INSTALLFOLDER]OpenTaskbar.exe"
                   Icon="OpenTaskbarIcon" />
         <RemoveFolder Id="RemoveOpenTaskbarMenu" On="uninstall" />
@@ -148,7 +171,7 @@
       <Component Id="DesktopShortcut" Guid="$(var.DesktopGuid)">
         <Shortcut Id="DesktopShortcutIcon"
                   Name="OpenTaskbar ($(var.Platform))"
-                  Description="A dock for Windows, like the one on macOS."
+                  Description="A customizable dock and taskbar for Windows."
                   Target="[INSTALLFOLDER]OpenTaskbar.exe"
                   Icon="OpenTaskbarIcon" />
         <RegistryValue Root="HKCU"

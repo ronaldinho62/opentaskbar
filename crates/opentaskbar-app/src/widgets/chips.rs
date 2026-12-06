@@ -668,6 +668,7 @@ impl WidgetRuntime {
                     up: network_speed_text(self.net.tx_bps),
                     down_history,
                     up_history,
+                    compact: netspeed_compact(settings),
                 }
             }
             "battery" => {
@@ -792,12 +793,24 @@ impl WidgetRuntime {
                 } else {
                     (String::new(), String::new())
                 };
+                let time_left = crate::dock::media_compact_enabled(settings).then(|| {
+                    if timeline_ready {
+                        let dur = dur_f64.round().max(0.0) as u64;
+                        let pos = (pos_f64.floor().max(0.0) as u64).min(dur);
+                        crate::dock::media_time_left_text(dur - pos)
+                    } else if has_media && snap.timeline_status.is_live() {
+                        loc::t("MediaLive")
+                    } else {
+                        String::new()
+                    }
+                });
                 WidgetChipSpec::Media {
                     title,
                     artist: snap.artist,
                     position_text,
                     duration_text,
                     progress,
+                    time_left,
                 }
             }
             "audio" => WidgetChipSpec::Audio {

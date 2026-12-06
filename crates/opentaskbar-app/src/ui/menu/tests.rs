@@ -133,6 +133,70 @@ fn app_entry_carries_its_own_image_when_supplied() {
 }
 
 #[test]
+fn async_menu_icon_updates_populate_root_and_submenu_items_without_affecting_others() {
+    let good_bgra: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![255u8; 4 * 32 * 32]);
+    let good = super::MenuBitmap::new(32, 32, good_bgra);
+    let bad = super::MenuBitmap::new(32, 32, vec![0u8; 4]);
+
+    let mut entries = vec![
+        MenuEntry::item(10, MenuIcon::None, "New chat"),
+        MenuEntry::Separator,
+        MenuEntry::submenu(
+            MenuIcon::Layers,
+            "Recent",
+            vec![
+                MenuEntry::item(11, MenuIcon::None, "Chat 1"),
+                MenuEntry::item(12, MenuIcon::None, "Chat 2"),
+            ],
+        ),
+    ];
+
+    assert!(!super::apply_menu_icon_updates(
+        &mut entries,
+        &[(999, good.clone())]
+    ));
+    assert!(!super::apply_menu_icon_updates(&mut entries, &[(10, bad)]));
+    assert!(super::apply_menu_icon_updates(
+        &mut entries,
+        &[(10, good.clone()), (11, good.clone())],
+    ));
+
+    let MenuEntry::Item { image: top_img, .. } = &entries[0] else {
+        panic!("top-level task must stay an item");
+    };
+    assert!(top_img.as_ref().is_some_and(super::MenuBitmap::is_usable));
+
+    let MenuEntry::Submenu { items, .. } = &entries[2] else {
+        panic!("category must stay a submenu");
+    };
+    let MenuEntry::Item { image: sub0, .. } = &items[0] else {
+        panic!("first submenu child must be an item");
+    };
+    let MenuEntry::Item { image: sub1, .. } = &items[1] else {
+        panic!("second submenu child must be an item");
+    };
+    assert!(sub0.as_ref().is_some_and(super::MenuBitmap::is_usable));
+    assert!(sub1.is_none());
+}
+
+#[test]
+fn menu_item_image_rect_centers_in_icon_column_and_snaps_across_dpis() {
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+        let rc = super::menu_item_image_rect(5.0, 10.0, 42.0, dpi);
+        let side = rc.right - rc.left;
+        assert!((side - (rc.bottom - rc.top)).abs() < 1e-3);
+        // Must fit cleanly inside the 24 DIP icon column [5+6, 5+30] and never overlap text at 5+36.
+        assert!(rc.left >= 5.0 + 6.0 - 1.0 / dpi);
+        assert!(rc.right <= 5.0 + 30.0 + 1.0 / dpi);
+        assert!(rc.right < 5.0 + 36.0);
+        // Physical pixel snapping: coordinates * dpi are whole numbers.
+        assert!(((rc.left * dpi) - (rc.left * dpi).round()).abs() < 1e-3);
+        assert!(((rc.top * dpi) - (rc.top * dpi).round()).abs() < 1e-3);
+        assert!(((side * dpi) - (side * dpi).round()).abs() < 1e-3);
+    }
+}
+
+#[test]
 fn native_commands_encode_system_flag_without_losing_the_id() {
     let app = encode_native_command(42, false);
     let sys = encode_native_command(0xF020, true);
@@ -1090,14 +1154,15 @@ fn keyboard_page_home_end_navigation_never_parks_on_a_separator() {
 fn tall_menus_cap_the_viewport_before_placement_and_handle_wheel() {
     let input = include_str!("input.rs");
     let menu = include_str!("../menu.rs");
+    let layout = include_str!("layout.rs");
     let paint = include_str!("paint.rs");
     assert!(
-        input.contains("capped_viewport_height_px(") && input.contains("content_h,"),
+        input.contains("compute_menu_layout(") && layout.contains("capped_viewport_height_px("),
         "root menus must cap their viewport before computing placement"
     );
     assert!(
-        menu.contains("capped_viewport_height_px(") && menu.contains("sub_content_h,"),
-        "submenus must apply the same cap"
+        menu.contains("compute_menu_layout("),
+        "submenus must apply the same centralized layout cap"
     );
     assert!(
         input.contains("WM_MOUSEWHEEL") && input.contains("wheel_scroll_delta_px"),
@@ -1111,6 +1176,340 @@ fn tall_menus_cap_the_viewport_before_placement_and_handle_wheel() {
         menu.contains("const MENU_MAX_H_DIPS"),
         "a single cap constant must exist"
     );
+}
+
+#[test]
+fn submenu_placement_aligns_with_scrolled_row_and_clamps_minimally() {
+    use super::{compute_submenu_placement, visible_row_local_rect};
+    use opentaskbar_core::placement::PopupSide;
+
+    let work = ScreenRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    let parent_rect = ScreenRect {
+        left: 300,
+        top: 200,
+        right: 568,
+        bottom: 600,
+    };
+    // Row in unscrolled content coordinates at y = 165..197, scrolled by 64 px
+    // (reproducing the Steam "Recently Played" submenu ~60px offset bug).
+    let content_row = RECT {
+        left: 5,
+        top: 165,
+        right: 263,
+        bottom: 197,
+    };
+    let scroll_y = 64;
+    let visible_local =
+        visible_row_local_rect(content_row, false, scroll_y, 400).expect("row is visible");
+    assert_eq!(visible_local.top, 101);
+    let anchor_screen = ScreenRect {
+        left: parent_rect.left + visible_local.left,
+        top: parent_rect.top + visible_local.top,
+        right: parent_rect.left + visible_local.right,
+        bottom: parent_rect.top + visible_local.bottom,
+    };
+
+    let placed = compute_submenu_placement(
+        parent_rect,
+        anchor_screen,
+        232,
+        180,
+        work,
+        1.0,
+        PopupSide::Right,
+    );
+    assert_eq!(placed.side, PopupSide::Right);
+    assert_eq!(placed.rect.left, parent_rect.right);
+    // First row inside submenu (`top + pad_y`) aligns exactly with the visible parent row top.
+    assert_eq!(placed.rect.top + 5, anchor_screen.top);
+
+    // Near bottom edge: shift UP by only the exact overflow amount.
+    let low_row = ScreenRect {
+        left: parent_rect.left + 5,
+        top: 960,
+        right: parent_rect.right - 5,
+        bottom: 992,
+    };
+    let clamped =
+        compute_submenu_placement(parent_rect, low_row, 232, 180, work, 1.0, PopupSide::Right);
+    assert_eq!(clamped.rect.bottom, work.bottom - 8);
+    assert!(clamped.rect.top >= work.top + 8);
+}
+
+#[test]
+fn submenu_placement_flips_left_near_right_edge_and_supports_negative_monitors_and_dpi() {
+    use super::compute_submenu_placement;
+    use opentaskbar_core::placement::PopupSide;
+
+    // Secondary monitor to the left of primary (negative coordinates) at 150% DPI.
+    let dpi = 1.5_f32;
+    let margin = (8.0 * dpi).round() as i32;
+    let pad_y = (5.0 * dpi).round() as i32;
+    let work = ScreenRect {
+        left: -2880,
+        top: -1620,
+        right: 0,
+        bottom: 0,
+    };
+    // Parent menu near the right edge of the negative monitor (e.g. Right dock).
+    let parent_rect = ScreenRect {
+        left: -380,
+        top: -900,
+        right: -20,
+        bottom: -400,
+    };
+    let anchor_row = ScreenRect {
+        left: parent_rect.left + 8,
+        top: -760,
+        right: parent_rect.right - 8,
+        bottom: -712,
+    };
+    let sub_w = 348;
+    let sub_h = 260;
+
+    let placed = compute_submenu_placement(
+        parent_rect,
+        anchor_row,
+        sub_w,
+        sub_h,
+        work,
+        dpi,
+        PopupSide::Right,
+    );
+    assert_eq!(placed.side, PopupSide::Left);
+    assert_eq!(placed.rect.right, parent_rect.left);
+    assert_eq!(placed.rect.top, anchor_row.top - pad_y);
+    assert!(placed.rect.left >= work.left + margin);
+    assert!(placed.rect.right <= work.right - margin);
+
+    // Nested submenu opened from a left-flipped submenu inherits Left preference.
+    let nested_row = ScreenRect {
+        left: placed.rect.left + 8,
+        top: placed.rect.top + 48,
+        right: placed.rect.right - 8,
+        bottom: placed.rect.top + 96,
+    };
+    let nested =
+        compute_submenu_placement(placed.rect, nested_row, sub_w, 200, work, dpi, placed.side);
+    assert_eq!(nested.side, PopupSide::Left);
+    assert_eq!(nested.rect.right, placed.rect.left);
+    assert_eq!(nested.rect.top, nested_row.top - pad_y);
+}
+
+#[test]
+fn visible_row_local_rect_detects_scrolled_out_rows_and_preserves_footer_rows() {
+    use super::visible_row_local_rect;
+
+    let row = RECT {
+        left: 5,
+        top: 69,
+        right: 263,
+        bottom: 101,
+    };
+    let rect_tuple = |r: Option<RECT>| r.map(|rc| (rc.left, rc.top, rc.right, rc.bottom));
+    // Visible when scroll_y = 32 (shifted to 37..69 inside 0..200).
+    assert_eq!(
+        rect_tuple(visible_row_local_rect(row, false, 32, 200)),
+        Some((5, 37, 263, 69))
+    );
+    // Scrolled completely above viewport when scroll_y = 101 (bottom == 0).
+    assert_eq!(
+        rect_tuple(visible_row_local_rect(row, false, 101, 200)),
+        None
+    );
+    // Scrolled completely below viewport when top >= top_viewport_h.
+    let low_row = RECT {
+        left: 5,
+        top: 250,
+        right: 263,
+        bottom: 282,
+    };
+    assert_eq!(
+        rect_tuple(visible_row_local_rect(low_row, false, 0, 200)),
+        None
+    );
+    // Footer row is never shifted by scroll_y and always stays visible.
+    assert_eq!(
+        rect_tuple(visible_row_local_rect(low_row, true, 500, 200)),
+        Some((5, 250, 263, 282))
+    );
+}
+
+#[test]
+fn two_section_layout_pins_footer_below_divider_and_skips_empty_top() {
+    use super::{compute_menu_layout, hit_row_index_with_sections};
+
+    let top: Vec<MenuEntry> = (0..20)
+        .map(|i| MenuEntry::item(100 + i, MenuIcon::None, format!("Task {i}")))
+        .collect();
+    let footer = vec![
+        MenuEntry::item(1, MenuIcon::Plus, "New window"),
+        MenuEntry::item(2, MenuIcon::Shield, "Run as admin"),
+        MenuEntry::item(3, MenuIcon::Pin, "Pin"),
+        MenuEntry::item(4, MenuIcon::Close, "Close"),
+        MenuEntry::destructive(5, MenuIcon::Close, "Terminate"),
+    ];
+
+    let layout = compute_menu_layout(&top, &footer, 268.0, 500, 8, 1.0);
+    assert_eq!(layout.top_count, top.len());
+    assert!(layout.divider_y.is_some());
+    assert!(layout.footer_h > 0);
+    assert!(layout.viewport_h <= 500 - 16);
+    assert!(
+        layout.top_content_h > layout.top_viewport_h,
+        "top section must scroll when overflowing"
+    );
+
+    // Footer rows never move regardless of scroll_y.
+    let first_footer_rc = layout.row_rects[top.len()].expect("first footer rect");
+    assert_eq!(
+        hit_row_index_with_sections(
+            &layout.row_rects,
+            layout.top_count,
+            0,
+            layout.top_viewport_h,
+            layout.viewport_h,
+            20,
+            first_footer_rc.top + 4,
+        ),
+        Some(top.len())
+    );
+    assert_eq!(
+        hit_row_index_with_sections(
+            &layout.row_rects,
+            layout.top_count,
+            200,
+            layout.top_viewport_h,
+            layout.viewport_h,
+            20,
+            first_footer_rc.top + 4,
+        ),
+        Some(top.len())
+    );
+    // Top section hit-testing reflects scroll_y without spilling into the footer.
+    assert_eq!(
+        hit_row_index_with_sections(
+            &layout.row_rects,
+            layout.top_count,
+            64,
+            layout.top_viewport_h,
+            layout.viewport_h,
+            20,
+            10,
+        ),
+        Some(2)
+    );
+
+    // When top section is empty, no empty top region and no divider are created.
+    let footer_only = compute_menu_layout(&[], &footer, 268.0, 500, 8, 1.0);
+    assert_eq!(footer_only.divider_y, None);
+    assert_eq!(footer_only.footer_h, 0);
+    assert_eq!(footer_only.top_count, footer.len());
+}
+
+#[test]
+fn filter_standard_system_commands_uses_command_ids_not_localized_labels() {
+    use super::{filter_standard_system_commands, is_standard_window_syscommand};
+
+    // Standard Win32 system commands in Turkish, English, Japanese, and with low-4-bit flags.
+    let standard = vec![
+        MenuEntry::item(
+            encode_native_command(0xF120, true),
+            MenuIcon::None,
+            "Önceki boyut",
+        ),
+        MenuEntry::item(encode_native_command(0xF010, true), MenuIcon::None, "Taşı"),
+        MenuEntry::item(
+            encode_native_command(0xF000, true),
+            MenuIcon::None,
+            "Pencere büyüklüğünü ayarla",
+        ),
+        MenuEntry::item(
+            encode_native_command(0xF020, true),
+            MenuIcon::None,
+            "Simge durumuna küçült",
+        ),
+        MenuEntry::item(
+            encode_native_command(0xF032, true),
+            MenuIcon::None,
+            "最大化",
+        ),
+        MenuEntry::Separator,
+        MenuEntry::item(encode_native_command(0xF060, true), MenuIcon::None, "Close"),
+    ];
+    assert!(
+        filter_standard_system_commands(standard).is_empty(),
+        "standard SC_* commands and their orphan separators must all be filtered out"
+    );
+
+    // Custom app-added system menu commands (< 0xF000) and app menu bar commands
+    // (system == false, even if labeled 'Close') must be preserved.
+    let mixed = vec![
+        MenuEntry::item(
+            encode_native_command(0xF120, true),
+            MenuIcon::None,
+            "Restore",
+        ),
+        MenuEntry::Separator,
+        MenuEntry::item(
+            encode_native_command(0x0100, true),
+            MenuIcon::None,
+            "Restart Session",
+        ),
+        MenuEntry::Separator,
+        MenuEntry::Separator,
+        MenuEntry::submenu(
+            MenuIcon::None,
+            "File",
+            vec![
+                MenuEntry::item(encode_native_command(101, false), MenuIcon::None, "New Tab"),
+                MenuEntry::item(
+                    encode_native_command(0xF060, false),
+                    MenuIcon::None,
+                    "Close",
+                ),
+            ],
+        ),
+        MenuEntry::submenu(
+            MenuIcon::None,
+            "EmptyAfterFilter",
+            vec![MenuEntry::item(
+                encode_native_command(0xF060, true),
+                MenuIcon::None,
+                "Close",
+            )],
+        ),
+        MenuEntry::Separator,
+        MenuEntry::item(encode_native_command(0xF060, true), MenuIcon::None, "Close"),
+    ];
+    assert!(!is_standard_window_syscommand(encode_native_command(
+        0x0100, true
+    )));
+    assert!(!is_standard_window_syscommand(encode_native_command(
+        0xF060, false
+    )));
+    assert!(is_standard_window_syscommand(encode_native_command(
+        0xF060, true
+    )));
+
+    let kept = filter_standard_system_commands(mixed);
+    assert_eq!(
+        kept.len(),
+        3,
+        "expected custom sys cmd, single separator, and File submenu"
+    );
+    assert!(matches!(&kept[0], MenuEntry::Item { label, .. } if label == "Restart Session"));
+    assert!(matches!(&kept[1], MenuEntry::Separator));
+    let MenuEntry::Submenu { label, items, .. } = &kept[2] else {
+        panic!("expected File submenu to be preserved");
+    };
+    assert_eq!(label, "File");
+    assert_eq!(items.len(), 2);
 }
 
 mod native_command_probe {

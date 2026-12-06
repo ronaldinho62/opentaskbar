@@ -282,6 +282,8 @@ pub enum WidgetChipSpec {
         up: String,
         down_history: Vec<f32>,
         up_history: Vec<f32>,
+        /// Graph-free compact view, independent of the density scale.
+        compact: bool,
     },
     /// `BatteryWidget.cs`: full-card horizontal liquid fill gradient + shadowed white `%` + bolt
     BatteryLiquid {
@@ -309,6 +311,9 @@ pub enum WidgetChipSpec {
         position_text: String,
         duration_text: String,
         progress: f32,
+        /// `Some` when the chip is the compact media chip opened up: the time
+        /// left replaces the timeline row (empty when the track has no length).
+        time_left: Option<String>,
     },
     /// `AudioWidget.xaml`: `[Speaker 16px] [12.5px SemiBold 67%]` (scroll adjusts, click opens mixer)
     Audio { volume: u32, muted: bool },
@@ -446,6 +451,7 @@ impl WidgetChipSpec {
                 artist,
                 position_text,
                 duration_text,
+                time_left,
                 ..
             } => {
                 // Rewrite key using quantized progress (0.5% steps = 1/200) so fractional
@@ -454,7 +460,7 @@ impl WidgetChipSpec {
                 let hint = crate::widgets::chip_media_hint();
                 let _ = write!(
                     out,
-                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}",
+                    "Media|{title}|{artist}|{position_text}|{duration_text}|{time_left:?}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}",
                     hint.playing,
                     (hint.progress.clamp(0.0, 1.0) * 200.0).round() as u32,
                     hint.has_media,

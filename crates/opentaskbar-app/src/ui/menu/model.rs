@@ -68,12 +68,74 @@ pub fn has_renderer(d2d_ready: bool, glass_formats_ready: bool) -> bool {
 /// Consumed by `dock::tray` and the window picker through the public APIs below.
 pub const NATIVE_SYS_COMMAND_FLAG: u32 = 0x8000_0000;
 
+/// Standard Win32 `WM_SYSCOMMAND` identifiers masked with `0xFFF0` per MSDN
+/// (the four low-order bits are reserved for internal system use).
+const SC_SIZE: u32 = 0xF000;
+const SC_MOVE: u32 = 0xF010;
+const SC_MINIMIZE: u32 = 0xF020;
+const SC_MAXIMIZE: u32 = 0xF030;
+const SC_CLOSE: u32 = 0xF060;
+const SC_RESTORE: u32 = 0xF120;
+
 pub fn encode_native_command(id: u32, system: bool) -> u32 {
     if system {
         id | NATIVE_SYS_COMMAND_FLAG
     } else {
         id & !NATIVE_SYS_COMMAND_FLAG
     }
+}
+
+/// Returns `true` when `encoded_id` is a standard Windows system menu window
+/// management command (`SC_SIZE`, `SC_MOVE`, `SC_MINIMIZE`, `SC_MAXIMIZE`,
+/// `SC_CLOSE`, `SC_RESTORE`) originating from `GetSystemMenu`.
+///
+/// Filtering uses stable Win32 command IDs and the `NATIVE_SYS_COMMAND_FLAG`
+/// source bit (never localized labels), so it works across all Windows locales
+/// while preserving custom app-added system commands (`< 0xF000`) and all
+/// application menu bar items (`GetMenu`).
+#[must_use]
+pub fn is_standard_window_syscommand(encoded_id: u32) -> bool {
+    if encoded_id & NATIVE_SYS_COMMAND_FLAG == 0 {
+        return false;
+    }
+    let raw = (encoded_id & !NATIVE_SYS_COMMAND_FLAG) & 0xFFF0;
+    matches!(
+        raw,
+        SC_SIZE | SC_MOVE | SC_MINIMIZE | SC_MAXIMIZE | SC_CLOSE | SC_RESTORE
+    )
+}
+
+/// Removes standard Windows system menu window commands (`SC_SIZE`..`SC_RESTORE`,
+/// `SC_CLOSE`) from a native menu tree, drops submenus that become empty, and
+/// collapses leading, trailing, and consecutive duplicate separators.
+#[must_use]
+pub fn filter_standard_system_commands(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            MenuEntry::Item { id, .. } if is_standard_window_syscommand(id) => {}
+            MenuEntry::Submenu { icon, label, items } => {
+                let filtered = filter_standard_system_commands(items);
+                if !filtered.is_empty() {
+                    out.push(MenuEntry::Submenu {
+                        icon,
+                        label,
+                        items: filtered,
+                    });
+                }
+            }
+            MenuEntry::Separator => {
+                if !out.is_empty() && !matches!(out.last(), Some(MenuEntry::Separator)) {
+                    out.push(MenuEntry::Separator);
+                }
+            }
+            item @ MenuEntry::Item { .. } => out.push(item),
+        }
+    }
+    while matches!(out.last(), Some(MenuEntry::Separator)) {
+        out.pop();
+    }
+    out
 }
 
 /// A raw item read from a Win32 menu tree, before it becomes a `MenuEntry`.
