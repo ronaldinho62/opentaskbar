@@ -25,7 +25,6 @@ Güncelleme: 2026-12-06
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
-- 12 upstream PR'ın hepsi açıldı: #351 #352 #353 (bağımsız) + #354-#362 üst üste (sırayla birleşmeli). Maintainer yorumlarını takip et. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
-- Upstream #350/#351/#363/#365/#369 birleşti; #352 (casus artık live_tray/spy.rs) ve #356-#362 (locale anahtar sayıları, model.rs) çakışıyor, yeniden kurulmalı (onay bekleniyor)
+- Upstream #350/#351/#363/#365/#369 birleşti; #352 (casus artık live_tray/spy.rs) ve #356-#362 (locale anahtar sayıları, model.rs) çakışıyor, yeniden kurulmalı (onay bekleniyor). #353-#355 temiz. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
