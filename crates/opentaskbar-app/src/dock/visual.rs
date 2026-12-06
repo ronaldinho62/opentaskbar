@@ -1257,11 +1257,15 @@ impl DockState {
             let _ = unsafe { KillTimer(hwnd, TIMER_CLOCK_SECOND) };
             return;
         }
-        let into_second = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.subsec_millis());
-        // A few ms past the boundary so the repaint never reads the old second.
-        let delay = 1000 - into_second + 15;
+        // Measured on the clock the chip reads (`GetLocalTime`, which only moves
+        // with the ~15.6 ms system tick). The precise clock used before could be
+        // a few ms into the next second while `GetLocalTime` still showed the old
+        // one: the repaint drew the old second again and the timer then waited a
+        // whole second, so one second was shown twice and the next one skipped.
+        let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
+        let delay = clock_second_delay_ms(u32::from(now.wMilliseconds));
         // SAFETY: re-arming (replacing) a timer of this window.
         unsafe { SetTimer(hwnd, TIMER_CLOCK_SECOND, delay, None) };
     }
@@ -2080,4 +2084,12 @@ impl DockState {
         }
         self.reload_settings_live();
     }
+}
+
+/// Delay from `ms_into_second` (on the `GetLocalTime` clock) to a moment safely
+/// inside the next second. A wake-up that still lands in the old second just
+/// re-arms for a few milliseconds, so no second is ever skipped.
+#[must_use]
+pub(crate) const fn clock_second_delay_ms(ms_into_second: u32) -> u32 {
+    1000 - (ms_into_second % 1000) + 30
 }

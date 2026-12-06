@@ -15,8 +15,9 @@ Güncelleme: 2026-12-06
 - Saat penceresi açıkken dock saati donuyordu: pencerenin tiki artık dock saatini de güncelliyor, tik saniye sınırına hizalı
 - Saat çipindeki gökyüzü noktası (güneş/ay motifi) saniyeye göre yanıp sönüyordu; genişlik artık rakamdan bağımsız ölçülüyor
 
+- Saniye atlaması: zamanlayıcı hassas saatle, çip kaba GetLocalTime ile ölçülüyordu; artık ikisi aynı saat
+
 ## Yarım / açık
-- Saat saniyesinin ara sıra atlaması: ölçümde (7 dk) UI gecikmesi ya da sistem saati sıçraması görülmedi; neden bulunamadı, düzeltme yapılmadı
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
@@ -24,5 +25,5 @@ Güncelleme: 2026-12-06
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Elle dene: taskbar/Başlat'a tıkla, sonra tepsi uygulaması aç, Arka plan uygulamalarında görünsün
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
-- Saniye atlaması tekrar görülürse saatini not alıp log'a bakmak
+- Saniye atlaması bitti mi, kullanıcı gözlesin
 - Bilinen alakasız test hatası: xtask target_dir symlink testi

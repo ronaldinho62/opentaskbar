@@ -4195,3 +4195,12 @@ fn changing_a_display_dock_size_rebuilds_the_docks() {
     next.set_display_dock_scale("DISPLAY2", 1.0);
     assert!(!monitor_topology_changed(&prev, &next));
 }
+
+#[test]
+fn the_seconds_timer_aims_just_past_the_next_second() {
+    use super::visual::clock_second_delay_ms;
+    assert_eq!(clock_second_delay_ms(0), 1030);
+    assert_eq!(clock_second_delay_ms(500), 530);
+    // An early wake-up still in the old second re-arms for a few ms, not a second.
+    assert_eq!(clock_second_delay_ms(995), 35);
+}
