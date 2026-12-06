@@ -16,7 +16,8 @@ Güncelleme: 2026-12-06
 - Claude widget'ı: CLAUDE_CONFIG_DIR (kayıt defterinden canlı) hesabını okuyor, yoksa ~/.claude
 - Tepsi casusu açılıştan 3 sn sonra TaskbarCreated'ı tekrar yayınlıyor (hızlı yanıt veren OBS/Claude Hesap kaçıyordu)
 - Hız testi sunucusu yalnız widget ayarında: varsayılan Otomatik (en düşük ping); pencere sadece sunucuyu yazıyor (0b7df6e1)
-- Medya kaynak seçici kaldırılmamış (2+ SMTC oturumu varsa görünür); Meiro SMTC'ye kayıt olmadığı için listede yok
+- Hız testi satırı sunucu adı + pingi yazıyor (d21c4af3)
+- Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
@@ -26,4 +27,4 @@ Güncelleme: 2026-12-06
 - Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
-- Saniye atlaması bitti mi, kullanıcı gözlesin; hız testi ayarı Otomatik'e alınsın
+- Saniye atlaması bitti mi, kullanıcı gözlesin; Meiro yeniden açılınca medya widget'ında görünüyor mu?
