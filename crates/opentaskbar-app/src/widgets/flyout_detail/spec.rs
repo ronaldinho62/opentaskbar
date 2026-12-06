@@ -590,6 +590,22 @@ impl WidgetRuntime {
             },
         ];
         let temp_unit = weather_unit(settings);
+        if let Some(temp) = self.cpu_temp_c {
+            // Right under the CPU chart, as the GPU temperature sits under the GPU's.
+            let cpu_chart = blocks
+                .iter()
+                .position(|block| matches!(block, FlyoutBlock::Chart { .. }))
+                .map_or(blocks.len(), |index| index + 1);
+            blocks.insert(
+                cpu_chart,
+                FlyoutBlock::ProgressBar {
+                    label: loc::t("CpuTemperature"),
+                    value_text: telemetry::format_temperature(f64::from(temp), temp_unit),
+                    ratio: (temp as f32 / 100.0).clamp(0.0, 1.0),
+                    tone: cpu_temperature_tone(temp),
+                },
+            );
+        }
         if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
             let gpu_history = if self.stats.gpu_history.as_vec().is_empty() {
                 vec![self.gpu_pct as f32 / 100.0; 45]
@@ -1153,5 +1169,34 @@ impl WidgetRuntime {
             _ => {}
         }
         blocks
+    }
+}
+
+/// CPU temperature at which its bar turns amber, then red. Desktop processors
+/// run up to about 95 °C by design, so the warning starts well below that.
+const CPU_TEMPERATURE_WARNING_C: u32 = 80;
+const CPU_TEMPERATURE_CRITICAL_C: u32 = 90;
+
+fn cpu_temperature_tone(celsius: u32) -> BarTone {
+    if celsius >= CPU_TEMPERATURE_CRITICAL_C {
+        BarTone::Usage
+    } else if celsius >= CPU_TEMPERATURE_WARNING_C {
+        BarTone::Accent
+    } else {
+        BarTone::Level
+    }
+}
+
+#[cfg(test)]
+mod cpu_temperature_tests {
+    use super::*;
+
+    #[test]
+    fn the_cpu_temperature_bar_warns_at_80_and_alarms_at_90() {
+        assert_eq!(cpu_temperature_tone(45), BarTone::Level);
+        assert_eq!(cpu_temperature_tone(79), BarTone::Level);
+        assert_eq!(cpu_temperature_tone(80), BarTone::Accent);
+        assert_eq!(cpu_temperature_tone(89), BarTone::Accent);
+        assert_eq!(cpu_temperature_tone(90), BarTone::Usage);
     }
 }
