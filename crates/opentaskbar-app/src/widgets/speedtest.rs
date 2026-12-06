@@ -940,13 +940,19 @@ pub fn speedtest_blocks(
         blocks.push(FlyoutBlock::Note(loc::t("SpeedTestFailedHint")));
     }
     if let Some(result) = result {
-        blocks.push(FlyoutBlock::MetricTiles(vec![
+        let throughput = FlyoutBlock::MetricTiles(vec![
             (
                 loc::t("SpeedTestDownload"),
                 format_throughput(result.down_bps),
             ),
             (loc::t("SpeedTestUpload"), format_throughput(result.up_bps)),
-        ]));
+        ]);
+        // A finished run already shows both rates in the section's subtitle,
+        // so the large tiles wait in the details.
+        let finished = state == SpeedTestState::Finished;
+        if !finished {
+            blocks.push(throughput.clone());
+        }
         blocks.push(FlyoutBlock::GlyphActionRow {
             id: SPEEDTEST_DETAILS_ID,
             // Chevron up / down.
@@ -961,6 +967,9 @@ pub fn speedtest_blocks(
             badge: None,
         });
         if view.panel.details_open {
+            if finished {
+                blocks.push(throughput);
+            }
             blocks.push(result_details(result));
         }
     }

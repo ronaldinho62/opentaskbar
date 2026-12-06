@@ -219,7 +219,7 @@ fn details_stay_folded_until_opened() {
         action_row_ids(&folded),
         [SPEEDTEST_SECTION_ID, SPEEDTEST_DETAILS_ID]
     );
-    assert_eq!(tiles(&folded), 1);
+    assert_eq!(tiles(&folded), 0);
     let open = fixture.blocks(
         SpeedTestState::Finished,
         Some(&result),
@@ -229,6 +229,8 @@ fn details_stay_folded_until_opened() {
         },
     );
     assert_eq!(tiles(&open), 2);
+    let running = fixture.blocks(SpeedTestState::Uploading, Some(&result), open_panel());
+    assert_eq!(tiles(&running), 1);
 }
 
 #[test]
