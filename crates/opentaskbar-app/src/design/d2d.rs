@@ -118,9 +118,10 @@ mod dc_renderer {
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
-        DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        IDWriteTextLayout, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -477,23 +478,10 @@ mod dc_renderer {
             let Some(brush) = self.brush(color) else {
                 return;
             };
-            let wtxt: Vec<u16> = text.encode_utf16().collect();
-            unsafe {
-                if let Ok(layout) = self.dwrite.CreateTextLayout(
-                    &wtxt,
-                    &fmt,
-                    (rect.right - rect.left).max(1.0),
-                    (rect.bottom - rect.top).max(1.0),
-                ) {
-                    if tabular && let Some(typo) = &self.tabular {
-                        let _ = layout.SetTypography(
-                            typo,
-                            DWRITE_TEXT_RANGE {
-                                startPosition: 0,
-                                length: wtxt.len() as u32,
-                            },
-                        );
-                    }
+            let width = (rect.right - rect.left).max(1.0);
+            let height = (rect.bottom - rect.top).max(1.0);
+            if let Some(layout) = self.text_layout(text, &fmt, width, height, tabular) {
+                unsafe {
                     self.target.DrawTextLayout(
                         Vector2 {
                             X: rect.left,
@@ -504,6 +492,52 @@ mod dc_renderer {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     );
                 }
+            }
+        }
+
+        /// Width in pixels `text` takes on one line, drawn as `draw_text` would.
+        pub fn measure_text_width(
+            &mut self,
+            text: &str,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            tabular: bool,
+        ) -> Option<f32> {
+            if text.is_empty() {
+                return Some(0.0);
+            }
+            let fmt = self.text_format(false, size_px, weight, TextAlign::Left)?;
+            // Wide enough that the text never trims, so the metrics hold all of it.
+            let layout = self.text_layout(text, &fmt, 100_000.0, size_px * 4.0, tabular)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+            Some(metrics.widthIncludingTrailingWhitespace)
+        }
+
+        fn text_layout(
+            &self,
+            text: &str,
+            fmt: &IDWriteTextFormat,
+            width: f32,
+            height: f32,
+            tabular: bool,
+        ) -> Option<IDWriteTextLayout> {
+            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                let layout = self
+                    .dwrite
+                    .CreateTextLayout(&wtxt, fmt, width, height)
+                    .ok()?;
+                if tabular && let Some(typo) = &self.tabular {
+                    let _ = layout.SetTypography(
+                        typo,
+                        DWRITE_TEXT_RANGE {
+                            startPosition: 0,
+                            length: wtxt.len() as u32,
+                        },
+                    );
+                }
+                Some(layout)
             }
         }
 

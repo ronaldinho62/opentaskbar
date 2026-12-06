@@ -7,6 +7,9 @@
 use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::ui::flyout::*;
 
+/// Share of a label/value row a label keeps when its value is long.
+const ROW_LABEL_SHARE: f32 = 0.3;
+
 impl FlyoutState<'_> {
     pub(crate) fn paint(&mut self) {
         let dpi = self.dpi;
@@ -1321,14 +1324,39 @@ impl FlyoutState<'_> {
                             );
                         }
                         let text_l = pad_f + sf(22.0) + sf(9.0);
-                        // Long values (two rates or totals) take room from the label,
-                        // which truncates, instead of being cut themselves.
-                        let val_w = sf(glyph_stat_value_width_dips(value)).min(content_wf * 0.6);
-                        let mid_r = (pad_f + content_wf - val_w).max(text_l + sf(40.0));
                         let combined = match detail {
                             Some(d) if !d.is_empty() => format!("{label} · {d}"),
                             _ => label.clone(),
                         };
+                        // Values (rates, totals) keep their whole text and the label
+                        // trims instead; short values keep the original 78 DIP column.
+                        let val_w = if value.is_empty() {
+                            0.0
+                        } else {
+                            let label_w = d2d
+                                .measure_text_width(
+                                    &combined,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    false,
+                                )
+                                .unwrap_or(0.0);
+                            let value_w = d2d
+                                .measure_text_width(
+                                    value,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    true,
+                                )
+                                .unwrap_or(0.0);
+                            row_value_width(
+                                pad_f + content_wf - text_l,
+                                label_w + sf(8.0),
+                                (value_w + sf(2.0)).max(sf(78.0)),
+                                ROW_LABEL_SHARE,
+                            )
+                        };
+                        let mid_r = pad_f + content_wf - val_w;
                         d2d.draw_text(
                             &combined,
                             d2d_rect(text_l, yf, mid_r, yf + hf),
@@ -1449,28 +1477,39 @@ impl FlyoutState<'_> {
                         let h = s(24.0);
                         let hf = h as f32;
                         let is_section_heading = value.is_empty();
+                        let (label_size, label_weight) = if is_section_heading {
+                            (sf(11.5), DWRITE_FONT_WEIGHT_SEMI_BOLD)
+                        } else {
+                            (sf(12.0), DWRITE_FONT_WEIGHT_NORMAL)
+                        };
+                        // The value keeps its whole text; the label trims first.
+                        let val_w = if is_section_heading {
+                            0.0
+                        } else {
+                            let label_w = d2d
+                                .measure_text_width(label, label_size, label_weight, false)
+                                .unwrap_or(0.0);
+                            let value_w = d2d
+                                .measure_text_width(
+                                    value,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    true,
+                                )
+                                .unwrap_or(0.0);
+                            row_value_width(
+                                content_wf,
+                                label_w + sf(8.0),
+                                value_w + sf(2.0),
+                                ROW_LABEL_SHARE,
+                            )
+                        };
+                        let value_l = pad_f + content_wf - val_w;
                         d2d.draw_text(
                             label,
-                            d2d_rect(
-                                pad_f,
-                                yf,
-                                if is_section_heading {
-                                    pad_f + content_wf
-                                } else {
-                                    pad_f + content_wf * 0.62
-                                },
-                                yf + hf,
-                            ),
-                            if is_section_heading {
-                                sf(11.5)
-                            } else {
-                                sf(12.0)
-                            },
-                            if is_section_heading {
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD
-                            } else {
-                                DWRITE_FONT_WEIGHT_NORMAL
-                            },
+                            d2d_rect(pad_f, yf, value_l, yf + hf),
+                            label_size,
+                            label_weight,
                             TextAlign::Left,
                             muted_fg,
                             false,
@@ -1478,12 +1517,7 @@ impl FlyoutState<'_> {
                         if !value.is_empty() {
                             d2d.draw_text(
                                 value,
-                                d2d_rect(
-                                    pad_f + content_wf * 0.45,
-                                    yf,
-                                    pad_f + content_wf,
-                                    yf + hf,
-                                ),
+                                d2d_rect(value_l, yf, pad_f + content_wf, yf + hf),
                                 sf(12.0),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Right,

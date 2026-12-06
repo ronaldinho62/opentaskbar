@@ -820,14 +820,13 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
     (content_top_px, (y - content_top_px).max(s(24.0)), targets)
 }
 
-/// Width in DIPs of a `GlyphStatRow` value column: the original 78 DIPs, or
-/// the estimated width of a longer value so it is never cut off.
-pub fn glyph_stat_value_width_dips(value: &str) -> f32 {
-    if value.is_empty() {
-        return 0.0;
-    }
-    // The value is semi-bold 12 DIP text; the estimate is for regular weight.
-    (crate::ui::menu::estimate_text_width_dips(value, 12.0) * 1.1 + 4.0).max(78.0)
+/// Width of the trailing value in a label/value row of `row_w`. The value
+/// keeps all of `value_w` (its measured text width) unless that would leave
+/// the label less than the smaller of its own width `label_w` and
+/// `label_share` of the row; whatever text does not fit is then trimmed.
+pub fn row_value_width(row_w: f32, label_w: f32, value_w: f32, label_share: f32) -> f32 {
+    let label_floor = label_w.min(row_w * label_share);
+    value_w.min((row_w - label_floor).max(0.0))
 }
 
 #[cfg(test)]
@@ -835,11 +834,15 @@ mod value_width_tests {
     use super::*;
 
     #[test]
-    fn short_values_keep_the_original_column_and_long_ones_grow() {
-        assert_eq!(glyph_stat_value_width_dips("42%"), 78.0);
-        assert_eq!(glyph_stat_value_width_dips(""), 0.0);
-        let both = glyph_stat_value_width_dips("↓ 431.2 MB  ↑ 12.3 MB");
-        assert!(both > 120.0, "{both}");
+    fn values_keep_their_width_and_take_room_from_the_label() {
+        // Both fit: the value keeps its own width.
+        assert_eq!(row_value_width(300.0, 60.0, 150.0, 0.3), 150.0);
+        // A long value takes room from a long label, down to its share.
+        assert_eq!(row_value_width(300.0, 200.0, 250.0, 0.3), 210.0);
+        // A short label never gives up its own width.
+        assert_eq!(row_value_width(300.0, 30.0, 290.0, 0.3), 270.0);
+        // Nothing is left for a value wider than the whole row.
+        assert_eq!(row_value_width(10.0, 50.0, 40.0, 1.0), 0.0);
     }
 }
 
