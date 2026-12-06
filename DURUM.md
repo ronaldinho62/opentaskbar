@@ -18,7 +18,7 @@ Güncelleme: 2026-12-06 (upstream 7230d223 birleştirildi: 0e446fe7)
 - Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): koyu camda x-k·x² eğrisiyle parlak arka planı kısar, koyu/orta tonları korur (37d2b56a; TableTransfer ve ağaç olmayan grafik Composition'da reddediliyor, hata log.txt'ye yazılır)
 - Temalar alt boşluğa dokunmuyor, geri alma kullanıcının kendi görünümünü (extra.ShellPresetRestore) geri getiriyor (6e008958; upstream #356'ya birleştirildi, #357-#362 yeniden kuruldu)
 - Ses kaydırıcısı bırakılınca Varsayılan Bip (59662393); upstream #369 birleşti
-- GPU widget'ı ara ara %100: PDH art arda iki kez okunup büyüğü alınıyordu (~0 ms aralık); artık tek okuma, yalnız ilk sorgu 500 ms bekliyor
+- GPU widget'ı ara ara %100: PDH art arda iki kez okunup büyüğü alınıyordu (~0 ms aralık); artık tek okuma, yalnız ilk sorgu 500 ms bekliyor. Claude widget boşsa: .claude-yedek token'ı dolmuş, CLI çalışınca yenileniyor
 - Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
@@ -27,4 +27,4 @@ Güncelleme: 2026-12-06 (upstream 7230d223 birleştirildi: 0e446fe7)
 ## Sıradaki adım
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
-- Upstream #350/#351/#363/#365/#369 birleşti; #352, #356-#362 çakışıyor: bakımcının işi, yorumla isterse bakarız. #361/#362'de http başlıkları LF ile ayrılıyor (yerelde CRLF'ye düzeltildi). GPU PR'ı hazır: agent-02 pr/gpu-usage-spike 5df024a5 (onay bekliyor)
+- Upstream #350/#351/#363/#365/#369 birleşti; #352, #356-#362 çakışıyor: bakımcının işi, yorumla isterse bakarız. #361/#362'de http başlıkları LF ile ayrılıyor (yerelde CRLF'ye düzeltildi). GPU düzeltmesi upstream #372 olarak açıldı
