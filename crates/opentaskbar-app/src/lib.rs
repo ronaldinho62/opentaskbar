@@ -100,6 +100,14 @@ pub mod testing {
     pub use crate::widgets::registry::BUILTINS as WIDGET_BUILTINS;
     pub use crate::widgets::{WidgetRuntime, catalog_widgets, resolved_ai_usage_ring};
 
+    pub fn developer_setting_target_ids() -> Vec<&'static str> {
+        crate::widgets::telemetry::DeveloperWidget::ALL
+            .into_iter()
+            .filter_map(crate::widgets::telemetry::DeveloperWidget::secret_key)
+            .chain(crate::ui::settings::DEVELOPER_ACCOUNT_FIELDS)
+            .collect()
+    }
+
     pub struct SearchCatalogItem {
         pub row_id: String,
         pub title: String,

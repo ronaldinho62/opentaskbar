@@ -201,6 +201,12 @@ impl WidgetRuntime {
             }
         };
 
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            let spec = || crate::widgets::developer::flyout(widget, settings);
+            show_live!(id, spec(), |_| LiveOutcome::Update(spec()));
+            return false;
+        }
+
         if custom_widgets::is_custom(id) {
             let init = custom_widgets::flyout(id).unwrap_or_else(|| FlyoutSpec {
                 atmosphere: None,

@@ -361,6 +361,7 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("stickynotes", "\u{E70B}"),
 ];
 pub const AI_USAGE_GLYPH: &str = "\u{E99A}";
+pub const DEVELOPER_WIDGET_GLYPH: &str = "\u{E943}";
 pub const FALLBACK_WIDGET_GLYPH: &str = "\u{F246}";
 
 /// Maps every Settings `target_row` ID to its localized description key so no setting row
@@ -497,6 +498,9 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
 pub fn widget_glyph(id: &str) -> &'static str {
     if id.starts_with("aiusage_") {
         return AI_USAGE_GLYPH;
+    }
+    if widgets::telemetry::DeveloperWidget::from_id(id).is_some() {
+        return DEVELOPER_WIDGET_GLYPH;
     }
     WIDGET_GLYPHS
         .iter()
@@ -742,7 +746,7 @@ pub fn notify_docks_reload() {
 pub enum ActiveTextField {
     Search,
     CustomThemeName,
-    AiSecret(&'static str),
+    WidgetInput(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -838,9 +842,9 @@ pub struct SettingsView {
     pub advanced_tokens_open: bool,
     /// Per-provider API key/token input buffers & focus handles (masked in UI, never persisted
     /// to settings.json — written only to Windows DPAPI and immediately cleared).
-    pub ai_secret_buffers: HashMap<&'static str, String>,
-    pub ai_secret_selections: HashMap<&'static str, Range<usize>>,
-    pub ai_secret_focus: HashMap<&'static str, FocusHandle>,
+    pub widget_input_buffers: HashMap<&'static str, String>,
+    pub widget_input_selections: HashMap<&'static str, Range<usize>>,
+    pub widget_input_focus: HashMap<&'static str, FocusHandle>,
     pub ai_test_status: HashMap<&'static str, (bool, String)>,
     pub ai_testing: HashSet<&'static str>,
     /// Providers whose locally stored account e-mail is currently revealed by the user.

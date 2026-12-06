@@ -185,12 +185,13 @@ pub const WIDGET_ALIASES: &[(&str, &str)] = &[
     ("opencode", "aiusage_opencode"),
     ("copilot", "aiusage_copilot"),
     ("deepseek", "aiusage_deepseek"),
+    ("ollama", "aiusage_ollama"),
+    ("kimi", "aiusage_kimi"),
     ("openrouter", "aiusage_openrouter"),
     ("cursor", "aiusage_cursor"),
 ];
 
-/// Every built-in descriptor in one table: 23 catalog cards, two dock-only
-/// helpers and one shell action.
+/// Every built-in descriptor in one table.
 pub const BUILTINS: &[WidgetDescriptor] = &[
     // Time & Weather
     catalog_wd(
@@ -372,6 +373,28 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         ShrinkPriority::Normal,
     ),
     catalog_wd(
+        "aiusage_ollama",
+        "Ollama",
+        "WidgetAiUsageOllama",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_kimi",
+        "Kimi",
+        "WidgetAiUsageKimi",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
         "aiusage_openrouter",
         "OpenRouter",
         "WidgetAiUsageOpenRouter",
@@ -392,6 +415,83 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "dev_resend",
+        "Resend",
+        "WidgetDevResend",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_linear",
+        "Linear",
+        "WidgetDevLinear",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_supabase",
+        "Supabase",
+        "WidgetDevSupabase",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_notifications",
+        "GitHub",
+        "WidgetDevGitHub",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_activity",
+        "GitHub Activity",
+        "WidgetDevGitHubActivity",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_overview",
+        "GitHub Overview",
+        "WidgetDevGitHubOverview",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_leetcode",
+        "LeetCode Stats",
+        "WidgetDevLeetCode",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
     ),
     // Media & Controls
     catalog_wd(
@@ -592,10 +692,11 @@ pub fn descriptor_has_settings(id: &str) -> bool {
 /// The built-in widgets with inline settings rows inside their catalog card. Distinct from
 /// `has_settings`, which drives the Configure button and covers more widgets.
 pub fn widget_has_inline_settings(id: &str) -> bool {
-    matches!(
-        canonical_widget_id(id),
-        "clock" | "prayer" | "weather" | "stats" | "bluetoothbattery" | "focus"
-    )
+    super::telemetry::DeveloperWidget::from_id(canonical_widget_id(id)).is_some()
+        || matches!(
+            canonical_widget_id(id),
+            "clock" | "prayer" | "weather" | "stats" | "bluetoothbattery" | "focus"
+        )
 }
 
 /// Category → i18n key, shared with `ui::settings::category_label`.
@@ -604,6 +705,7 @@ pub fn category_i18n_key(category: &str) -> &str {
         "Time & Weather" => "WidgetCategoryTime",
         "System & Hardware" => "WidgetCategorySystem",
         "AI Quotas" => "WidgetCategoryAi",
+        "Developer" => "WidgetCategoryDeveloper",
         "Media & Controls" => "WidgetCategoryMedia",
         "Productivity" => "WidgetCategoryProductivity",
         other => other,

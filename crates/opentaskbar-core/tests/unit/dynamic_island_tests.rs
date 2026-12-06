@@ -134,6 +134,8 @@ fn canonical_widget_matching_covers_aliases_and_all_ai_usage_providers() {
         ("aiusage_opencode", "AiUsageOpenCode"),
         ("aiusage_copilot", "AiUsageCopilot"),
         ("aiusage_deepseek", "AiUsageDeepSeek"),
+        ("aiusage_ollama", "AiUsageOllama"),
+        ("aiusage_kimi", "AiUsageKimi"),
         ("aiusage_openrouter", "AiUsageOpenRouter"),
         ("aiusage_cursor", "AiUsageCursor"),
     ];

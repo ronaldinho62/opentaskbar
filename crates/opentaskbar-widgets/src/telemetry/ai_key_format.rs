@@ -71,7 +71,7 @@ fn format_rule(provider_id: &str) -> Option<FormatRule> {
             expected: Some("sk-"),
             length: LengthRule::Any,
         },
-        "aiusage_opencode" => FormatRule {
+        "aiusage_opencode" | "aiusage_ollama" => FormatRule {
             prefixes: &[],
             expected: None,
             length: LengthRule::Any,
@@ -81,7 +81,7 @@ fn format_rule(provider_id: &str) -> Option<FormatRule> {
             expected: Some("ghp_ / github_pat_"),
             length: LengthRule::Any,
         },
-        "aiusage_deepseek" => FormatRule {
+        "aiusage_deepseek" | "aiusage_kimi" => FormatRule {
             prefixes: &["sk-"],
             expected: Some("sk-"),
             length: LengthRule::Any,

@@ -3,9 +3,9 @@
 //! Built-in catalog categories:
 //! - `Time & Weather`    (5): `clock`, `weather`, `dayprogress`, `stopwatch`, `countdown`
 //! - `System & Hardware` (5): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`
-//! - `AI Quotas`         (7): `aiusage_claude`, `aiusage_codex`,
+//! - `AI Quotas`         (9): `aiusage_claude`, `aiusage_codex`,
 //!   `aiusage_opencode`, `aiusage_copilot`, `aiusage_deepseek`,
-//!   `aiusage_openrouter`, `aiusage_cursor`
+//!   `aiusage_ollama`, `aiusage_kimi`, `aiusage_openrouter`, `aiusage_cursor`
 //! - `Media & Controls`  (4): `media`, `audio`, `quicksettings`, `keyboard`
 //! - `Productivity`      (2): `focus`, `screenshot`
 //!
@@ -151,6 +151,7 @@ pub use telemetry::{
 pub use widget_snapshot::{POLL_TTL, WidgetPollSnapshot};
 
 mod chips;
+pub(crate) mod developer;
 mod flyout_detail;
 mod format;
 mod island;

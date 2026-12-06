@@ -522,6 +522,7 @@ impl DcompEngine {
                     }
                 }
                 WidgetChipSpec::AiBalance {
+                    credit_ratio,
                     provider_id,
                     name,
                     brand_color,
@@ -533,8 +534,7 @@ impl DcompEngine {
                     let mid = height_dips * 0.49;
                     draw_text(name, &fmt_10_b_l, rect(tx, (mid - 13.0).max(2.0), width_dips - 8.0, mid), &s_brush);
                     draw_text(value_text, &fmt_12_b_l, rect(tx, mid - 0.5, width_dips - 8.0, (mid + 14.0).min(height_dips - 4.0)), &p_brush);
-                    if *provider_id == "aiusage_openrouter"
-                        && let Some(credit_ratio) = crate::widgets::chip_openrouter_ratio()
+                    if let Some(credit_ratio) = *credit_ratio
                     {
                         draw_chip_ratio(credit_ratio, *brand_color)?;
                     }

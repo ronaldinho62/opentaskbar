@@ -1182,6 +1182,9 @@ pub fn run(mut settings: DockSettings) {
         }
         // Start the event-driven live system tray observer so active tray icons
         // report their exact owner HWND, uID, GUID, callback message, and version.
+        // Community builds only: Store builds compile the `Shell_TrayWnd` observer
+        // out and resolve tray menus through `explorer_tray` (UI Automation).
+        #[cfg(not(feature = "store"))]
         crate::platform::live_tray::start();
         // Host pinned tray icons from the first frame; live pin changes are reconciled in
         // `reload_settings_live()`. Without this, icons only appeared after a settings edit.
@@ -1541,6 +1544,7 @@ pub fn run(mut settings: DockSettings) {
             unregister_global_hotkeys(owner as HWND);
         }
         if !rebuilding {
+            #[cfg(not(feature = "store"))]
             crate::platform::live_tray::stop();
             tray_host::stop_host();
             crate::platform::radio::stop_state_monitor();

@@ -415,17 +415,13 @@ impl SettingsView {
             );
         }
 
-        if let (Some(secret_key), Some(focus_handle)) = (
-            widgets::telemetry::ai_secret_key_for_provider(wid),
-            self.ai_secret_focus.get(wid).cloned(),
-        ) {
+        if let Some(secret_key) = widgets::telemetry::ai_secret_key_for_provider(wid) {
             let has_dpapi = widgets::telemetry::has_dpapi_secret(secret_key);
             let raw_buf = self
-                .ai_secret_buffers
+                .widget_input_buffers
                 .get(wid)
                 .map(String::as_str)
                 .unwrap_or("");
-            let is_focused = focus_handle.is_focused(window);
             let has_input = !raw_buf.trim().is_empty();
             let format_warning = if has_input && !probe.env_override {
                 Self::ai_key_format_warning(&widgets::telemetry::ai_api_key_check(wid, raw_buf))
@@ -433,85 +429,14 @@ impl SettingsView {
                 None
             };
 
-            let input_display = if !raw_buf.is_empty() {
-                let masked = "•".repeat(raw_buf.chars().count());
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(masked),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(crate::ui::text_input::blinking_caret(
-                            SharedString::from(format!("ai-secret-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
+            let placeholder = if has_dpapi {
+                loc::t("AiUsageApiKeySaved")
+            } else if !probe.env_var_hint.is_empty() {
+                probe.env_var_hint.to_owned()
             } else {
-                let placeholder = if has_dpapi {
-                    loc::t("AiUsageApiKeySaved")
-                } else if !probe.env_var_hint.is_empty() {
-                    probe.env_var_hint.to_owned()
-                } else {
-                    loc::t("AiUsageApiKeyLabel")
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(px(fonts::scaled_size(11.5)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(placeholder)
+                loc::t("AiUsageApiKeyLabel")
             };
-
-            let focus_for_click = focus_handle.clone();
-            let focus_for_keys = focus_handle.clone();
-            let secret_inner = apply_focus_ring(
-                div()
-                    .id(SharedString::from(format!("ai-secret-input-{wid}")))
-                    .track_focus(&focus_handle)
-                    .tab_index(0)
-                    .w(px(190.0))
-                    .min_w(px(140.0))
-                    .max_w(px(220.0))
-                    .h(px(28.0))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.0))
-                    .bg(rgba(t.surface))
-                    .border_1()
-                    .border_color(rgba(if is_focused {
-                        t.focus_indicator
-                    } else {
-                        t.border
-                    }))
-                    .cursor_text(),
-                t,
-                FocusPolicy::Always,
-            )
-            .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if !focus_for_keys.is_focused(window) {
-                    return;
-                }
-                if this.handle_text_field_key_down(ActiveTextField::AiSecret(wid), event, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(input_display);
-
-            let secret_input = TextInput::new(secret_inner, focus_handle, cx.entity());
+            let secret_input = self.render_widget_text_field(wid, placeholder, true, t, window, cx);
             let key_controls = div()
                 .flex()
                 .flex_wrap()
@@ -527,7 +452,7 @@ impl SettingsView {
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
                         let trimmed = this
-                            .ai_secret_buffers
+                            .widget_input_buffers
                             .get(wid)
                             .map(|s| s.trim().to_owned())
                             .unwrap_or_default();
@@ -535,8 +460,8 @@ impl SettingsView {
                             return;
                         }
                         if widgets::telemetry::save_dpapi_secret(secret_key, &trimmed) {
-                            this.ai_secret_buffers.remove(wid);
-                            this.ai_secret_selections.remove(wid);
+                            this.widget_input_buffers.remove(wid);
+                            this.widget_input_selections.remove(wid);
                             this.ai_testing.insert(wid);
                             this.ai_test_status.remove(wid);
                             this.invalidate_ai_identity(wid);
@@ -572,8 +497,8 @@ impl SettingsView {
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
                         widgets::telemetry::clear_dpapi_secret(secret_key);
-                        this.ai_secret_buffers.remove(wid);
-                        this.ai_secret_selections.remove(wid);
+                        this.widget_input_buffers.remove(wid);
+                        this.widget_input_selections.remove(wid);
                         this.ai_test_status.remove(wid);
                         this.invalidate_ai_identity(wid);
                         notify_docks_reload();

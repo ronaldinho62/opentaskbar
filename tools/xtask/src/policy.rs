@@ -146,13 +146,63 @@ fn check_source_rules(root: &Path, errors: &mut Vec<String>) {
     }
 }
 
+/// Shell-interception primitives that Microsoft Store builds must not contain.
+const STORE_FORBIDDEN_TRAY_APIS: [&str; 6] = [
+    "ChangeWindowMessageFilterEx",
+    "RegisterClassExW",
+    "CreateWindowExW",
+    "WM_COPYDATA",
+    "HWND_BROADCAST",
+    "ReadProcessMemory",
+];
+
+/// The `Shell_TrayWnd` observer stays in `live_tray/spy.rs`, which only
+/// community builds compile; the modules Store builds keep must stay free of it.
+fn check_store_tray_isolation(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>> {
+    const LIVE_TRAY: &str = "crates/opentaskbar-platform/src/live_tray.rs";
+    const EXPLORER_TRAY: &str = "crates/opentaskbar-platform/src/explorer_tray.rs";
+    let live_tray = read(root, LIVE_TRAY)?;
+    if !live_tray
+        .replace("\r\n", "\n")
+        .contains("#[cfg(not(feature = \"store\"))]\nmod spy;")
+    {
+        errors.push(format!(
+            "{LIVE_TRAY}: `mod spy;` must be gated by #[cfg(not(feature = \"store\"))]"
+        ));
+    }
+    for (relative, text) in [
+        (LIVE_TRAY, live_tray),
+        (EXPLORER_TRAY, read(root, EXPLORER_TRAY)?),
+    ] {
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().starts_with("//") {
+                continue;
+            }
+            if let Some(api) = STORE_FORBIDDEN_TRAY_APIS
+                .iter()
+                .find(|api| line.contains(*api))
+            {
+                errors.push(format!(
+                    "{relative}:{}: `{api}` belongs in the community-only live_tray/spy.rs",
+                    index + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<String, Vec<String>> {
     let root = repo_root();
     let mut errors = Vec::new();
     check_flags(&root, &mut errors)?;
     check_source_rules(&root, &mut errors);
+    check_store_tray_isolation(&root, &mut errors)?;
     if errors.is_empty() {
-        Ok("Policy gate OK: flag assets, logging and path contract".to_owned())
+        Ok(
+            "Policy gate OK: flag assets, logging, path contract and Store tray isolation"
+                .to_owned(),
+        )
     } else {
         Err(errors)
     }

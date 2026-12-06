@@ -129,8 +129,10 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = match wid {
             "aiusage_claude" | "aiusage_codex" | "aiusage_opencode" | "aiusage_copilot"
-            | "aiusage_deepseek" | "aiusage_openrouter" | "aiusage_cursor" => {
-                self.render_ai_provider_drawer(wid, t, window, cx)
+            | "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" | "aiusage_openrouter"
+            | "aiusage_cursor" => self.render_ai_provider_drawer(wid, t, window, cx),
+            id if let Some(widget) = widgets::telemetry::DeveloperWidget::from_id(id) => {
+                self.render_developer_drawer(widget, t, window, cx)
             }
             "prayer" => self.render_prayer_picker(t, cx),
             "clock" => vec![

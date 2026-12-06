@@ -1,13 +1,15 @@
 use super::{brand_path_data, parse_stream_geometry};
 
 #[test]
-fn all_seven_reference_brand_logos_parse_cleanly() {
+fn all_reference_brand_logos_parse_cleanly() {
     let ids = [
         "aiusage_claude",
         "aiusage_codex",
         "aiusage_opencode",
         "aiusage_copilot",
         "aiusage_deepseek",
+        "aiusage_ollama",
+        "aiusage_kimi",
         "aiusage_openrouter",
         "aiusage_cursor",
     ];

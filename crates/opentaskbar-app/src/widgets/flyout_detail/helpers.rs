@@ -7,6 +7,9 @@ impl WidgetRuntime {
     /// update path (WS-7 `LiveEvent::Update`) so Clock / Stats / Focus / Countdown / Stopwatch /
     /// NetSpeed show live data instead of a frozen snapshot.
     pub fn live_spec(&mut self, id: &str, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            return crate::widgets::developer::flyout(widget, settings);
+        }
         if let Some(spec) = custom_widgets::flyout(id) {
             return spec;
         }
@@ -120,7 +123,7 @@ impl WidgetRuntime {
             .spawn(move || {
                 let detail = telemetry::ai_fetch_full(id);
                 if let Ok(mut guard) = retry_at.lock() {
-                    if detail.error.is_none() {
+                    if detail.error.is_none() && detail.retry_after_secs.is_none() {
                         guard.remove(id);
                     } else {
                         let delay = telemetry::ai_full_retry_delay(detail.retry_after_secs);

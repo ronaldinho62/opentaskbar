@@ -74,6 +74,7 @@ impl DockState {
         self.settings_unreadable = self.settings_unreadable.or(loaded.unreadable);
         let next = loaded.settings;
         self.settings_baseline = next.clone();
+        crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
         }

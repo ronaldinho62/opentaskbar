@@ -88,6 +88,7 @@ pub fn from_telemetry(full: &super::telemetry::AiFullDetail) -> AiFullDetail {
     } else if let Some(credits) = full.credits {
         spend.push((loc::t("AiUsageRemainingCredits"), format!("{credits:.2}")));
     }
+    spend.extend_from_slice(&full.balance_rows);
     AiFullDetail {
         plan: full.plan.clone(),
         spend,

@@ -1391,6 +1391,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/widget_cards.rs"),
         include_str!("../src/ui/settings/widget_cards/ai_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/card.rs"),
+        include_str!("../src/ui/settings/widget_cards/developer_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/helpers.rs"),
         include_str!("../src/ui/settings/widget_cards/preview.rs"),
@@ -1457,6 +1458,15 @@ fn every_search_entry_maps_to_real_target_row() {
     // Widget catalog cards are rendered dynamically with `widget-{id}`.
     for w in catalog_widgets() {
         rendered_targets.insert(format!("widget-{}", w.id));
+    }
+    // Developer widget drawers mark their secret and account rows dynamically with `mark_target`.
+    let developer_drawer_src = include_str!("../src/ui/settings/widget_cards/developer_drawer.rs");
+    assert!(
+        developer_drawer_src.contains("self.mark_target(key,"),
+        "developer_drawer.rs must continue marking dynamic setting rows"
+    );
+    for id in testing::developer_setting_target_ids() {
+        rendered_targets.insert(id.to_owned());
     }
 
     let prev_lang = loc::language();

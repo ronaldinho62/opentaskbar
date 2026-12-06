@@ -346,6 +346,7 @@ pub enum WidgetChipSpec {
     },
     /// `AiUsageWidget.cs` DeepSeek / OpenRouter tinted balance card (`29x29 circular tinted well + Name / 16px Balance`)
     AiBalance {
+        credit_ratio: Option<f32>,
         provider_id: &'static str,
         name: &'static str,
         brand_color: Rgb,
@@ -483,12 +484,8 @@ impl WidgetChipSpec {
                     let _ = write!(out, "|sr={r}");
                 }
             }
-            Self::AiBalance {
-                provider_id: "aiusage_openrouter",
-                ..
-            } => {
-                let r = crate::widgets::chip_openrouter_ratio()
-                    .map_or(255u32, |v| (v * 100.0).round() as u32);
+            Self::AiBalance { credit_ratio, .. } => {
+                let r = credit_ratio.map_or(255u32, |v| (v * 100.0).round() as u32);
                 let _ = write!(out, "|or={r}");
             }
             _ => {}

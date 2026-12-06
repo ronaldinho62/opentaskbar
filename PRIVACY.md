@@ -1,6 +1,6 @@
 # Privacy Policy — OpenTaskbar
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 OpenTaskbar is an open-source desktop dock and taskbar utility for Windows, built entirely in Rust. OpenTaskbar has no developer-operated collection service and does not sell user data. The optional connections below go directly from your device to the named services.
 
@@ -20,7 +20,7 @@ There is no analytics, telemetry, usage tracking, crash reporting or advertising
 OpenTaskbar only makes outbound HTTPS requests when a relevant feature is enabled or used:
 
 - **Weather widget — Open-Meteo:** OpenTaskbar sends your configured city name and app language to `geocoding-api.open-meteo.com`. It uses the returned city coordinates to request a forecast from `api.open-meteo.com`. The app applies your chosen display units locally. No API key is used.
-- **Weather location lookup — Windows location service and BigDataCloud:** with Windows location permission, OpenTaskbar can use a short-lived local PowerShell probe of the WinRT Geolocator to fill an empty weather city. Reverse geocoding can send coordinates and the app language to `api.bigdatacloud.net` to turn the coordinates into a city name. Denying Windows location permission keeps the probe off. You can choose a city manually.
+- **Weather location lookup — Windows location service and BigDataCloud:** only when you select **Detect location** in the weather settings, OpenTaskbar asks Windows for one position fix through the in-process WinRT `Geolocator` API, with your Windows location permission. It never tracks location in the background. Reverse geocoding can send those coordinates and the app language to `api.bigdatacloud.net` to turn them into a city name. Denying Windows location permission keeps the lookup off. You can choose a city manually.
 - **Weather and Prayer Times location pickers — CountriesNow:** the settings can fetch country and city lists from `countriesnow.space`, supplying the selected country when requesting cities. Country flags are bundled, and an offline catalog is available.
 - **Prayer Times widget — AlAdhan:** when enabled and configured, the widget sends your chosen city and country to `api.aladhan.com`, along with the requested date and prayer-time calculation method. The request uses the chosen city and country in place of device coordinates.
 - **Lyrics display — LRCLIB:** when enabled, synced-lyrics lookups send the currently playing track title and artist to `lrclib.net`. Exact-match lookups also include track duration when available.
@@ -36,15 +36,20 @@ OpenTaskbar only makes outbound HTTPS requests when a relevant feature is enable
   | OpenAI (ChatGPT/Codex) | `chatgpt.com/backend-api/wham/usage` |
   | OpenCode Go | `opencode.ai/zen/go/v1/usage` |
   | GitHub Copilot | `api.github.com/copilot_internal/user` |
+  | Ollama Cloud | `ollama.com/api/balance` and `ollama.com/api/usage?range=24h` (opt-in, bearer API key) |
+  | Kimi | `api.moonshot.ai/v1/users/me/balance` (opt-in, bearer API key) |
   | DeepSeek | `api.deepseek.com/user/balance` |
   | OpenRouter | `openrouter.ai/api/v1/credits` |
   | Cursor | `api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage` and `/aiserver.v1.DashboardService/GetPlanInfo`. If you choose to sign in, your browser opens `cursor.com/loginDeepControl`, and OpenTaskbar polls `api2.cursor.sh/auth/poll` with the login identifier and PKCE verifier. The resulting tokens are stored locally with DPAPI. |
+
+- **Developer widgets:** each widget is off by default and makes read-only HTTPS requests once enabled and configured. Resend reads sent email status from `api.resend.com/emails`. Linear reads assigned issues from `api.linear.app/graphql`. Supabase sends your project reference to `api.supabase.com` for project status and API counts. The three GitHub widgets share one personal access token for notifications, account information, contributions, pull requests and repository stars from `api.github.com`. LeetCode sends your configured public username to `leetcode.com/graphql` for solved problems and activity statistics. Credentials are entered in OpenTaskbar and stored only in its Windows DPAPI secret store. The app sends each credential only to the corresponding provider. It keeps widget results in memory.
 
 - **Update checks — GitHub Releases API (portable builds only):** the portable build may query `api.github.com/repos/alztrk/opentaskbar/releases/latest` or `api.github.com/repos/alztrk/opentaskbar/releases` for version information. When you install an update, it downloads the matching architecture asset from GitHub Releases over HTTPS, including GitHub's download redirects, and verifies its digest. Disable updates in Settings to stop this check. The updater stages files under `%TEMP%\OpenTaskbar\update`. Microsoft Store builds rely exclusively on the Microsoft Store for updates.
 - **Net Speed test (user-triggered only):** the speed-test button in the Net Speed widget opens parallel HTTPS streams to `speed.cloudflare.com` to measure download throughput and connection latency. No account or credential is used, and the test measures download traffic only.
 - **Custom widgets (optional):** if you add a custom widget, OpenTaskbar runs the program in that widget's folder as a separate process (sidecar), in a kill-on-close Job Object, only after you approve its manifest hash. Editing the manifest revokes that approval. Approving the new hash restarts the sidecar with the updated code. The sidecar program controls its own network requests. The host keeps widget data local. The host only fulfills requests for stored DPAPI-encrypted secrets under the requesting widget's own `widget:<slug>:` namespace, using names such as `widget:<slug>:<key>`. Requests outside that namespace receive an empty result. The host returns the value over the local sidecar connection and does not log it or send it to the developer. Sidecar stderr goes to the local log. Sidecars are not fully sandboxed, so only install widgets from sources you trust. See [docs/guides/custom-widgets.md](docs/guides/custom-widgets.md).
 
 - **Local wireless-battery providers (loopback only):** when a supported gaming headset/controller utility is present, the dock reads its battery level from a local loopback endpoint (`127.0.0.1`) exposed by that utility on your machine. No data is sent off the device by OpenTaskbar for these providers.
+- **Wireless peripheral battery (local HID):** for supported wireless headsets, mice and keyboards (for example ASUS ROG OMNI receivers), the dock sends the vendor's battery-status query over the device's local HID interface and reads the reply. It does not change device settings or firmware. Battery levels stay on the device (in memory and the local `wireless-battery-cache.json`) and are never transmitted.
 
 Opening a provider dashboard, the GitHub repository or privacy policy, or Microsoft Store hands the link to Windows. The browser or Store handles those connections.
 

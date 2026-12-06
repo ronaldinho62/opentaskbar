@@ -94,3 +94,23 @@ fn check_results_never_contain_the_entered_key() {
     assert!(!rendered.contains(key));
     assert!(!rendered.contains("very-secret"));
 }
+
+#[test]
+fn cloud_balance_key_shapes() {
+    assert_eq!(
+        ai_api_key_check("aiusage_kimi", " sk-example ").shape,
+        AiApiKeyShape::Recognized
+    );
+    assert_eq!(
+        ai_api_key_check("aiusage_ollama", " opaque.key ").shape,
+        AiApiKeyShape::Unverified
+    );
+    assert_eq!(
+        ai_api_key_check("aiusage_ollama", "opaque key").shape,
+        AiApiKeyShape::InvalidCharacters
+    );
+    assert_eq!(
+        ai_api_key_check("aiusage_ollama", "  ").shape,
+        AiApiKeyShape::Empty
+    );
+}

@@ -17,8 +17,17 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("aiusage_opencode", "AI Quotas"),
     ("aiusage_copilot", "AI Quotas"),
     ("aiusage_deepseek", "AI Quotas"),
+    ("aiusage_ollama", "AI Quotas"),
+    ("aiusage_kimi", "AI Quotas"),
     ("aiusage_openrouter", "AI Quotas"),
     ("aiusage_cursor", "AI Quotas"),
+    ("dev_resend", "Developer"),
+    ("dev_linear", "Developer"),
+    ("dev_supabase", "Developer"),
+    ("dev_github_notifications", "Developer"),
+    ("dev_github_activity", "Developer"),
+    ("dev_github_overview", "Developer"),
+    ("dev_leetcode", "Developer"),
     ("media", "Media & Controls"),
     ("audio", "Media & Controls"),
     ("quicksettings", "Media & Controls"),
@@ -629,7 +638,7 @@ fn quick_settings_registers_seventeen_distinct_shortcuts() {
 }
 
 #[test]
-fn catalog_and_ai_flyout_use_the_seven_remaining_providers() {
+fn catalog_and_ai_flyout_use_the_registered_providers() {
     assert!(
         !catalog()
             .iter()
@@ -640,17 +649,52 @@ fn catalog_and_ai_flyout_use_the_seven_remaining_providers() {
             .iter()
             .filter(|w| w.id.starts_with("aiusage_"))
             .count(),
-        7
+        9
     );
-    // The Settings catalog exposes only the seven individual providers in this category.
+    // The Settings catalog exposes only the individual providers in this category.
     assert_eq!(
         catalog()
             .iter()
             .filter(|w| w.category == "AI Quotas")
             .count(),
-        7
+        9
     );
     assert_eq!(canonical_widget_id("btbattery"), "bluetoothbattery");
+}
+
+#[test]
+fn cloud_balance_chips_share_dock_and_island_values() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for (id, name, ratio) in [
+        ("aiusage_ollama", "Ollama", Some(0.75)),
+        ("aiusage_kimi", "Kimi", None),
+    ] {
+        runtime.ai_usage.lock().unwrap().providers.insert(
+            id.to_owned(),
+            telemetry::AiUsageSnapshot {
+                has_cred: true,
+                balance_text: Some("$75.00".to_owned()),
+                credit_ratio: ratio,
+                ..Default::default()
+            },
+        );
+        let chip = runtime.chip_spec(id, &settings, true);
+        assert!(
+            matches!(&chip, WidgetChipSpec::AiBalance {provider_id,credit_ratio,..} if *provider_id == id && *credit_ratio == ratio)
+        );
+        assert_eq!(
+            chip.details_lines(),
+            [(name.to_owned(), "$75.00".to_owned())]
+        );
+        let meta = telemetry::ai_provider_meta(id).unwrap();
+        let island = runtime.build_ai_island_detail(meta, &settings);
+        assert_eq!(island.headline, "$75.00");
+        assert_eq!(
+            island.has_full_flyout,
+            widget_has_flyout("aiusage_deepseek")
+        );
+    }
 }
 
 #[test]

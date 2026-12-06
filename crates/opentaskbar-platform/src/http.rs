@@ -21,10 +21,11 @@ use std::time::Duration;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts, WinHttpWriteData,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
 };
 
 use super::win32_helpers::wide;
@@ -46,6 +47,7 @@ pub struct HttpCfg {
     pub timeouts: [u32; 4],
     pub port: u16,
     pub secure: bool,
+    pub follow_redirects: bool,
     /// `name: value` headers added with `WinHttpAddRequestHeaders`
     pub headers: Vec<(String, String)>,
     /// raw request body (POST/PUT), empty for GET
@@ -63,6 +65,7 @@ impl HttpCfg {
             timeouts: [5_000, 5_000, 300_000, 300_000],
             port: 443,
             secure: true,
+            follow_redirects: true,
             headers: Vec::new(),
             body: Vec::new(),
             max_response_bytes: None,
@@ -304,16 +307,24 @@ fn open_request(cfg: &HttpCfg, host: &str, path: &str, method: &str) -> Option<R
         if handles.request.is_null() {
             return None;
         }
+        if !cfg.follow_redirects {
+            let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            // SAFETY: the open request and DWORD policy buffer stay live for this call.
+            if WinHttpSetOption(
+                handles.request,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                std::ptr::from_ref(&policy).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+            {
+                return None;
+            }
+        }
         if !cfg.headers.is_empty() {
             let header_text = cfg
                 .headers
                 .iter()
-                .map(|(key, value)| {
-                    format!(
-                        "{key}: {value}
-"
-                    )
-                })
+                .map(|(key, value)| format!("{key}: {value}\r\n"))
                 .collect::<String>();
             let header_wide: Vec<u16> = header_text.encode_utf16().collect();
             WinHttpAddRequestHeaders(

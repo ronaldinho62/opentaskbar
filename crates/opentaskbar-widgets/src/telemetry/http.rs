@@ -22,6 +22,7 @@ pub struct HttpCfg<'a> {
     timeouts: (i32, i32, i32, i32),
     /// Only AI full-detail requests need `Retry-After`; weather calls skip the extra query.
     retry_after: bool,
+    follow_redirects: bool,
 }
 
 pub struct HttpReply {
@@ -34,6 +35,7 @@ pub struct HttpReply {
 pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
     let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
     http_cfg.port = HTTPS_PORT;
+    http_cfg.follow_redirects = cfg.follow_redirects;
     http_cfg.timeouts = [
         cfg.timeouts.0 as u32,
         cfg.timeouts.1 as u32,
@@ -82,6 +84,7 @@ pub fn winhttp_get(
         body: None,
         timeouts: HTTP_TIMEOUTS_FAST,
         retry_after: false,
+        follow_redirects: true,
     })
     .map(|reply| (reply.status, reply.body))
 }
@@ -102,8 +105,27 @@ pub fn winhttp_json(
         body,
         timeouts: HTTP_TIMEOUTS_AI,
         retry_after: true,
+        follow_redirects: true,
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
 
-// --- Windows Night Light Control (exact `NightLightControl.cs`) ---
+/// Developer API requests never follow redirects, keeping tokens on their configured host.
+pub(super) fn winhttp_developer_json(
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Option<(u32, String, Option<u32>)> {
+    winhttp_request(&HttpCfg {
+        method: if body.is_some() { "POST" } else { "GET" },
+        host,
+        path,
+        headers,
+        body,
+        timeouts: HTTP_TIMEOUTS_FAST,
+        retry_after: true,
+        follow_redirects: false,
+    })
+    .map(|reply| (reply.status, reply.body, reply.retry_after))
+}

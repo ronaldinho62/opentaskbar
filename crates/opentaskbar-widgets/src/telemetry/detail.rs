@@ -48,6 +48,9 @@ pub struct AiFullDetail {
     /// `Retry-After` from a 429 response, in seconds.
     pub retry_after_secs: Option<u32>,
     pub credits: Option<f64>,
+    pub credit_ratio: Option<f32>,
+    pub windows: Vec<AiWindowData>,
+    pub balance_rows: Vec<(String, String)>,
     pub unlimited_credits: bool,
     pub error: Option<String>,
 }
@@ -187,7 +190,7 @@ pub fn full_plan_label(plan: Option<String>) -> Option<String> {
 
 /// Pure JSON -> `AiFullDetail` parser shared by live fetches and tests.
 ///
-/// Covers all seven providers, including Claude spend/breakdown, Codex credits and Cursor plan
+/// Covers all supported providers, including Claude spend/breakdown, Codex credits and Cursor plan
 /// labels. Returns `None` for malformed or empty payloads.
 pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> {
     let root: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -344,6 +347,88 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             out.reset_text = full_reset_from_ms(ms);
             out.plan = full_plan_label(full_str(&root, "copilot_plan"));
             out.limit_reached = used >= 1.0;
+        }
+        "aiusage_kimi" | "kimi" => {
+            if root["status"] == false || full_num(&root, "code").is_some_and(|code| code != 0.0) {
+                return None;
+            }
+            let data = full_obj(&root, "data")?;
+            let balance = full_num(data, "available_balance")?;
+            out.credits = Some(balance);
+            out.label = loc::t("AiUsageBalance");
+            out.plan = Some(format!("${balance:.2}"));
+            out.limit_reached = balance <= 0.0;
+            out.used = f32::from(out.limit_reached);
+            for (key, label) in [
+                ("cash_balance", "AiUsageCash"),
+                ("voucher_balance", "AiUsageVoucher"),
+            ] {
+                if let Some(value) = full_num(data, key) {
+                    out.balance_rows
+                        .push((loc::t(label), format!("${value:.2}")));
+                }
+            }
+        }
+        "aiusage_ollama" | "ollama" => {
+            let included = &root["included"];
+            let purchased = full_num(&root["purchased"], "balance_usd");
+            if let Some(value) = purchased {
+                out.balance_rows
+                    .push((loc::t("AiUsagePurchased"), format!("${value:.2}")));
+            }
+            if let Some(balance) = full_num(included, "balance_usd") {
+                out.credits = Some(balance);
+                out.label = loc::t("AiUsageBalance");
+                out.plan = Some(format!("${balance:.2}"));
+                out.credit_ratio = full_num(included, "allowance_usd")
+                    .filter(|v| *v > 0.0)
+                    .map(|v| (balance / v).clamp(0.0, 1.0) as f32);
+                out.used = out.credit_ratio.map_or(0.0, |v| 1.0 - v);
+                out.reset_unix_ms = [included, &root].into_iter().find_map(|obj| {
+                    parse_reset_ms(
+                        obj["reset_at"]
+                            .as_str()
+                            .or(obj["renews_at"].as_str())
+                            .or(obj["period"]["until"].as_str()),
+                    )
+                });
+                out.reset_text = full_reset_from_ms(out.reset_unix_ms);
+                out.limit_reached = balance <= 0.0 && purchased.unwrap_or_default() <= 0.0;
+            } else {
+                for (key, label) in [("session", "5h"), ("weekly", "7d")] {
+                    let window = included.get(key).unwrap_or(&root[key]);
+                    if let Some(percent) = [
+                        "remaining_percent",
+                        "remaining_percentage",
+                        "percent_remaining",
+                        "remaining",
+                    ]
+                    .iter()
+                    .find_map(|key| full_num(window, key))
+                    {
+                        let used = (1.0 - percent / 100.0).clamp(0.0, 1.0) as f32;
+                        let ms = parse_reset_ms(
+                            window["reset_at"].as_str().or(window["resets_at"].as_str()),
+                        );
+                        if out.windows.is_empty() || used > out.used {
+                            out.label = label.to_owned();
+                            out.used = used;
+                            out.reset_unix_ms = ms;
+                            out.reset_text = full_reset_from_ms(ms);
+                        }
+                        out.windows.push(AiWindowData {
+                            label: label.to_owned(),
+                            used,
+                            reset_unix_ms: ms,
+                            reset_text: full_reset_from_ms(ms),
+                        });
+                    }
+                }
+                if out.windows.is_empty() {
+                    return None;
+                }
+                out.limit_reached = out.used >= 1.0;
+            }
         }
         "aiusage_deepseek" | "deepseek" => {
             let infos = full_arr(&root, "balance_infos")?;

@@ -114,9 +114,18 @@ impl SettingsView {
         let accent = crate::design::active_palette(is_dark).accent;
         let brush_color = crate::design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2);
         let (startup_enabled, startup_error) = startup_registration::read();
-        let mut ai_secret_focus = HashMap::new();
+        let mut widget_input_focus = HashMap::new();
         for meta in widgets::telemetry::AI_PROVIDERS {
-            ai_secret_focus.insert(meta.id, cx.focus_handle());
+            widget_input_focus.insert(meta.id, cx.focus_handle());
+        }
+        for key in widgets::telemetry::DeveloperWidget::ALL
+            .into_iter()
+            .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
+            .chain(DEVELOPER_ACCOUNT_FIELDS)
+        {
+            widget_input_focus
+                .entry(key)
+                .or_insert_with(|| cx.focus_handle());
         }
         let initial_theme_name = if !settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&settings.theme_pack)
@@ -150,9 +159,9 @@ impl SettingsView {
             custom_theme_name_selection: initial_theme_name_len..initial_theme_name_len,
             custom_theme_name_focus: cx.focus_handle(),
             advanced_tokens_open: false,
-            ai_secret_buffers: HashMap::new(),
-            ai_secret_selections: HashMap::new(),
-            ai_secret_focus,
+            widget_input_buffers: HashMap::new(),
+            widget_input_selections: HashMap::new(),
+            widget_input_focus,
             ai_test_status: HashMap::new(),
             ai_testing: HashSet::new(),
             ai_revealed_emails: HashSet::new(),
@@ -351,9 +360,9 @@ impl SettingsView {
         if self.custom_theme_name_focus.is_focused(window) {
             return ActiveTextField::CustomThemeName;
         }
-        for (&provider_id, handle) in &self.ai_secret_focus {
+        for (&provider_id, handle) in &self.widget_input_focus {
             if handle.is_focused(window) {
-                return ActiveTextField::AiSecret(provider_id);
+                return ActiveTextField::WidgetInput(provider_id);
             }
         }
         ActiveTextField::Search
@@ -366,15 +375,15 @@ impl SettingsView {
                 self.custom_theme_name.as_str(),
                 self.custom_theme_name_selection.clone(),
             ),
-            ActiveTextField::AiSecret(pid) => {
+            ActiveTextField::WidgetInput(pid) => {
                 let text = self
-                    .ai_secret_buffers
+                    .widget_input_buffers
                     .get(pid)
                     .map(String::as_str)
                     .unwrap_or("");
                 let len = text.encode_utf16().count();
                 let sel = self
-                    .ai_secret_selections
+                    .widget_input_selections
                     .get(pid)
                     .cloned()
                     .unwrap_or(len..len);
@@ -400,10 +409,10 @@ impl SettingsView {
                 &mut self.custom_theme_name,
                 &mut self.custom_theme_name_selection,
             ),
-            ActiveTextField::AiSecret(pid) => {
-                let buf = self.ai_secret_buffers.entry(pid).or_default();
+            ActiveTextField::WidgetInput(pid) => {
+                let buf = self.widget_input_buffers.entry(pid).or_default();
                 let len = buf.encode_utf16().count();
-                let sel = self.ai_secret_selections.entry(pid).or_insert(len..len);
+                let sel = self.widget_input_selections.entry(pid).or_insert(len..len);
                 (buf, sel)
             }
         };
@@ -450,8 +459,8 @@ impl SettingsView {
                 match field {
                     ActiveTextField::Search => self.search_selection = 0..len,
                     ActiveTextField::CustomThemeName => self.custom_theme_name_selection = 0..len,
-                    ActiveTextField::AiSecret(pid) => {
-                        self.ai_secret_selections.insert(pid, 0..len);
+                    ActiveTextField::WidgetInput(pid) => {
+                        self.widget_input_selections.insert(pid, 0..len);
                     }
                 }
                 cx.notify();

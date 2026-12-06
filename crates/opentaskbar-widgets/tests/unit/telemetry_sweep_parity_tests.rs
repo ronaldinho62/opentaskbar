@@ -419,7 +419,7 @@ fn weather_geocode_selection_prefers_matching_country_hint() {
 }
 
 #[test]
-fn ai_auth_probe_covers_all_seven_providers_with_secret_keys_and_env_hints() {
+fn ai_auth_probe_covers_all_providers_with_secret_keys_and_env_hints() {
     let expected = [
         ("aiusage_claude", "api-key:claude", "ANTHROPIC_API_KEY"),
         ("aiusage_codex", "api-key:codex", "CODEX_API_KEY"),
@@ -430,6 +430,8 @@ fn ai_auth_probe_covers_all_seven_providers_with_secret_keys_and_env_hints() {
         ),
         ("aiusage_copilot", "api-key:copilot", "GITHUB_TOKEN"),
         ("aiusage_deepseek", "api-key:deepseek", "DEEPSEEK_API_KEY"),
+        ("aiusage_ollama", "api-key:ollama", "OLLAMA_API_KEY"),
+        ("aiusage_kimi", "api-key:kimi", "MOONSHOT_API_KEY"),
         (
             "aiusage_openrouter",
             "api-key:openrouter",

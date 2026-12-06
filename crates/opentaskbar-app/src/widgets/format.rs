@@ -5,6 +5,31 @@ pub fn format_percent(n: u32) -> String {
     loc::t_fmt("OpacityPercent", &[&n.to_string()])
 }
 
+/// Compact count for narrow widget chips.
+pub(super) fn compact_count(value: u64) -> String {
+    for (divisor, key) in [
+        (1_000_000_000, "DeveloperCountB"),
+        (1_000_000, "DeveloperCountM"),
+        (1_000, "DeveloperCountK"),
+    ] {
+        if value >= divisor {
+            let tenths = (value / (divisor / 100) + 5) / 10;
+            let whole = tenths / 10;
+            let digit = tenths % 10;
+            let number = if digit == 0 {
+                whole.to_string()
+            } else {
+                loc::t_fmt(
+                    "DeveloperDecimal",
+                    &[&whole.to_string(), &digit.to_string()],
+                )
+            };
+            return loc::t_fmt(key, &[&number]);
+        }
+    }
+    value.to_string()
+}
+
 /// Returns `true` when `weekday` is empty or already present inside `date` (e.g.
 /// `"Fri, Nov 27"` + `"Fri"`), preventing duplicate weekday rendering on the Clock chip.
 pub fn clock_weekday_is_redundant(date: &str, weekday: &str) -> bool {
@@ -108,19 +133,35 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             "aiusage_opencode" => (0x58, 0xd8, 0xb2),
             "aiusage_copilot" => (0x9f, 0x9f, 0xf2),
             "aiusage_deepseek" => (0x4d, 0x6b, 0xfe),
+            "aiusage_ollama" => (0xeb, 0xeb, 0xe9),
+            "aiusage_kimi" => (0x73, 0xa8, 0xff),
             "aiusage_openrouter" => (0xb7, 0x9b, 0xf8),
-            "aiusage_cursor" => (0xf3, 0xf4, 0xf6),
+            "aiusage_cursor"
+            | "dev_resend"
+            | "dev_github_notifications"
+            | "dev_github_activity"
+            | "dev_github_overview" => (0xf3, 0xf4, 0xf6),
+            "dev_linear" => (0x7c, 0x86, 0xff),
+            "dev_supabase" => (0x3e, 0xcf, 0x8e),
+            "dev_leetcode" => (0xff, 0xa1, 0x16),
             _ => (0xaa, 0xb2, 0xc0),
         }
     } else {
         match id {
             "aiusage_claude" => (0xc2, 0x5a, 0x38),
-            "aiusage_codex" => (0x4f, 0x46, 0xe5),
-            "aiusage_opencode" => (0x05, 0x96, 0x69),
+            "aiusage_codex" | "dev_linear" => (0x4f, 0x46, 0xe5),
+            "aiusage_opencode" | "dev_supabase" => (0x05, 0x96, 0x69),
             "aiusage_copilot" => (0x4f, 0x46, 0xe5),
             "aiusage_deepseek" => (0x25, 0x63, 0xeb),
+            "aiusage_ollama" => (0x25, 0x25, 0x25),
+            "aiusage_kimi" => (0x16, 0x4e, 0xc7),
             "aiusage_openrouter" => (0x7c, 0x3a, 0xed),
-            "aiusage_cursor" => (0x18, 0x18, 0x1b),
+            "aiusage_cursor"
+            | "dev_resend"
+            | "dev_github_notifications"
+            | "dev_github_activity"
+            | "dev_github_overview" => (0x18, 0x18, 0x1b),
+            "dev_leetcode" => (0xd9, 0x77, 0x06),
             _ => (0x47, 0x55, 0x69),
         }
     }

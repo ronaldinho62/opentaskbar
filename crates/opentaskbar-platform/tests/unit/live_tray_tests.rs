@@ -209,6 +209,7 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
     );
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn rapid_start_and_immediate_stop_never_deadlocks() {
     for _ in 0..3 {
@@ -218,6 +219,7 @@ fn rapid_start_and_immediate_stop_never_deadlocks() {
     }
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 #[ignore = "live interactive Windows desktop diagnostic"]
 fn live_windows_tray_discovery_diagnostic() {
@@ -243,54 +245,90 @@ fn live_windows_tray_discovery_diagnostic() {
     assert!(!is_running(), "live_tray spy must stop cleanly");
 }
 
+/// Store builds compile the `Shell_TrayWnd` spy out entirely: the live table is
+/// always empty and this process never registers a `Shell_TrayWnd` class.
+#[cfg(feature = "store")]
 #[test]
-fn reassert_trigger_accepts_foreground_and_reorder_from_explorer() {
-    assert!(is_reassert_trigger(EVENT_SYSTEM_FOREGROUND, 0, 0x55, 0x10));
-    assert!(is_reassert_trigger(EVENT_OBJECT_REORDER, -4, 0, 0x10));
+fn store_build_never_registers_a_shell_tray_wnd_class() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassInfoExW, WNDCLASSEXW};
+
+    assert_eq!(snapshot(), Vec::new());
+    let class = crate::win32_helpers::wide("Shell_TrayWnd");
+    let mut info = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        // SAFETY: plain-old-data Win32 struct; zero is a valid bit pattern.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `class` is NUL-terminated and `info` is a valid out parameter.
+    let registered = unsafe {
+        GetClassInfoExW(
+            GetModuleHandleW(std::ptr::null()),
+            class.as_ptr(),
+            &raw mut info,
+        )
+    };
+    assert_eq!(registered, 0, "store build must not register Shell_TrayWnd");
 }
 
-#[test]
-fn reassert_trigger_accepts_show_only_for_the_explorer_tray_window() {
-    assert!(is_reassert_trigger(
-        EVENT_OBJECT_SHOW,
-        OBJID_WINDOW,
-        0x10,
-        0x10
-    ));
-    // File Explorer menus / tooltips in the same process.
-    assert!(!is_reassert_trigger(
-        EVENT_OBJECT_SHOW,
-        OBJID_WINDOW,
-        0x77,
-        0x10
-    ));
-    // Caret / child objects of the tray itself.
-    assert!(!is_reassert_trigger(EVENT_OBJECT_SHOW, -8, 0x10, 0x10));
-    // Unknown tray handle must never match a null event hwnd.
-    assert!(!is_reassert_trigger(EVENT_OBJECT_SHOW, OBJID_WINDOW, 0, 0));
-    // Hide / destroy do not raise anything above the spy.
-    assert!(!is_reassert_trigger(0x8003, OBJID_WINDOW, 0x10, 0x10));
-}
+#[cfg(not(feature = "store"))]
+mod spy_zorder {
+    use super::super::spy::{
+        EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, OBJID_WINDOW,
+        REASSERT_BURST_MAX, REASSERT_BURST_WINDOW, ReassertBudget, is_reassert_trigger,
+        spy_needs_raise,
+    };
+    use std::time::{Duration, Instant};
 
-#[test]
-fn spy_needs_raise_only_when_another_tray_window_is_on_top() {
-    // Explorer re-raised its taskbar above the spy (the observed bug).
-    assert!(spy_needs_raise(0x10, 0x20));
-    // Spy still owns the slot `Shell_NotifyIconW` delivers to.
-    assert!(!spy_needs_raise(0x20, 0x20));
-    // No tray window found or spy not created yet.
-    assert!(!spy_needs_raise(0, 0x20));
-    assert!(!spy_needs_raise(0x10, 0));
-}
-
-#[test]
-fn reassert_budget_caps_a_burst_and_recovers_after_the_window() {
-    let mut budget = ReassertBudget::default();
-    let t0 = Instant::now();
-    for i in 0..REASSERT_BURST_MAX {
-        assert!(budget.allow(t0 + Duration::from_millis(u64::from(i))));
+    #[test]
+    fn reassert_trigger_accepts_foreground_and_reorder_from_explorer() {
+        assert!(is_reassert_trigger(EVENT_SYSTEM_FOREGROUND, 0, 0x55, 0x10));
+        assert!(is_reassert_trigger(EVENT_OBJECT_REORDER, -4, 0, 0x10));
     }
-    assert!(!budget.allow(t0 + Duration::from_millis(500)));
-    assert!(budget.allow(t0 + REASSERT_BURST_WINDOW));
-    assert!(budget.allow(t0 + REASSERT_BURST_WINDOW + Duration::from_millis(1)));
+
+    #[test]
+    fn reassert_trigger_accepts_show_only_for_the_explorer_tray_window() {
+        assert!(is_reassert_trigger(
+            EVENT_OBJECT_SHOW,
+            OBJID_WINDOW,
+            0x10,
+            0x10
+        ));
+        // File Explorer menus / tooltips in the same process.
+        assert!(!is_reassert_trigger(
+            EVENT_OBJECT_SHOW,
+            OBJID_WINDOW,
+            0x77,
+            0x10
+        ));
+        // Caret / child objects of the tray itself.
+        assert!(!is_reassert_trigger(EVENT_OBJECT_SHOW, -8, 0x10, 0x10));
+        // Unknown tray handle must never match a null event hwnd.
+        assert!(!is_reassert_trigger(EVENT_OBJECT_SHOW, OBJID_WINDOW, 0, 0));
+        // Hide / destroy do not raise anything above the spy.
+        assert!(!is_reassert_trigger(0x8003, OBJID_WINDOW, 0x10, 0x10));
+    }
+
+    #[test]
+    fn spy_needs_raise_only_when_another_tray_window_is_on_top() {
+        // Explorer re-raised its taskbar above the spy (the observed bug).
+        assert!(spy_needs_raise(0x10, 0x20));
+        // Spy still owns the slot `Shell_NotifyIconW` delivers to.
+        assert!(!spy_needs_raise(0x20, 0x20));
+        // No tray window found or spy not created yet.
+        assert!(!spy_needs_raise(0, 0x20));
+        assert!(!spy_needs_raise(0x10, 0));
+    }
+
+    #[test]
+    fn reassert_budget_caps_a_burst_and_recovers_after_the_window() {
+        let mut budget = ReassertBudget::default();
+        let t0 = Instant::now();
+        for i in 0..REASSERT_BURST_MAX {
+            assert!(budget.allow(t0 + Duration::from_millis(u64::from(i))));
+        }
+        assert!(!budget.allow(t0 + Duration::from_millis(500)));
+        assert!(budget.allow(t0 + REASSERT_BURST_WINDOW));
+        assert!(budget.allow(t0 + REASSERT_BURST_WINDOW + Duration::from_millis(1)));
+    }
 }

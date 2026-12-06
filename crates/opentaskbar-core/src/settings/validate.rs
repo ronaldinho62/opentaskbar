@@ -113,6 +113,12 @@ impl DockSettings {
             } else {
                 String::new()
             };
+        self.supabase_project_ref = self.supabase_project_ref.trim().to_ascii_lowercase();
+        self.supabase_project_ref
+            .truncate(self.supabase_project_ref.floor_char_boundary(20));
+        self.leetcode_username = self.leetcode_username.trim().to_owned();
+        self.leetcode_username
+            .truncate(self.leetcode_username.floor_char_boundary(64));
         self.prayer_city = self.prayer_city.trim().chars().take(80).collect();
         if self
             .prayer_method

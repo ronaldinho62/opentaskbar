@@ -362,6 +362,7 @@ impl Render for SettingsView {
                             "Time & Weather" => "\u{E823}",
                             "System & Hardware" => "\u{E9D9}",
                             "AI Quotas" => "\u{E99A}",
+                            "Developer" => "\u{E943}",
                             "Media & Controls" => "\u{E995}",
                             "Productivity" => "\u{E7C8}",
                             _ => "\u{F246}",

@@ -53,6 +53,20 @@ pub const AI_PROVIDERS: &[AiProviderMeta] = &[
         signin_hint: "DEEPSEEK_API_KEY",
     },
     AiProviderMeta {
+        id: "aiusage_ollama",
+        name: "Ollama",
+        short: "Ollama",
+        dashboard_url: "https://ollama.com/settings",
+        signin_hint: "OLLAMA_API_KEY",
+    },
+    AiProviderMeta {
+        id: "aiusage_kimi",
+        name: "Kimi",
+        short: "Kimi",
+        dashboard_url: "https://platform.moonshot.ai/console/account",
+        signin_hint: "MOONSHOT_API_KEY",
+    },
+    AiProviderMeta {
         id: "aiusage_openrouter",
         name: "OpenRouter",
         short: "OpenRouter",
@@ -579,6 +593,8 @@ pub fn has_dpapi_secret(secret_key: &str) -> bool {
 pub fn ai_api_key_providers() -> &'static [(&'static str, &'static str)] {
     &[
         ("aiusage_deepseek", "api-key:deepseek"),
+        ("aiusage_ollama", "api-key:ollama"),
+        ("aiusage_kimi", "api-key:kimi"),
         ("aiusage_openrouter", "api-key:openrouter"),
         ("aiusage_opencode", "api-key:opencode"),
     ]
@@ -591,13 +607,15 @@ pub fn canonical_ai_provider_id(provider_id: &str) -> Option<&'static str> {
         "aiusage_opencode" | "opencode" => Some("aiusage_opencode"),
         "aiusage_copilot" | "copilot" => Some("aiusage_copilot"),
         "aiusage_deepseek" | "deepseek" => Some("aiusage_deepseek"),
+        "aiusage_ollama" | "ollama" => Some("aiusage_ollama"),
+        "aiusage_kimi" | "kimi" => Some("aiusage_kimi"),
         "aiusage_openrouter" | "openrouter" => Some("aiusage_openrouter"),
         "aiusage_cursor" | "cursor" => Some("aiusage_cursor"),
         _ => None,
     }
 }
 
-/// DPAPI secret store key for any of the seven AI usage providers.
+/// DPAPI secret store key for any supported AI usage provider.
 pub fn ai_secret_key_for_provider(provider_id: &str) -> Option<&'static str> {
     match canonical_ai_provider_id(provider_id)? {
         "aiusage_claude" => Some("api-key:claude"),
@@ -605,6 +623,8 @@ pub fn ai_secret_key_for_provider(provider_id: &str) -> Option<&'static str> {
         "aiusage_opencode" => Some("api-key:opencode"),
         "aiusage_copilot" => Some("api-key:copilot"),
         "aiusage_deepseek" => Some("api-key:deepseek"),
+        "aiusage_ollama" => Some("api-key:ollama"),
+        "aiusage_kimi" => Some("api-key:kimi"),
         "aiusage_openrouter" => Some("api-key:openrouter"),
         "aiusage_cursor" => Some("api-key:cursor"),
         _ => None,
@@ -850,8 +870,9 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
                 env_var_hint: "GITHUB_TOKEN",
             }
         }
-        "aiusage_deepseek" => {
-            let env_override = env_token(&["DEEPSEEK_API_KEY"]).is_some();
+        "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" => {
+            let env_var_hint = ai_provider_meta(canonical).map_or("", |meta| meta.signin_hint);
+            let env_override = env_token(&[env_var_hint]).is_some();
             let source = if env_override {
                 AiAuthSource::Env
             } else if has_dpapi {
@@ -865,7 +886,7 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
                 has_token: source != AiAuthSource::None,
                 env_override,
                 secret_key,
-                env_var_hint: "DEEPSEEK_API_KEY",
+                env_var_hint,
             }
         }
         "aiusage_openrouter" => {
@@ -1056,6 +1077,12 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
     match canonical {
         "aiusage_deepseek" => env_token(&["DEEPSEEK_API_KEY"])
             .or_else(|| read_dpapi_secret("api-key:deepseek"))
+            .map(|t| (t, None)),
+        "aiusage_ollama" => env_token(&["OLLAMA_API_KEY"])
+            .or_else(|| read_dpapi_secret("api-key:ollama"))
+            .map(|t| (t, None)),
+        "aiusage_kimi" => env_token(&["MOONSHOT_API_KEY"])
+            .or_else(|| read_dpapi_secret("api-key:kimi"))
             .map(|t| (t, None)),
         "aiusage_openrouter" => env_token(&["OPENROUTER_API_KEY"])
             .or_else(|| read_dpapi_secret("api-key:openrouter"))
@@ -1406,6 +1433,18 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
 }
 
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
+    if matches!(provider_id, "aiusage_ollama" | "aiusage_kimi") {
+        let detail = fetch_ai_detail(provider_id, false);
+        return AiUsageSnapshot {
+            has_cred: detail.error.as_deref() != Some("sign_in"),
+            balance_text: detail.credits.map(|v| format!("${v:.2}")),
+            plan: detail.plan,
+            credit_ratio: detail.credit_ratio,
+            windows: detail.windows,
+            last_fetch: Some(Instant::now()),
+            ..Default::default()
+        };
+    }
     let Some((token, extra)) = read_provider_token(provider_id) else {
         return AiUsageSnapshot {
             has_cred: provider_id != "aiusage_claude" && ai_provider_detected(provider_id),
@@ -1749,6 +1788,59 @@ pub fn winhttp_json_with_retry(
 /// provider request and returns a fully parsed `AiFullDetail` (never panics; errors are
 /// carried in `AiFullDetail::error`).
 pub fn ai_fetch_full(id: &str) -> AiFullDetail {
+    fetch_ai_detail(id, true)
+}
+
+fn append_ollama_usage(detail: &mut AiFullDetail, body: &str) {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let totals = &root["totals"];
+    for (key, label) in [
+        ("request_count", "AiUsageRequests"),
+        ("input_tokens", "AiUsageInputTokens"),
+        ("cached_input_tokens", "AiUsageCachedTokens"),
+        ("output_tokens", "AiUsageOutputTokens"),
+    ] {
+        if let Some(value) = totals[key].as_u64() {
+            detail.balance_rows.push((loc::t(label), value.to_string()));
+        }
+    }
+    if let Some(usd) = totals["usage_usd"].as_f64() {
+        detail
+            .balance_rows
+            .push((loc::t("AiUsageDailySpend"), format!("${usd:.5}")));
+    }
+}
+
+static OLLAMA_RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static KIMI_RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn balance_request(
+    cooldown: &Mutex<Option<Instant>>,
+    request: impl FnOnce() -> Option<(u32, String, Option<u32>)>,
+) -> Option<(u32, String, Option<u32>)> {
+    if let Some(remaining) = cooldown
+        .lock()
+        .ok()
+        .and_then(|guard| guard.and_then(|at| at.checked_duration_since(Instant::now())))
+    {
+        return Some((
+            429,
+            String::new(),
+            Some(remaining.as_secs().saturating_add(1) as u32),
+        ));
+    }
+    let response = request();
+    if let Some((429, _, retry)) = &response
+        && let Ok(mut at) = cooldown.lock()
+    {
+        *at = Some(Instant::now() + ai_full_retry_delay(*retry));
+    }
+    response
+}
+
+fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
     let provider = id.to_ascii_lowercase();
     let mut out = AiFullDetail {
         provider_id: id.to_owned(),
@@ -1833,6 +1925,8 @@ pub fn ai_fetch_full(id: &str) -> AiFullDetail {
             "/copilot_internal/user",
             vec![("Accept", "application/vnd.github+json".to_owned())],
         ),
+        "aiusage_kimi" | "kimi" => ("api.moonshot.ai", "/v1/users/me/balance", Vec::new()),
+        "aiusage_ollama" | "ollama" => ("ollama.com", "/api/balance", Vec::new()),
         "aiusage_deepseek" | "deepseek" => ("api.deepseek.com", "/user/balance", Vec::new()),
         "aiusage_openrouter" | "openrouter" => ("openrouter.ai", "/api/v1/credits", Vec::new()),
         _ => {
@@ -1853,8 +1947,13 @@ pub fn ai_fetch_full(id: &str) -> AiFullDetail {
     if let Some(acct) = &account {
         headers.push(("ChatGPT-Account-Id", acct.as_str()));
     }
-    let Some((status, body, retry)) = winhttp_json_with_retry("GET", host, path, &headers, None)
-    else {
+    let request = || winhttp_json_with_retry("GET", host, path, &headers, None);
+    let response = match host {
+        "ollama.com" => balance_request(&OLLAMA_RETRY_AT, request),
+        "api.moonshot.ai" => balance_request(&KIMI_RETRY_AT, request),
+        _ => request(),
+    };
+    let Some((status, body, retry)) = response else {
         out.error = Some("load".to_owned());
         return out;
     };
@@ -1871,11 +1970,25 @@ pub fn ai_fetch_full(id: &str) -> AiFullDetail {
         out.error = Some("load".to_owned());
         return out;
     }
-    parse_full_detail(&body, &provider).unwrap_or(AiFullDetail {
+    let mut detail = parse_full_detail(&body, &provider).unwrap_or(AiFullDetail {
         provider_id: id.to_owned(),
         error: Some("load".to_owned()),
         ..out
-    })
+    });
+    if include_usage
+        && host == "ollama.com"
+        && detail.error.is_none()
+        && let Some((status, body, retry)) = balance_request(&OLLAMA_RETRY_AT, || {
+            winhttp_json_with_retry("GET", host, "/api/usage?range=24h", &headers, None)
+        })
+    {
+        if status == 200 {
+            append_ollama_usage(&mut detail, &body);
+        } else if status == 429 {
+            detail.retry_after_secs = Some(retry.unwrap_or(60));
+        }
+    }
+    detail
 }
 
 /// Runs a live connection test for `provider_id`, returning `(true, summary)` on success or
@@ -1919,7 +2032,10 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     if let Some(plan) = detail.plan.as_deref().filter(|p| !p.is_empty()) {
         parts.push(plan.to_owned());
     }
-    if matches!(canonical, "aiusage_deepseek" | "aiusage_openrouter") {
+    if matches!(
+        canonical,
+        "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" | "aiusage_openrouter"
+    ) {
         if detail.plan.is_none()
             && let Some(credits) = detail.credits
         {

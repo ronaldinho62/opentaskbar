@@ -601,6 +601,7 @@ fn merge_live_and_registry_apps_preserves_unobserved_apps_without_duplicating_li
     assert_eq!(merged[1].pid, 6940);
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 #[ignore = "live interactive Windows desktop diagnostic"]
 fn live_background_apps_and_resource_benchmark() {
@@ -715,4 +716,85 @@ fn live_background_apps_and_resource_benchmark() {
         i64::from(after_cycles.user) - i64::from(after_stress.user),
     );
     let _ = warm.cpu_100ns;
+}
+
+#[test]
+fn opentaskbar_helper_processes_are_not_background_apps() {
+    assert!(super::is_own_process(
+        r"C:\Program Files\OpenTaskbar\OpenTaskBar.exe"
+    ));
+    assert!(super::is_own_process(
+        r"D:\projects\OpenTaskbar\artifacts\release\OpenTaskbar-x64.exe"
+    ));
+    assert!(super::is_own_process(
+        r"C:\Program Files\OpenTaskbar\OpenTaskbar-arm64.exe"
+    ));
+    assert!(super::is_own_process(
+        r"C:\Program Files\OpenTaskbar\OpenTaskbarWatchdog.exe"
+    ));
+    assert!(super::is_own_process(
+        r"C:\Program Files\OpenTaskbar\OpenTaskbarUpdater.exe"
+    ));
+    assert!(super::is_own_process(
+        r"C:\Program Files\OpenTaskbar NetMonitor\OpenTaskbar-NetMonitor.exe"
+    ));
+    assert!(!super::is_own_process(
+        r"C:\Program Files\Other\OpenTaskbarHelper.exe"
+    ));
+    assert!(!super::is_own_process(r"C:\Program Files\Other\notes.exe"));
+}
+
+#[test]
+fn opentaskbar_self_pid_descendants_and_current_exe_are_filtered() {
+    let mut parents = HashMap::new();
+    parents.insert(200, 100);
+    parents.insert(300, 200);
+    parents.insert(400, 500);
+    parents.insert(600, 601);
+    parents.insert(601, 600);
+
+    let self_exe = Some(r"d:\custom\my-renamed-dock.exe");
+
+    assert!(super::is_own_process_entry(
+        100,
+        r"C:\Some\other.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
+    assert!(super::is_own_process_entry(
+        200,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
+    assert!(super::is_own_process_entry(
+        300,
+        r"C:\Windows\System32\conhost.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
+    assert!(super::is_own_process_entry(
+        0,
+        r"D:\Custom\My-Renamed-Dock.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
+    assert!(!super::is_own_process_entry(
+        400,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
+    assert!(!super::is_own_process_entry(
+        600,
+        r"C:\Program Files\Other\notes.exe",
+        100,
+        self_exe,
+        &parents,
+    ));
 }

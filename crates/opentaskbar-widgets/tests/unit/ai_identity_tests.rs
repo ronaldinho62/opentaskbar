@@ -86,3 +86,43 @@ fn api_key_providers_have_no_local_identity() {
     assert!(ai_account_identity("aiusage_openrouter").is_empty());
     assert!(ai_account_identity("unknown-provider").is_empty());
 }
+
+#[test]
+fn ollama_usage_preserves_daily_totals_and_balance() {
+    let mut detail = AiFullDetail {
+        credits: Some(50.0),
+        ..Default::default()
+    };
+    append_ollama_usage(
+        &mut detail,
+        r#"{"totals":{"request_count":15,"input_tokens":106000,"cached_input_tokens":46000,"output_tokens":13600,"usage_usd":0.01718}}"#,
+    );
+    let values: Vec<_> = detail
+        .balance_rows
+        .iter()
+        .map(|row| row.1.as_str())
+        .collect();
+    assert_eq!(values, ["15", "106000", "46000", "13600", "$0.01718"]);
+    append_ollama_usage(&mut detail, "invalid");
+    assert_eq!(detail.credits, Some(50.0));
+}
+
+#[test]
+fn balance_requests_share_retry_after_and_allow_authentication_retries() {
+    let cooldown = Mutex::new(None);
+    assert_eq!(
+        balance_request(&cooldown, || Some((401, String::new(), None)))
+            .unwrap()
+            .0,
+        401
+    );
+    assert_eq!(
+        balance_request(&cooldown, || Some((429, String::new(), Some(120))))
+            .unwrap()
+            .2,
+        Some(120)
+    );
+    let blocked = balance_request(&cooldown, || panic!("request during backoff")).unwrap();
+    assert_eq!(blocked.0, 429);
+    assert!(blocked.2.unwrap() >= 119);
+}

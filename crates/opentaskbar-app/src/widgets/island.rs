@@ -634,6 +634,13 @@ impl WidgetRuntime {
                 snap.credit_ratio,
             ));
         }
+        if let Some(full) = &full {
+            rows.extend(
+                full.balance_rows.iter().map(|(label, value)| {
+                    Self::island_detail_row(label.clone(), value.clone(), None)
+                }),
+            );
+        }
         if rows.is_empty() {
             rows.push(Self::island_detail_row(
                 loc::t("WidgetDetailStatus"),
@@ -716,6 +723,9 @@ impl WidgetRuntime {
             has_full_flyout,
         };
 
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            return super::developer::island(widget, settings);
+        }
         if custom_widgets::is_custom(id) {
             let chip = custom_widgets::chip(id);
             let details = custom_widgets::details(id);

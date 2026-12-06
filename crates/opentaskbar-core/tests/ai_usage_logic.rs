@@ -188,7 +188,7 @@ fn production_provider_flags_are_consistent() {
             .iter()
             .fold(0, |acc, (bit, _)| acc | bit)
     );
-    assert_eq!(ai_providers::WIDGETS.len(), 7);
+    assert_eq!(ai_providers::WIDGETS.len(), 9);
 
     let settings = DockSettings {
         ai_usage_providers: ai_providers::CLAUDE | ai_providers::OPEN_CODE,

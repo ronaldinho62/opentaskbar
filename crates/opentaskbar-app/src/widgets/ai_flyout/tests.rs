@@ -62,6 +62,7 @@ fn fetched_full_detail_is_mapped_into_flyout_blocks() {
         credits: None,
         unlimited_credits: false,
         error: None,
+        ..Default::default()
     };
     let d = from_telemetry(&full);
     assert_eq!(d.plan.as_deref(), Some("Max 20x"));
@@ -84,8 +85,8 @@ fn fetched_full_detail_is_mapped_into_flyout_blocks() {
 }
 
 #[test]
-fn provider_catalog_has_seven_named_providers() {
-    assert_eq!(AI_PROVIDERS.len(), 7);
+fn provider_catalog_has_registered_providers() {
+    assert_eq!(AI_PROVIDERS.len(), 9);
     let ids: Vec<&str> = AI_PROVIDERS.iter().map(|p| p.id).collect();
     assert_eq!(
         ids,
@@ -95,6 +96,8 @@ fn provider_catalog_has_seven_named_providers() {
             "aiusage_opencode",
             "aiusage_copilot",
             "aiusage_deepseek",
+            "aiusage_ollama",
+            "aiusage_kimi",
             "aiusage_openrouter",
             "aiusage_cursor"
         ]

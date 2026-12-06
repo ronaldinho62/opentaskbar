@@ -168,3 +168,34 @@ fn plan_label_and_reset_helpers() {
     assert_eq!(civil_from_days(0), (1, 1));
     assert!(parse_reset_ms(Some("2026-11-26T16:30:00Z")).is_some());
 }
+
+#[test]
+fn ollama_credit_and_legacy_plans_preserve_quotas() {
+    let credit = parse_full_detail(r#"{"included":{"balance_usd":72.5,"allowance_usd":100,"renews_at":"2027-01-01T00:00:00Z"},"purchased":{"balance_usd":25}}"#, "ollama").unwrap();
+    assert_eq!(credit.credits, Some(72.5));
+    assert_eq!(credit.credit_ratio, Some(0.725));
+    assert_eq!(credit.balance_rows[0].1, "$25.00");
+    assert!(credit.reset_unix_ms.is_some());
+    let zero = parse_full_detail(
+        r#"{"included":{"balance_usd":0,"allowance_usd":0}}"#,
+        "ollama",
+    )
+    .unwrap();
+    assert!(zero.credit_ratio.is_none());
+    let legacy = parse_full_detail(r#"{"included":{"session":{"remaining_percent":20,"reset_at":"2027-01-01T00:00:00Z"},"weekly":{"remaining_percent":75}}}"#, "ollama").unwrap();
+    assert_eq!(legacy.windows.len(), 2);
+    assert_eq!(legacy.windows[0].used, 0.8);
+    assert_eq!(legacy.windows[1].used, 0.25);
+    assert!(legacy.windows[0].reset_unix_ms.is_some());
+}
+
+#[test]
+fn kimi_requires_success_and_preserves_balance_components() {
+    let body = r#"{"code":0,"status":true,"data":{"available_balance":123.45,"cash_balance":103.45,"voucher_balance":20}}"#;
+    let detail = parse_full_detail(body, "kimi").unwrap();
+    assert_eq!(detail.credits, Some(123.45));
+    assert_eq!(detail.balance_rows[0].1, "$103.45");
+    assert_eq!(detail.balance_rows[1].1, "$20.00");
+    assert!(parse_full_detail(&body.replace("true", "false"), "kimi").is_none());
+    assert!(parse_full_detail(&body.replace("\"code\":0", "\"code\":1"), "kimi").is_none());
+}

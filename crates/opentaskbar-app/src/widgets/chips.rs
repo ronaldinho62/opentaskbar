@@ -84,7 +84,6 @@ pub static CHIP_CLOCK_BELOW: AtomicBool = AtomicBool::new(false);
 pub static CHIP_FOCUS_IS_BREAK: AtomicBool = AtomicBool::new(false);
 pub static CHIP_FOCUS_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
 pub static CHIP_COUNTDOWN_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
-pub static CHIP_OPENROUTER_RATIO_BITS: AtomicU32 = AtomicU32::new(u32::MAX);
 pub static CHIP_MEDIA_HINT: LazyLock<Mutex<MediaChipHint>> =
     LazyLock::new(|| Mutex::new(MediaChipHint::default()));
 pub static CHIP_STORAGE_RATIOS: LazyLock<Mutex<HashMap<String, f32>>> =
@@ -115,20 +114,6 @@ pub fn set_chip_countdown_ratio(ratio: f32) {
 
 pub fn chip_countdown_ratio() -> f32 {
     f32::from_bits(CHIP_COUNTDOWN_RATIO_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-}
-
-pub fn set_chip_openrouter_ratio(ratio: Option<f32>) {
-    let bits = ratio.map_or(u32::MAX, |r| r.clamp(0.0, 1.0).to_bits());
-    CHIP_OPENROUTER_RATIO_BITS.store(bits, Ordering::Relaxed);
-}
-
-pub fn chip_openrouter_ratio() -> Option<f32> {
-    let bits = CHIP_OPENROUTER_RATIO_BITS.load(Ordering::Relaxed);
-    if bits == u32::MAX {
-        None
-    } else {
-        Some(f32::from_bits(bits).clamp(0.0, 1.0))
-    }
 }
 
 pub fn set_chip_media_hint(hint: MediaChipHint) {
@@ -199,6 +184,9 @@ impl WidgetRuntime {
     /// Builds the exact reference 1-to-1 `WidgetChipSpec` rendered onto the dock pill.
     pub fn chip_spec(&self, id: &str, settings: &DockSettings, is_dark: bool) -> WidgetChipSpec {
         let pal = design::active_palette(is_dark);
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            return super::developer::chip(widget, settings, is_dark);
+        }
         if custom_widgets::is_custom(id) {
             let details = custom_widgets::details(id);
             let fallback_icon =
@@ -254,7 +242,9 @@ impl WidgetRuntime {
                 design::level_color(&pal, design::remaining_quota_ratio(used))
             };
             return match ai.id {
-                "aiusage_claude" | "aiusage_codex" => {
+                "aiusage_claude" | "aiusage_codex" | "aiusage_ollama"
+                    if ai.id != "aiusage_ollama" || !snap.windows.is_empty() =>
+                {
                     let s_win = snap.windows.iter().find(|w| w.label == "5h");
                     let w_win = snap.windows.iter().find(|w| w.label == "7d");
                     let s_used = s_win.map(|w| w.used);
@@ -388,11 +378,9 @@ impl WidgetRuntime {
                         }
                     }
                 }
-                "aiusage_deepseek" | "aiusage_openrouter" => {
-                    if ai.id == "aiusage_openrouter" {
-                        set_chip_openrouter_ratio(snap.credit_ratio);
-                    }
+                "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" | "aiusage_openrouter" => {
                     WidgetChipSpec::AiBalance {
+                        credit_ratio: snap.credit_ratio,
                         provider_id: ai.id,
                         name: ai.short,
                         brand_color: ai_provider_color_for_theme(ai.id, is_dark),
@@ -930,6 +918,9 @@ impl WidgetRuntime {
         sub: Option<u8>,
         settings: &DockSettings,
     ) -> String {
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            return super::developer::tooltip(widget, settings);
+        }
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             let status = if telemetry::ai_provider_detected(ai.id) {
                 loc::t("AiUsageAccountConnected")
