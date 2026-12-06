@@ -23,8 +23,8 @@ Güncelleme: 2026-12-06
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
+- Upstream fcda8e3f ile birleştirildi (04448996); PR planı (12 PR) kullanıcı onayını bekliyor
 - Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
-- Arka plan uygulamalarında OBS ve Claude Hesap çalışıyor görünüyor mu, kullanıcı baksın
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması bitti mi, kullanıcı gözlesin
