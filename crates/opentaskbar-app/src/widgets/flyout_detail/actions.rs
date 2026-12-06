@@ -1581,6 +1581,13 @@ impl WidgetRuntime {
                         let _ = crate::platform::privacy_dots::sleep_system();
                         LiveOutcome::Close
                     }
+                    LiveEvent::TextCommit {
+                        id: shutdown_timer::SHUTDOWN_TIME_ID,
+                        text,
+                    } => {
+                        self.shutdown_timer.commit_time(&text);
+                        LiveOutcome::Update(build_qs_spec(self, settings))
+                    }
                     LiveEvent::Click(id) if shutdown_timer::SHUTDOWN_IDS.contains(&id) => {
                         self.shutdown_timer.click(
                             id,

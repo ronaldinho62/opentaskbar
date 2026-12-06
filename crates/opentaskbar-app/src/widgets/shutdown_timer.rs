@@ -16,17 +16,15 @@ use crate::ui::flyout::FlyoutBlock;
 /// Quick Settings click ids owned by the section.
 pub const SHUTDOWN_IDS: RangeInclusive<u32> = SECTION_ID..=CANCEL_ID;
 const SECTION_ID: u32 = 22;
-const EARLIER_HOUR_ID: u32 = 23;
-const EARLIER_ID: u32 = 24;
-const LATER_ID: u32 = 25;
-const LATER_HOUR_ID: u32 = 26;
-const SCHEDULE_ID: u32 = 27;
-const CANCEL_ID: u32 = 28;
+/// The time field; its text arrives through [`ShutdownTimer::commit_time`].
+pub const SHUTDOWN_TIME_ID: u32 = 23;
+const SCHEDULE_ID: u32 = 24;
+const CANCEL_ID: u32 = 25;
 
 const STEP_MINUTES: u32 = 15;
 const MINUTES_PER_DAY: u32 = 24 * 60;
 const SECONDS_PER_DAY: u32 = MINUTES_PER_DAY * 60;
-/// How far ahead a new pick starts, before rounding up to a step.
+/// How far ahead the time field starts, before rounding up to a step.
 const DEFAULT_LEAD_MINUTES: u32 = 60;
 /// A shutdown still not done this long after its time was cancelled elsewhere.
 const EXPIRY_GRACE: Duration = Duration::from_secs(120);
@@ -46,16 +44,26 @@ enum Schedule {
     Elsewhere,
 }
 
+/// What the note under the section says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Notice {
+    #[default]
+    None,
+    /// The last `shutdown.exe` call failed.
+    Failed,
+    /// The typed time could not be read.
+    InvalidTime,
+}
+
 /// State of the section while the dock runs.
 #[derive(Debug, Default)]
 pub struct ShutdownTimer {
-    /// The time picker is unfolded.
+    /// The time field is unfolded.
     open: bool,
-    /// Picked local minute of the day; `None` until a step button moves it.
+    /// Typed local minute of the day; `None` until a time is entered.
     target: Option<u32>,
     schedule: Schedule,
-    /// The last `shutdown.exe` call failed.
-    failed: bool,
+    notice: Notice,
 }
 
 impl ShutdownTimer {
@@ -69,16 +77,11 @@ impl ShutdownTimer {
         run: impl FnOnce(&[&str]) -> Option<i32>,
     ) {
         self.schedule = self.current(now);
-        let now_minute = now_seconds / 60;
         match id {
             SECTION_ID => {
                 self.open = !self.open;
-                self.failed = false;
+                self.notice = Notice::None;
             }
-            EARLIER_HOUR_ID => self.shift(now_minute, -60),
-            EARLIER_ID => self.shift(now_minute, -(STEP_MINUTES as i32)),
-            LATER_ID => self.shift(now_minute, STEP_MINUTES as i32),
-            LATER_HOUR_ID => self.shift(now_minute, 60),
             SCHEDULE_ID => self.schedule(now_seconds, now, run),
             CANCEL_ID => self.cancel(run),
             _ => {}
@@ -96,9 +99,16 @@ impl ShutdownTimer {
         self.target.unwrap_or_else(|| default_target(now_minute))
     }
 
-    fn shift(&mut self, now_minute: u32, minutes: i32) {
-        let moved = self.target(now_minute) as i32 + minutes;
-        self.target = Some(moved.rem_euclid(MINUTES_PER_DAY as i32) as u32);
+    /// Takes the time typed into the field; text that is no time keeps the
+    /// previous one and says so.
+    pub fn commit_time(&mut self, text: &str) {
+        match parse_time(text) {
+            Some(minute) => {
+                self.target = Some(minute);
+                self.notice = Notice::None;
+            }
+            None => self.notice = Notice::InvalidTime,
+        }
     }
 
     fn schedule(
@@ -112,7 +122,7 @@ impl ShutdownTimer {
         // `/f` closes applications without waiting for them, so an unsaved
         // document or a hung program cannot hold the shutdown back.
         let code = run(&["/s", "/f", "/t", &seconds.to_string()]);
-        self.failed = false;
+        self.notice = Notice::None;
         match code {
             Some(0) => {
                 self.schedule = Schedule::At {
@@ -124,7 +134,7 @@ impl ShutdownTimer {
             Some(ERROR_SHUTDOWN_IS_SCHEDULED) => self.schedule = Schedule::Elsewhere,
             code => {
                 log::warn(format!("Scheduling a shutdown failed: {code:?}"));
-                self.failed = true;
+                self.notice = Notice::Failed;
             }
         }
     }
@@ -133,17 +143,17 @@ impl ShutdownTimer {
         match run(&["/a"]) {
             Some(0 | ERROR_NO_SHUTDOWN_IN_PROGRESS) => {
                 self.schedule = Schedule::None;
-                self.failed = false;
+                self.notice = Notice::None;
             }
             code => {
                 log::warn(format!("Cancelling the shutdown failed: {code:?}"));
-                self.failed = true;
+                self.notice = Notice::Failed;
             }
         }
     }
 
     /// The section's Quick Settings blocks: one row, a cancel button while a
-    /// shutdown is pending, and the time picker while it is unfolded.
+    /// shutdown is pending, and the time field while it is unfolded.
     pub fn blocks(
         &self,
         now_seconds: u32,
@@ -180,33 +190,28 @@ impl ShutdownTimer {
             )]));
         } else if self.open {
             let minute = self.target(now_seconds / 60);
-            let hours = |n: u32| loc::t_fmt("ShutdownHours", &[&n.to_string()]);
-            let minutes = loc::t_fmt("MinutesFormat", &[&STEP_MINUTES.to_string()]);
-            blocks.push(FlyoutBlock::GlyphStatRow {
-                glyph: 0xE823,
-                glyph_color: pal.text_secondary,
-                icon: None,
+            blocks.push(FlyoutBlock::TextInput {
+                id: SHUTDOWN_TIME_ID,
                 label: loc::t("ShutdownTime"),
-                detail: Some(loc::t_fmt(
-                    "ShutdownIn",
-                    &[&duration_text(seconds_until(now_seconds, minute))],
-                )),
                 value: time_of_day_text(minute, use_24_hour),
+                numeric: false,
+                min: 0.0,
+                max: 0.0,
             });
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                (EARLIER_HOUR_ID, format!("\u{2212}{}", hours(1)), false),
-                (EARLIER_ID, format!("\u{2212}{minutes}"), false),
-                (LATER_ID, format!("+{minutes}"), false),
-                (LATER_HOUR_ID, format!("+{}", hours(1)), false),
-            ]));
+            blocks.push(FlyoutBlock::Note(loc::t_fmt(
+                "ShutdownIn",
+                &[&duration_text(seconds_until(now_seconds, minute))],
+            )));
             blocks.push(FlyoutBlock::ButtonBar(vec![(
                 SCHEDULE_ID,
                 loc::t("ShutdownStart"),
                 true,
             )]));
         }
-        if self.failed {
-            blocks.push(FlyoutBlock::Note(loc::t("ShutdownFailed")));
+        match self.notice {
+            Notice::None => {}
+            Notice::Failed => blocks.push(FlyoutBlock::Note(loc::t("ShutdownFailed"))),
+            Notice::InvalidTime => blocks.push(FlyoutBlock::Note(loc::t("ShutdownTimeInvalid"))),
         }
         blocks
     }
@@ -225,6 +230,53 @@ pub fn run_shutdown_exe(args: &[&str]) -> Option<i32> {
             None
         }
     }
+}
+
+/// Reads a typed time of day as a local minute: `23:30`, `23.30`, `2330`,
+/// `23`, or a 12-hour time with an AM/PM suffix (English or the locale's).
+fn parse_time(text: &str) -> Option<u32> {
+    let text = text.trim().to_lowercase();
+    let (clock, pm) = split_meridiem(&text);
+    let clock = clock.trim();
+    let (hour, minute) = match clock.split_once([':', '.']) {
+        Some((hour, minute)) => (hour.trim().parse().ok()?, minute.trim().parse().ok()?),
+        None if clock.chars().all(|c| c.is_ascii_digit()) => match clock.len() {
+            1 | 2 => (clock.parse().ok()?, 0),
+            3 | 4 => {
+                let (hour, minute) = clock.split_at(clock.len() - 2);
+                (hour.parse().ok()?, minute.parse().ok()?)
+            }
+            _ => return None,
+        },
+        None => return None,
+    };
+    if minute > 59 {
+        return None;
+    }
+    let hour: u32 = match pm {
+        None if hour < 24 => hour,
+        Some(pm) if (1..=12).contains(&hour) => hour % 12 + if pm { 12 } else { 0 },
+        _ => return None,
+    };
+    Some(hour * 60 + minute)
+}
+
+/// Splits an AM/PM suffix off `text`; `Some(true)` means PM.
+fn split_meridiem(text: &str) -> (&str, Option<bool>) {
+    let suffixes = [
+        (loc::t("ClockPm").to_lowercase(), true),
+        (loc::t("ClockAm").to_lowercase(), false),
+        ("pm".to_owned(), true),
+        ("am".to_owned(), false),
+    ];
+    suffixes
+        .iter()
+        .filter(|(suffix, _)| !suffix.is_empty())
+        .find_map(|(suffix, pm)| {
+            text.strip_suffix(suffix.as_str())
+                .map(|rest| (rest, Some(*pm)))
+        })
+        .unwrap_or((text, None))
 }
 
 /// An hour from now, rounded up to the next step.

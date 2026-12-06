@@ -15,7 +15,7 @@ fn action_ids(blocks: &[FlyoutBlock]) -> Vec<u32> {
 
 fn picked_time(blocks: &[FlyoutBlock]) -> Option<String> {
     blocks.iter().find_map(|block| match block {
-        FlyoutBlock::GlyphStatRow { value, .. } => Some(value.clone()),
+        FlyoutBlock::TextInput { value, .. } => Some(value.clone()),
         _ => None,
     })
 }
@@ -49,37 +49,54 @@ fn folded_section_is_one_row() {
 }
 
 #[test]
-fn steps_move_the_pick_around_the_clock() {
+fn typed_times_are_read_in_common_forms() {
+    for (text, minute) in [
+        ("23:30", 23 * 60 + 30),
+        (" 7.05 ", 7 * 60 + 5),
+        ("2330", 23 * 60 + 30),
+        ("930", 9 * 60 + 30),
+        ("23", 23 * 60),
+        ("0:00", 0),
+        ("11:30 PM", 23 * 60 + 30),
+        ("12am", 0),
+        ("12:15 pm", 12 * 60 + 15),
+    ] {
+        assert_eq!(parse_time(text), Some(minute), "{text}");
+    }
+    for text in ["", "24:00", "23:60", "13pm", "0am", "12345", "abc", "23:"] {
+        assert_eq!(parse_time(text), None, "{text}");
+    }
+}
+
+#[test]
+fn the_field_takes_a_typed_time_and_rejects_garbage() {
     let now = Instant::now();
     let mut timer = ShutdownTimer::default();
     timer.click(SECTION_ID, NOON, now, never_runs);
     let blocks = timer.blocks(NOON, now, true, true);
     assert_eq!(picked_time(&blocks).as_deref(), Some("13:00"));
-    assert_eq!(
-        action_ids(&blocks),
-        [
-            SECTION_ID,
-            EARLIER_HOUR_ID,
-            EARLIER_ID,
-            LATER_ID,
-            LATER_HOUR_ID,
-            SCHEDULE_ID
-        ]
+    assert_eq!(action_ids(&blocks), [SECTION_ID, SCHEDULE_ID]);
+
+    timer.commit_time("2345");
+    let blocks = timer.blocks(NOON, now, true, true);
+    assert_eq!(picked_time(&blocks).as_deref(), Some("23:45"));
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| matches!(block, FlyoutBlock::Note(text) if text.contains("23:30")))
     );
-    timer.click(LATER_ID, NOON, now, never_runs);
-    timer.click(LATER_HOUR_ID, NOON, now, never_runs);
-    assert_eq!(
-        picked_time(&timer.blocks(NOON, now, true, true)).as_deref(),
-        Some("14:15")
-    );
-    for _ in 0..15 {
-        timer.click(EARLIER_HOUR_ID, NOON, now, never_runs);
-    }
-    timer.click(EARLIER_ID, NOON, now, never_runs);
-    assert_eq!(
-        picked_time(&timer.blocks(NOON, now, true, true)).as_deref(),
-        Some("23:00")
-    );
+
+    timer.commit_time("later");
+    let blocks = timer.blocks(NOON, now, true, true);
+    assert_eq!(picked_time(&blocks).as_deref(), Some("23:45"));
+    assert!(matches!(blocks.last(), Some(FlyoutBlock::Note(_))));
+
+    let mut sent = Vec::new();
+    timer.click(SCHEDULE_ID, NOON, now, |args| {
+        sent = args.iter().map(|arg| (*arg).to_owned()).collect();
+        Some(0)
+    });
+    assert_eq!(sent, ["/s", "/f", "/t", "42300"]);
 }
 
 #[test]
