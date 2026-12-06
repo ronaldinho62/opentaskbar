@@ -2347,8 +2347,12 @@ impl FlyoutState<'_> {
                                 );
                                 let label_fg = if hot || *active { text_fg } else { muted_fg };
                                 // A hovered label that does not fit scrolls instead of
-                                // staying cut short (unless motion is reduced).
-                                let overflow = if hovered_id == Some(*id) && hover_ms > 0 {
+                                // staying cut short. Scrolling is how a cut label gets read,
+                                // so it follows only the Windows animation setting, not the
+                                // dock's own animation switch.
+                                let overflow = if hovered_id == Some(*id)
+                                    && crate::platform::win32::client_area_animations_enabled()
+                                {
                                     d2d.measure_text_width(
                                         label,
                                         sf(10.0),
