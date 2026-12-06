@@ -223,8 +223,7 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(3) => {
-                        (self.cpu_pct, self.ram_pct) = self.stats.sample();
-                        self.stats_uptime = telemetry::system_uptime_string();
+                        self.sample_stats(settings, Instant::now());
                         self.invalidate_top_processes();
                         LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
                     }

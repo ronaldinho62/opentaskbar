@@ -22,8 +22,7 @@ impl WidgetRuntime {
                 )
             }
             "stats" => {
-                (self.cpu_pct, self.ram_pct) = self.stats.sample();
-                self.stats_uptime = telemetry::system_uptime_string();
+                self.sample_stats(settings, Instant::now());
                 // Keep the cached top-process list: live ticks used to reset it every second.
                 self.build_stats_spec(settings, is_dark)
             }
