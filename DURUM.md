@@ -17,6 +17,7 @@ Güncelleme: 2026-12-06
 
 - Saniye atlaması: zamanlayıcı hassas saatle, çip kaba GetLocalTime ile ölçülüyordu; artık ikisi aynı saat
 - Claude widget'ı: CLAUDE_CONFIG_DIR (kayıt defterinden canlı) hesabını okuyor, yoksa ~/.claude
+- Tepsi casusu açılıştan 3 sn sonra TaskbarCreated'ı tekrar yayınlıyor (hızlı yanıt veren OBS/Claude Hesap kaçıyordu)
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
@@ -24,7 +25,7 @@ Güncelleme: 2026-12-06
 ## Sıradaki adım
 - Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
-- Elle dene: taskbar/Başlat'a tıkla, sonra tepsi uygulaması aç, Arka plan uygulamalarında görünsün
+- Arka plan uygulamalarında OBS ve Claude Hesap çalışıyor görünüyor mu, kullanıcı baksın
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması bitti mi, kullanıcı gözlesin
 - Bilinen alakasız test hatası: xtask target_dir symlink testi

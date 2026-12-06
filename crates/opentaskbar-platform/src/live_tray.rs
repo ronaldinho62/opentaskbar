@@ -42,12 +42,12 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW,
+    GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindow, KillTimer, MSG, MSGFLT_ALLOW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
     SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetWindowPos, TranslateMessage, UnregisterClassW, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_CONTEXTMENU, WM_COPYDATA,
+    WM_DESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::tray_host;
@@ -80,6 +80,24 @@ pub const NOTIFYICON_VERSION_4: u32 = 4;
 
 /// Matches `opentaskbar_shell::taskbar::broadcast_wparam("self")`.
 const SELF_BROADCAST_WPARAM: usize = 1;
+
+/// One-shot timer that asks apps to re-register their icons a second time.
+const TIMER_REBROADCAST: usize = 0x5A1;
+/// Delay of that second request. Apps that answer the first `TaskbarCreated` at
+/// once can register while Explorer's own taskbar (which reacts to the same
+/// broadcast) is still above the spy, so their icon never reaches the spy and
+/// they are missing from the background apps list until they restart.
+const REBROADCAST_DELAY_MS: u32 = 3000;
+
+/// Broadcasts our own `TaskbarCreated` so running apps re-register their icons.
+fn broadcast_taskbar_created(message: u32) {
+    if message != 0 {
+        // SAFETY: asynchronous broadcast so a hung window cannot block the spy.
+        unsafe {
+            SendNotifyMessageW(HWND_BROADCAST, message, SELF_BROADCAST_WPARAM, 0);
+        }
+    }
+}
 
 /// Private message to cleanly shut down the spy thread.
 const WM_STOP_SPY: u32 = WM_USER + 0x72;
@@ -867,11 +885,20 @@ unsafe extern "system" fn spy_wnd_proc(
             mirror_explorer_rect(hwnd);
             // A restarted Explorer has a new PID; follow it.
             install_explorer_hooks();
+            // SAFETY: arming a one-shot timer of our own window.
+            unsafe { SetTimer(hwnd, TIMER_REBROADCAST, REBROADCAST_DELAY_MS, None) };
         }
         return 0;
     }
 
     match msg {
+        WM_TIMER if wparam == TIMER_REBROADCAST => {
+            // SAFETY: stopping our own one-shot timer.
+            unsafe { KillTimer(hwnd, TIMER_REBROADCAST) };
+            mirror_explorer_rect(hwnd);
+            broadcast_taskbar_created(taskbar_created);
+            0
+        }
         WM_STOP_SPY => {
             // SAFETY: destroying our own spy window on its owning thread.
             unsafe { DestroyWindow(hwnd) };
@@ -982,12 +1009,10 @@ fn run_spy_thread() {
 
     // Ask already-running apps to re-register their tray icons through our spy
     // (which forwards every packet to Explorer so Explorer stays in sync).
-    if tc_msg != 0 {
-        // SAFETY: asynchronous broadcast so a hung window cannot block startup.
-        unsafe {
-            SendNotifyMessageW(HWND_BROADCAST, tc_msg, SELF_BROADCAST_WPARAM, 0);
-        }
-    }
+    broadcast_taskbar_created(tc_msg);
+    // Ask once more when the spy has surely settled above Explorer.
+    // SAFETY: arming a one-shot timer of our own window.
+    unsafe { SetTimer(hwnd, TIMER_REBROADCAST, REBROADCAST_DELAY_MS, None) };
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: standard Win32 message loop for this thread's window.
