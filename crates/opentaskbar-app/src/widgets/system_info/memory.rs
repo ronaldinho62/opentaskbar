@@ -130,7 +130,10 @@ fn memory_kind(code: u8) -> Option<&'static str> {
 }
 
 /// Makers as firmware reports them (names or JEDEC ids) and their brand.
-const MEMORY_MAKERS: [(&str, &str); 14] = [
+const MEMORY_MAKERS: [(&str, &str); 17] = [
+    ("a-data", "ADATA"),
+    ("adata", "ADATA"),
+    ("04cb", "ADATA"),
     ("g skill", "G.Skill"),
     ("g.skill", "G.Skill"),
     ("04cd", "G.Skill"),
@@ -180,8 +183,8 @@ fn placeholder(lower: &str) -> bool {
             .any(|word| lower.contains(word))
 }
 
-/// "DDR5 6000 MT/s · 2 × 32 GB G.Skill F5-6000J3036F16G": the type and the
-/// slowest module's speed, then each kind of module once with its count.
+/// "DDR5 6400 MT/s · XPG": the type, the slowest module's speed and the
+/// brands. Part numbers stay out: they are codes, not product names.
 pub fn summary(modules: &[MemoryModule]) -> String {
     let mut parts = Vec::new();
     let kind = modules.iter().find_map(|module| module.kind);
@@ -196,34 +199,25 @@ pub fn summary(modules: &[MemoryModule]) -> String {
         (None, Some(speed)) => parts.push(format!("{speed} MT/s")),
         (None, None) => {}
     }
-    let mut groups: Vec<(&MemoryModule, usize)> = Vec::new();
-    for module in modules {
-        match groups.iter_mut().find(|(seen, _)| {
-            seen.size_mb == module.size_mb && seen.maker == module.maker && seen.part == module.part
-        }) {
-            Some((_, count)) => *count += 1,
-            None => groups.push((module, 1)),
+    let mut brands: Vec<&str> = Vec::new();
+    for brand in modules.iter().map(product_brand) {
+        if !brand.is_empty() && !brands.contains(&brand) {
+            brands.push(brand);
         }
     }
-    let sticks: Vec<String> = groups
-        .iter()
-        .map(|(module, count)| {
-            let mut text = format!(
-                "{count} × {}",
-                super::gigabytes(u64::from(module.size_mb) << 20)
-            );
-            for name in [&module.maker, &module.part] {
-                if !name.is_empty() {
-                    text = format!("{text} {name}");
-                }
-            }
-            text
-        })
-        .collect();
-    if !sticks.is_empty() {
-        parts.push(sticks.join(", "));
+    if !brands.is_empty() {
+        parts.push(brands.join(", "));
     }
     parts.join(" · ")
+}
+
+/// The brand on the box: ADATA sells its "AX" modules as XPG.
+fn product_brand(module: &MemoryModule) -> &str {
+    if module.maker == "ADATA" && module.part.starts_with("AX") {
+        "XPG"
+    } else {
+        &module.maker
+    }
 }
 
 #[cfg(test)]

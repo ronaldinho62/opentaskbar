@@ -56,10 +56,7 @@ fn populated_slots_are_read_and_empty_ones_skipped() {
         part: "F5-6000J3036F16G".to_owned(),
     };
     assert_eq!(modules, [expected.clone(), expected]);
-    assert_eq!(
-        summary(&modules),
-        "DDR5 6000 MT/s · 2 × 32 GB G.Skill F5-6000J3036F16G"
-    );
+    assert_eq!(summary(&modules), "DDR5 6000 MT/s · G.Skill");
 }
 
 #[test]
@@ -73,7 +70,7 @@ fn unknown_makers_and_placeholders_are_left_out() {
     assert_eq!(modules[0].maker, "");
     assert_eq!(modules[0].part, "");
     // The rated speed stands in for a missing configured one.
-    assert_eq!(summary(&modules), "DDR4 3200 MT/s · 1 × 16 GB");
+    assert_eq!(summary(&modules), "DDR4 3200 MT/s");
 }
 
 #[test]
@@ -84,10 +81,38 @@ fn mixed_modules_are_listed_by_kind_and_a_cut_table_stops_cleanly() {
     ]
     .concat();
     let modules = parse_modules(&table);
-    assert_eq!(
-        summary(&modules),
-        "DDR4 2933 MT/s · 1 × 8 GB Kingston KF432C16BB/8, 1 × 16 GB Corsair CMK16GX4M1"
-    );
+    assert_eq!(summary(&modules), "DDR4 2933 MT/s · Kingston, Corsair");
     assert_eq!(parse_modules(&table[..20]), []);
     assert_eq!(summary(&[]), "");
+}
+
+#[test]
+fn adata_ax_modules_are_sold_as_xpg() {
+    let table: Vec<u8> = [
+        device(
+            0x7FFF,
+            32_768,
+            0x22,
+            6400,
+            6400,
+            &["A-DATA Technology", "AX5U6400C3232G-BLARWH"],
+        ),
+        device(
+            0x7FFF,
+            32_768,
+            0x22,
+            6400,
+            6400,
+            &["A-DATA Technology", "AX5U6400C3232G-BLARWH"],
+        ),
+        END.to_vec(),
+    ]
+    .concat();
+    assert_eq!(summary(&parse_modules(&table)), "DDR5 6400 MT/s · XPG");
+    let plain: Vec<u8> = [
+        device(16_384, 0, 0x1A, 3200, 0, &["04CB", "AD4U32008G22"]),
+        END.to_vec(),
+    ]
+    .concat();
+    assert_eq!(summary(&parse_modules(&plain)), "DDR4 3200 MT/s · ADATA");
 }
