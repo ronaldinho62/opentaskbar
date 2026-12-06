@@ -18,6 +18,8 @@ Güncelleme: 2026-12-06
 - Saniye atlaması: zamanlayıcı hassas saatle, çip kaba GetLocalTime ile ölçülüyordu; artık ikisi aynı saat
 - Claude widget'ı: CLAUDE_CONFIG_DIR (kayıt defterinden canlı) hesabını okuyor, yoksa ~/.claude
 - Tepsi casusu açılıştan 3 sn sonra TaskbarCreated'ı tekrar yayınlıyor (hızlı yanıt veren OBS/Claude Hesap kaçıyordu)
+- Hız testi sunucusu yalnız widget ayarında: varsayılan Otomatik (en düşük ping); pencere sadece sunucuyu yazıyor (0b7df6e1)
+- Medya kaynak seçici kaldırılmamış (2+ SMTC oturumu varsa görünür); Meiro SMTC'ye kayıt olmadığı için listede yok
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
@@ -27,4 +29,4 @@ Güncelleme: 2026-12-06
 - Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
-- Saniye atlaması bitti mi, kullanıcı gözlesin
+- Saniye atlaması bitti mi, kullanıcı gözlesin; hız testi ayarı Otomatik'e alınsın
