@@ -375,6 +375,7 @@
     "Motherboard": "Scheda madre",
     "OperatingSystem": "Sistema operativo",
     "SystemInfoGpuNumbered": "Scheda grafica {0}",
+    "SystemInfoGpuDriver": "Driver {0}",
     "SystemInfoGpuDiscrete": "Dedicata",
     "SystemInfoGpuIntegrated": "Integrata nel processore",
     "MuteToggle": "Attiva/Disattiva audio",

@@ -63,19 +63,23 @@ fn rows_leave_out_what_could_not_be_read() {
                 name: "GPU A".to_owned(),
                 memory_bytes: 16 * 1_073_741_824,
                 kind: GpuKind::Discrete,
+                driver: String::new(),
             },
             GpuInfo {
                 name: "GPU B".to_owned(),
                 memory_bytes: 509_378_560,
                 kind: GpuKind::Integrated,
+                driver: String::new(),
             },
             GpuInfo {
                 name: "GPU C".to_owned(),
                 memory_bytes: 0,
                 kind: GpuKind::Integrated,
+                driver: String::new(),
             },
         ],
         installed_memory_bytes: 64 * 1_073_741_824,
+        memory_modules: Vec::new(),
         board: String::new(),
         windows: "Windows 11 Pro".to_owned(),
     };
@@ -124,6 +128,7 @@ fn several_gpus_are_numbered_with_their_kind() {
         name: name.to_owned(),
         memory_bytes: 0,
         kind,
+        driver: String::new(),
     };
     let labels = |info: &SystemInfo| -> Vec<String> {
         info.blocks()
@@ -161,5 +166,62 @@ fn several_gpus_are_numbered_with_their_kind() {
                 loc::t("SystemInfoGpuIntegrated")
             ),
         ]
+    );
+}
+
+#[test]
+fn processor_names_drop_the_trailing_word_processor() {
+    assert_eq!(
+        cpu_name("AMD Ryzen 9 7950X3D 16-Core Processor   "),
+        "AMD Ryzen 9 7950X3D 16-Core"
+    );
+    assert_eq!(
+        cpu_name("Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"),
+        "Intel Core i7-8700 CPU @ 3.20GHz"
+    );
+    assert_eq!(cpu_name("Processor"), "Processor");
+}
+
+#[test]
+fn driver_versions_read_as_their_makers_show_them() {
+    let umd = |parts: [i64; 4]| parts[0] << 48 | parts[1] << 32 | parts[2] << 16 | parts[3];
+    assert_eq!(
+        driver_version(VENDOR_NVIDIA, umd([32, 0, 15, 9144])),
+        "591.44"
+    );
+    assert_eq!(
+        driver_version(VENDOR_NVIDIA, umd([31, 0, 15, 3623])),
+        "536.23"
+    );
+    assert_eq!(
+        driver_version(VENDOR_NVIDIA, umd([32, 0, 16, 105])),
+        "601.05"
+    );
+    assert_eq!(
+        driver_version(VENDOR_AMD, umd([32, 0, 21025, 10016])),
+        "32.0.21025.10016"
+    );
+}
+
+#[test]
+fn the_gpu_row_names_its_driver() {
+    let info = SystemInfo {
+        gpus: vec![GpuInfo {
+            name: "GPU A".to_owned(),
+            memory_bytes: 16 * 1_073_741_824,
+            kind: GpuKind::Discrete,
+            driver: "591.44".to_owned(),
+        }],
+        ..SystemInfo::default()
+    };
+    let Some(FlyoutBlock::InfoRow { value, .. }) = info.blocks().into_iter().next() else {
+        panic!("no GPU row");
+    };
+    assert_eq!(
+        value,
+        format!(
+            "GPU A · 16 GB · {}",
+            loc::t_fmt("SystemInfoGpuDriver", &["591.44"])
+        )
     );
 }

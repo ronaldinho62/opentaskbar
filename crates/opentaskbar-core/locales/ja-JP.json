@@ -375,6 +375,7 @@
     "Motherboard": "マザーボード",
     "OperatingSystem": "オペレーティング システム",
     "SystemInfoGpuNumbered": "グラフィックス カード {0}",
+    "SystemInfoGpuDriver": "ドライバー {0}",
     "SystemInfoGpuDiscrete": "専用",
     "SystemInfoGpuIntegrated": "プロセッサー内蔵",
     "MuteToggle": "ミュート / ミュート解除",

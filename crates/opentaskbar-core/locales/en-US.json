@@ -375,6 +375,7 @@
     "Motherboard": "Motherboard",
     "OperatingSystem": "Operating system",
     "SystemInfoGpuNumbered": "Graphics card {0}",
+    "SystemInfoGpuDriver": "Driver {0}",
     "SystemInfoGpuDiscrete": "Dedicated",
     "SystemInfoGpuIntegrated": "Built into the processor",
     "MuteToggle": "Mute / unmute",

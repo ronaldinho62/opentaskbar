@@ -375,6 +375,7 @@
     "Motherboard": "Moederbord",
     "OperatingSystem": "Besturingssysteem",
     "SystemInfoGpuNumbered": "Grafische kaart {0}",
+    "SystemInfoGpuDriver": "Stuurprogramma {0}",
     "SystemInfoGpuDiscrete": "Afzonderlijk",
     "SystemInfoGpuIntegrated": "Ingebouwd in de processor",
     "MuteToggle": "Dempen",

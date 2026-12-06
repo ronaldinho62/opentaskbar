@@ -375,6 +375,7 @@
     "Motherboard": "메인보드",
     "OperatingSystem": "운영 체제",
     "SystemInfoGpuNumbered": "그래픽 카드 {0}",
+    "SystemInfoGpuDriver": "드라이버 {0}",
     "SystemInfoGpuDiscrete": "전용",
     "SystemInfoGpuIntegrated": "프로세서 내장",
     "MuteToggle": "음소거 켜기/끄기",

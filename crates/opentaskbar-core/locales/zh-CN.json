@@ -375,6 +375,7 @@
     "Motherboard": "主板",
     "OperatingSystem": "操作系统",
     "SystemInfoGpuNumbered": "显卡 {0}",
+    "SystemInfoGpuDriver": "驱动程序 {0}",
     "SystemInfoGpuDiscrete": "独立",
     "SystemInfoGpuIntegrated": "处理器集成",
     "MuteToggle": "切换静音",

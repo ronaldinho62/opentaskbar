@@ -3,14 +3,17 @@
 //! once, from the registry and DXGI, the first time the section is unfolded.
 
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
 };
+use windows::core::Interface;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
 
 use opentaskbar_core::i18n as loc;
 
 use crate::ui::flyout::FlyoutBlock;
+
+mod memory;
 
 const BYTES_PER_GB: f64 = 1_073_741_824.0;
 /// First Windows build that is Windows 11; its registry still says "Windows 10".
@@ -21,6 +24,7 @@ const MAX_GPUS: usize = 4;
 /// PCI vendor ids of the makers whose processors carry graphics.
 const VENDOR_AMD: u32 = 0x1002;
 const VENDOR_INTEL: u32 = 0x8086;
+const VENDOR_NVIDIA: u32 = 0x10DE;
 /// Integrated graphics reserve at most this much memory of their own; cards
 /// from the same makers have far more.
 const INTEGRATED_MAX_MEMORY_BYTES: u64 = 2 * 1_073_741_824;
@@ -62,6 +66,8 @@ pub struct GpuInfo {
     pub name: String,
     pub memory_bytes: u64,
     pub kind: GpuKind,
+    /// Installed driver version, empty when Windows does not report it.
+    pub driver: String,
 }
 
 /// What the section lists; a part that could not be read stays empty.
@@ -70,6 +76,7 @@ pub struct SystemInfo {
     pub cpu: String,
     pub gpus: Vec<GpuInfo>,
     pub installed_memory_bytes: u64,
+    pub memory_modules: Vec<memory::MemoryModule>,
     pub board: String,
     pub windows: String,
 }
@@ -77,7 +84,7 @@ pub struct SystemInfo {
 impl SystemInfo {
     pub fn read() -> Self {
         Self {
-            cpu: tidy(
+            cpu: cpu_name(
                 &registry_string(
                     r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
                     "ProcessorNameString",
@@ -86,6 +93,7 @@ impl SystemInfo {
             ),
             gpus: read_gpus(),
             installed_memory_bytes: installed_memory_bytes(),
+            memory_modules: memory::read_modules(),
             board: board_name(
                 registry_string(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardManufacturer"),
                 registry_string(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct"),
@@ -105,11 +113,14 @@ impl SystemInfo {
             blocks.push(row("Cpu", self.cpu.clone()));
         }
         for (index, gpu) in self.gpus.iter().enumerate() {
-            let value = if gpu.memory_bytes > 0 {
-                format!("{} · {}", gpu.name, gigabytes(gpu.memory_bytes))
-            } else {
-                gpu.name.clone()
-            };
+            let mut value = gpu.name.clone();
+            if gpu.memory_bytes > 0 {
+                value = format!("{value} · {}", gigabytes(gpu.memory_bytes));
+            }
+            if !gpu.driver.is_empty() {
+                let driver = loc::t_fmt("SystemInfoGpuDriver", &[&gpu.driver]);
+                value = format!("{value} · {driver}");
+            }
             // Numbered only when there is more than one.
             let title = if self.gpus.len() > 1 {
                 loc::t_fmt("SystemInfoGpuNumbered", &[&(index + 1).to_string()])
@@ -122,7 +133,14 @@ impl SystemInfo {
             });
         }
         if self.installed_memory_bytes > 0 {
-            blocks.push(row("Memory", gigabytes(self.installed_memory_bytes)));
+            let modules = memory::summary(&self.memory_modules);
+            let total = gigabytes(self.installed_memory_bytes);
+            let value = if modules.is_empty() {
+                total
+            } else {
+                format!("{total} · {modules}")
+            };
+            blocks.push(row("Memory", value));
         }
         if !self.board.is_empty() {
             blocks.push(row("Motherboard", self.board.clone()));
@@ -161,6 +179,16 @@ fn tidy(name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The processor's name without a trailing "Processor": the row is already
+/// labelled as the processor.
+fn cpu_name(raw: &str) -> String {
+    let name = tidy(raw);
+    match name.rsplit_once(' ') {
+        Some((model, last)) if last.eq_ignore_ascii_case("processor") => model.to_owned(),
+        _ => name,
+    }
 }
 
 /// "Manufacturer Product", without the manufacturer when the product repeats it.
@@ -255,10 +283,16 @@ fn read_gpus() -> Vec<GpuInfo> {
             continue;
         }
         let memory_bytes = desc.DedicatedVideoMemory as u64;
+        // SAFETY: `adapter` is live; asking about IDXGIDevice returns the
+        // user-mode driver version, as DXGI documents.
+        let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+            .map(|version| driver_version(desc.VendorId, version))
+            .unwrap_or_default();
         gpus.push(GpuInfo {
             name,
             memory_bytes,
             kind: GpuKind::classify(desc.VendorId, memory_bytes),
+            driver,
         });
         if gpus.len() == MAX_GPUS {
             break;
@@ -267,6 +301,19 @@ fn read_gpus() -> Vec<GpuInfo> {
     // Cards first: they are what people mean by their graphics card.
     gpus.sort_by_key(|gpu| gpu.kind == GpuKind::Integrated);
     gpus
+}
+
+/// The driver version as its maker shows it: NVIDIA's "591.44" from the last
+/// five digits of Windows' "32.0.15.9144", others as Windows numbers it.
+fn driver_version(vendor_id: u32, umd_version: i64) -> String {
+    let part = |shift: u32| (umd_version >> shift) & 0xFFFF;
+    let (major, minor, build, revision) = (part(48), part(32), part(16), part(0));
+    if vendor_id == VENDOR_NVIDIA {
+        let release = (build % 10) * 10_000 + revision;
+        format!("{}.{:02}", release / 100, release % 100)
+    } else {
+        format!("{major}.{minor}.{build}.{revision}")
+    }
 }
 
 fn installed_memory_bytes() -> u64 {

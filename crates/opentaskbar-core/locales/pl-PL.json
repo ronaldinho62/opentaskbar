@@ -375,6 +375,7 @@
     "Motherboard": "Płyta główna",
     "OperatingSystem": "System operacyjny",
     "SystemInfoGpuNumbered": "Karta graficzna {0}",
+    "SystemInfoGpuDriver": "Sterownik {0}",
     "SystemInfoGpuDiscrete": "Dedykowana",
     "SystemInfoGpuIntegrated": "Zintegrowana z procesorem",
     "MuteToggle": "Wycisz",

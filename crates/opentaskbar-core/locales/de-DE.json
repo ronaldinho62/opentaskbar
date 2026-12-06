@@ -375,6 +375,7 @@
     "Motherboard": "Mainboard",
     "OperatingSystem": "Betriebssystem",
     "SystemInfoGpuNumbered": "Grafikkarte {0}",
+    "SystemInfoGpuDriver": "Treiber {0}",
     "SystemInfoGpuDiscrete": "Dediziert",
     "SystemInfoGpuIntegrated": "Im Prozessor integriert",
     "MuteToggle": "Stummschaltung umschalten",

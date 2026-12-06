@@ -375,6 +375,7 @@
     "Motherboard": "Anakart",
     "OperatingSystem": "İşletim sistemi",
     "SystemInfoGpuNumbered": "Ekran kartı {0}",
+    "SystemInfoGpuDriver": "Sürücü {0}",
     "SystemInfoGpuDiscrete": "Harici",
     "SystemInfoGpuIntegrated": "İşlemciye dahili",
     "MuteToggle": "Sesi kapat / aç",

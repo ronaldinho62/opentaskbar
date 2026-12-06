@@ -375,6 +375,7 @@
     "Motherboard": "Placa-mãe",
     "OperatingSystem": "Sistema operacional",
     "SystemInfoGpuNumbered": "Placa de vídeo {0}",
+    "SystemInfoGpuDriver": "Driver {0}",
     "SystemInfoGpuDiscrete": "Dedicada",
     "SystemInfoGpuIntegrated": "Integrada ao processador",
     "MuteToggle": "Alternar mudo",

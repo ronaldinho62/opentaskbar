@@ -375,6 +375,7 @@
     "Motherboard": "Материнская плата",
     "OperatingSystem": "Операционная система",
     "SystemInfoGpuNumbered": "Видеокарта {0}",
+    "SystemInfoGpuDriver": "Драйвер {0}",
     "SystemInfoGpuDiscrete": "Дискретная",
     "SystemInfoGpuIntegrated": "Встроена в процессор",
     "MuteToggle": "Вкл/выкл звук",
