@@ -238,7 +238,7 @@
     "SettingDescStorageCompactMode": "Mostre um chip de armazenamento curto só com a unidade principal.",
     "SettingDescNetSpeedCompactMode": "Mostra um chip de velocidade de rede menor apenas com as velocidades de download e upload, sem gráfico.",
     "SettingDescNetSpeedPerAppUsage": "Lista no painel de velocidade da rede os apps que mais usam banda. Ativar ou desativar pede aprovação de administrador uma vez.",
-    "SettingDescNetSpeedTestServer": "Servidor ao qual o teste de velocidade do painel de rede se conecta. Automático escolhe o servidor LibreSpeed com o menor ping; os servidores LibreSpeed carregam ao abrir a lista.",
+    "SettingDescNetSpeedTestServer": "Servidor ao qual o teste de velocidade do painel de rede se conecta. Automático escolhe o servidor LibreSpeed com o menor ping; os servidores LibreSpeed carregam quando a lista é exibida.",
     "SettingDescShowMedia": "Mostre os controles de mídia em reprodução no dock.",
     "SettingDescMediaWaveform": "Mostre uma forma de onda animada durante a reprodução.",
     "SettingDescMediaLyrics": "Busque e exiba letras sincronizadas pelo LRCLIB.",
