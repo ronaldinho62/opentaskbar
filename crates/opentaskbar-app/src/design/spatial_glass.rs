@@ -58,14 +58,15 @@ fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) ->
     (1.0 - tint, tint)
 }
 
-/// Gamma transfer `amplitude * x^exponent + offset` applied to the blurred backdrop so it
-/// cannot wash out the glass text. Dark glass caps white at `amplitude` and pushes mid
-/// tones down harder than dark ones; light glass mirrors it with a floor that lifts dark
-/// backdrops while white stays white. `None` when the limit is off.
+/// Arithmetic-composite weights `(c1, c2, c3, c4)` that reshape the blurred backdrop,
+/// fed to both inputs, as `c1*x*x + (c2 + c3)*x + c4` per channel so it cannot wash out the
+/// glass text. Dark glass uses `x - k*x*x`: slope 1 at black, so dark and mid wallpaper tones
+/// barely move while white drops to `1 - k`. Light glass mirrors it as `x + k*(1-x)^2`,
+/// lifting dark backdrops while white stays white. `None` when the limit is off.
 ///
-/// Gamma transfer is used rather than a table transfer because Windows.UI.Composition
-/// only accepts a subset of Direct2D effects, and table transfer is not among them.
-fn readability_gamma(readability: f32, is_dark: bool) -> Option<(f32, f32, f32)> {
+/// Built from effects Windows.UI.Composition accepts (it rejects table transfer), and kept
+/// quadratic because a power curve also darkens every mid tone.
+fn readability_curve(readability: f32, is_dark: bool) -> Option<(f32, f32, f32, f32)> {
     let strength = if readability.is_finite() {
         readability.clamp(0.0, 1.0)
     } else {
@@ -74,32 +75,32 @@ fn readability_gamma(readability: f32, is_dark: bool) -> Option<(f32, f32, f32)>
     if strength <= 0.0 {
         return None;
     }
-    let limit = 0.55 * strength;
-    let curve = 1.0 + 0.8 * strength;
+    // k <= 0.5 keeps the curve monotonic up to white.
+    let k = 0.5 * strength;
     Some(if is_dark {
-        (1.0 - limit, curve, 0.0)
+        (-k, 1.0, 0.0, 0.0)
     } else {
-        (1.0 - limit, curve.recip(), limit)
+        let linear = (1.0 - 2.0 * k) / 2.0;
+        (k, linear, linear, k)
     })
 }
 
 #[cfg(test)]
 #[test]
-fn readability_dims_bright_backdrops_on_dark_glass_and_lifts_dark_ones_on_light_glass() {
-    let apply = |(amplitude, exponent, offset): (f32, f32, f32), x: f32| {
-        amplitude * x.powf(exponent) + offset
-    };
-    assert!(readability_gamma(0.0, true).is_none());
-    assert!(readability_gamma(f32::NAN, false).is_none());
+fn readability_dims_bright_backdrops_and_keeps_dark_and_mid_tones() {
+    let apply = |(c1, c2, c3, c4): (f32, f32, f32, f32), x: f32| c1 * x * x + (c2 + c3) * x + c4;
+    assert!(readability_curve(0.0, true).is_none());
+    assert!(readability_curve(f32::NAN, false).is_none());
     for strength in [0.25, 0.5, 1.0] {
-        let dark = readability_gamma(strength, true).expect("dark curve");
-        let light = readability_gamma(strength, false).expect("light curve");
-        // Dark glass: black stays black, white is held under the ceiling.
+        let dark = readability_curve(strength, true).expect("dark curve");
+        let light = readability_curve(strength, false).expect("light curve");
+        // Dark glass: black stays black, white is held at the ceiling.
         assert!(apply(dark, 0.0).abs() < 1e-6);
-        assert!(apply(dark, 1.0) <= 1.0 - 0.55 * strength + 1e-6);
-        // Light glass: white stays white, black is lifted.
+        assert!((apply(dark, 1.0) - (1.0 - 0.5 * strength)).abs() < 1e-6);
+        // Light glass: white stays white, black is lifted; its alpha weights sum to one.
         assert!((apply(light, 1.0) - 1.0).abs() < 1e-6);
-        assert!(apply(light, 0.0) >= 0.55 * strength - 1e-6);
+        assert!((apply(light, 0.0) - 0.5 * strength).abs() < 1e-6);
+        assert!((light.0 + light.1 + light.2 + light.3 - 1.0).abs() < 1e-6);
         // Monotonic, so the backdrop keeps its shapes.
         for step in 0..16 {
             let (x0, x1) = (step as f32 / 16.0, (step + 1) as f32 / 16.0);
@@ -107,8 +108,12 @@ fn readability_dims_bright_backdrops_on_dark_glass_and_lifts_dark_ones_on_light_
             assert!(apply(light, x1) > apply(light, x0));
         }
     }
+    // At the default, a dark wallpaper tone barely moves and a mid tone stays close.
+    let default = readability_curve(0.5, true).expect("default curve");
+    assert!((apply(default, 0.15) - 0.15).abs() < 0.01);
+    assert!(apply(default, 0.5) > 0.43);
     // A stronger limit dims white further.
-    let white = |s| apply(readability_gamma(s, true).expect("curve"), 1.0);
+    let white = |s| apply(readability_curve(s, true).expect("curve"), 1.0);
     assert!(white(1.0) < white(0.5) && white(0.5) < white(0.25));
 }
 
@@ -197,7 +202,7 @@ pub struct SpatialGlassConfig {
     pub rim_rgb: Option<crate::design::Rgb>,
     pub rim_style: GlassRimStyle,
     pub noise: f32,
-    /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_gamma`.
+    /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_curve`.
     pub readability: f32,
 }
 
@@ -347,12 +352,11 @@ mod imp {
         D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
     };
     use windows::Win32::Graphics::Direct2D::{
-        CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GammaTransfer,
-        CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-        D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_MULTI_THREADED,
-        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Device,
-        ID2D1DeviceContext, ID2D1Factory1,
+        CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur,
+        CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+        D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP,
+        D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+        D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -377,7 +381,7 @@ mod imp {
     use windows_numerics::{Vector2, Vector3};
 
     use super::{
-        GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights, readability_gamma,
+        GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights, readability_curve,
     };
 
     // One DispatcherQueueController per UI thread (Windows rejects creating a second one on
@@ -680,31 +684,28 @@ mod imp {
         }
     }
 
-    /// D2D `GammaTransfer` with the same curve on red, green and blue; alpha passes through.
+    /// Color matrix that keeps the color channels as they are and makes the result opaque.
+    /// Straight alpha mode skips the un-premultiply step, so the reshaped backdrop's color
+    /// survives while the alpha the arithmetic composite lowered goes back to one.
     #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-    struct GammaTransferEffect {
-        name: RefCell<HSTRING>,
-        amplitude: f32,
-        exponent: f32,
-        offset: f32,
+    struct OpaqueAlphaEffect {
         source: IGraphicsEffectSource,
     }
 
-    impl IGraphicsEffectSource_Impl for GammaTransferEffect_Impl {}
+    impl IGraphicsEffectSource_Impl for OpaqueAlphaEffect_Impl {}
 
-    impl IGraphicsEffect_Impl for GammaTransferEffect_Impl {
+    impl IGraphicsEffect_Impl for OpaqueAlphaEffect_Impl {
         fn Name(&self) -> WinResult<HSTRING> {
-            Ok(self.name.borrow().clone())
+            Ok(HSTRING::from("ReadabilityOpaque"))
         }
-        fn SetName(&self, name: &HSTRING) -> WinResult<()> {
-            *self.name.borrow_mut() = name.clone();
+        fn SetName(&self, _name: &HSTRING) -> WinResult<()> {
             Ok(())
         }
     }
 
-    impl IGraphicsEffectD2D1Interop_Impl for GammaTransferEffect_Impl {
+    impl IGraphicsEffectD2D1Interop_Impl for OpaqueAlphaEffect_Impl {
         fn GetEffectId(&self) -> WinResult<GUID> {
-            Ok(CLSID_D2D1GammaTransfer)
+            Ok(CLSID_D2D1ColorMatrix)
         }
         fn GetNamedPropertyMapping(
             &self,
@@ -715,21 +716,19 @@ mod imp {
             Err(windows::Win32::Foundation::E_INVALIDARG.into())
         }
         fn GetPropertyCount(&self) -> WinResult<u32> {
-            Ok(17)
+            Ok(3)
         }
         fn GetProperty(&self, index: u32) -> WinResult<IPropertyValue> {
-            // D2D1_GAMMATRANSFER_PROP: amplitude, exponent, offset, disable for red (0..=3),
-            // green (4..=7), blue (8..=11) and alpha (12..=15), then clamp output (16).
+            // Rows: input red, green, blue, alpha, offset; columns: output red, green, blue,
+            // alpha. Alpha mode 2 = D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.
             match index {
-                15 | 16 => PropertyValue::CreateBoolean(true)?.cast(),
-                12 | 13 => PropertyValue::CreateSingle(1.0)?.cast(),
-                14 => PropertyValue::CreateSingle(0.0)?.cast(),
-                i if i < 12 => match i % 4 {
-                    0 => PropertyValue::CreateSingle(self.amplitude)?.cast(),
-                    1 => PropertyValue::CreateSingle(self.exponent)?.cast(),
-                    2 => PropertyValue::CreateSingle(self.offset)?.cast(),
-                    _ => PropertyValue::CreateBoolean(false)?.cast(),
-                },
+                0 => PropertyValue::CreateSingleArray(&[
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 1.0,
+                ])?
+                .cast(),
+                1 => PropertyValue::CreateUInt32(2)?.cast(),
+                2 => PropertyValue::CreateBoolean(true)?.cast(),
                 _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
             }
         }
@@ -1259,33 +1258,50 @@ mod imp {
                 })
             };
 
-            let backdrop_param: IGraphicsEffectSource =
-                CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?.cast()?;
             let tint_param: IGraphicsEffectSource =
                 CompositionEffectSourceParameter::Create(&HSTRING::from("Tint"))?.cast()?;
 
-            let blur: IGraphicsEffectSource = IGraphicsEffect::from(GaussianBlurEffect {
-                name: RefCell::new(HSTRING::from("Blur")),
-                blur_sigma: p.blur_sigma,
-                source: backdrop_param,
-            })
-            .cast()?;
-            let sat: IGraphicsEffectSource = IGraphicsEffect::from(SaturationEffect {
-                name: RefCell::new(HSTRING::from("Sat")),
-                saturation: p.saturation,
-                source: blur,
-            })
-            .cast()?;
-            // Keeps a bright backdrop from washing out the text drawn on the glass.
-            let shaped: IGraphicsEffectSource = match readability_gamma(p.readability, p.is_dark) {
-                Some((amplitude, exponent, offset)) => IGraphicsEffect::from(GammaTransferEffect {
-                    name: RefCell::new(HSTRING::from("Readability")),
-                    amplitude,
-                    exponent,
-                    offset,
-                    source: sat,
+            // Blurred, saturated backdrop. Composition only accepts tree-shaped effect graphs,
+            // so an effect that needs it on two inputs gets its own branch from the same
+            // "Backdrop" parameter.
+            let blurred_backdrop = |suffix: &str| -> WinResult<IGraphicsEffectSource> {
+                let backdrop_param: IGraphicsEffectSource =
+                    CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?.cast()?;
+                let blur: IGraphicsEffectSource = IGraphicsEffect::from(GaussianBlurEffect {
+                    name: RefCell::new(HSTRING::from(format!("Blur{suffix}"))),
+                    blur_sigma: p.blur_sigma,
+                    source: backdrop_param,
                 })
-                .cast()?,
+                .cast()?;
+                IGraphicsEffect::from(SaturationEffect {
+                    name: RefCell::new(HSTRING::from(format!("Sat{suffix}"))),
+                    saturation: p.saturation,
+                    source: blur,
+                })
+                .cast()
+            };
+            let sat = blurred_backdrop("")?;
+            // Keeps a bright backdrop from washing out the text drawn on the glass.
+            let shaped: IGraphicsEffectSource = match readability_curve(p.readability, p.is_dark) {
+                Some((c1, c2, c3, c4)) => {
+                    let curve: IGraphicsEffectSource =
+                        IGraphicsEffect::from(ArithmeticCompositeEffect {
+                            name: RefCell::new(HSTRING::from("Readability")),
+                            c1,
+                            c2,
+                            c3,
+                            c4,
+                            source1: sat,
+                            source2: blurred_backdrop("Square")?,
+                        })
+                        .cast()?;
+                    if p.is_dark {
+                        // The dark curve also scales alpha by `1 - k`; restore it.
+                        IGraphicsEffect::from(OpaqueAlphaEffect { source: curve }).cast()?
+                    } else {
+                        curve
+                    }
+                }
                 None => sat,
             };
 
