@@ -15,9 +15,9 @@ Güncelleme: 2026-12-06
 - Claude widget'ı: CLAUDE_CONFIG_DIR (kayıt defterinden canlı) hesabını okuyor, yoksa ~/.claude
 - Tepsi casusu açılıştan 3 sn sonra TaskbarCreated'ı tekrar yayınlıyor (hızlı yanıt veren OBS/Claude Hesap kaçıyordu)
 - Hız testi sunucusu yalnız widget ayarında: varsayılan Otomatik (en düşük ping); pencere sadece sunucuyu yazıyor (0b7df6e1)
-- Hız testi satırı sunucu adı + pingi yazıyor (d21c4af3)
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
 - Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): koyu camda x-k·x² eğrisiyle parlak arka planı kısar, koyu/orta tonları korur (37d2b56a; TableTransfer ve ağaç olmayan grafik Composition'da reddediliyor, hata log.txt'ye yazılır)
+- Temalar alt boşluğa dokunmuyor, geri alma kullanıcının kendi görünümünü (extra.ShellPresetRestore) geri getiriyor (6e008958)
 - Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
