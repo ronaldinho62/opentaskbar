@@ -66,9 +66,17 @@ pub const SPEEDTEST_SERVER_BASE_ID: u32 = 100;
 const SERVER_PICKER_LIMIT: usize = 64;
 /// LibreSpeed servers listed before "All servers" is opened: the closest ones.
 const SERVER_SHORT_LIST: usize = 5;
-/// Connect budget per server when ranking the list; a server slower than this
-/// is no candidate anyway.
-const RANKING_PING_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// Connect budget of one ranking attempt. A busy link drops connection
+/// requests now and then and resends them only after seconds, so a short
+/// attempt that is retried measures the route instead of that wait.
+const RANKING_PING_TIMEOUT: Duration = Duration::from_millis(800);
+/// Connect attempts per server when ranking the list.
+const RANKING_ATTEMPTS: usize = 5;
+/// Successful attempts after which a server's ranking stops early.
+const RANKING_SAMPLES: usize = 2;
+/// Gap between the starts of two servers' probes; a burst of connects all at
+/// once loses more of them on a busy link.
+const RANKING_STAGGER: Duration = Duration::from_millis(100);
 
 /// Lifecycle of a speed test, mirroring `NetSpeedWidget.SpeedTestState`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -290,15 +298,22 @@ pub struct RankedServer {
     pub ping_ms: Option<u32>,
 }
 
-/// Measures every server once, in parallel, and sorts them closest first;
-/// unreachable ones go last. Each probe is one TCP connect that is closed
+/// Measures every server in parallel and sorts them closest first;
+/// unreachable ones go last. Each probe is a few TCP connects that are closed
 /// right away, so ranking the whole list costs a few kilobytes.
 pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
     let cancel = AtomicBool::new(false);
     let mut ranked: Vec<RankedServer> = thread::scope(|scope| {
         let probes: Vec<_> = servers
             .iter()
-            .map(|server| scope.spawn(|| measure_ping(server, &cancel, RANKING_PING_TIMEOUT)))
+            .enumerate()
+            .map(|(index, server)| {
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    thread::sleep(RANKING_STAGGER * index as u32);
+                    ranking_ping(server, cancel)
+                })
+            })
             .collect();
         servers
             .iter()
@@ -313,6 +328,16 @@ pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
     ranked
 }
 
+/// The lowest of a few short connect attempts, so one dropped attempt
+/// neither hides a server nor ranks it seconds too far.
+fn ranking_ping(server: &SpeedTestServer, cancel: &AtomicBool) -> Option<u32> {
+    let samples: Vec<u32> = (0..RANKING_ATTEMPTS)
+        .filter_map(|_| measure_ping(server, cancel, RANKING_PING_TIMEOUT))
+        .take(RANKING_SAMPLES)
+        .collect();
+    samples.into_iter().min()
+}
+
 /// The LibreSpeed servers offered in the NetSpeed flyout, fetched and ranked
 /// on a worker the first time they are shown and again after a failure.
 #[derive(Default)]
@@ -325,9 +350,10 @@ pub enum SpeedTestServerList {
 }
 
 impl SpeedTestServerList {
-    /// Starts fetching unless a list is loaded or on its way.
+    /// Starts fetching unless a list is on its way or loaded with at least
+    /// one server that answered; a list where none did is ranked again.
     pub fn request(&mut self) {
-        if matches!(self, Self::Loading(_) | Self::Loaded(_)) {
+        if matches!(self, Self::Loading(_)) || self.best().is_some() {
             return;
         }
         let (sender, receiver) = mpsc::channel();

@@ -297,16 +297,18 @@ fn choices_keep_the_saved_server_and_shorten_the_list() {
 
 #[test]
 fn ranking_puts_unreachable_servers_last() {
-    // Port 9 on an unroutable documentation address never answers.
+    // Port 9 on an unroutable documentation address never answers; a local
+    // listener accepts the connect from its backlog.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+    let port = listener.local_addr().expect("local address").port();
     let unreachable = ranked("Nowhere", "192.0.2.1:9", None).server;
-    let ranked = rank_by_ping(vec![unreachable.clone()]);
-    assert_eq!(
-        ranked,
-        [RankedServer {
-            server: unreachable,
-            ping_ms: None
-        }]
-    );
+    let reachable = ranked("Here", &format!("127.0.0.1:{port}"), None).server;
+    let ranked = rank_by_ping(vec![unreachable.clone(), reachable.clone()]);
+    let order: Vec<_> = ranked
+        .iter()
+        .map(|entry| (&entry.server, entry.ping_ms.is_some()))
+        .collect();
+    assert_eq!(order, [(&reachable, true), (&unreachable, false)]);
     assert_eq!(rank_by_ping(Vec::new()), []);
 }
 
