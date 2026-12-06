@@ -1,0 +1,279 @@
+//! Hardware and Windows summary for the System Stats flyout: processor,
+//! graphics cards, installed memory, motherboard and Windows edition. Read
+//! once, from the registry and DXGI, the first time the section is unfolded.
+
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+
+use opentaskbar_core::i18n as loc;
+
+use crate::ui::flyout::FlyoutBlock;
+
+const BYTES_PER_GB: f64 = 1_073_741_824.0;
+/// First Windows build that is Windows 11; its registry still says "Windows 10".
+const WINDOWS_11_FIRST_BUILD: u32 = 22_000;
+/// Graphics cards listed at most (laptops show an integrated and a discrete one).
+const MAX_GPUS: usize = 4;
+
+/// One graphics card and its dedicated memory in bytes (0 for shared-memory GPUs).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuInfo {
+    pub name: String,
+    pub memory_bytes: u64,
+}
+
+/// What the section lists; a part that could not be read stays empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemInfo {
+    pub cpu: String,
+    pub gpus: Vec<GpuInfo>,
+    pub installed_memory_bytes: u64,
+    pub board: String,
+    pub windows: String,
+}
+
+impl SystemInfo {
+    pub fn read() -> Self {
+        Self {
+            cpu: tidy(
+                &registry_string(
+                    r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    "ProcessorNameString",
+                )
+                .unwrap_or_default(),
+            ),
+            gpus: read_gpus(),
+            installed_memory_bytes: installed_memory_bytes(),
+            board: board_name(
+                registry_string(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardManufacturer"),
+                registry_string(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardProduct"),
+            ),
+            windows: read_windows_name(),
+        }
+    }
+
+    /// The section's rows; parts that could not be read are left out.
+    pub fn blocks(&self) -> Vec<FlyoutBlock> {
+        let row = |key: &str, value: String| FlyoutBlock::StatRow {
+            label: loc::t(key),
+            value,
+        };
+        let mut blocks = Vec::new();
+        if !self.cpu.is_empty() {
+            blocks.push(row("Cpu", self.cpu.clone()));
+        }
+        for gpu in &self.gpus {
+            let value = if gpu.memory_bytes > 0 {
+                format!("{} · {}", gpu.name, gigabytes(gpu.memory_bytes))
+            } else {
+                gpu.name.clone()
+            };
+            blocks.push(row("Gpu", value));
+        }
+        if self.installed_memory_bytes > 0 {
+            blocks.push(row("Memory", gigabytes(self.installed_memory_bytes)));
+        }
+        if !self.board.is_empty() {
+            blocks.push(row("Motherboard", self.board.clone()));
+        }
+        if !self.windows.is_empty() {
+            blocks.push(row("OperatingSystem", self.windows.clone()));
+        }
+        blocks
+    }
+}
+
+/// Whole gigabytes, as memory sizes are sold, or megabytes below one
+/// gigabyte (integrated graphics); the units follow `format_bytes`.
+fn gigabytes(bytes: u64) -> String {
+    let gigabytes = bytes as f64 / BYTES_PER_GB;
+    if gigabytes < 1.0 {
+        format!("{:.0} MB", gigabytes * 1024.0)
+    } else {
+        format!("{gigabytes:.0} GB")
+    }
+}
+
+/// Boards report their maker's legal name; the brand is what people know.
+const BOARD_MAKERS: [(&str, &str); 4] = [
+    ("asustek", "ASUS"),
+    ("micro-star", "MSI"),
+    ("gigabyte", "Gigabyte"),
+    ("asrock", "ASRock"),
+];
+
+/// Drops trademark marks and repeated spaces from a hardware name.
+fn tidy(name: &str) -> String {
+    name.replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// "Manufacturer Product", without the manufacturer when the product repeats it.
+fn board_name(manufacturer: Option<String>, product: Option<String>) -> String {
+    let manufacturer = tidy(&manufacturer.unwrap_or_default());
+    let manufacturer = BOARD_MAKERS
+        .iter()
+        .find(|(prefix, _)| manufacturer.to_ascii_lowercase().starts_with(prefix))
+        .map_or(manufacturer.clone(), |(_, brand)| (*brand).to_owned());
+    let product = tidy(&product.unwrap_or_default());
+    let placeholder = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        text.is_empty() || lower.contains("to be filled") || lower == "default string"
+    };
+    match (placeholder(&manufacturer), placeholder(&product)) {
+        (true, true) => String::new(),
+        (true, false) => product,
+        (false, true) => manufacturer,
+        (false, false)
+            if product
+                .to_ascii_lowercase()
+                .starts_with(&manufacturer.to_ascii_lowercase()) =>
+        {
+            product
+        }
+        (false, false) => format!("{manufacturer} {product}"),
+    }
+}
+
+/// "Windows 11 Pro 25H2 (26300.1)": the registry product name, corrected for
+/// Windows 11, with its feature release and build.
+fn windows_name(
+    product: &str,
+    display_version: Option<&str>,
+    build: Option<u32>,
+    revision: Option<u32>,
+) -> String {
+    let mut name = product.trim().to_owned();
+    if build.is_some_and(|build| build >= WINDOWS_11_FIRST_BUILD) {
+        name = name.replacen("Windows 10", "Windows 11", 1);
+    }
+    if let Some(version) = display_version.filter(|version| !version.is_empty()) {
+        name = format!("{name} {version}");
+    }
+    match (build, revision) {
+        (Some(build), Some(revision)) => format!("{name} ({build}.{revision})"),
+        (Some(build), None) => format!("{name} ({build})"),
+        _ => name,
+    }
+}
+
+fn read_windows_name() -> String {
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let Some(product) = registry_string(KEY, "ProductName") else {
+        return String::new();
+    };
+    let build = registry_string(KEY, "CurrentBuild").and_then(|build| build.parse().ok());
+    windows_name(
+        &product,
+        registry_string(KEY, "DisplayVersion").as_deref(),
+        build,
+        registry_dword(KEY, "UBR"),
+    )
+}
+
+/// Hardware graphics cards, without the software rasterizer and duplicates.
+fn read_gpus() -> Vec<GpuInfo> {
+    // SAFETY: plain factory creation; the interface is released on drop.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return Vec::new();
+    };
+    let mut gpus: Vec<GpuInfo> = Vec::new();
+    for index in 0.. {
+        // SAFETY: enumeration stops at the first index without an adapter.
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+            break;
+        };
+        // SAFETY: `adapter` is a live interface returned above.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            continue;
+        }
+        let len = desc
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.Description.len());
+        let name = tidy(&String::from_utf16_lossy(&desc.Description[..len]));
+        if name.is_empty() || gpus.iter().any(|gpu| gpu.name == name) {
+            continue;
+        }
+        gpus.push(GpuInfo {
+            name,
+            memory_bytes: desc.DedicatedVideoMemory as u64,
+        });
+        if gpus.len() == MAX_GPUS {
+            break;
+        }
+    }
+    gpus
+}
+
+fn installed_memory_bytes() -> u64 {
+    let mut kilobytes = 0u64;
+    // SAFETY: writes one u64 into the local.
+    if unsafe { GetPhysicallyInstalledSystemMemory(&raw mut kilobytes) } == 0 {
+        return 0;
+    }
+    kilobytes.saturating_mul(1024)
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn registry_string(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (wide(key), wide(name));
+    let mut buffer = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    // SAFETY: the key and value names are NUL-terminated and `size` is the
+    // byte length of `buffer`, which RegGetValueW NUL-terminates.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..len]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn registry_dword(key: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::RRF_RT_REG_DWORD;
+    let (key, name) = (wide(key), wide(name));
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: the names are NUL-terminated and `value` holds one DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut value).cast(),
+            &raw mut size,
+        )
+    };
+    (status == 0).then_some(value)
+}
+
+#[cfg(test)]
+mod tests;

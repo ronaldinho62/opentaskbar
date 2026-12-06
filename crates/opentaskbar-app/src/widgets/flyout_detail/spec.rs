@@ -4,6 +4,9 @@ use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
 use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
 
+/// Stats flyout click id of the system info toggle.
+pub(crate) const STATS_SYSTEM_INFO_ID: u32 = 4;
+
 impl WidgetRuntime {
     pub(crate) fn weather_spec(
         snap: &telemetry::WeatherCache,
@@ -565,21 +568,10 @@ impl WidgetRuntime {
             },
             FlyoutBlock::StatRow {
                 label: loc::t("StatsRamShort"),
+                // Used / usable, as Task Manager shows it; the unit follows `format_bytes`.
                 value: format!(
-                    "{} · {} · {}",
-                    format_percent(self.ram_pct),
-                    loc::t_fmt(
-                        "StatsMemoryUsed",
-                        &[&telemetry::format_bytes(
-                            (used_gib * 1_073_741_824.0) as u64
-                        )]
-                    ),
-                    loc::t_fmt(
-                        "StatsMemoryAvailable",
-                        &[&telemetry::format_bytes(
-                            ((total_gib - used_gib).max(0.0) * 1_073_741_824.0) as u64
-                        )]
-                    )
+                    "{} · {used_gib:.1} / {total_gib:.1} GB",
+                    format_percent(self.ram_pct)
                 ),
             },
             // C2 `Chart` blocks with named CPU / RAM series (WS-C contract).
@@ -687,6 +679,25 @@ impl WidgetRuntime {
                     value: telemetry::format_bytes(bytes),
                 });
             }
+        }
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::GlyphActionRow {
+            id: STATS_SYSTEM_INFO_ID,
+            // Chevron up / down.
+            glyph: if self.system_info_open {
+                0xE70E
+            } else {
+                0xE70D
+            },
+            glyph_color: pal.text_secondary,
+            title: loc::t("SystemInfo"),
+            subtitle: None,
+            badge: None,
+        });
+        if self.system_info_open
+            && let Some(info) = &self.system_info
+        {
+            blocks.extend(info.blocks());
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![

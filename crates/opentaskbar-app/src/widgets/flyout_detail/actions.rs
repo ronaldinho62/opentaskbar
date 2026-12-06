@@ -222,6 +222,13 @@ impl WidgetRuntime {
                         pins::launch("perfmon.exe".to_owned());
                         LiveOutcome::Close
                     }
+                    LiveEvent::Click(STATS_SYSTEM_INFO_ID) => {
+                        self.system_info_open = !self.system_info_open;
+                        if self.system_info_open && self.system_info.is_none() {
+                            self.system_info = Some(system_info::SystemInfo::read());
+                        }
+                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
+                    }
                     LiveEvent::Click(3) => {
                         self.sample_stats(settings, Instant::now());
                         self.invalidate_top_processes();
