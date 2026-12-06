@@ -538,7 +538,8 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             let rows = tiles.len().div_ceil(2) as i32;
             rows * s(48.0) + (rows - 1).max(0) * s(8.0) + s(6.0)
         }
-        FlyoutBlock::BadgeRow { .. } | FlyoutBlock::CheckRow { .. } => s(38.0) + s(4.0),
+        FlyoutBlock::BadgeRow { .. } => s(38.0) + s(4.0),
+        FlyoutBlock::CheckRow { text, .. } => check_row_height_px(text, dpi, content_w) + s(4.0),
         FlyoutBlock::StatusHeader { .. } => s(28.0) + s(6.0),
         FlyoutBlock::ToggleGrid(tiles) => {
             let (cols, _) = toggle_grid_layout(content_w, s(8.0), s(80.0));
@@ -638,6 +639,34 @@ pub fn wrapped_line_count(
 pub fn note_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
     let lines = wrapped_line_count(text, NOTE_TEXT_DIPS, NOTE_TEXT_WEIGHT, content_w, dpi);
     ((8.0 + lines as f32 * text_line_dips(NOTE_TEXT_DIPS)) * dpi).round() as i32
+}
+
+/// Text size of a `CheckRow`.
+pub const CHECK_TEXT_DIPS: f32 = 12.5;
+/// Room left of a `CheckRow`'s text for its drag handle.
+pub(crate) const CHECK_HANDLE_DIPS: f32 = 30.0;
+
+/// Width of a `CheckRow`'s text column: the row minus the drag handle on the
+/// left and the delete button and tick box on the right.
+#[must_use]
+pub fn check_row_text_width_px(content_w: i32, dpi: f32) -> i32 {
+    let reserved = CHECK_HANDLE_DIPS + CHECK_DELETE_HIT_DIPS + CHECK_BOX_HIT_DIPS;
+    (content_w - (reserved * dpi).round() as i32).max(1)
+}
+
+/// Height of a `CheckRow`: 38 DIPs for one line, growing with each wrapped line
+/// so the whole item stays readable.
+#[must_use]
+pub fn check_row_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
+    let lines = wrapped_line_count(
+        text,
+        CHECK_TEXT_DIPS,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        check_row_text_width_px(content_w, dpi),
+        dpi,
+    );
+    let dips = (lines as f32 * text_line_dips(CHECK_TEXT_DIPS) + 18.0).max(38.0);
+    (dips * dpi).round() as i32
 }
 
 /// Height of an `InfoRow`: the label line, the wrapped value and a gap.
@@ -816,9 +845,10 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 check_id,
                 delete_id,
                 group,
+                text,
                 ..
             } => {
-                let h = s(38.0);
+                let h = check_row_height_px(text, dpi, content_w);
                 // The tick box and delete button come first so they win the hit
                 // test over the row.
                 let right = pad + content_w;

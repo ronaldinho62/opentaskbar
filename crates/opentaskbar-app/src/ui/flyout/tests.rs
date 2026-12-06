@@ -1109,3 +1109,16 @@ fn a_dragged_row_lands_past_the_rows_whose_middle_it_crosses() {
     assert_eq!(reorder_line_y(&rows, 2, 1, 4), Some(42));
     assert_eq!(reorder_line_y(&rows, 0, 3, 4), None);
 }
+
+#[test]
+fn a_long_check_row_grows_so_its_whole_text_shows() {
+    use super::layout::check_row_height_px;
+    let short = check_row_height_px("milk", 1.0, 268);
+    let long = check_row_height_px(
+        &"OpenTaskbar'ı geliştir ve sorunlarını çöz, sonra PR aç ".repeat(2),
+        1.0,
+        268,
+    );
+    assert_eq!(short, 38);
+    assert!(long > short);
+}

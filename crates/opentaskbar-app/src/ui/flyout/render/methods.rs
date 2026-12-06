@@ -298,7 +298,12 @@ pub fn show_flyout_impl<'a>(
         }
         state.sync_dismiss_timer();
         if tick_enabled {
-            SetTimer(hwnd, TIMER_LIVE, state.live_tick_ms, None);
+            SetTimer(
+                hwnd,
+                TIMER_LIVE,
+                live_tick_delay_now(state.live_tick_ms),
+                None,
+            );
         }
     }
     if let Some(ref handle) = state.live_update {

@@ -342,9 +342,12 @@ impl WidgetRuntime {
                         }
                         LiveEvent::TextCommit { id, text } => panel.commit(id, &text),
                         // Live tick: the header clock moves and a reminder may come due.
+                        // The dock's own seconds timer waits while this flyout runs, so
+                        // the dock clock is repainted from here.
                         _ => {
                             self.tick_timers(settings);
                             self.show_due_reminders(settings);
+                            refresh_chip(&self.chip_spec("clock", settings, is_dark));
                         }
                     }
                     LiveOutcome::Update(

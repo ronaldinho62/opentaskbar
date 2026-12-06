@@ -1125,7 +1125,7 @@ impl FlyoutState<'_> {
                         active,
                         ..
                     } => {
-                        let h = s(38.0);
+                        let h = check_row_height_px(text, dpi, content_w);
                         let hf = h as f32;
                         let dragged =
                             row_drag.is_some_and(|drag| drag.id == *id && drag.to.is_some());
@@ -1221,18 +1221,29 @@ impl FlyoutState<'_> {
                                 if delete_hot { danger_fg } else { muted_fg },
                             );
                         }
-                        d2d.draw_text(
+                        // The whole item wraps onto as many lines as the row grew for,
+                        // centered in the row.
+                        let line_h = sf(text_line_dips(CHECK_TEXT_DIPS));
+                        let text_l = pad_f + sf(CHECK_HANDLE_DIPS);
+                        let lines = wrapped_line_count(
                             text,
-                            d2d_rect(pad_f + handle_w + sf(4.0), yf, delete_l, yf + hf),
-                            sf(12.5),
+                            CHECK_TEXT_DIPS,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            check_row_text_width_px(content_w, dpi),
+                            dpi,
+                        );
+                        let text_top = yf + ((hf - lines as f32 * line_h) * 0.5).max(0.0);
+                        d2d.draw_wrapped_text(
+                            text,
+                            d2d_rect(text_l, text_top, delete_l, yf + hf),
+                            sf(CHECK_TEXT_DIPS),
+                            line_h,
                             if *active {
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD
                             } else {
                                 DWRITE_FONT_WEIGHT_NORMAL
                             },
-                            TextAlign::Left,
                             text_fg,
-                            false,
                         );
                         y += h + s(4.0);
                     }
