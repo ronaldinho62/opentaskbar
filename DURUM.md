@@ -28,4 +28,3 @@ Güncelleme: 2026-12-06
 - Arka plan uygulamalarında OBS ve Claude Hesap çalışıyor görünüyor mu, kullanıcı baksın
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması bitti mi, kullanıcı gözlesin
-- Bilinen alakasız test hatası: xtask target_dir symlink testi
