@@ -202,8 +202,10 @@ pub fn reorder_line_y(rows: &[(i32, i32)], from: usize, to: usize, gap: i32) -> 
 /// How far a pressed row must move before it is dragged rather than clicked.
 pub(crate) const ROW_DRAG_THRESHOLD_DIPS: f32 = 4.0;
 
-/// Width of a `CheckRow`'s tick box hit area, from the row's left edge.
+/// Width of a `CheckRow`'s tick box hit area, at the row's right edge.
 pub(crate) const CHECK_BOX_HIT_DIPS: f32 = 38.0;
+/// Width of a `CheckRow`'s delete button hit area, just left of the tick box.
+pub(crate) const CHECK_DELETE_HIT_DIPS: f32 = 30.0;
 
 /// How long a scrolling label rests at each end before moving on.
 const MARQUEE_HOLD_SECS: f32 = 0.8;
@@ -812,17 +814,28 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::CheckRow {
                 id,
                 check_id,
+                delete_id,
                 group,
                 ..
             } => {
                 let h = s(38.0);
-                // The tick box comes first so it wins the hit test over the row.
-                let box_r = pad + s(CHECK_BOX_HIT_DIPS);
-                targets.push(HitTarget::click(*check_id, rect_i32(pad, y, box_r, y + h)));
+                // The tick box and delete button come first so they win the hit
+                // test over the row.
+                let right = pad + content_w;
+                let box_l = right - s(CHECK_BOX_HIT_DIPS);
+                let delete_l = box_l - s(CHECK_DELETE_HIT_DIPS);
+                targets.push(HitTarget::click(
+                    *check_id,
+                    rect_i32(box_l, y, right, y + h),
+                ));
+                targets.push(HitTarget::click(
+                    *delete_id,
+                    rect_i32(delete_l, y, box_l, y + h),
+                ));
                 targets.push(HitTarget::reorderable(
                     *id,
                     *group,
-                    rect_i32(box_r, y, pad + content_w, y + h),
+                    rect_i32(pad, y, delete_l, y + h),
                 ));
                 y += h + s(4.0);
             }

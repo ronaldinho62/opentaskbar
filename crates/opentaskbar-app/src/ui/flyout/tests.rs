@@ -1053,6 +1053,7 @@ fn check_rows_get_a_tick_target_and_a_draggable_row_target() {
     let row = |n: u32| FlyoutBlock::CheckRow {
         id: 200 + n,
         check_id: 300 + n,
+        delete_id: 400 + n,
         group: 1,
         text: format!("item {n}"),
         done: n == 0,
@@ -1071,15 +1072,19 @@ fn check_rows_get_a_tick_target_and_a_draggable_row_target() {
         ids,
         [
             (300, None),
+            (400, None),
             (200, Some(1)),
             (301, None),
+            (401, None),
             (201, Some(1)),
             (302, None),
+            (402, None),
             (202, Some(1)),
         ]
     );
-    // The tick box and the row sit side by side without overlapping.
-    assert_eq!(targets[0].rect.right, targets[1].rect.left);
+    // Row, delete button and tick box sit side by side, left to right.
+    assert_eq!(targets[2].rect.right, targets[1].rect.left);
+    assert_eq!(targets[1].rect.right, targets[0].rect.left);
     assert_eq!(super::layout::group_rows(&targets, 1).len(), 3);
     assert_eq!(super::layout::group_rows(&targets, 2).len(), 0);
 }

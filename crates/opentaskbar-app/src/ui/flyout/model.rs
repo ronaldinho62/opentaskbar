@@ -515,11 +515,13 @@ pub enum FlyoutBlock {
         title: String,
         active: bool,
     },
-    /// Checklist item: a tick box (`check_id`) and its text (`id`). Rows sharing
-    /// `group` can be dragged into a new order, reported as `LiveEvent::Reorder`.
+    /// Checklist item: its text (`id`), then a delete button (`delete_id`) and a
+    /// tick box (`check_id`) on the right. Rows sharing `group` can be dragged
+    /// into a new order, reported as `LiveEvent::Reorder`.
     CheckRow {
         id: u32,
         check_id: u32,
+        delete_id: u32,
         group: u32,
         text: String,
         done: bool,

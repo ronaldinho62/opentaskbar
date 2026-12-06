@@ -4,7 +4,7 @@ Güncelleme: 2026-12-06
 
 ## Bitti (local master, fork'a gönderildi: 07e04850)
 - Takvim hatırlatıcıları + toast (2da1311e)
-- Yapışkan Notlar widget'ı (36351708); başlık + tiklenebilir, sürüklenebilir maddeler (4f5f7ec3)
+- Yapışkan Notlar widget'ı (36351708); başlık + tiklenebilir, sürüklenebilir maddeler (4f5f7ec3); tik sağda, biten madde yeşil, madde silme butonu, uzun yazıda kutu sona kayıyor
 - Hızlı Ayarlar: tek ikon ızgarası, tema geri alma (0d739da2); çıkış cihazı seçici, otomatik gizleme modu satırı (9d50685a)
 - Sığmayan döşeme etiketleri üzerine gelince kayıyor (e2eea916)
 - Hatırlatıcı gelince dock'u kaplayan, nabız atan bulanık uyarı bandı (07e04850); ekranda denendi, çalışıyor
@@ -17,6 +17,7 @@ Güncelleme: 2026-12-06
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
+- Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Elle dene: taskbar/Başlat'a tıkla, sonra tepsi uygulaması aç, Arka plan uygulamalarında görünsün
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması tekrar görülürse saatini not alıp log'a bakmak

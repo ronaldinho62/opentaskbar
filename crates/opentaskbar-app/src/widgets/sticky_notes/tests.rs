@@ -244,6 +244,19 @@ fn panel_adds_edits_renames_reorders_and_deletes() {
     panel.reorder(ITEMS_GROUP + 1, 0, 1, &mut service);
     assert_eq!(items(service.book(), id), ["edited", "one"]);
 
+    // Its delete button removes one item and leaves the rest in order.
+    panel.commit("extra", &mut service);
+    panel.click(ITEM_BASE + 2, &mut service);
+    panel.click(REMOVE_BASE + 2, &mut service);
+    assert_eq!(items(service.book(), id), ["edited", "one"]);
+    assert_eq!(
+        panel.view,
+        View::Edit {
+            note: Some(id),
+            field: Field::NewItem
+        }
+    );
+
     // Rename it.
     panel.click(RENAME_ID, &mut service);
     panel.commit("renamed", &mut service);

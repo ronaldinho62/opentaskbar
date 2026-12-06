@@ -35,6 +35,8 @@ const NOTE_BASE: u32 = 100;
 /// Item rows of the open note are `ITEM_BASE + index`; their tick boxes `CHECK_BASE + index`.
 const ITEM_BASE: u32 = 200;
 const CHECK_BASE: u32 = 300;
+/// Delete buttons of the open note's item rows are `REMOVE_BASE + index`.
+const REMOVE_BASE: u32 = 400;
 /// Drag group of the open note's item rows.
 const ITEMS_GROUP: u32 = 1;
 
@@ -435,6 +437,20 @@ impl NotesPanel {
                 View::Edit {
                     note: Some(note), ..
                 },
+            ) if row >= REMOVE_BASE => {
+                let index = (row - REMOVE_BASE) as usize;
+                self.apply(service, |book| book.set_item(note, index, ""));
+                // Indexes past the removed item moved, so stop editing any of them.
+                self.view = View::Edit {
+                    note: Some(note),
+                    field: Field::NewItem,
+                };
+            }
+            (
+                row,
+                View::Edit {
+                    note: Some(note), ..
+                },
             ) if row >= CHECK_BASE => {
                 let index = (row - CHECK_BASE) as usize;
                 self.apply(service, |book| book.toggle_done(note, index));
@@ -582,6 +598,7 @@ impl NotesPanel {
                     blocks.push(FlyoutBlock::CheckRow {
                         id: ITEM_BASE + index as u32,
                         check_id: CHECK_BASE + index as u32,
+                        delete_id: REMOVE_BASE + index as u32,
                         group: ITEMS_GROUP,
                         text: item.text.clone(),
                         done: item.done,

@@ -1119,6 +1119,7 @@ impl FlyoutState<'_> {
                     FlyoutBlock::CheckRow {
                         id,
                         check_id,
+                        delete_id,
                         text,
                         done,
                         active,
@@ -1128,8 +1129,29 @@ impl FlyoutState<'_> {
                         let hf = h as f32;
                         let dragged =
                             row_drag.is_some_and(|drag| drag.id == *id && drag.to.is_some());
+                        let delete_hot =
+                            hovered_id == Some(*delete_id) || focused_id == Some(*delete_id);
+                        let box_hot =
+                            hovered_id == Some(*check_id) || focused_id == Some(*check_id);
                         let hovered = hovered_id == Some(*id) || dragged;
-                        if hovered || *active {
+                        let row_hot = hovered || delete_hot || box_hot;
+                        if *done {
+                            // A ticked item turns light green as a whole.
+                            d2d.fill_rrect_bordered(
+                                pad_f,
+                                yf,
+                                pad_f + content_wf,
+                                yf + hf,
+                                pill_r,
+                                d2d_rgba(pal.success, if row_hot { 0.24 } else { 0.16 }),
+                                if *active || dragged {
+                                    sel_stroke
+                                } else {
+                                    d2d_rgba(pal.success, 0.45)
+                                },
+                                1.0,
+                            );
+                        } else if row_hot || *active {
                             d2d.fill_rrect_bordered(
                                 pad_f,
                                 yf,
@@ -1145,12 +1167,20 @@ impl FlyoutState<'_> {
                                 1.0,
                             );
                         }
-                        // Tick box: an empty rounded square, or a green one with a tick.
+                        // Drag handle (`GripperBarHorizontal`) on the left.
+                        let handle_w = sf(26.0);
+                        d2d.draw_glyph(
+                            '\u{E76F}',
+                            d2d_rect(pad_f + sf(4.0), yf, pad_f + handle_w, yf + hf),
+                            sf(12.0),
+                            if hovered { text_fg } else { muted_fg },
+                        );
+                        // Tick box on the right: an empty rounded square, or a green
+                        // one with a tick.
                         let box_sz = sf(18.0);
-                        let bx = pad_f + sf(10.0);
+                        let box_l = pad_f + content_wf - sf(CHECK_BOX_HIT_DIPS);
+                        let bx = box_l + (sf(CHECK_BOX_HIT_DIPS) - box_sz) * 0.5;
                         let by = yf + (hf - box_sz) * 0.5;
-                        let box_hot =
-                            hovered_id == Some(*check_id) || focused_id == Some(*check_id);
                         if *done {
                             d2d.fill_rrect(bx, by, bx + box_sz, by + box_sz, sf(5.0), success);
                             d2d.draw_glyph(
@@ -1170,11 +1200,30 @@ impl FlyoutState<'_> {
                                 if box_hot { 2.0 } else { 1.5 },
                             );
                         }
-                        let text_l = pad_f + sf(CHECK_BOX_HIT_DIPS);
-                        let handle_w = sf(26.0);
+                        // Delete button (`Cancel`), shown while the row is hovered,
+                        // edited or focused.
+                        let delete_l = box_l - sf(CHECK_DELETE_HIT_DIPS);
+                        if row_hot || *active || focused_id == Some(*delete_id) {
+                            if delete_hot {
+                                d2d.fill_rrect(
+                                    delete_l + sf(3.0),
+                                    yf + sf(6.0),
+                                    box_l - sf(3.0),
+                                    yf + hf - sf(6.0),
+                                    sf(6.0),
+                                    danger_bg,
+                                );
+                            }
+                            d2d.draw_glyph(
+                                '\u{E711}',
+                                d2d_rect(delete_l, yf, box_l, yf + hf),
+                                sf(11.0),
+                                if delete_hot { danger_fg } else { muted_fg },
+                            );
+                        }
                         d2d.draw_text(
                             text,
-                            d2d_rect(text_l, yf, pad_f + content_wf - handle_w, yf + hf),
+                            d2d_rect(pad_f + handle_w + sf(4.0), yf, delete_l, yf + hf),
                             sf(12.5),
                             if *active {
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -1182,20 +1231,8 @@ impl FlyoutState<'_> {
                                 DWRITE_FONT_WEIGHT_NORMAL
                             },
                             TextAlign::Left,
-                            if *done { muted_fg } else { text_fg },
+                            text_fg,
                             false,
-                        );
-                        // Drag handle (`GripperBarHorizontal`).
-                        d2d.draw_glyph(
-                            '\u{E76F}',
-                            d2d_rect(
-                                pad_f + content_wf - handle_w,
-                                yf,
-                                pad_f + content_wf - sf(6.0),
-                                yf + hf,
-                            ),
-                            sf(12.0),
-                            if hovered { text_fg } else { muted_fg },
                         );
                         y += h + s(4.0);
                     }
@@ -2040,20 +2077,61 @@ impl FlyoutState<'_> {
                         } else {
                             value.clone()
                         };
-                        d2d.draw_text(
-                            &shown,
-                            d2d_rect(
-                                pad_f + sf(10.0),
-                                box_top,
-                                pad_f + content_wf - sf(28.0),
-                                box_top + box_h,
-                            ),
-                            sf(12.5),
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            TextAlign::Left,
-                            if editing { text_fg } else { muted_fg },
-                            *numeric,
+                        let text_rect = d2d_rect(
+                            pad_f + sf(10.0),
+                            box_top,
+                            pad_f + content_wf - if *numeric { sf(28.0) } else { sf(10.0) },
+                            box_top + box_h,
                         );
+                        let input_fg = if editing { text_fg } else { muted_fg };
+                        // While typing, a value wider than the box scrolls so its end
+                        // (where the caret is) stays visible instead of being cut off.
+                        let overflow = if editing {
+                            d2d.measure_text_width(
+                                &shown,
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                *numeric,
+                            )
+                            .map_or(0.0, |width| width - (text_rect.right - text_rect.left))
+                        } else {
+                            0.0
+                        };
+                        if overflow > 0.0 {
+                            unsafe {
+                                d2d.target().PushAxisAlignedClip(
+                                    &text_rect,
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                );
+                            }
+                            d2d.draw_text(
+                                &shown,
+                                d2d_rect(
+                                    text_rect.left - overflow - sf(1.0),
+                                    text_rect.top,
+                                    text_rect.right,
+                                    text_rect.bottom,
+                                ),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                input_fg,
+                                *numeric,
+                            );
+                            unsafe {
+                                d2d.target().PopAxisAlignedClip();
+                            }
+                        } else {
+                            d2d.draw_text(
+                                &shown,
+                                text_rect,
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                input_fg,
+                                *numeric,
+                            );
+                        }
                         if *numeric {
                             d2d.draw_glyph(
                                 '\u{E916}',
