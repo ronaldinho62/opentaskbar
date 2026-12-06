@@ -969,7 +969,8 @@ pub fn is_topmost_fullscreen_overlay(
         && rect.3 >= monitor.bottom - tol
 }
 
-fn pid_is_screen_capture_exe(pid: u32) -> bool {
+/// True when `pid` runs one of the screen-capture hosts of [`is_screen_capture_exe`].
+pub(crate) fn pid_is_screen_capture_exe(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }

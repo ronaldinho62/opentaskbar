@@ -489,6 +489,12 @@ impl DockState {
         if self.fullscreen_watch.as_ref().map(|watch| watch.pid) == pid {
             return;
         }
+        // A screen capture (Win+Shift+S) floats over the app the user is in; keep
+        // watching that app so leaving its fullscreen after the capture is seen at
+        // once instead of by the next 1 s scan.
+        if self.fullscreen_watch.is_some() && pid.is_some_and(win32::pid_is_screen_capture_exe) {
+            return;
+        }
         // Dropping the previous watch unhooks it.
         self.fullscreen_watch = pid.and_then(FullscreenWatch::start);
         if pid.is_some() && self.fullscreen_watch.is_none() {
