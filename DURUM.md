@@ -1,5 +1,4 @@
 # DURUM
-
 Güncelleme: 2026-12-06
 
 ## Bitti (local master, fork'a gönderildi: 07e04850)
