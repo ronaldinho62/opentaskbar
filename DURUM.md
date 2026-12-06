@@ -17,7 +17,7 @@ Güncelleme: 2026-12-06
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
 - Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): koyu camda x-k·x² eğrisiyle parlak arka planı kısar, koyu/orta tonları korur (37d2b56a; TableTransfer ve ağaç olmayan grafik Composition'da reddediliyor, hata log.txt'ye yazılır)
 - Temalar alt boşluğa dokunmuyor, geri alma kullanıcının kendi görünümünü (extra.ShellPresetRestore) geri getiriyor (6e008958; upstream #356'ya birleştirildi, #357-#362 yeniden kuruldu)
-- Ses kaydırıcısı (ses/medya/Hızlı Ayarlar) bırakılınca Varsayılan Bip çalıyor, sessizde çalmıyor (59662393)
+- Ses kaydırıcısı (ses/medya/Hızlı Ayarlar) bırakılınca Varsayılan Bip çalıyor, sessizde çalmıyor (59662393); upstream #369 (ayrı PR; #356 birleşirse QS kolu device_picker almalı)
 - Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
