@@ -1346,8 +1346,8 @@ fn canonicalize_placements_preserves_recent_alias_updates() {
 
 #[test]
 fn retired_agent_monitor_id_is_not_a_supported_widget() {
-    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 26);
-    assert_eq!(CATALOG_WIDGET_COUNT, 24);
+    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 27);
+    assert_eq!(CATALOG_WIDGET_COUNT, 25);
 
     for retired in ["Clipboard", "FileShelf", "Todo", "AiAgents", "agents"] {
         assert!(!is_supported_widget_id(retired), "{retired}");

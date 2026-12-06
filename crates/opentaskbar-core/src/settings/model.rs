@@ -561,7 +561,7 @@ pub fn is_retired_ai_provider_widget(id: &str) -> bool {
 }
 
 /// All `DockWidgetService` IDs, including the hidden legacy aliases `Date` and `ShowDesktop`.
-pub const SUPPORTED_WIDGET_IDS: [&str; 26] = [
+pub const SUPPORTED_WIDGET_IDS: [&str; 27] = [
     "Clock",
     "Prayer",
     "Weather",
@@ -586,6 +586,7 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 26] = [
     "KeyboardLayout",
     "Focus",
     "Screenshot",
+    "StickyNotes",
     "Date",
     "ShowDesktop",
 ];

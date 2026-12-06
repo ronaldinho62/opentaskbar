@@ -867,7 +867,21 @@
     "ReminderDelete": "Eliminar",
     "ReminderTextEmpty": "Escribe de qué trata el recordatorio.",
     "ReminderInThePast": "Esa hora ya ha pasado.",
-    "ReminderSaveFailed": "No se pudieron guardar los recordatorios."
+    "ReminderSaveFailed": "No se pudieron guardar los recordatorios.",
+    "StickyNotesNone": "Sin notas",
+    "StickyNoteCountOne": "1 nota",
+    "StickyNoteCount": "{0} notas",
+    "StickyNotesEmpty": "Aún no hay notas. Añade una para guardarla aquí.",
+    "StickyNoteNew": "Nueva nota",
+    "StickyNoteFirstLine": "Nota",
+    "StickyNoteAddLine": "Añadir una línea",
+    "StickyNoteEditLine": "Editar línea",
+    "StickyNoteHint": "Pulsa Intro para guardar una línea. Vacía una línea para eliminarla.",
+    "StickyNoteDone": "Listo",
+    "StickyNoteDelete": "Eliminar nota",
+    "StickyNotesFull": "Puedes guardar hasta {0} notas.",
+    "StickyNoteLinesFull": "Una nota puede tener hasta {0} líneas.",
+    "StickyNotesSaveFailed": "No se pudieron guardar las notas."
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Sin conexión · horarios guardados",
     "PrayerA11yNext": "Próxima oración {0} a las {1}",
     "PrayerA11yCurrent": "Período actual {0} · {1}",
-    "PrayerDismiss": "Descartar"
+    "PrayerDismiss": "Descartar",
+    "WidgetStickyNotes": "Notas rápidas",
+    "WidgetStickyNotesDescription": "Guarda notas breves en el dock."
   },
   "common": {
     "SearchButtonColor": "Color del icono de búsqueda",

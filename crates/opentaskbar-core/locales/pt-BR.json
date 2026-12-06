@@ -867,7 +867,21 @@
     "ReminderDelete": "Excluir",
     "ReminderTextEmpty": "Digite sobre o que é o lembrete.",
     "ReminderInThePast": "Esse horário já passou.",
-    "ReminderSaveFailed": "Não foi possível salvar os lembretes."
+    "ReminderSaveFailed": "Não foi possível salvar os lembretes.",
+    "StickyNotesNone": "Nenhuma nota",
+    "StickyNoteCountOne": "1 nota",
+    "StickyNoteCount": "{0} notas",
+    "StickyNotesEmpty": "Nenhuma nota ainda. Adicione uma para guardá-la aqui.",
+    "StickyNoteNew": "Nova nota",
+    "StickyNoteFirstLine": "Nota",
+    "StickyNoteAddLine": "Adicionar uma linha",
+    "StickyNoteEditLine": "Editar linha",
+    "StickyNoteHint": "Pressione Enter para salvar uma linha. Apague o texto de uma linha para excluí-la.",
+    "StickyNoteDone": "Concluído",
+    "StickyNoteDelete": "Excluir nota",
+    "StickyNotesFull": "Você pode manter até {0} notas.",
+    "StickyNoteLinesFull": "Uma nota pode ter até {0} linhas.",
+    "StickyNotesSaveFailed": "Não foi possível salvar as notas."
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · horários salvos",
     "PrayerA11yNext": "Próxima oração {0} às {1}",
     "PrayerA11yCurrent": "Período atual {0} · {1}",
-    "PrayerDismiss": "Descartar"
+    "PrayerDismiss": "Descartar",
+    "WidgetStickyNotes": "Notas autoadesivas",
+    "WidgetStickyNotesDescription": "Mantenha notas curtas no dock."
   },
   "common": {
     "SearchButtonColor": "Cor do ícone de pesquisa",

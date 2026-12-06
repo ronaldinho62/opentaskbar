@@ -9,11 +9,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use opentaskbar_core::{days_from_civil, i18n as loc, log};
+use opentaskbar_core::{days_from_civil, i18n as loc};
 use serde_json::{Value, json};
 
 use super::format::time_of_day_text;
-use super::local_store;
+use super::local_store::{self, JsonDocument, JsonFile};
 use super::shutdown_timer::{default_target, parse_time};
 use super::telemetry;
 use crate::design;
@@ -120,6 +120,37 @@ pub struct ReminderBook {
     reminders: Vec<Reminder>,
 }
 
+impl JsonDocument for ReminderBook {
+    fn to_json(&self) -> String {
+        let reminders: Vec<Value> = self
+            .reminders
+            .iter()
+            .map(|r| {
+                let (year, month, day) = r.at.date;
+                json!({
+                    "id": r.id,
+                    "date": format!("{year:04}-{month:02}-{day:02}"),
+                    "time": format!("{:02}:{:02}", r.at.minute / 60, r.at.minute % 60),
+                    "text": r.text,
+                    "shown": r.shown,
+                })
+            })
+            .collect();
+        let root = json!({ "version": FORMAT_VERSION, "reminders": reminders });
+        serde_json::to_string_pretty(&root).unwrap_or_default()
+    }
+
+    /// Single malformed entries are skipped.
+    fn from_json(text: &str) -> Option<Self> {
+        let root: Value = serde_json::from_str(text).ok()?;
+        let entries = root.get("reminders")?.as_array()?;
+        let mut reminders: Vec<Reminder> = entries.iter().filter_map(parse_entry).collect();
+        reminders.sort_by_key(|r| (r.at, r.id));
+        reminders.dedup_by_key(|r| r.id);
+        Some(Self { reminders })
+    }
+}
+
 impl ReminderBook {
     pub fn add(&mut self, at: LocalMoment, text: &str, now: LocalMoment) -> Result<u64, AddError> {
         let text = text.trim();
@@ -180,35 +211,6 @@ impl ReminderBook {
             })
             .collect()
     }
-
-    pub fn to_json(&self) -> String {
-        let reminders: Vec<Value> = self
-            .reminders
-            .iter()
-            .map(|r| {
-                let (year, month, day) = r.at.date;
-                json!({
-                    "id": r.id,
-                    "date": format!("{year:04}-{month:02}-{day:02}"),
-                    "time": format!("{:02}:{:02}", r.at.minute / 60, r.at.minute % 60),
-                    "text": r.text,
-                    "shown": r.shown,
-                })
-            })
-            .collect();
-        let root = json!({ "version": FORMAT_VERSION, "reminders": reminders });
-        serde_json::to_string_pretty(&root).unwrap_or_default()
-    }
-
-    /// `None` when the text is not a reminders file; single malformed entries are skipped.
-    pub fn from_json(text: &str) -> Option<Self> {
-        let root: Value = serde_json::from_str(text).ok()?;
-        let entries = root.get("reminders")?.as_array()?;
-        let mut reminders: Vec<Reminder> = entries.iter().filter_map(parse_entry).collect();
-        reminders.sort_by_key(|r| (r.at, r.id));
-        reminders.dedup_by_key(|r| r.id);
-        Some(Self { reminders })
-    }
 }
 
 fn parse_entry(entry: &Value) -> Option<Reminder> {
@@ -252,8 +254,7 @@ enum Wake {
 /// The reminder book with its file and the next scheduled wake-up.
 #[derive(Debug)]
 pub struct ReminderService {
-    path: PathBuf,
-    book: Option<ReminderBook>,
+    file: JsonFile<ReminderBook>,
     wake: Wake,
 }
 
@@ -266,41 +267,21 @@ impl Default for ReminderService {
 impl ReminderService {
     pub fn with_path(path: PathBuf) -> Self {
         Self {
-            path,
-            book: None,
+            file: JsonFile::new(path),
             wake: Wake::Now,
         }
     }
 
-    /// The book, read from disk on first use. An unreadable file is set aside
-    /// and the book starts empty.
+    /// The book, read from disk on first use.
     pub fn book(&mut self) -> &ReminderBook {
-        self.loaded()
-    }
-
-    fn loaded(&mut self) -> &mut ReminderBook {
-        let path = &self.path;
-        self.book.get_or_insert_with(|| {
-            let Some(text) = local_store::read(path) else {
-                return ReminderBook::default();
-            };
-            ReminderBook::from_json(&text).unwrap_or_else(|| {
-                local_store::set_aside(path);
-                ReminderBook::default()
-            })
-        })
+        self.file.get()
     }
 
     /// Saves the book and looks at the clock again on the next poll. A failed
     /// save keeps the change in memory, so the reminder still shows this session.
     fn save(&mut self) -> std::io::Result<()> {
         self.wake = Wake::Now;
-        let text = self.loaded().to_json();
-        let saved = local_store::write(&self.path, &text);
-        if let Err(error) = &saved {
-            log::warn(format!("Saving reminders failed: {error}"));
-        }
-        saved
+        self.file.save()
     }
 
     pub fn add(
@@ -309,12 +290,12 @@ impl ReminderService {
         text: &str,
         now: LocalMoment,
     ) -> Result<std::io::Result<()>, AddError> {
-        self.loaded().add(at, text, now)?;
+        self.file.get().add(at, text, now)?;
         Ok(self.save())
     }
 
     pub fn remove(&mut self, id: u64) -> std::io::Result<()> {
-        if self.loaded().remove(id) {
+        if self.file.get().remove(id) {
             self.save()
         } else {
             Ok(())
@@ -334,7 +315,7 @@ impl ReminderService {
             Wake::At(_) | Wake::Now => {}
         }
         let (local, second) = local_now();
-        let book = self.loaded();
+        let book = self.file.get();
         let due = book.take_due(local);
         let next = book.next_due();
         if !due.is_empty() {

@@ -64,3 +64,53 @@ pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
     }
     settings::replace_file_with_retry(&tmp, path)
 }
+
+/// A document the dock keeps as one JSON file.
+pub(crate) trait JsonDocument: Default {
+    fn to_json(&self) -> String;
+    /// `None` when the text is not this kind of document.
+    fn from_json(text: &str) -> Option<Self>;
+}
+
+/// A JSON document read on first use and written back on [`JsonFile::save`].
+#[derive(Debug)]
+pub(crate) struct JsonFile<T> {
+    path: PathBuf,
+    doc: Option<T>,
+}
+
+impl<T: JsonDocument> JsonFile<T> {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, doc: None }
+    }
+
+    /// The document if it was already read.
+    pub(crate) fn loaded(&self) -> Option<&T> {
+        self.doc.as_ref()
+    }
+
+    /// The document, read on first use. A file that is not this kind of
+    /// document is set aside and the document starts empty.
+    pub(crate) fn get(&mut self) -> &mut T {
+        let path = &self.path;
+        self.doc.get_or_insert_with(|| {
+            let Some(text) = read(path) else {
+                return T::default();
+            };
+            T::from_json(&text).unwrap_or_else(|| {
+                set_aside(path);
+                T::default()
+            })
+        })
+    }
+
+    /// Writes the document; a failure is logged and leaves it changed in memory.
+    pub(crate) fn save(&mut self) -> io::Result<()> {
+        let text = self.get().to_json();
+        let saved = write(&self.path, &text);
+        if let Err(error) = &saved {
+            log::warn(format!("Saving {} failed: {error}", self.path.display()));
+        }
+        saved
+    }
+}

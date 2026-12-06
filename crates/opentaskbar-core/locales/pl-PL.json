@@ -867,7 +867,21 @@
     "ReminderDelete": "Usuń",
     "ReminderTextEmpty": "Wpisz, czego dotyczy przypomnienie.",
     "ReminderInThePast": "Ta godzina już minęła.",
-    "ReminderSaveFailed": "Nie udało się zapisać przypomnień."
+    "ReminderSaveFailed": "Nie udało się zapisać przypomnień.",
+    "StickyNotesNone": "Brak notatek",
+    "StickyNoteCountOne": "1 notatka",
+    "StickyNoteCount": "Notatki: {0}",
+    "StickyNotesEmpty": "Brak notatek. Dodaj notatkę, aby ją tu zachować.",
+    "StickyNoteNew": "Nowa notatka",
+    "StickyNoteFirstLine": "Notatka",
+    "StickyNoteAddLine": "Dodaj wiersz",
+    "StickyNoteEditLine": "Edytuj wiersz",
+    "StickyNoteHint": "Naciśnij Enter, aby zapisać wiersz. Wyczyść wiersz, aby go usunąć.",
+    "StickyNoteDone": "Gotowe",
+    "StickyNoteDelete": "Usuń notatkę",
+    "StickyNotesFull": "Możesz przechowywać maksymalnie {0} notatek.",
+    "StickyNoteLinesFull": "Notatka może mieć maksymalnie {0} wierszy.",
+    "StickyNotesSaveFailed": "Nie udało się zapisać notatek."
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · zapisane czasy",
     "PrayerA11yNext": "Następna modlitwa {0} o {1}",
     "PrayerA11yCurrent": "Bieżący okres {0} · {1}",
-    "PrayerDismiss": "Odrzuć"
+    "PrayerDismiss": "Odrzuć",
+    "WidgetStickyNotes": "Karteczki",
+    "WidgetStickyNotesDescription": "Przechowuj krótkie notatki w docku."
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",

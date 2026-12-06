@@ -867,7 +867,21 @@
     "ReminderDelete": "Delete",
     "ReminderTextEmpty": "Type what the reminder is about.",
     "ReminderInThePast": "That time has already passed.",
-    "ReminderSaveFailed": "The reminders could not be saved."
+    "ReminderSaveFailed": "The reminders could not be saved.",
+    "StickyNotesNone": "No notes",
+    "StickyNoteCountOne": "1 note",
+    "StickyNoteCount": "{0} notes",
+    "StickyNotesEmpty": "No notes yet. Add one to keep it here.",
+    "StickyNoteNew": "New note",
+    "StickyNoteFirstLine": "Note",
+    "StickyNoteAddLine": "Add a line",
+    "StickyNoteEditLine": "Edit line",
+    "StickyNoteHint": "Press Enter to save a line. Clear a line to delete it.",
+    "StickyNoteDone": "Done",
+    "StickyNoteDelete": "Delete note",
+    "StickyNotesFull": "You can keep up to {0} notes.",
+    "StickyNoteLinesFull": "A note can have up to {0} lines.",
+    "StickyNotesSaveFailed": "The notes could not be saved."
   },
   "widgets": {
     "AiUsageCompact": "Compact AI usage",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · saved times",
     "PrayerA11yNext": "Next prayer {0} at {1}",
     "PrayerA11yCurrent": "Current period {0} · {1}",
-    "PrayerDismiss": "Dismiss"
+    "PrayerDismiss": "Dismiss",
+    "WidgetStickyNotes": "Sticky Notes",
+    "WidgetStickyNotesDescription": "Keep short notes on the dock."
   },
   "common": {
     "SearchButtonColor": "Search icon color",

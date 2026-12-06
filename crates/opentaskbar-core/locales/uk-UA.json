@@ -867,7 +867,21 @@
     "ReminderDelete": "Видалити",
     "ReminderTextEmpty": "Введіть, про що нагадати.",
     "ReminderInThePast": "Цей час уже минув.",
-    "ReminderSaveFailed": "Не вдалося зберегти нагадування."
+    "ReminderSaveFailed": "Не вдалося зберегти нагадування.",
+    "StickyNotesNone": "Немає нотаток",
+    "StickyNoteCountOne": "1 нотатка",
+    "StickyNoteCount": "Нотаток: {0}",
+    "StickyNotesEmpty": "Нотаток поки немає. Додайте нотатку, щоб зберігати її тут.",
+    "StickyNoteNew": "Нова нотатка",
+    "StickyNoteFirstLine": "Нотатка",
+    "StickyNoteAddLine": "Додати рядок",
+    "StickyNoteEditLine": "Редагувати рядок",
+    "StickyNoteHint": "Натисніть Enter, щоб зберегти рядок. Очистьте рядок, щоб видалити його.",
+    "StickyNoteDone": "Готово",
+    "StickyNoteDelete": "Видалити нотатку",
+    "StickyNotesFull": "Можна зберігати не більше {0} нотаток.",
+    "StickyNoteLinesFull": "Нотатка може мати не більше {0} рядків.",
+    "StickyNotesSaveFailed": "Не вдалося зберегти нотатки."
   },
   "widgets": {
     "AiUsageCompact": "Компактне використання ШІ",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Поза мережею · збережені часи",
     "PrayerA11yNext": "Наступна молитва {0} о {1}",
     "PrayerA11yCurrent": "Поточний період {0} · {1}",
-    "PrayerDismiss": "Закрити"
+    "PrayerDismiss": "Закрити",
+    "WidgetStickyNotes": "Нотатки",
+    "WidgetStickyNotesDescription": "Короткі нотатки на панелі."
   },
   "common": {
     "SearchButtonColor": "Колір значка пошуку",

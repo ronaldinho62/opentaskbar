@@ -867,7 +867,21 @@
     "ReminderDelete": "삭제",
     "ReminderTextEmpty": "미리 알림 내용을 입력하세요.",
     "ReminderInThePast": "이미 지난 시간입니다.",
-    "ReminderSaveFailed": "미리 알림을 저장하지 못했습니다."
+    "ReminderSaveFailed": "미리 알림을 저장하지 못했습니다.",
+    "StickyNotesNone": "메모 없음",
+    "StickyNoteCountOne": "메모 1개",
+    "StickyNoteCount": "메모 {0}개",
+    "StickyNotesEmpty": "아직 메모가 없습니다. 메모를 추가하면 여기에 보관됩니다.",
+    "StickyNoteNew": "새 메모",
+    "StickyNoteFirstLine": "메모",
+    "StickyNoteAddLine": "줄 추가",
+    "StickyNoteEditLine": "줄 편집",
+    "StickyNoteHint": "Enter 키를 눌러 줄을 저장합니다. 줄을 비우면 삭제됩니다.",
+    "StickyNoteDone": "완료",
+    "StickyNoteDelete": "메모 삭제",
+    "StickyNotesFull": "메모는 최대 {0}개까지 보관할 수 있습니다.",
+    "StickyNoteLinesFull": "메모 하나는 최대 {0}줄까지 가능합니다.",
+    "StickyNotesSaveFailed": "메모를 저장하지 못했습니다."
   },
   "widgets": {
     "AiUsageCompact": "AI 사용량 간단히 보기",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "오프라인 · 저장된 시간",
     "PrayerA11yNext": "다음 기도 {0} {1}",
     "PrayerA11yCurrent": "현재 구간 {0} · {1}",
-    "PrayerDismiss": "닫기"
+    "PrayerDismiss": "닫기",
+    "WidgetStickyNotes": "스티커 메모",
+    "WidgetStickyNotesDescription": "짧은 메모를 독에 보관합니다."
   },
   "common": {
     "SearchButtonColor": "검색 아이콘 색",

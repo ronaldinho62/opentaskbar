@@ -867,7 +867,21 @@
     "ReminderDelete": "Elimina",
     "ReminderTextEmpty": "Scrivi di cosa tratta il promemoria.",
     "ReminderInThePast": "Quell’ora è già passata.",
-    "ReminderSaveFailed": "Impossibile salvare i promemoria."
+    "ReminderSaveFailed": "Impossibile salvare i promemoria.",
+    "StickyNotesNone": "Nessuna nota",
+    "StickyNoteCountOne": "1 nota",
+    "StickyNoteCount": "{0} note",
+    "StickyNotesEmpty": "Ancora nessuna nota. Aggiungine una per tenerla qui.",
+    "StickyNoteNew": "Nuova nota",
+    "StickyNoteFirstLine": "Nota",
+    "StickyNoteAddLine": "Aggiungi una riga",
+    "StickyNoteEditLine": "Modifica riga",
+    "StickyNoteHint": "Premi Invio per salvare una riga. Svuota una riga per eliminarla.",
+    "StickyNoteDone": "Fatto",
+    "StickyNoteDelete": "Elimina nota",
+    "StickyNotesFull": "Puoi tenere fino a {0} note.",
+    "StickyNoteLinesFull": "Una nota può avere fino a {0} righe.",
+    "StickyNotesSaveFailed": "Impossibile salvare le note."
   },
   "widgets": {
     "AiUsageCompact": "Utilizzo IA compatto",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · orari salvati",
     "PrayerA11yNext": "Prossima preghiera {0} alle {1}",
     "PrayerA11yCurrent": "Periodo attuale {0} · {1}",
-    "PrayerDismiss": "Ignora"
+    "PrayerDismiss": "Ignora",
+    "WidgetStickyNotes": "Note adesive",
+    "WidgetStickyNotesDescription": "Tieni brevi note sul dock."
   },
   "common": {
     "SearchButtonColor": "Colore dell’icona di ricerca",

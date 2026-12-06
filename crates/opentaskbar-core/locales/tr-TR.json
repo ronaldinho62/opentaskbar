@@ -867,7 +867,21 @@
     "ReminderDelete": "Sil",
     "ReminderTextEmpty": "Hatırlatıcının ne hakkında olduğunu yazın.",
     "ReminderInThePast": "Bu saat çoktan geçti.",
-    "ReminderSaveFailed": "Hatırlatıcılar kaydedilemedi."
+    "ReminderSaveFailed": "Hatırlatıcılar kaydedilemedi.",
+    "StickyNotesNone": "Not yok",
+    "StickyNoteCountOne": "1 not",
+    "StickyNoteCount": "{0} not",
+    "StickyNotesEmpty": "Henüz not yok. Burada tutmak için bir not ekleyin.",
+    "StickyNoteNew": "Yeni not",
+    "StickyNoteFirstLine": "Not",
+    "StickyNoteAddLine": "Satır ekle",
+    "StickyNoteEditLine": "Satırı düzenle",
+    "StickyNoteHint": "Satırı kaydetmek için Enter'a basın. Silmek için satırı boşaltın.",
+    "StickyNoteDone": "Bitti",
+    "StickyNoteDelete": "Notu sil",
+    "StickyNotesFull": "En fazla {0} not tutabilirsiniz.",
+    "StickyNoteLinesFull": "Bir not en fazla {0} satır olabilir.",
+    "StickyNotesSaveFailed": "Notlar kaydedilemedi."
   },
   "widgets": {
     "AiUsageCompact": "Kompakt yapay zekâ kullanımı",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Çevrimdışı · kayıtlı vakitler",
     "PrayerA11yNext": "Sıradaki namaz {0} {1}",
     "PrayerA11yCurrent": "Şu anki vakit {0} · {1}",
-    "PrayerDismiss": "Kapat"
+    "PrayerDismiss": "Kapat",
+    "WidgetStickyNotes": "Yapışkan Notlar",
+    "WidgetStickyNotesDescription": "Kısa notlarınızı dock üzerinde tutun."
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",

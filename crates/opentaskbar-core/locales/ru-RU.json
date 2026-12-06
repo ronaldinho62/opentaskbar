@@ -867,7 +867,21 @@
     "ReminderDelete": "Удалить",
     "ReminderTextEmpty": "Введите, о чём напомнить.",
     "ReminderInThePast": "Это время уже прошло.",
-    "ReminderSaveFailed": "Не удалось сохранить напоминания."
+    "ReminderSaveFailed": "Не удалось сохранить напоминания.",
+    "StickyNotesNone": "Нет заметок",
+    "StickyNoteCountOne": "1 заметка",
+    "StickyNoteCount": "Заметок: {0}",
+    "StickyNotesEmpty": "Заметок пока нет. Добавьте заметку, чтобы хранить её здесь.",
+    "StickyNoteNew": "Новая заметка",
+    "StickyNoteFirstLine": "Заметка",
+    "StickyNoteAddLine": "Добавить строку",
+    "StickyNoteEditLine": "Изменить строку",
+    "StickyNoteHint": "Нажмите Enter, чтобы сохранить строку. Очистите строку, чтобы удалить её.",
+    "StickyNoteDone": "Готово",
+    "StickyNoteDelete": "Удалить заметку",
+    "StickyNotesFull": "Можно хранить не более {0} заметок.",
+    "StickyNoteLinesFull": "В заметке может быть не более {0} строк.",
+    "StickyNotesSaveFailed": "Не удалось сохранить заметки."
   },
   "widgets": {
     "AiUsageCompact": "Компактное использование ИИ",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Не в сети · сохранённое время",
     "PrayerA11yNext": "Следующий намаз {0} в {1}",
     "PrayerA11yCurrent": "Текущий период {0} · {1}",
-    "PrayerDismiss": "Закрыть"
+    "PrayerDismiss": "Закрыть",
+    "WidgetStickyNotes": "Заметки",
+    "WidgetStickyNotesDescription": "Короткие заметки на панели."
   },
   "common": {
     "SearchButtonColor": "Цвет значка поиска",

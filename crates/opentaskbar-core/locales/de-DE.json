@@ -867,7 +867,21 @@
     "ReminderDelete": "Löschen",
     "ReminderTextEmpty": "Geben Sie ein, worum es bei der Erinnerung geht.",
     "ReminderInThePast": "Diese Uhrzeit ist bereits vorbei.",
-    "ReminderSaveFailed": "Die Erinnerungen konnten nicht gespeichert werden."
+    "ReminderSaveFailed": "Die Erinnerungen konnten nicht gespeichert werden.",
+    "StickyNotesNone": "Keine Notizen",
+    "StickyNoteCountOne": "1 Notiz",
+    "StickyNoteCount": "{0} Notizen",
+    "StickyNotesEmpty": "Noch keine Notizen. Fügen Sie eine hinzu, um sie hier zu behalten.",
+    "StickyNoteNew": "Neue Notiz",
+    "StickyNoteFirstLine": "Notiz",
+    "StickyNoteAddLine": "Zeile hinzufügen",
+    "StickyNoteEditLine": "Zeile bearbeiten",
+    "StickyNoteHint": "Drücken Sie die Eingabetaste, um eine Zeile zu speichern. Leeren Sie eine Zeile, um sie zu löschen.",
+    "StickyNoteDone": "Fertig",
+    "StickyNoteDelete": "Notiz löschen",
+    "StickyNotesFull": "Sie können bis zu {0} Notizen behalten.",
+    "StickyNoteLinesFull": "Eine Notiz kann bis zu {0} Zeilen haben.",
+    "StickyNotesSaveFailed": "Die Notizen konnten nicht gespeichert werden."
   },
   "widgets": {
     "AiUsageCompact": "Kompakte KI-Nutzung",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · gespeicherte Zeiten",
     "PrayerA11yNext": "Nächstes Gebet {0} um {1}",
     "PrayerA11yCurrent": "Aktueller Zeitraum {0} · {1}",
-    "PrayerDismiss": "Verwerfen"
+    "PrayerDismiss": "Verwerfen",
+    "WidgetStickyNotes": "Kurznotizen",
+    "WidgetStickyNotesDescription": "Kurze Notizen im Dock behalten."
   },
   "common": {
     "SearchButtonColor": "Farbe des Suchsymbols",

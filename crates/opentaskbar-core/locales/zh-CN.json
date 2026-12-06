@@ -867,7 +867,21 @@
     "ReminderDelete": "删除",
     "ReminderTextEmpty": "请输入提醒内容。",
     "ReminderInThePast": "该时间已经过去。",
-    "ReminderSaveFailed": "无法保存提醒。"
+    "ReminderSaveFailed": "无法保存提醒。",
+    "StickyNotesNone": "没有便笺",
+    "StickyNoteCountOne": "1 条便笺",
+    "StickyNoteCount": "{0} 条便笺",
+    "StickyNotesEmpty": "还没有便笺。添加一条即可保存在这里。",
+    "StickyNoteNew": "新建便笺",
+    "StickyNoteFirstLine": "便笺",
+    "StickyNoteAddLine": "添加一行",
+    "StickyNoteEditLine": "编辑此行",
+    "StickyNoteHint": "按 Enter 保存一行。清空一行即可删除。",
+    "StickyNoteDone": "完成",
+    "StickyNoteDelete": "删除便笺",
+    "StickyNotesFull": "最多可保存 {0} 条便笺。",
+    "StickyNoteLinesFull": "一条便笺最多 {0} 行。",
+    "StickyNotesSaveFailed": "无法保存便笺。"
   },
   "widgets": {
     "AiUsageCompact": "紧凑显示 AI 用量",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "离线 · 已保存的时间",
     "PrayerA11yNext": "下次礼拜 {0} {1}",
     "PrayerA11yCurrent": "当前时段 {0} · {1}",
-    "PrayerDismiss": "关闭"
+    "PrayerDismiss": "关闭",
+    "WidgetStickyNotes": "便笺",
+    "WidgetStickyNotesDescription": "在程序坞上保存简短便笺。"
   },
   "common": {
     "SearchButtonColor": "搜索图标颜色",

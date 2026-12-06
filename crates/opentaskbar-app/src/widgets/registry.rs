@@ -451,6 +451,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         ShrinkPriority::Normal,
     ),
     catalog_wd(
+        "stickynotes",
+        "Sticky Notes",
+        "WidgetStickyNotes",
+        "Productivity",
+        140.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
         "screenshot",
         "Screenshot",
         "WidgetScreenshot",

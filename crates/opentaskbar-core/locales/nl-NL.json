@@ -867,7 +867,21 @@
     "ReminderDelete": "Verwijderen",
     "ReminderTextEmpty": "Typ waar de herinnering over gaat.",
     "ReminderInThePast": "Dat tijdstip is al voorbij.",
-    "ReminderSaveFailed": "De herinneringen konden niet worden opgeslagen."
+    "ReminderSaveFailed": "De herinneringen konden niet worden opgeslagen.",
+    "StickyNotesNone": "Geen notities",
+    "StickyNoteCountOne": "1 notitie",
+    "StickyNoteCount": "{0} notities",
+    "StickyNotesEmpty": "Nog geen notities. Voeg er een toe om die hier te bewaren.",
+    "StickyNoteNew": "Nieuwe notitie",
+    "StickyNoteFirstLine": "Notitie",
+    "StickyNoteAddLine": "Regel toevoegen",
+    "StickyNoteEditLine": "Regel bewerken",
+    "StickyNoteHint": "Druk op Enter om een regel op te slaan. Maak een regel leeg om die te verwijderen.",
+    "StickyNoteDone": "Gereed",
+    "StickyNoteDelete": "Notitie verwijderen",
+    "StickyNotesFull": "U kunt maximaal {0} notities bewaren.",
+    "StickyNoteLinesFull": "Een notitie kan maximaal {0} regels hebben.",
+    "StickyNotesSaveFailed": "De notities konden niet worden opgeslagen."
   },
   "widgets": {
     "AiUsageCompact": "Compact AI-gebruik",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "Offline · opgeslagen tijden",
     "PrayerA11yNext": "Volgend gebed {0} om {1}",
     "PrayerA11yCurrent": "Huidige periode {0} · {1}",
-    "PrayerDismiss": "Sluiten"
+    "PrayerDismiss": "Sluiten",
+    "WidgetStickyNotes": "Plaknotities",
+    "WidgetStickyNotesDescription": "Bewaar korte notities in het dock."
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",

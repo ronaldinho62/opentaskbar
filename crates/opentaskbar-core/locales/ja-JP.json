@@ -867,7 +867,21 @@
     "ReminderDelete": "削除",
     "ReminderTextEmpty": "リマインダーの内容を入力してください。",
     "ReminderInThePast": "その時刻はすでに過ぎています。",
-    "ReminderSaveFailed": "リマインダーを保存できませんでした。"
+    "ReminderSaveFailed": "リマインダーを保存できませんでした。",
+    "StickyNotesNone": "メモなし",
+    "StickyNoteCountOne": "メモ 1 件",
+    "StickyNoteCount": "メモ {0} 件",
+    "StickyNotesEmpty": "メモはまだありません。追加するとここに保存されます。",
+    "StickyNoteNew": "新しいメモ",
+    "StickyNoteFirstLine": "メモ",
+    "StickyNoteAddLine": "行を追加",
+    "StickyNoteEditLine": "行を編集",
+    "StickyNoteHint": "Enter キーで行を保存します。行を空にすると削除されます。",
+    "StickyNoteDone": "完了",
+    "StickyNoteDelete": "メモを削除",
+    "StickyNotesFull": "保存できるメモは {0} 件までです。",
+    "StickyNoteLinesFull": "1 つのメモは {0} 行までです。",
+    "StickyNotesSaveFailed": "メモを保存できませんでした。"
   },
   "widgets": {
     "AiUsageCompact": "AI 使用状況をコンパクト表示",
@@ -1281,7 +1295,9 @@
     "PrayerStatusCached": "オフライン · 保存された時刻",
     "PrayerA11yNext": "次の礼拝 {0} {1}",
     "PrayerA11yCurrent": "現在の期間 {0} · {1}",
-    "PrayerDismiss": "閉じる"
+    "PrayerDismiss": "閉じる",
+    "WidgetStickyNotes": "付箋",
+    "WidgetStickyNotesDescription": "短いメモをドックに置いておきます。"
   },
   "common": {
     "SearchButtonColor": "検索アイコンの色",

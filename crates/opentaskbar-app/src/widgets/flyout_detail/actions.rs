@@ -264,6 +264,20 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
+            sticky_notes::WIDGET_ID => {
+                let mut panel = sticky_notes::NotesPanel::default();
+                let init = panel.spec(self.sticky_notes.book(), is_dark);
+                show_live!(sticky_notes::WIDGET_ID, init, |ev| {
+                    match ev {
+                        LiveEvent::Click(id) => panel.click(id, &mut self.sticky_notes),
+                        LiveEvent::TextCommit { text, .. } => {
+                            panel.commit(&text, &mut self.sticky_notes);
+                        }
+                        _ => {}
+                    }
+                    LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
+                });
+            }
             // Exact `ClockWidget.BuildCalendar` (live interactive month/year nav & day selection)
             "clock" => {
                 let info = telemetry::local_clock_info();

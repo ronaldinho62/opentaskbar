@@ -852,6 +852,19 @@ impl WidgetRuntime {
                 top: loc::t("StacksShort"),
                 bottom: loc::t_fmt("FolderCount", &[&settings.stack_folders.len().to_string()]),
             },
+            sticky_notes::WIDGET_ID => {
+                let book = self.sticky_notes.loaded();
+                WidgetChipSpec::Simple {
+                    icon: widget_icons::resolve_widget_icon(
+                        id,
+                        settings,
+                        WidgetIcon::Glyph(sticky_notes::NOTE_GLYPH),
+                    ),
+                    icon_color: pal.warning,
+                    top: sticky_notes::chip_text(book),
+                    bottom: sticky_notes::count_text(book.map_or(0, |b| b.notes().len())),
+                }
+            }
             "groups" => WidgetChipSpec::Simple {
                 // AppIcon::LayoutGrid
                 icon: widget_icons::resolve_widget_icon(id, settings, WidgetIcon::Glyph(0xF0E2)),
@@ -1277,10 +1290,21 @@ impl WidgetRuntime {
                 launch("ms-settings:bluetooth");
                 DirectClickOutcome::Handled
             }
-            "clock" | "audio" | "weather" | "dayprogress" | "stats" | "netspeed" | "storage"
-            | "keyboard" | "stacks" | "groups" | "clipboard" | "shelf" | "todo" | "prayer" => {
-                DirectClickOutcome::OpenFlyout
-            }
+            "clock"
+            | "audio"
+            | "weather"
+            | "dayprogress"
+            | "stats"
+            | "netspeed"
+            | "storage"
+            | "keyboard"
+            | "stacks"
+            | "groups"
+            | "clipboard"
+            | "shelf"
+            | "todo"
+            | "prayer"
+            | sticky_notes::WIDGET_ID => DirectClickOutcome::OpenFlyout,
             _ => DirectClickOutcome::Handled,
         }
     }

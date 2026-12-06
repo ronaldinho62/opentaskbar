@@ -552,6 +552,10 @@ impl WidgetRuntime {
         if !settings.is_widget_enabled("media") {
             self.cancel_media_drag();
         }
+        // The chip renders every frame without disk I/O, so read the notes here once.
+        if settings.is_widget_enabled(sticky_notes::WIDGET_ID) {
+            self.sticky_notes.load();
+        }
     }
 
     /// Allocation-free fingerprint of the raw widget toggles. `is_widget_enabled` canonicalises
