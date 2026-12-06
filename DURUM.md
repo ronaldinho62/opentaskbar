@@ -25,7 +25,6 @@ Güncelleme: 2026-12-06
 ## Sıradaki adım
 - 12 upstream PR'ın hepsi açıldı: #351 #352 #353 (bağımsız) + #354-#362 üst üste (sırayla birleşmeli). Maintainer yorumlarını takip et. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
-- Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
-- Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
+- Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması bitti mi, kullanıcı gözlesin; Meiro yeniden açılınca medya widget'ında görünüyor mu?
