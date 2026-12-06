@@ -2177,7 +2177,7 @@ impl FlyoutState<'_> {
                             d2d_rect(pad_f, yf, pad_f + content_wf, yf + h as f32),
                             sf(NOTE_TEXT_DIPS),
                             sf(text_line_dips(NOTE_TEXT_DIPS)),
-                            DWRITE_FONT_WEIGHT_NORMAL,
+                            NOTE_TEXT_WEIGHT,
                             muted_fg,
                         );
                         y += h;
@@ -2204,7 +2204,7 @@ impl FlyoutState<'_> {
                             ),
                             sf(INFO_VALUE_TEXT_DIPS),
                             sf(text_line_dips(INFO_VALUE_TEXT_DIPS)),
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            INFO_VALUE_TEXT_WEIGHT,
                             text_fg,
                         );
                         y += h;

@@ -92,7 +92,7 @@ pub fn d2d_color_channels(
 #[cfg(windows)]
 pub use dc_renderer::{
     D2dIconBitmapCache, DcD2d, DibBuffer, TextAlign, d2d_rect, paint_buffered_d2d, paint_dib_d2d,
-    release_thread_resources, release_transient_covers,
+    release_thread_resources, release_transient_covers, wrapped_line_count,
 };
 
 #[cfg(windows)]
@@ -118,11 +118,11 @@ mod dc_renderer {
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM,
         DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-        IDWriteTextLayout, IDWriteTypography,
+        DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -191,6 +191,80 @@ mod dc_renderer {
 
     thread_local! {
         static DC_D2D: RefCell<Option<DcD2d>> = const { RefCell::new(None) };
+        /// DirectWrite factory and formats for [`wrapped_line_count`], apart
+        /// from `DC_D2D` because layout also runs while a paint borrows that.
+        static LINE_MEASURE: RefCell<Option<LineMeasure>> = const { RefCell::new(None) };
+    }
+
+    struct LineMeasure {
+        dwrite: IDWriteFactory,
+        /// Keyed by half-pixel size and weight; a flyout uses a few of each.
+        formats: HashMap<(u16, u16), IDWriteTextFormat>,
+    }
+
+    /// Formats cached at most; the cache starts over past this.
+    const LINE_MEASURE_FORMATS: usize = 16;
+
+    /// Lines `text` takes when `draw_wrapped_text` wraps it to `width_px` at
+    /// `size_px` (scaled like every UI text); `None` when DirectWrite fails.
+    pub fn wrapped_line_count(
+        text: &str,
+        size_px: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        width_px: f32,
+    ) -> Option<u32> {
+        if text.is_empty() {
+            return Some(1);
+        }
+        LINE_MEASURE.with(|slot| {
+            let mut slot = slot.try_borrow_mut().ok()?;
+            if slot.is_none() {
+                // SAFETY: plain factory creation; the interface is released on drop.
+                let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
+                *slot = Some(LineMeasure {
+                    dwrite,
+                    formats: HashMap::new(),
+                });
+            }
+            let measure = slot.as_mut()?;
+            let size = fonts::scaled_size(size_px).max(9.0);
+            let key = ((size * 2.0).round() as u16, weight.0 as u16);
+            let fmt = if let Some(fmt) = measure.formats.get(&key) {
+                fmt.clone()
+            } else {
+                // SAFETY: the family and locale are valid strings for the call.
+                let fmt = unsafe {
+                    measure.dwrite.CreateTextFormat(
+                        &HSTRING::from(fonts::dwrite_ui_family().as_str()),
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        &HSTRING::from(fonts::ui_locale().as_str()),
+                    )
+                }
+                .ok()?;
+                if measure.formats.len() >= LINE_MEASURE_FORMATS {
+                    measure.formats.clear();
+                }
+                measure.formats.insert(key, fmt.clone());
+                fmt
+            };
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            // SAFETY: `fmt` is live; the layout only reads `wide` during the call
+            // and `metrics` is a local it fills.
+            unsafe {
+                let layout = measure
+                    .dwrite
+                    .CreateTextLayout(&wide, &fmt, width_px.max(1.0), f32::MAX)
+                    .ok()?;
+                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+                layout.GetMetrics(&mut metrics).ok()?;
+            }
+            Some(metrics.lineCount.max(1))
+        })
     }
 
     impl DcD2d {
@@ -524,6 +598,8 @@ mod dc_renderer {
                     // SAFETY: `layout` is a live text layout created above.
                     unsafe {
                         let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                        // Lines start at the top; any room left stays below them.
+                        let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                         let _ = layout.SetLineSpacing(
                             DWRITE_LINE_SPACING_METHOD_UNIFORM,
                             line_px,

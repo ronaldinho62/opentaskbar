@@ -1,6 +1,9 @@
 // Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 use crate::ui::flyout::*;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+};
 
 #[derive(Clone, Copy)]
 pub struct HitTarget {
@@ -524,6 +527,8 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
 pub const NOTE_TEXT_DIPS: f32 = 11.5;
 pub const INFO_LABEL_TEXT_DIPS: f32 = 11.0;
 pub const INFO_VALUE_TEXT_DIPS: f32 = 12.5;
+pub const NOTE_TEXT_WEIGHT: DWRITE_FONT_WEIGHT = DWRITE_FONT_WEIGHT_NORMAL;
+pub const INFO_VALUE_TEXT_WEIGHT: DWRITE_FONT_WEIGHT = DWRITE_FONT_WEIGHT_SEMI_BOLD;
 /// Lines a wrapped block may take; longer text is trimmed on the last one.
 const MAX_WRAPPED_LINES: i32 = 6;
 
@@ -534,31 +539,50 @@ pub fn text_line_dips(size_dips: f32) -> f32 {
     (design::fonts::scaled_size(size_dips) * 1.35).ceil()
 }
 
-/// Lines `text` takes when wrapped to `width_px` at the user's font size.
-/// Layout and paint share this estimate; it errs long because whole words
-/// wrap and the estimate is for regular weight, so a block may end with a
-/// little room but never cuts text.
+/// Lines `text` takes when wrapped to `width_px` at the user's font size,
+/// measured by DirectWrite as paint draws it. Without DirectWrite it falls
+/// back to an estimate that errs long, so text may get room but is not cut.
 #[must_use]
-pub fn wrapped_line_count(text: &str, size_dips: f32, width_px: i32, dpi: f32) -> i32 {
-    let width_dips = (width_px as f32 / dpi).max(1.0);
-    let text_dips =
-        crate::ui::menu::estimate_text_width_dips(text, design::fonts::scaled_size(size_dips))
-            * 1.15;
-    ((text_dips / width_dips).ceil() as i32).clamp(1, MAX_WRAPPED_LINES)
+pub fn wrapped_line_count(
+    text: &str,
+    size_dips: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    width_px: i32,
+    dpi: f32,
+) -> i32 {
+    let measured = design::d2d::wrapped_line_count(text, size_dips * dpi, weight, width_px as f32);
+    let lines = measured.map_or_else(
+        || {
+            let width_dips = (width_px as f32 / dpi).max(1.0);
+            let text_dips = crate::ui::menu::estimate_text_width_dips(
+                text,
+                design::fonts::scaled_size(size_dips),
+            ) * 1.15;
+            (text_dips / width_dips).ceil() as i32
+        },
+        |lines| i32::try_from(lines).unwrap_or(MAX_WRAPPED_LINES),
+    );
+    lines.clamp(1, MAX_WRAPPED_LINES)
 }
 
 /// Height of a `Note`: its wrapped lines plus 8 DIPs (24 DIPs for one line
 /// at the default font size).
 #[must_use]
 pub fn note_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
-    let lines = wrapped_line_count(text, NOTE_TEXT_DIPS, content_w, dpi);
+    let lines = wrapped_line_count(text, NOTE_TEXT_DIPS, NOTE_TEXT_WEIGHT, content_w, dpi);
     ((8.0 + lines as f32 * text_line_dips(NOTE_TEXT_DIPS)) * dpi).round() as i32
 }
 
 /// Height of an `InfoRow`: the label line, the wrapped value and a gap.
 #[must_use]
 pub fn info_row_height_px(value: &str, dpi: f32, content_w: i32) -> i32 {
-    let lines = wrapped_line_count(value, INFO_VALUE_TEXT_DIPS, content_w, dpi);
+    let lines = wrapped_line_count(
+        value,
+        INFO_VALUE_TEXT_DIPS,
+        INFO_VALUE_TEXT_WEIGHT,
+        content_w,
+        dpi,
+    );
     let dips = text_line_dips(INFO_LABEL_TEXT_DIPS)
         + lines as f32 * text_line_dips(INFO_VALUE_TEXT_DIPS)
         + 6.0;
@@ -892,20 +916,25 @@ mod value_width_tests {
             (8.0 + note_line) as i32
         );
         let long = "Graphics and temperature readings appear only when Windows reports them.";
-        let lines = wrapped_line_count(long, NOTE_TEXT_DIPS, width, 1.0);
+        let lines = wrapped_line_count(long, NOTE_TEXT_DIPS, NOTE_TEXT_WEIGHT, width, 1.0);
         assert!(lines >= 2);
         assert_eq!(
             note_height_px(long, 1.0, width),
             (8.0 + lines as f32 * note_line) as i32
         );
         assert_eq!(
-            wrapped_line_count(&"word ".repeat(400), 11.5, width, 1.0),
+            wrapped_line_count(&"word ".repeat(400), 11.5, NOTE_TEXT_WEIGHT, width, 1.0),
             6
         );
         // The same text takes the same lines at any scale.
         assert_eq!(
             lines,
-            wrapped_line_count(long, NOTE_TEXT_DIPS, width * 2, 2.0)
+            wrapped_line_count(long, NOTE_TEXT_DIPS, NOTE_TEXT_WEIGHT, width * 2, 2.0)
+        );
+        // A value that fits on one line gets one line, with no room left over.
+        assert_eq!(
+            info_row_height_px("ASUS ROG STRIX X670E-A GAMING WIFI", 1.0, 400),
+            info_row_height_px("64 GB", 1.0, 400)
         );
         // Each line is at least as tall as DirectWrite's line for that size.
         assert!(text_line_dips(INFO_VALUE_TEXT_DIPS) >= 12.5 * 1.3);
