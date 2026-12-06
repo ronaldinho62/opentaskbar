@@ -5,7 +5,6 @@ Güncelleme: 2026-12-06
 - Takvim hatırlatıcıları + toast (2da1311e)
 - Yapışkan Notlar widget'ı (36351708); başlık + tiklenebilir, sürüklenebilir maddeler (4f5f7ec3); tik sağda, biten madde yeşil, madde silme butonu, uzun yazıda kutu sona kayıyor, alttaki ipucu kaldırıldı, uzun madde satırı büyüyüp tamamı görünüyor
 - Hızlı Ayarlar: tek ikon ızgarası, tema geri alma (0d739da2); çıkış cihazı seçici, otomatik gizleme modu satırı (9d50685a)
-- Sığmayan döşeme etiketleri üzerine gelince kayıyor (e2eea916)
 - Hatırlatıcı gelince dock'u kaplayan, nabız atan bulanık uyarı bandı (07e04850); artık dock animasyonları kapalıyken de 60 sn belirgin yanıp sönüyor (yalnız Windows animasyonları kapalıysa durur)
 - Taskbar sağlamlığı: yalnız Explorer'ın taskbar'ı kabul ediliyor (test casusu reddedilir), kayıt hatasında geri bırakmak yerine yeniden deneme, oturum temel durumu bellekte (çıkışta otomatik gizleme kalmıyor). Kullanıcı durumu 0'a onarıldı, çalışma alanı dock'un üstünde bitiyor
 - Arka plan uygulamaları: casus Shell_TrayWnd, Explorer taskbar'ı öne aldığında WinEvent kancasıyla tekrar en üste çıkıyor (sonradan açılan tepsi uygulamaları artık listede)
@@ -18,6 +17,7 @@ Güncelleme: 2026-12-06
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
 - Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): koyu camda x-k·x² eğrisiyle parlak arka planı kısar, koyu/orta tonları korur (37d2b56a; TableTransfer ve ağaç olmayan grafik Composition'da reddediliyor, hata log.txt'ye yazılır)
 - Temalar alt boşluğa dokunmuyor, geri alma kullanıcının kendi görünümünü (extra.ShellPresetRestore) geri getiriyor (6e008958; upstream #356'ya birleştirildi, #357-#362 yeniden kuruldu)
+- Ses kaydırıcısı (ses/medya/Hızlı Ayarlar) bırakılınca Varsayılan Bip çalıyor, sessizde çalmıyor (59662393)
 - Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
