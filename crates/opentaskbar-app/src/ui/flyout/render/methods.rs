@@ -252,6 +252,7 @@ pub fn show_flyout_impl<'a>(
         hover_frame: Instant::now(),
         hover_since: Instant::now(),
         marquee_active: false,
+        row_drag: None,
         dragging_slider: None,
         editing: None,
         keyboard_index: None,

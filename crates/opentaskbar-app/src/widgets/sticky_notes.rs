@@ -1,6 +1,7 @@
-//! Sticky Notes widget: short notes of one or more lines, kept in
+//! Sticky Notes widget: notes with a title and a checklist of items, kept in
 //! `%LOCALAPPDATA%\OpenTaskbar\sticky-notes.json`. The chip shows the most
-//! recently changed note; its flyout lists, adds, edits and deletes notes.
+//! recently changed note; its flyout lists, adds, edits and deletes notes, ticks
+//! items off and reorders them by dragging.
 
 use std::path::PathBuf;
 
@@ -13,10 +14,11 @@ use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
 
 pub const WIDGET_ID: &str = "stickynotes";
 const FILE_NAME: &str = "sticky-notes.json";
-const FORMAT_VERSION: u64 = 1;
+/// Version 1 kept each note as plain `lines`, the first being the title.
+const FORMAT_VERSION: u64 = 2;
 pub const MAX_NOTES: usize = 50;
-pub const MAX_LINES: usize = 20;
-/// Characters of the first line the dock chip shows before an ellipsis.
+pub const MAX_ITEMS: usize = 20;
+/// Characters of the title the dock chip shows before an ellipsis.
 const CHIP_TEXT_CHARS: usize = 22;
 /// Segoe Fluent Icons `QuickNote`.
 pub const NOTE_GLYPH: u16 = 0xE70B;
@@ -25,18 +27,36 @@ pub const NOTE_GLYPH: u16 = 0xE70B;
 const NEW_ID: u32 = 1;
 const DONE_ID: u32 = 2;
 const DELETE_ID: u32 = 3;
-/// The line field; its text arrives through [`NotesPanel::commit`].
+/// The text field; its text arrives through [`NotesPanel::commit`].
 pub const INPUT_ID: u32 = 4;
+const RENAME_ID: u32 = 5;
 /// Note rows of the list are `NOTE_BASE + index`, newest first.
 const NOTE_BASE: u32 = 100;
-/// Line rows of the open note are `LINE_BASE + index`.
-const LINE_BASE: u32 = 200;
+/// Item rows of the open note are `ITEM_BASE + index`; their tick boxes `CHECK_BASE + index`.
+const ITEM_BASE: u32 = 200;
+const CHECK_BASE: u32 = 300;
+/// Drag group of the open note's item rows.
+const ITEMS_GROUP: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Trimmed and never empty.
+    pub text: String,
+    pub done: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     pub id: u64,
-    /// Never empty; each line is trimmed and non-empty.
-    pub lines: Vec<String>,
+    /// Trimmed and never empty.
+    pub title: String,
+    pub items: Vec<Item>,
+}
+
+impl Note {
+    fn done_count(&self) -> usize {
+        self.items.iter().filter(|item| item.done).count()
+    }
 }
 
 /// Why a note was not changed.
@@ -44,17 +64,17 @@ pub struct Note {
 pub enum NoteError {
     Empty,
     TooManyNotes,
-    TooManyLines,
-    /// The note no longer exists.
+    TooManyItems,
+    /// The note or item no longer exists.
     Missing,
 }
 
-/// What [`NoteBook::set_line`] did to the note.
+/// What an edit did to the note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineEdit {
+pub enum Edit {
     Changed,
     Unchanged,
-    /// Its last line was cleared, so the note is gone.
+    /// The title of a note without items was cleared, so the note is gone.
     NoteRemoved,
 }
 
@@ -78,10 +98,10 @@ impl NoteBook {
         self.notes.iter().find(|note| note.id == id)
     }
 
-    /// Adds a note whose first line is `line`.
-    pub fn add(&mut self, line: &str) -> Result<u64, NoteError> {
-        let line = line.trim();
-        if line.is_empty() {
+    /// Adds a note titled `title`.
+    pub fn add(&mut self, title: &str) -> Result<u64, NoteError> {
+        let title = title.trim();
+        if title.is_empty() {
             return Err(NoteError::Empty);
         }
         if self.notes.len() >= MAX_NOTES {
@@ -90,46 +110,106 @@ impl NoteBook {
         let id = self.notes.iter().map(|note| note.id).max().unwrap_or(0) + 1;
         self.notes.push(Note {
             id,
-            lines: vec![line.to_owned()],
+            title: title.to_owned(),
+            items: Vec::new(),
         });
         Ok(id)
     }
 
-    /// Replaces line `index` of note `id` with `text`, or appends it when
-    /// `index` is one past the last line. Empty text deletes the line. A changed
-    /// note becomes the latest.
-    pub fn set_line(&mut self, id: u64, index: usize, text: &str) -> Result<LineEdit, NoteError> {
+    /// Applies `change` to note `id`; a changed note becomes the latest.
+    fn edit(
+        &mut self,
+        id: u64,
+        change: impl FnOnce(&mut Note) -> Result<Edit, NoteError>,
+    ) -> Result<Edit, NoteError> {
         let position = self
             .notes
             .iter()
             .position(|note| note.id == id)
             .ok_or(NoteError::Missing)?;
-        let text = text.trim();
-        let lines = &mut self.notes[position].lines;
-        let count = lines.len();
-        if index < count {
-            if lines[index] == text {
-                return Ok(LineEdit::Unchanged);
+        let edit = change(&mut self.notes[position])?;
+        match edit {
+            Edit::Changed => {
+                let note = self.notes.remove(position);
+                self.notes.push(note);
             }
-            if text.is_empty() {
-                lines.remove(index);
-                if lines.is_empty() {
-                    self.notes.remove(position);
-                    return Ok(LineEdit::NoteRemoved);
-                }
-            } else {
-                text.clone_into(&mut lines[index]);
+            Edit::NoteRemoved => {
+                self.notes.remove(position);
             }
-        } else if text.is_empty() || index != count {
-            return Ok(LineEdit::Unchanged);
-        } else if count >= MAX_LINES {
-            return Err(NoteError::TooManyLines);
-        } else {
-            lines.push(text.to_owned());
+            Edit::Unchanged => {}
         }
-        let note = self.notes.remove(position);
-        self.notes.push(note);
-        Ok(LineEdit::Changed)
+        Ok(edit)
+    }
+
+    /// Renames note `id`. Clearing the title removes a note without items and
+    /// is ignored otherwise, so a checklist never loses its title.
+    pub fn set_title(&mut self, id: u64, text: &str) -> Result<Edit, NoteError> {
+        let text = text.trim();
+        self.edit(id, |note| {
+            Ok(if note.title == text {
+                Edit::Unchanged
+            } else if !text.is_empty() {
+                text.clone_into(&mut note.title);
+                Edit::Changed
+            } else if note.items.is_empty() {
+                Edit::NoteRemoved
+            } else {
+                Edit::Unchanged
+            })
+        })
+    }
+
+    /// Replaces the text of item `index` of note `id`, or adds an item when
+    /// `index` is one past the last one. Empty text deletes the item.
+    pub fn set_item(&mut self, id: u64, index: usize, text: &str) -> Result<Edit, NoteError> {
+        let text = text.trim();
+        self.edit(id, |note| {
+            let count = note.items.len();
+            if let Some(item) = note.items.get_mut(index) {
+                if item.text == text {
+                    return Ok(Edit::Unchanged);
+                }
+                if text.is_empty() {
+                    note.items.remove(index);
+                } else {
+                    text.clone_into(&mut item.text);
+                }
+            } else if text.is_empty() || index != count {
+                return Ok(Edit::Unchanged);
+            } else if count >= MAX_ITEMS {
+                return Err(NoteError::TooManyItems);
+            } else {
+                note.items.push(Item {
+                    text: text.to_owned(),
+                    done: false,
+                });
+            }
+            Ok(Edit::Changed)
+        })
+    }
+
+    /// Ticks item `index` of note `id` off, or back on.
+    pub fn toggle_done(&mut self, id: u64, index: usize) -> Result<Edit, NoteError> {
+        self.edit(id, |note| {
+            let item = note.items.get_mut(index).ok_or(NoteError::Missing)?;
+            item.done = !item.done;
+            Ok(Edit::Changed)
+        })
+    }
+
+    /// Moves item `from` of note `id` so it ends up at index `to`.
+    pub fn move_item(&mut self, id: u64, from: usize, to: usize) -> Result<Edit, NoteError> {
+        self.edit(id, |note| {
+            if from >= note.items.len() || to >= note.items.len() {
+                return Err(NoteError::Missing);
+            }
+            if from == to {
+                return Ok(Edit::Unchanged);
+            }
+            let item = note.items.remove(from);
+            note.items.insert(to, item);
+            Ok(Edit::Changed)
+        })
     }
 
     pub fn remove(&mut self, id: u64) -> bool {
@@ -139,38 +219,71 @@ impl NoteBook {
     }
 }
 
+/// A trimmed, non-empty string.
+fn text_of(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// A note read from either format; `None` without an id or a title.
+fn note_from_json(entry: &Value) -> Option<Note> {
+    let id = entry.get("id")?.as_u64()?;
+    let (title, items) = if let Some(title) = entry.get("title") {
+        let items = entry
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                Some(Item {
+                    text: text_of(item.get("text")?)?,
+                    done: item.get("done").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        (text_of(title)?, items)
+    } else {
+        // Version 1: the first line was the title and the rest plain items.
+        let mut lines = entry.get("lines")?.as_array()?.iter().filter_map(text_of);
+        let title = lines.next()?;
+        let items = lines.map(|text| Item { text, done: false }).collect();
+        (title, items)
+    };
+    let mut items: Vec<Item> = items;
+    items.truncate(MAX_ITEMS);
+    Some(Note { id, title, items })
+}
+
 impl JsonDocument for NoteBook {
     fn to_json(&self) -> String {
         let notes: Vec<Value> = self
             .notes
             .iter()
-            .map(|note| json!({ "id": note.id, "lines": note.lines }))
+            .map(|note| {
+                let items: Vec<Value> = note
+                    .items
+                    .iter()
+                    .map(|item| json!({ "text": item.text, "done": item.done }))
+                    .collect();
+                json!({ "id": note.id, "title": note.title, "items": items })
+            })
             .collect();
         let root = json!({ "version": FORMAT_VERSION, "notes": notes });
         serde_json::to_string_pretty(&root).unwrap_or_default()
     }
 
-    /// Malformed notes and empty lines are skipped; the order is kept.
+    /// Reads both formats. Malformed notes and empty items are skipped; the order is kept.
     fn from_json(text: &str) -> Option<Self> {
         let root: Value = serde_json::from_str(text).ok()?;
         let mut notes: Vec<Note> = Vec::new();
-        for entry in root.get("notes")?.as_array()? {
-            let Some(id) = entry.get("id").and_then(Value::as_u64) else {
-                continue;
-            };
-            let lines: Vec<String> = entry
-                .get("lines")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .take(MAX_LINES)
-                .map(str::to_owned)
-                .collect();
-            if !lines.is_empty() && notes.iter().all(|note| note.id != id) {
-                notes.push(Note { id, lines });
+        for note in root
+            .get("notes")?
+            .as_array()?
+            .iter()
+            .filter_map(note_from_json)
+        {
+            if notes.iter().all(|kept| kept.id != note.id) {
+                notes.push(note);
             }
         }
         notes.truncate(MAX_NOTES);
@@ -229,12 +342,12 @@ enum ChangeError {
 }
 
 impl ChangeError {
-    /// What the flyout says about it. An empty first line or a note deleted
+    /// What the flyout says about it. An empty title or a note deleted
     /// meanwhile simply changes nothing.
     fn notice(self) -> Option<PanelNotice> {
         match self {
             Self::Rejected(NoteError::TooManyNotes) => Some(PanelNotice::TooManyNotes),
-            Self::Rejected(NoteError::TooManyLines) => Some(PanelNotice::TooManyLines),
+            Self::Rejected(NoteError::TooManyItems) => Some(PanelNotice::TooManyItems),
             Self::Rejected(NoteError::Empty | NoteError::Missing) => None,
             Self::SaveFailed => Some(PanelNotice::SaveFailed),
         }
@@ -245,20 +358,24 @@ impl ChangeError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PanelNotice {
     TooManyNotes,
-    TooManyLines,
+    TooManyItems,
     SaveFailed,
+}
+
+/// What the text field of an open note edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Title,
+    NewItem,
+    Item(usize),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum View {
     #[default]
     List,
-    /// A note is open; `note` is `None` until its first line is typed and
-    /// `line` is the line being edited (`None` adds a line).
-    Edit {
-        note: Option<u64>,
-        line: Option<usize>,
-    },
+    /// A note is open; `note` is `None` until its title is typed.
+    Edit { note: Option<u64>, field: Field },
 }
 
 /// Flyout state while it is open.
@@ -279,7 +396,7 @@ impl NotesPanel {
                 } else {
                     View::Edit {
                         note: None,
-                        line: None,
+                        field: Field::Title,
                     }
                 };
             }
@@ -293,6 +410,15 @@ impl NotesPanel {
                 }
                 self.view = View::List;
             }
+            (RENAME_ID, View::Edit { note, field }) => {
+                // A second click goes back to adding items.
+                let field = if field == Field::Title {
+                    Field::NewItem
+                } else {
+                    Field::Title
+                };
+                self.view = View::Edit { note, field };
+            }
             (row, View::List) if row >= NOTE_BASE => {
                 let notes = service.book().notes();
                 let index = (row - NOTE_BASE) as usize;
@@ -300,23 +426,56 @@ impl NotesPanel {
                 if let Some(note) = notes.iter().rev().nth(index) {
                     self.view = View::Edit {
                         note: Some(note.id),
-                        line: None,
+                        field: Field::NewItem,
                     };
                 }
             }
-            (row, View::Edit { note, line }) if row >= LINE_BASE => {
-                let index = (row - LINE_BASE) as usize;
-                // A second click on the line being edited goes back to adding one.
-                let line = (line != Some(index)).then_some(index);
-                self.view = View::Edit { note, line };
+            (
+                row,
+                View::Edit {
+                    note: Some(note), ..
+                },
+            ) if row >= CHECK_BASE => {
+                let index = (row - CHECK_BASE) as usize;
+                self.apply(service, |book| book.toggle_done(note, index));
+            }
+            (row, View::Edit { note, field }) if row >= ITEM_BASE => {
+                let index = (row - ITEM_BASE) as usize;
+                // A second click on the item being edited goes back to adding one.
+                let field = if field == Field::Item(index) {
+                    Field::NewItem
+                } else {
+                    Field::Item(index)
+                };
+                self.view = View::Edit { note, field };
             }
             _ => {}
         }
     }
 
+    /// Moves a dragged item row of the open note.
+    pub fn reorder(&mut self, group: u32, from: usize, to: usize, service: &mut NoteService) {
+        let View::Edit {
+            note: Some(note), ..
+        } = self.view
+        else {
+            return;
+        };
+        if group != ITEMS_GROUP {
+            return;
+        }
+        self.notice = None;
+        self.apply(service, |book| book.move_item(note, from, to));
+        // The edited index may now name another item.
+        self.view = View::Edit {
+            note: Some(note),
+            field: Field::NewItem,
+        };
+    }
+
     /// Takes the text typed into the [`INPUT_ID`] field.
     pub fn commit(&mut self, typed: &str, service: &mut NoteService) {
-        let View::Edit { note, line } = self.view else {
+        let View::Edit { note, field } = self.view else {
             return;
         };
         self.notice = None;
@@ -328,50 +487,72 @@ impl NotesPanel {
                 Ok(id) => {
                     self.view = View::Edit {
                         note: Some(id),
-                        line: None,
+                        field: Field::NewItem,
                     }
                 }
                 Err(error) => self.notice = error.notice(),
             }
             return;
         };
-        let lines = service.book().get(note).map_or(0, |n| n.lines.len());
-        let index = line.unwrap_or(lines);
-        match service.change(|book| book.set_line(note, index, typed)) {
-            Ok(LineEdit::NoteRemoved) => self.view = View::List,
-            Ok(LineEdit::Changed | LineEdit::Unchanged) => {
-                self.view = View::Edit {
-                    note: Some(note),
-                    line: None,
-                }
+        let edit = match field {
+            Field::Title => self.apply(service, |book| book.set_title(note, typed)),
+            Field::NewItem => {
+                let count = service.book().get(note).map_or(0, |n| n.items.len());
+                self.apply(service, |book| book.set_item(note, count, typed))
             }
-            Err(error) => self.notice = error.notice(),
-        }
+            Field::Item(index) => self.apply(service, |book| book.set_item(note, index, typed)),
+        };
+        self.view = match edit {
+            Some(Edit::NoteRemoved) => View::List,
+            _ => View::Edit {
+                note: Some(note),
+                field: Field::NewItem,
+            },
+        };
+    }
+
+    /// Runs `edit`, showing what went wrong; `None` when it was not applied.
+    fn apply(
+        &mut self,
+        service: &mut NoteService,
+        edit: impl FnOnce(&mut NoteBook) -> Result<Edit, NoteError>,
+    ) -> Option<Edit> {
+        service
+            .change(edit)
+            .map_err(|error| self.notice = error.notice())
+            .ok()
     }
 
     pub fn spec(&self, book: &NoteBook, is_dark: bool) -> FlyoutSpec {
         let pal = design::palette(is_dark);
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: NOTE_GLYPH,
-            glyph_color: pal.warning,
-            title: loc::t("WidgetStickyNotes"),
-            subtitle: Some(count_text(book.notes().len())),
-            right_value: None,
-        }];
+        let mut blocks = Vec::new();
         match self.view {
             View::List => {
+                blocks.push(FlyoutBlock::HeroHeader {
+                    glyph: NOTE_GLYPH,
+                    glyph_color: pal.warning,
+                    title: loc::t("WidgetStickyNotes"),
+                    subtitle: Some(count_text(book.notes().len())),
+                    right_value: None,
+                });
                 if book.notes().is_empty() {
                     blocks.push(FlyoutBlock::Note(loc::t("StickyNotesEmpty")));
                 }
                 for (index, note) in book.notes().iter().rev().enumerate() {
-                    let rest = note.lines[1..].join(" · ");
+                    let open: Vec<&str> = note
+                        .items
+                        .iter()
+                        .filter(|item| !item.done)
+                        .map(|item| item.text.as_str())
+                        .collect();
                     blocks.push(FlyoutBlock::GlyphActionRow {
                         id: NOTE_BASE + index as u32,
                         glyph: NOTE_GLYPH,
                         glyph_color: pal.warning,
-                        title: note.lines[0].clone(),
-                        subtitle: (!rest.is_empty()).then_some(rest),
-                        badge: None,
+                        title: note.title.clone(),
+                        subtitle: (!open.is_empty()).then(|| open.join(" · ")),
+                        badge: (!note.items.is_empty())
+                            .then(|| format!("{}/{}", note.done_count(), note.items.len())),
                     });
                 }
                 blocks.push(FlyoutBlock::Separator);
@@ -381,22 +562,39 @@ impl NotesPanel {
                     true,
                 )]));
             }
-            View::Edit { note, line } => {
-                let lines = note
-                    .and_then(|id| book.get(id))
-                    .map_or(&[][..], |n| n.lines.as_slice());
-                for (index, text) in lines.iter().enumerate() {
-                    blocks.push(FlyoutBlock::BadgeRow {
-                        id: LINE_BASE + index as u32,
-                        code: (index + 1).to_string(),
-                        title: text.clone(),
-                        active: line == Some(index),
+            View::Edit { note, field } => {
+                let note = note.and_then(|id| book.get(id));
+                // The title heads the note; only the items below are a checklist.
+                blocks.push(FlyoutBlock::HeroHeader {
+                    glyph: NOTE_GLYPH,
+                    glyph_color: pal.warning,
+                    title: note.map_or_else(|| loc::t("StickyNoteNew"), |n| n.title.clone()),
+                    subtitle: note.filter(|n| !n.items.is_empty()).map(|n| {
+                        loc::t_fmt(
+                            "StickyNoteProgress",
+                            &[&n.done_count().to_string(), &n.items.len().to_string()],
+                        )
+                    }),
+                    right_value: None,
+                });
+                let items = note.map_or(&[][..], |n| n.items.as_slice());
+                for (index, item) in items.iter().enumerate() {
+                    blocks.push(FlyoutBlock::CheckRow {
+                        id: ITEM_BASE + index as u32,
+                        check_id: CHECK_BASE + index as u32,
+                        group: ITEMS_GROUP,
+                        text: item.text.clone(),
+                        done: item.done,
+                        active: field == Field::Item(index),
                     });
                 }
-                let (label, value) = match line.and_then(|index| lines.get(index)) {
-                    Some(text) => (loc::t("StickyNoteEditLine"), text.clone()),
-                    None if lines.is_empty() => (loc::t("StickyNoteFirstLine"), String::new()),
-                    None => (loc::t("StickyNoteAddLine"), String::new()),
+                let (label, value) = match (note, field) {
+                    (None, _) => (loc::t("StickyNoteTitle"), String::new()),
+                    (Some(note), Field::Title) => (loc::t("StickyNoteTitle"), note.title.clone()),
+                    (Some(note), Field::Item(index)) if index < note.items.len() => {
+                        (loc::t("StickyNoteEditLine"), note.items[index].text.clone())
+                    }
+                    (Some(_), _) => (loc::t("StickyNoteAddLine"), String::new()),
                 };
                 blocks.push(FlyoutBlock::TextInput {
                     id: INPUT_ID,
@@ -409,6 +607,7 @@ impl NotesPanel {
                 blocks.push(FlyoutBlock::Note(loc::t("StickyNoteHint")));
                 let mut buttons = vec![(DONE_ID, loc::t("StickyNoteDone"), true)];
                 if note.is_some() {
+                    buttons.push((RENAME_ID, loc::t("StickyNoteRename"), false));
                     buttons.push((DELETE_ID, loc::t("StickyNoteDelete"), false));
                 }
                 blocks.push(FlyoutBlock::ButtonBar(buttons));
@@ -416,8 +615,8 @@ impl NotesPanel {
         }
         let notice = self.notice.map(|notice| match notice {
             PanelNotice::TooManyNotes => loc::t_fmt("StickyNotesFull", &[&MAX_NOTES.to_string()]),
-            PanelNotice::TooManyLines => {
-                loc::t_fmt("StickyNoteLinesFull", &[&MAX_LINES.to_string()])
+            PanelNotice::TooManyItems => {
+                loc::t_fmt("StickyNoteLinesFull", &[&MAX_ITEMS.to_string()])
             }
             PanelNotice::SaveFailed => loc::t("StickyNotesSaveFailed"),
         });
@@ -441,15 +640,15 @@ pub fn count_text(count: usize) -> String {
     }
 }
 
-/// The chip's first line: the latest note's first line, shortened.
+/// The chip's first line: the latest note's title, shortened.
 pub fn chip_text(book: Option<&NoteBook>) -> String {
-    let Some(line) = book.and_then(NoteBook::latest).map(|note| &note.lines[0]) else {
+    let Some(title) = book.and_then(NoteBook::latest).map(|note| &note.title) else {
         return loc::t("WidgetStickyNotes");
     };
-    if line.chars().count() <= CHIP_TEXT_CHARS {
-        return line.clone();
+    if title.chars().count() <= CHIP_TEXT_CHARS {
+        return title.clone();
     }
-    let short: String = line.chars().take(CHIP_TEXT_CHARS - 1).collect();
+    let short: String = title.chars().take(CHIP_TEXT_CHARS - 1).collect();
     format!("{}…", short.trim_end())
 }
 

@@ -14,9 +14,15 @@ fn temp_file(name: &str) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
-fn lines(book: &NoteBook, id: u64) -> Vec<&str> {
+/// Item texts of note `id`, a done item marked with a leading `+`.
+fn items(book: &NoteBook, id: u64) -> Vec<String> {
     book.get(id)
-        .map(|note| note.lines.iter().map(String::as_str).collect())
+        .map(|note| {
+            note.items
+                .iter()
+                .map(|item| format!("{}{}", if item.done { "+" } else { "" }, item.text))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -25,7 +31,8 @@ fn add_trims_and_refuses_empty_or_too_many_notes() {
     let mut book = NoteBook::default();
     assert_eq!(book.add("   "), Err(NoteError::Empty));
     let first = book.add("  milk  ").unwrap();
-    assert_eq!(lines(&book, first), ["milk"]);
+    assert_eq!(book.get(first).unwrap().title, "milk");
+    assert_eq!(items(&book, first).len(), 0);
     for n in 1..MAX_NOTES {
         book.add(&format!("note {n}")).unwrap();
     }
@@ -34,47 +41,80 @@ fn add_trims_and_refuses_empty_or_too_many_notes() {
 }
 
 #[test]
-fn set_line_appends_edits_and_deletes_lines() {
+fn set_item_appends_edits_and_deletes_items() {
     let mut book = NoteBook::default();
     let id = book.add("shopping").unwrap();
-    assert_eq!(book.set_line(id, 1, "milk"), Ok(LineEdit::Changed));
-    assert_eq!(book.set_line(id, 2, " bread "), Ok(LineEdit::Changed));
-    assert_eq!(lines(&book, id), ["shopping", "milk", "bread"]);
-    // Editing a line in place.
-    assert_eq!(book.set_line(id, 1, "oat milk"), Ok(LineEdit::Changed));
-    assert_eq!(book.set_line(id, 1, "oat milk"), Ok(LineEdit::Unchanged));
+    assert_eq!(book.set_item(id, 0, "milk"), Ok(Edit::Changed));
+    assert_eq!(book.set_item(id, 1, " bread "), Ok(Edit::Changed));
+    assert_eq!(items(&book, id), ["milk", "bread"]);
+    // Editing an item in place keeps its tick.
+    book.toggle_done(id, 0).unwrap();
+    assert_eq!(book.set_item(id, 0, "oat milk"), Ok(Edit::Changed));
+    assert_eq!(book.set_item(id, 0, "oat milk"), Ok(Edit::Unchanged));
+    assert_eq!(items(&book, id), ["+oat milk", "bread"]);
     // An empty append or a gap changes nothing.
-    assert_eq!(book.set_line(id, 3, "  "), Ok(LineEdit::Unchanged));
-    assert_eq!(book.set_line(id, 9, "gap"), Ok(LineEdit::Unchanged));
-    // Clearing a line deletes it.
-    assert_eq!(book.set_line(id, 0, ""), Ok(LineEdit::Changed));
-    assert_eq!(lines(&book, id), ["oat milk", "bread"]);
-    assert_eq!(book.set_line(99, 0, "x"), Err(NoteError::Missing));
+    assert_eq!(book.set_item(id, 2, "  "), Ok(Edit::Unchanged));
+    assert_eq!(book.set_item(id, 9, "gap"), Ok(Edit::Unchanged));
+    // Clearing an item deletes it but keeps the note.
+    assert_eq!(book.set_item(id, 0, ""), Ok(Edit::Changed));
+    assert_eq!(items(&book, id), ["bread"]);
+    assert_eq!(book.set_item(id, 0, ""), Ok(Edit::Changed));
+    assert_eq!(book.get(id).unwrap().title, "shopping");
+    assert_eq!(book.set_item(99, 0, "x"), Err(NoteError::Missing));
 }
 
 #[test]
-fn clearing_the_last_line_removes_the_note() {
+fn the_title_is_not_an_item_and_clearing_it_only_removes_an_empty_note() {
     let mut book = NoteBook::default();
-    let id = book.add("only line").unwrap();
-    assert_eq!(book.set_line(id, 0, " "), Ok(LineEdit::NoteRemoved));
+    let id = book.add("Yapılacak işler:").unwrap();
+    book.set_item(id, 0, "kargo").unwrap();
+    assert_eq!(items(&book, id), ["kargo"]);
+    assert_eq!(book.set_title(id, "İşler"), Ok(Edit::Changed));
+    assert_eq!(book.get(id).unwrap().title, "İşler");
+    // A checklist keeps its title.
+    assert_eq!(book.set_title(id, " "), Ok(Edit::Unchanged));
+    assert_eq!(book.get(id).unwrap().title, "İşler");
+    book.set_item(id, 0, "").unwrap();
+    assert_eq!(book.set_title(id, ""), Ok(Edit::NoteRemoved));
     assert!(book.get(id).is_none());
-    assert!(book.latest().is_none());
 }
 
 #[test]
-fn lines_are_capped() {
+fn items_are_capped() {
     let mut book = NoteBook::default();
-    let id = book.add("line 0").unwrap();
-    for n in 1..MAX_LINES {
+    let id = book.add("list").unwrap();
+    for n in 0..MAX_ITEMS {
         assert_eq!(
-            book.set_line(id, n, &format!("line {n}")),
-            Ok(LineEdit::Changed)
+            book.set_item(id, n, &format!("item {n}")),
+            Ok(Edit::Changed)
         );
     }
     assert_eq!(
-        book.set_line(id, MAX_LINES, "too many"),
-        Err(NoteError::TooManyLines)
+        book.set_item(id, MAX_ITEMS, "too many"),
+        Err(NoteError::TooManyItems)
     );
+}
+
+#[test]
+fn items_tick_off_and_move() {
+    let mut book = NoteBook::default();
+    let id = book.add("list").unwrap();
+    for (n, text) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        book.set_item(id, n, text).unwrap();
+    }
+    assert_eq!(book.toggle_done(id, 1), Ok(Edit::Changed));
+    assert_eq!(items(&book, id), ["a", "+b", "c", "d"]);
+    assert_eq!(book.toggle_done(id, 1), Ok(Edit::Changed));
+    book.toggle_done(id, 1).unwrap();
+    assert_eq!(book.toggle_done(id, 4), Err(NoteError::Missing));
+    // Down, up and in place.
+    assert_eq!(book.move_item(id, 0, 2), Ok(Edit::Changed));
+    assert_eq!(items(&book, id), ["+b", "c", "a", "d"]);
+    assert_eq!(book.move_item(id, 3, 0), Ok(Edit::Changed));
+    assert_eq!(items(&book, id), ["d", "+b", "c", "a"]);
+    assert_eq!(book.move_item(id, 2, 2), Ok(Edit::Unchanged));
+    assert_eq!(book.move_item(id, 0, 4), Err(NoteError::Missing));
+    assert_eq!(items(&book, id), ["d", "+b", "c", "a"]);
 }
 
 #[test]
@@ -83,7 +123,10 @@ fn an_edited_note_becomes_the_latest() {
     let old = book.add("old").unwrap();
     let new = book.add("new").unwrap();
     assert_eq!(book.latest().map(|note| note.id), Some(new));
-    book.set_line(old, 1, "touched").unwrap();
+    book.set_item(old, 0, "touched").unwrap();
+    assert_eq!(book.latest().map(|note| note.id), Some(old));
+    book.set_item(new, 0, "x").unwrap();
+    book.toggle_done(old, 0).unwrap();
     assert_eq!(book.latest().map(|note| note.id), Some(old));
     assert!(book.remove(old));
     assert!(!book.remove(old));
@@ -91,13 +134,26 @@ fn an_edited_note_becomes_the_latest() {
 }
 
 #[test]
-fn json_round_trip_keeps_notes_lines_and_order() {
+fn json_round_trip_keeps_titles_items_ticks_and_order() {
     let mut book = NoteBook::default();
     let a = book.add("babamın doğum günü").unwrap();
-    book.set_line(a, 1, "\"hediye\" al").unwrap();
+    book.set_item(a, 0, "\"hediye\" al").unwrap();
+    book.set_item(a, 1, "pasta").unwrap();
+    book.toggle_done(a, 1).unwrap();
     book.add("second").unwrap();
     let parsed = NoteBook::from_json(&book.to_json()).expect("round trip");
     assert_eq!(parsed, book);
+}
+
+#[test]
+fn version_one_lines_become_a_title_and_items() {
+    let book = NoteBook::from_json(
+        r#"{"version":1,"notes":[{"id":3,"lines":["Yapılacak işler:","kargo"," fatura "]}]}"#,
+    )
+    .expect("version 1");
+    let note = book.get(3).unwrap();
+    assert_eq!(note.title, "Yapılacak işler:");
+    assert_eq!(items(&book, 3), ["kargo", "fatura"]);
 }
 
 #[test]
@@ -106,15 +162,17 @@ fn from_json_rejects_other_files_and_skips_bad_notes() {
     assert_eq!(NoteBook::from_json(r#"{"notes": {}}"#), None);
     let book = NoteBook::from_json(
         r#"{"notes":[
-            {"id":1,"lines":["  a  ","", 5, "b"]},
-            {"id":2,"lines":["  "]},
-            {"lines":["no id"]},
-            {"id":1,"lines":["duplicate id"]}
+            {"id":1,"title":"  a  ","items":[{"text":" x ","done":true},{"text":""},5,{"done":true},{"text":"y"}]},
+            {"id":2,"title":"  "},
+            {"id":4,"lines":["  "]},
+            {"title":"no id"},
+            {"id":1,"title":"duplicate id"}
         ]}"#,
     )
     .expect("valid root");
     assert_eq!(book.notes().len(), 1);
-    assert_eq!(lines(&book, 1), ["a", "b"]);
+    assert_eq!(book.get(1).unwrap().title, "a");
+    assert_eq!(items(&book, 1), ["+x", "y"]);
 }
 
 #[test]
@@ -127,13 +185,15 @@ fn notes_persist_across_restarts() {
     panel.click(NEW_ID, &mut service);
     panel.commit("shopping", &mut service);
     panel.commit("milk", &mut service);
+    panel.click(CHECK_BASE, &mut service);
     panel.click(DONE_ID, &mut service);
 
     let mut restarted = NoteService::with_path(path.clone());
     restarted.load();
     let book = restarted.loaded().expect("loaded");
     assert_eq!(book.notes().len(), 1);
-    assert_eq!(book.notes()[0].lines, ["shopping", "milk"]);
+    assert_eq!(book.notes()[0].title, "shopping");
+    assert_eq!(items(book, book.notes()[0].id), ["+milk"]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -154,56 +214,74 @@ fn corrupt_file_is_set_aside_and_notes_start_empty() {
 }
 
 #[test]
-fn panel_adds_edits_and_deletes_notes() {
+fn panel_adds_edits_renames_reorders_and_deletes() {
     let path = temp_file("panel");
     let mut service = NoteService::with_path(path.clone());
     let mut panel = NotesPanel::default();
 
-    // A new note with an empty first line is not created.
+    // A new note with an empty title is not created.
     panel.click(NEW_ID, &mut service);
     panel.commit("  ", &mut service);
     assert_eq!(service.book().notes().len(), 0);
     panel.commit("first", &mut service);
-    panel.commit("second line", &mut service);
+    panel.commit("one", &mut service);
+    panel.commit("two", &mut service);
     panel.click(DONE_ID, &mut service);
     panel.click(NEW_ID, &mut service);
     panel.commit("other note", &mut service);
     panel.click(DONE_ID, &mut service);
     assert_eq!(service.book().notes().len(), 2);
 
-    // The list is newest first: row 1 is the first note. Edit its second line.
+    // The list is newest first: row 1 is the first note. Edit its second item.
     panel.click(NOTE_BASE + 1, &mut service);
-    panel.click(LINE_BASE + 1, &mut service);
+    panel.click(ITEM_BASE + 1, &mut service);
     panel.commit("edited", &mut service);
-    let first = service.book().latest().unwrap().clone();
-    assert_eq!(first.lines, ["first", "edited"]);
+    let id = service.book().latest().unwrap().id;
+    assert_eq!(items(service.book(), id), ["one", "edited"]);
+
+    // Drag the second item to the top; other groups are ignored.
+    panel.reorder(ITEMS_GROUP, 1, 0, &mut service);
+    panel.reorder(ITEMS_GROUP + 1, 0, 1, &mut service);
+    assert_eq!(items(service.book(), id), ["edited", "one"]);
+
+    // Rename it.
+    panel.click(RENAME_ID, &mut service);
+    panel.commit("renamed", &mut service);
+    assert_eq!(service.book().get(id).unwrap().title, "renamed");
+    assert_eq!(items(service.book(), id), ["edited", "one"]);
 
     // Delete the open note.
     panel.click(DELETE_ID, &mut service);
-    assert!(service.book().get(first.id).is_none());
+    assert!(service.book().get(id).is_none());
     assert_eq!(panel.view, View::List);
     assert_eq!(service.book().notes().len(), 1);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]
-fn panel_spec_shows_lines_and_the_field() {
+fn panel_spec_heads_the_note_with_its_title_and_lists_items_as_checks() {
     let path = temp_file("spec");
     let mut service = NoteService::with_path(path.clone());
     let mut panel = NotesPanel::default();
     panel.click(NEW_ID, &mut service);
+    panel.commit("Yapılacak işler:", &mut service);
     panel.commit("a", &mut service);
     panel.commit("b", &mut service);
+    panel.click(CHECK_BASE + 1, &mut service);
     let spec = panel.spec(service.book(), true);
-    let rows: Vec<&str> = spec
+    assert!(matches!(
+        &spec.blocks[0],
+        FlyoutBlock::HeroHeader { title, .. } if title == "Yapılacak işler:"
+    ));
+    let rows: Vec<(&str, bool)> = spec
         .blocks
         .iter()
         .filter_map(|block| match block {
-            FlyoutBlock::BadgeRow { title, .. } => Some(title.as_str()),
+            FlyoutBlock::CheckRow { text, done, .. } => Some((text.as_str(), *done)),
             _ => None,
         })
         .collect();
-    assert_eq!(rows, ["a", "b"]);
+    assert_eq!(rows, [("a", false), ("b", true)]);
     assert!(
         spec.blocks
             .iter()
@@ -213,7 +291,7 @@ fn panel_spec_shows_lines_and_the_field() {
 }
 
 #[test]
-fn chip_text_shortens_the_latest_first_line() {
+fn chip_text_shortens_the_latest_title() {
     let mut book = NoteBook::default();
     book.add("short").unwrap();
     assert_eq!(chip_text(Some(&book)), "short");

@@ -154,6 +154,90 @@ impl FlyoutState<'_> {
         settling
     }
 
+    /// Starts tracking a press on row `id` of drag group `group` at client `y`.
+    pub(crate) fn begin_row_drag(&mut self, group: u32, id: u32, y: i32) {
+        let Some(from) = self
+            .targets
+            .iter()
+            .filter(|target| target.drag_group == Some(group))
+            .position(|target| target.id == id)
+        else {
+            return;
+        };
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.row_drag = Some(RowDrag {
+            group,
+            id,
+            from,
+            press_y: y,
+            to: None,
+        });
+    }
+
+    /// Moves the keyboard-focused row of a drag group one place up or down and
+    /// keeps the focus on it.
+    pub(crate) fn move_focused_row(&mut self, up: bool) {
+        let Some(target) = self
+            .keyboard_index
+            .and_then(|index| self.targets.get(index))
+        else {
+            return;
+        };
+        let (Some(group), id) = (target.drag_group, target.id) else {
+            return;
+        };
+        // Target indices of the group's rows, in order.
+        let rows = |targets: &[HitTarget]| -> Vec<usize> {
+            (0..targets.len())
+                .filter(|&index| targets[index].drag_group == Some(group))
+                .collect()
+        };
+        let before = rows(&self.targets);
+        let Some(from) = before
+            .iter()
+            .position(|&index| self.targets[index].id == id)
+        else {
+            return;
+        };
+        let to = if up {
+            from.checked_sub(1)
+        } else {
+            Some(from + 1)
+        };
+        let Some(to) = to.filter(|&to| to < before.len()) else {
+            return;
+        };
+        self.dispatch_live(LiveEvent::Reorder { group, from, to });
+        if let Some(&index) = rows(&self.targets).get(to) {
+            self.keyboard_index = Some(index);
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
+    /// Follows the pointer at client `y` once it has moved far enough to be a drag.
+    pub(crate) fn move_row_drag(&mut self, y: i32) {
+        let threshold = (ROW_DRAG_THRESHOLD_DIPS * self.dpi).round() as i32;
+        let rows_y = y + self.scroll_y;
+        let Some(drag) = self.row_drag.as_mut() else {
+            return;
+        };
+        if drag.to.is_none() && (y - drag.press_y).abs() < threshold {
+            return;
+        }
+        let rows = group_rows(&self.targets, drag.group);
+        let to = Some(reorder_drop_index(&rows, drag.from, rows_y));
+        if drag.to != to {
+            drag.to = to;
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
     /// Keeps the animation timer running while hover intensities settle. The timer interval
     /// reuses the flyout animation cadence and is stopped once everything is at rest, so an
     /// idle flyout does not render continuously.
@@ -617,6 +701,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if let Some(ref mut glass) = state.spatial_glass {
                 glass.set_pointer(x as f32, y as f32);
             }
+            if state.row_drag.is_some() {
+                state.move_row_drag(y);
+                return 0;
+            }
             if let Some((sid, rect, seek)) = state.dragging_slider {
                 let ratio = state.slider_ratio(x, rect);
                 let event = if seek {
@@ -854,6 +942,13 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                             }
                         };
                         state.dispatch_live(event);
+                    } else if let Some(group) = target.drag_group
+                        && state.on_live.is_some()
+                    {
+                        if state.editing.is_some() {
+                            state.commit_editing();
+                        }
+                        state.begin_row_drag(group, target.id, y);
                     } else if state.editing.is_some() {
                         state.commit_editing();
                     }
@@ -864,6 +959,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+            // Capture lost mid-drag: the rows keep their order.
+            if state.row_drag.take().is_some() {
+                unsafe {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            }
             if let Some((id, _, is_seek)) = state.dragging_slider.take() {
                 state.sync_dismiss_timer();
                 state.sync_hover_animation();
@@ -876,6 +977,25 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            if let Some(drag) = state.row_drag.take() {
+                unsafe {
+                    let _ = ReleaseCapture();
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                let event = match drag.to {
+                    None => Some(LiveEvent::Click(drag.id)),
+                    Some(to) if to != drag.from => Some(LiveEvent::Reorder {
+                        group: drag.group,
+                        from: drag.from,
+                        to,
+                    }),
+                    Some(_) => None,
+                };
+                if let Some(event) = event {
+                    state.dispatch_live(event);
+                }
+                return 0;
+            }
             if let Some((id, rect, is_seek)) = state.dragging_slider.take() {
                 let x = (lparam as u32 & 0xffff) as i16 as i32;
                 let ratio = state.slider_ratio(x, rect);
@@ -981,6 +1101,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_KEYDOWN if state.keyboard_navigation && !state.closing => {
             match wparam as u16 {
                 VK_TAB => state.focus_next_target(unsafe { GetKeyState(VK_SHIFT as i32) } < 0),
+                // Ctrl+Up/Down moves a focused draggable row, as dragging it would.
+                key @ (VK_UP | VK_DOWN) if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 => {
+                    state.move_focused_row(key == VK_UP);
+                }
                 key @ (VK_RETURN | VK_SPACE | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) => {
                     if (key == VK_RETURN || key == VK_SPACE) && (lparam & (1 << 30)) != 0 {
                         return 0;

@@ -397,6 +397,12 @@ pub enum LiveEvent {
         id: u32,
         ratio: Option<f32>,
     },
+    /// A row of drag group `group` was dragged from index `from` to index `to`.
+    Reorder {
+        group: u32,
+        from: usize,
+        to: usize,
+    },
     /// Text input committed with Enter (numeric inputs are clamped to their bounds).
     TextCommit {
         id: u32,
@@ -507,6 +513,16 @@ pub enum FlyoutBlock {
         id: u32,
         code: String,
         title: String,
+        active: bool,
+    },
+    /// Checklist item: a tick box (`check_id`) and its text (`id`). Rows sharing
+    /// `group` can be dragged into a new order, reported as `LiveEvent::Reorder`.
+    CheckRow {
+        id: u32,
+        check_id: u32,
+        group: u32,
+        text: String,
+        done: bool,
         active: bool,
     },
     /// `AiUsageWidget.SectionHeader`: title + status dot + right dashboard button.

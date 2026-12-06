@@ -1047,3 +1047,60 @@ fn wheel_stepping_clamps_and_ignores_no_op_moves() {
     );
     assert_eq!(FlyoutOptions::default().wheel_slider, None);
 }
+
+#[test]
+fn check_rows_get_a_tick_target_and_a_draggable_row_target() {
+    let row = |n: u32| FlyoutBlock::CheckRow {
+        id: 200 + n,
+        check_id: 300 + n,
+        group: 1,
+        text: format!("item {n}"),
+        done: n == 0,
+        active: false,
+    };
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 300.0,
+        blocks: vec![row(0), row(1), row(2)],
+    };
+    let (_, _, targets) = layout_flyout(&spec, 300, 1.0);
+    let ids: Vec<(u32, Option<u32>)> = targets.iter().map(|t| (t.id, t.drag_group)).collect();
+    assert_eq!(
+        ids,
+        [
+            (300, None),
+            (200, Some(1)),
+            (301, None),
+            (201, Some(1)),
+            (302, None),
+            (202, Some(1)),
+        ]
+    );
+    // The tick box and the row sit side by side without overlapping.
+    assert_eq!(targets[0].rect.right, targets[1].rect.left);
+    assert_eq!(super::layout::group_rows(&targets, 1).len(), 3);
+    assert_eq!(super::layout::group_rows(&targets, 2).len(), 0);
+}
+
+#[test]
+fn a_dragged_row_lands_past_the_rows_whose_middle_it_crosses() {
+    use super::{reorder_drop_index, reorder_line_y};
+    // Three 40 px rows, 4 px apart.
+    let rows = [(0, 40), (44, 84), (88, 128)];
+    // Dragging the first row down.
+    assert_eq!(reorder_drop_index(&rows, 0, 10), 0);
+    assert_eq!(reorder_drop_index(&rows, 0, 70), 1);
+    assert_eq!(reorder_drop_index(&rows, 0, 500), 2);
+    // Dragging the last row up.
+    assert_eq!(reorder_drop_index(&rows, 2, 100), 2);
+    assert_eq!(reorder_drop_index(&rows, 2, 50), 1);
+    assert_eq!(reorder_drop_index(&rows, 2, -20), 0);
+    // The line sits in the gap the row would drop into.
+    assert_eq!(reorder_line_y(&rows, 0, 0, 4), None);
+    assert_eq!(reorder_line_y(&rows, 0, 2, 4), Some(130));
+    assert_eq!(reorder_line_y(&rows, 2, 0, 4), Some(-2));
+    assert_eq!(reorder_line_y(&rows, 2, 1, 4), Some(42));
+    assert_eq!(reorder_line_y(&rows, 0, 3, 4), None);
+}

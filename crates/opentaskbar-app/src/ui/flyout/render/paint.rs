@@ -50,6 +50,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let row_drag = self.row_drag;
         let marquee_elapsed = now.saturating_duration_since(self.hover_since);
         let mut marquee_running = false;
         let dragging_slider = self.dragging_slider;
@@ -138,6 +139,15 @@ impl FlyoutState<'_> {
         let sel_fill = d2d_rgba(pal.selected_fill, 1.0);
         let sel_stroke = d2d_rgba(pal.selected_stroke, 1.0);
         let sel_fg = d2d_rgba(pal.selected_fg, 1.0);
+        let success = d2d_rgba(pal.success, 1.0);
+        let on_success = d2d_rgba(
+            if is_dark {
+                (0x10, 0x1a, 0x16)
+            } else {
+                (0xff, 0xff, 0xff)
+            },
+            1.0,
+        );
         let primary_fill = if themed {
             d2d_rgba(pal.accent, if is_dark { 0.30 } else { 1.0 })
         } else if is_dark {
@@ -1104,6 +1114,89 @@ impl FlyoutState<'_> {
                                 accent,
                             );
                         }
+                        y += h + s(4.0);
+                    }
+                    FlyoutBlock::CheckRow {
+                        id,
+                        check_id,
+                        text,
+                        done,
+                        active,
+                        ..
+                    } => {
+                        let h = s(38.0);
+                        let hf = h as f32;
+                        let dragged =
+                            row_drag.is_some_and(|drag| drag.id == *id && drag.to.is_some());
+                        let hovered = hovered_id == Some(*id) || dragged;
+                        if hovered || *active {
+                            d2d.fill_rrect_bordered(
+                                pad_f,
+                                yf,
+                                pad_f + content_wf,
+                                yf + hf,
+                                pill_r,
+                                if hovered { hover_bg } else { card_bg },
+                                if *active || dragged {
+                                    sel_stroke
+                                } else {
+                                    subtle_border
+                                },
+                                1.0,
+                            );
+                        }
+                        // Tick box: an empty rounded square, or a green one with a tick.
+                        let box_sz = sf(18.0);
+                        let bx = pad_f + sf(10.0);
+                        let by = yf + (hf - box_sz) * 0.5;
+                        let box_hot =
+                            hovered_id == Some(*check_id) || focused_id == Some(*check_id);
+                        if *done {
+                            d2d.fill_rrect(bx, by, bx + box_sz, by + box_sz, sf(5.0), success);
+                            d2d.draw_glyph(
+                                '\u{E73E}',
+                                d2d_rect(bx, by, bx + box_sz, by + box_sz),
+                                sf(11.0),
+                                on_success,
+                            );
+                        } else {
+                            d2d.stroke_rrect(
+                                bx,
+                                by,
+                                bx + box_sz,
+                                by + box_sz,
+                                sf(5.0),
+                                if box_hot { success } else { border_col },
+                                if box_hot { 2.0 } else { 1.5 },
+                            );
+                        }
+                        let text_l = pad_f + sf(CHECK_BOX_HIT_DIPS);
+                        let handle_w = sf(26.0);
+                        d2d.draw_text(
+                            text,
+                            d2d_rect(text_l, yf, pad_f + content_wf - handle_w, yf + hf),
+                            sf(12.5),
+                            if *active {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_NORMAL
+                            },
+                            TextAlign::Left,
+                            if *done { muted_fg } else { text_fg },
+                            false,
+                        );
+                        // Drag handle (`GripperBarHorizontal`).
+                        d2d.draw_glyph(
+                            '\u{E76F}',
+                            d2d_rect(
+                                pad_f + content_wf - handle_w,
+                                yf,
+                                pad_f + content_wf - sf(6.0),
+                                yf + hf,
+                            ),
+                            sf(12.0),
+                            if hovered { text_fg } else { muted_fg },
+                        );
                         y += h + s(4.0);
                     }
                     FlyoutBlock::StatusHeader {
@@ -2269,6 +2362,22 @@ impl FlyoutState<'_> {
                     }
                     FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
                 }
+            }
+            // Where a dragged row would land.
+            if let Some(drag) = row_drag
+                && let Some(to) = drag.to
+                && let Some(line_y) =
+                    reorder_line_y(&group_rows(targets, drag.group), drag.from, to, s(4.0))
+            {
+                let ly = (line_y - scroll_y) as f32;
+                d2d.draw_line(
+                    pad_f + sf(4.0),
+                    ly,
+                    pad_f + content_wf - sf(4.0),
+                    ly,
+                    accent,
+                    sf(2.0),
+                );
             }
             if let Some(index) = keyboard_index
                 && let Some(t) = targets.get(index)

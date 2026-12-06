@@ -279,6 +279,9 @@ impl WidgetRuntime {
                         LiveEvent::TextCommit { text, .. } => {
                             panel.commit(&text, &mut self.sticky_notes);
                         }
+                        LiveEvent::Reorder { group, from, to } => {
+                            panel.reorder(group, from, to, &mut self.sticky_notes);
+                        }
                         _ => {}
                     }
                     LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
