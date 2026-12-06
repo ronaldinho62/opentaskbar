@@ -64,6 +64,7 @@ fn applying_a_preset_writes_its_look_and_keeps_user_content() {
         installed_widgets: vec!["Clock".to_owned()],
         custom_dock_hotkey: Some("Ctrl+Alt+Q".to_owned()),
         weather_city: "Istanbul".to_owned(),
+        dock_bottom_gap_pixels: 0,
         ..DockSettings::default()
     };
 
@@ -81,7 +82,10 @@ fn applying_a_preset_writes_its_look_and_keeps_user_content() {
     assert_eq!(settings.dock_opacity, 0.14);
     assert_eq!(settings.glass_edge_glow, 0.95);
     assert_eq!(settings.dock_corner_radius, None);
-    assert_eq!(settings.dock_bottom_gap_pixels, 8);
+    assert_eq!(
+        settings.dock_bottom_gap_pixels, 0,
+        "the distance to the screen edge is the user's, not the preset's"
+    );
     assert_eq!(settings.dock_border_thickness, 1.0);
     assert_eq!(settings.dock_border_color, None);
     assert_eq!(
@@ -230,40 +234,66 @@ fn presets_reference_locale_keys_that_all_catalogs_carry() {
 }
 
 #[test]
-fn clicking_the_active_preset_again_returns_to_the_default_look() {
-    let stock = DockSettings::default();
+fn clicking_the_active_preset_again_returns_to_the_users_own_look() {
     let mut settings = DockSettings {
         user_pinned_apps: vec!["C:/a.exe".to_owned()],
+        dock_bottom_gap_pixels: 0,
+        dock_opacity: 0.9,
+        dock_background: SurfaceBackground::Solid,
+        dock_border_color: Some("#112233".to_owned()),
         ..DockSettings::default()
     };
+    let before = settings.clone();
     let rose = find_shell_preset("rose_pine").expect("preset");
     let dock_like = find_shell_preset("dock_like").expect("preset");
+    let fluent = find_shell_preset("fluent_glass").expect("preset");
 
     toggle_shell_preset(&mut settings, rose);
     assert_eq!(settings.active_shell_preset.as_deref(), Some("rose_pine"));
-    // Another preset switches instead of resetting.
+    // Another preset switches instead of resetting, and never moves the dock.
     toggle_shell_preset(&mut settings, dock_like);
     assert_eq!(settings.active_shell_preset.as_deref(), Some("dock_like"));
+    toggle_shell_preset(&mut settings, fluent);
+    assert_eq!(settings.dock_bottom_gap_pixels, 0);
     toggle_shell_preset(&mut settings, rose);
     toggle_shell_preset(&mut settings, rose);
 
     assert_eq!(settings.active_shell_preset, None);
-    assert_eq!(settings.dock_shell_style, stock.dock_shell_style);
-    assert_eq!(settings.dock_corner_style, stock.dock_corner_style);
-    assert_eq!(settings.dock_background, stock.dock_background);
-    assert_eq!(settings.glass_rim_style, stock.glass_rim_style);
-    assert_eq!(settings.dock_opacity, stock.dock_opacity);
-    assert_eq!(settings.dock_border_color, stock.dock_border_color);
+    assert_eq!(settings.dock_shell_style, before.dock_shell_style);
+    assert_eq!(settings.dock_corner_style, before.dock_corner_style);
+    assert_eq!(settings.dock_background, SurfaceBackground::Solid);
+    assert_eq!(settings.glass_rim_style, before.glass_rim_style);
+    assert_eq!(settings.dock_opacity, 0.9);
+    assert_eq!(settings.dock_border_color.as_deref(), Some("#112233"));
+    assert_eq!(settings.dock_bottom_gap_pixels, 0);
     assert_eq!(
-        settings.dock_bottom_gap_pixels,
-        stock.dock_bottom_gap_pixels
-    );
-    assert!(
-        !settings.extra.contains_key("ThemeTokens"),
-        "preset token overrides are released"
+        settings.extra, before.extra,
+        "preset token overrides and the saved look are released"
     );
     assert_eq!(settings.validate().len(), 0);
     assert_eq!(settings.user_pinned_apps, vec!["C:/a.exe".to_owned()]);
+}
+
+#[test]
+fn clearing_without_a_saved_look_falls_back_to_the_stock_look() {
+    let stock = DockSettings::default();
+    let rose = find_shell_preset("rose_pine").expect("preset");
+    // A preset applied by an older build left no saved look behind.
+    let mut settings = DockSettings {
+        dock_bottom_gap_pixels: 0,
+        ..DockSettings::default()
+    };
+    apply_shell_preset(&mut settings, rose);
+    settings.extra.remove("ShellPresetRestore");
+
+    clear_shell_preset(&mut settings);
+
+    assert_eq!(settings.active_shell_preset, None);
+    assert_eq!(settings.dock_background, stock.dock_background);
+    assert_eq!(settings.dock_opacity, stock.dock_opacity);
+    assert_eq!(settings.dock_border_color, stock.dock_border_color);
+    assert_eq!(settings.dock_bottom_gap_pixels, 0);
+    assert!(!settings.extra.contains_key("ThemeTokens"));
 }
 
 #[test]

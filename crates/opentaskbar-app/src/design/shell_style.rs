@@ -51,8 +51,6 @@ pub struct ShellPreset {
     pub radius_dips: Option<i32>,
     /// Gap between split islands in DIPs (`0..=200`).
     pub gap_dips: i32,
-    /// Dock bottom margin in DIPs (`None` = default 6 px gap).
-    pub bottom_margin: Option<i32>,
     /// Border thickness override (`None` = default 1.0 DIP hairline).
     pub border_thickness: Option<f64>,
     /// `#RRGGBB` border override (`None` = themed stroke).
@@ -89,7 +87,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: None,
         gap_dips: 22,
-        bottom_margin: Some(8),
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -116,7 +113,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: None,
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -143,7 +139,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(24),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -170,7 +165,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(10),
         gap_dips: 12,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -197,7 +191,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(20),
         gap_dips: 16,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -224,7 +217,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(10),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -251,7 +243,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(12),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -278,7 +269,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(10),
         gap_dips: 14,
-        bottom_margin: Some(10),
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -305,7 +295,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.12,
         radius_dips: Some(0),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -332,7 +321,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: None,
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -359,7 +347,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(10),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: Some(1.25),
         border_color: Some("#c4a7e7"),
         dock_bg_override: Some("#232136"),
@@ -386,7 +373,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(6),
         gap_dips: 10,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -413,7 +399,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: None,
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -440,7 +425,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(8),
         gap_dips: 10,
-        bottom_margin: None,
         border_thickness: Some(0.0),
         border_color: None,
         dock_bg_override: None,
@@ -467,7 +451,6 @@ pub const SHELL_PRESETS: &[ShellPreset] = &[
         noise: 0.0,
         radius_dips: Some(8),
         gap_dips: 14,
-        bottom_margin: None,
         border_thickness: None,
         border_color: None,
         dock_bg_override: None,
@@ -481,10 +464,80 @@ pub fn find_shell_preset(id: &str) -> Option<&'static ShellPreset> {
     SHELL_PRESETS.iter().find(|preset| preset.id == id)
 }
 
+/// `extra` key holding the user's own look from before the first preset, so undoing a
+/// preset brings it back instead of the stock defaults.
+const USER_LOOK_KEY: &str = "ShellPresetRestore";
+
+/// Copies the look fields between `DockSettings` and a JSON map in both directions.
+/// Every field listed here is one [`apply_shell_preset`] writes; the bottom gap is not
+/// among them, as presets never move the dock away from the screen edge.
+macro_rules! look_fields {
+    ($mode:ident, $settings:expr, $map:expr) => {
+        look_fields!(@each $mode, $settings, $map,
+            "DockShellStyle" => dock_shell_style,
+            "DockCornerStyle" => dock_corner_style,
+            "IslandGapDips" => island_gap_dips,
+            "IconContainerStyle" => icon_container_style,
+            "IconContainerOpacity" => icon_container_opacity,
+            "ActiveIndicatorStyle" => active_indicator_style,
+            "GlassRimStyle" => glass_rim_style,
+            "GlassNoise" => glass_noise,
+            "DockBackground" => dock_background,
+            "GlassBlurSigma" => glass_blur_sigma,
+            "GlassSaturation" => glass_saturation,
+            "GlassEdgeGlow" => glass_edge_glow,
+            "DockOpacity" => dock_opacity,
+            "DockCornerRadius" => dock_corner_radius,
+            "DockBorderThickness" => dock_border_thickness,
+            "DockBorderColor" => dock_border_color,
+            "Theme" => theme
+        )
+    };
+    (@each save, $settings:expr, $map:expr, $($key:literal => $field:ident),*) => {
+        $(
+            if let Ok(value) = serde_json::to_value(&$settings.$field) {
+                $map.insert($key.to_owned(), value);
+            }
+        )*
+    };
+    (@each restore, $settings:expr, $map:expr, $($key:literal => $field:ident),*) => {
+        $(
+            if let Some(value) = $map.get($key)
+                && let Ok(parsed) = serde_json::from_value(value.clone())
+            {
+                $settings.$field = parsed;
+            }
+        )*
+    };
+}
+
+/// Records the user's current look under [`USER_LOOK_KEY`] (fields and preset-owned brushes).
+fn save_user_look(settings: &mut DockSettings) {
+    let mut look = Map::new();
+    look_fields!(save, settings, look);
+    let tokens = settings.extra.get("ThemeTokens").and_then(Value::as_object);
+    for key in ["DockMaterial", "AccentBrush"] {
+        let value = tokens.and_then(|map| map.get(key)).cloned();
+        look.insert(key.to_owned(), value.unwrap_or(Value::Null));
+    }
+    settings
+        .extra
+        .insert(USER_LOOK_KEY.to_owned(), Value::Object(look));
+}
+
+/// Drops the recorded pre-preset look (the user moved on to a hand-tuned or legacy look).
+pub fn forget_user_look(settings: &mut DockSettings) {
+    settings.extra.remove(USER_LOOK_KEY);
+}
+
 /// Writes every look-related `DockSettings` field from `preset` and records the
 /// preset ID in `active_shell_preset`. Pins, widgets, hotkeys, profiles and all
-/// other user content are never touched.
+/// other user content are never touched. The user's own look is recorded first (once,
+/// while no preset is active) so [`clear_shell_preset`] can bring it back.
 pub fn apply_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
+    if settings.active_shell_preset.is_none() || !settings.extra.contains_key(USER_LOOK_KEY) {
+        save_user_look(settings);
+    }
     settings.dock_shell_style = preset.shell;
     settings.dock_corner_style = preset.corner;
     settings.island_gap_dips = preset.gap_dips;
@@ -503,8 +556,8 @@ pub fn apply_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
     // Presets fully own the border; `None` restores the stock hairline.
     settings.dock_border_thickness = preset.border_thickness.unwrap_or(1.0);
     settings.dock_border_color = preset.border_color.map(str::to_owned);
-    // `None` restores the stock 6 px bottom gap (`DockSettings::default()`).
-    settings.dock_bottom_gap_pixels = preset.bottom_margin.unwrap_or(6);
+    // `dock_bottom_gap_pixels` is deliberately left alone: the distance to the screen
+    // edge is the user's layout choice, not part of a look.
     if let Some(theme) = preset.app_theme {
         settings.theme = theme;
     }
@@ -525,16 +578,30 @@ pub fn toggle_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
     }
 }
 
-/// Undoes [`apply_shell_preset`]: every look field it writes returns to the
-/// stock `DockSettings::default()` value and no preset is active. The app
-/// theme is reset only when the active preset had set it.
+/// Undoes [`apply_shell_preset`]: every look field it writes returns to the user's
+/// look from before the first preset (or to the stock `DockSettings::default()` value
+/// when none was recorded) and no preset is active. The app theme is reset only when
+/// the active preset had set it.
 pub fn clear_shell_preset(settings: &mut DockSettings) {
-    let stock = DockSettings::default();
     let preset_set_theme = settings
         .active_shell_preset
         .as_deref()
         .and_then(find_shell_preset)
         .is_some_and(|preset| preset.app_theme.is_some());
+    if let Some(Value::Object(look)) = settings.extra.remove(USER_LOOK_KEY) {
+        let theme = settings.theme;
+        look_fields!(restore, settings, look);
+        if !preset_set_theme {
+            // A theme the user picked while the preset was active stays.
+            settings.theme = theme;
+        }
+        let brush = |key: &str| look.get(key).and_then(Value::as_str).map(str::to_owned);
+        let (dock_bg, accent) = (brush("DockMaterial"), brush("AccentBrush"));
+        sync_preset_tokens(&mut settings.extra, dock_bg.as_deref(), accent.as_deref());
+        settings.active_shell_preset = None;
+        return;
+    }
+    let stock = DockSettings::default();
     settings.dock_shell_style = stock.dock_shell_style;
     settings.dock_corner_style = stock.dock_corner_style;
     settings.island_gap_dips = stock.island_gap_dips;
@@ -551,7 +618,6 @@ pub fn clear_shell_preset(settings: &mut DockSettings) {
     settings.dock_corner_radius = stock.dock_corner_radius;
     settings.dock_border_thickness = stock.dock_border_thickness;
     settings.dock_border_color = stock.dock_border_color;
-    settings.dock_bottom_gap_pixels = stock.dock_bottom_gap_pixels;
     if preset_set_theme {
         settings.theme = stock.theme;
     }

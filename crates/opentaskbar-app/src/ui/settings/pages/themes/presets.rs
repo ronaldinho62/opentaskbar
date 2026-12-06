@@ -33,7 +33,6 @@ impl SettingsView {
             self.settings.dock_corner_radius = None;
             self.settings.dock_border_thickness = 1.0;
             self.settings.dock_border_color = None;
-            self.settings.dock_bottom_gap_pixels = 6;
             let mut tokens = self
                 .settings
                 .extra
@@ -193,6 +192,7 @@ impl SettingsView {
         self.settings.glass_rim_style = GlassRimStyle::Sheen;
         self.settings.glass_noise = 0.0;
         self.settings.active_shell_preset = None;
+        crate::design::shell_style::forget_user_look(&mut self.settings);
         self.apply_theme_change(Some(window), false, cx);
     }
 }
