@@ -41,13 +41,13 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowRect,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetPropW, GetWindowRect,
     GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindow, KillTimer, MSG, MSGFLT_ALLOW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_CONTEXTMENU, WM_COPYDATA,
-    WM_DESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::tray_host;
@@ -771,10 +771,32 @@ unsafe extern "system" fn explorer_zorder_event(
     }
 }
 
+/// Window property naming the taskband; `ITaskbarList::HrInit` reads it from
+/// the first `Shell_TrayWnd` it finds, which is the spy while it sits on top.
+const TASKBAND_PROP: &str = "TaskbandHWND";
+
+/// Copies Explorer's taskband property onto the spy so `ITaskbarList` (taskbar
+/// buttons, progress, and apps that set up media controls with it) keeps
+/// working while the spy is the `Shell_TrayWnd` apps find first.
+fn mirror_taskband_prop(spy_hwnd: HWND, explorer_hwnd: HWND) {
+    let name = wide(TASKBAND_PROP);
+    // SAFETY: both handles are live `Shell_TrayWnd` windows and `name` is a
+    // NUL-terminated wide string that outlives the calls.
+    unsafe {
+        let band = GetPropW(explorer_hwnd, name.as_ptr());
+        if band.is_null() {
+            RemovePropW(spy_hwnd, name.as_ptr());
+        } else if GetPropW(spy_hwnd, name.as_ptr()) != band {
+            SetPropW(spy_hwnd, name.as_ptr(), band);
+        }
+    }
+}
+
 fn mirror_explorer_rect(spy_hwnd: HWND) {
     let Some(explorer) = native_tray::find() else {
         return;
     };
+    mirror_taskband_prop(spy_hwnd, explorer.hwnd as HWND);
     let mut rc = RECT::default();
     // SAFETY: `explorer.hwnd` is a validated Explorer `Shell_TrayWnd` handle.
     if unsafe { GetWindowRect(explorer.hwnd as HWND, &raw mut rc) } != 0 {
@@ -906,6 +928,9 @@ unsafe extern "system" fn spy_wnd_proc(
         }
         WM_DESTROY => {
             SPY_HWND.store(0, Ordering::Release);
+            let name = wide(TASKBAND_PROP);
+            // SAFETY: a window's properties must be removed before it is destroyed.
+            unsafe { RemovePropW(hwnd, name.as_ptr()) };
             // SAFETY: exits the spy thread's `GetMessageW` loop.
             unsafe { PostQuitMessage(0) };
             0
