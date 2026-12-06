@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Verfügbares Guthaben",
     "AiUsageBalanceLeft": "{0} übrig",
     "AiUsageConfigured": "KI-Anbieter konfiguriert",
+    "AiUsageClaudeExpired": "Sitzung abgelaufen · zum Erneuern klicken",
+    "AiUsageClaudeRenewing": "Sitzung wird erneuert…",
     "AiUsageFullRefresh": "Nutzung aktualisieren",
     "AiUsageFullRefreshAll": "Alle Nutzung aktualisieren",
     "AiUsageLiveUsageNote": "Live-Nutzungsdaten",

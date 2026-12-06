@@ -244,7 +244,10 @@ impl WidgetRuntime {
             let spec = ai_flyout::build_ai_flyout(ai.id, &snap, &detail, settings, is_dark);
             match show_primary(spec) {
                 Some(1) => pins::launch(ai.dashboard_url.to_owned()),
-                Some(2) => telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true),
+                Some(2) => {
+                    self.renew_claude_session_on_click(ai.id);
+                    telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
+                }
                 Some(3) => self.refresh_ai_full(ai.id),
                 _ => {}
             }

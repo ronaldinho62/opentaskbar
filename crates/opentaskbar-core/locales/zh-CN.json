@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "可用余额",
     "AiUsageBalanceLeft": "剩余 {0}",
     "AiUsageConfigured": "AI 提供商已配置",
+    "AiUsageClaudeExpired": "会话已过期 · 点击续期",
+    "AiUsageClaudeRenewing": "正在续期会话…",
     "AiUsageFullRefresh": "刷新使用量",
     "AiUsageFullRefreshAll": "刷新所有使用量",
     "AiUsageLiveUsageNote": "实时使用数据",

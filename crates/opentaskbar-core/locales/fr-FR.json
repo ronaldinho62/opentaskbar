@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Solde disponible",
     "AiUsageBalanceLeft": "{0} restants",
     "AiUsageConfigured": "Fournisseur IA configuré",
+    "AiUsageClaudeExpired": "Session expirée · cliquez pour renouveler",
+    "AiUsageClaudeRenewing": "Renouvellement de la session…",
     "AiUsageFullRefresh": "Actualiser l'utilisation",
     "AiUsageFullRefreshAll": "Actualiser toute l'utilisation",
     "AiUsageLiveUsageNote": "Données d'utilisation en direct",

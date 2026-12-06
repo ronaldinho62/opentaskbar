@@ -104,6 +104,28 @@ impl WidgetRuntime {
             .is_ok_and(|retry_at| retry_at.get(id).is_none_or(|at| Instant::now() >= *at))
     }
 
+    /// A click on the Claude widget renews an expired Claude Code sign-in in the background
+    /// (one hidden, minimal Claude Code request) and then refetches the usage.
+    pub(crate) fn renew_claude_session_on_click(&self, id: &str) {
+        if telemetry::canonical_ai_provider_id(id) != Some("aiusage_claude")
+            || telemetry::claude_session_renewing()
+            || telemetry::claude_session_expired().is_none()
+        {
+            return;
+        }
+        let cache = Arc::clone(&self.ai_usage);
+        let spawned = std::thread::Builder::new()
+            .name("otb-claude-renew".to_owned())
+            .spawn(move || {
+                if telemetry::renew_claude_session() {
+                    telemetry::refresh_ai_provider(&cache, "aiusage_claude", true);
+                }
+            });
+        if spawned.is_err() {
+            opentaskbar_core::log::warn("Claude sign-in renewal thread could not start");
+        }
+    }
+
     /// Fetches `ai_fetch_full` off the UI thread and writes the result into the shared cache.
     /// Concurrent refreshes for the same provider are coalesced.
     pub fn refresh_ai_full(&self, id: &'static str) {

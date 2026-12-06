@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Beschikbaar saldo",
     "AiUsageBalanceLeft": "{0} resterend",
     "AiUsageConfigured": "AI-provider geconfigureerd",
+    "AiUsageClaudeExpired": "Sessie verlopen · klik om te vernieuwen",
+    "AiUsageClaudeRenewing": "Sessie wordt vernieuwd…",
     "AiUsageFullRefresh": "Gebruik vernieuwen",
     "AiUsageFullRefreshAll": "Al het gebruik vernieuwen",
     "AiUsageLiveUsageNote": "Live-gebruiksgegevens",

@@ -1469,6 +1469,7 @@ impl WidgetRuntime {
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             return match action_id {
                 "refresh" => {
+                    self.renew_claude_session_on_click(ai.id);
                     telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
                     self.refresh_ai_full(ai.id);
                     true

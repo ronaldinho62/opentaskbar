@@ -1038,8 +1038,7 @@ pub(crate) fn read_active_claude_token(
     home: &Path,
     now_ms: i64,
 ) -> Option<(String, Option<String>)> {
-    let process = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    claude_config_dirs(claude_config_dir_from_user_environment(), process, home)
+    active_claude_config_dirs(home)
         .iter()
         .find_map(|dir| read_claude_token_in(dir, now_ms))
 }
@@ -1068,6 +1067,118 @@ pub(crate) fn read_claude_token_in(dir: &Path, now_ms: i64) -> Option<(String, O
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     (!token.is_empty()).then(|| (token.to_owned(), plan))
+}
+
+/// Whether the Claude Code config folder `dir` holds a signed-in token that has expired.
+pub(crate) fn claude_token_expired_in(dir: &Path, now_ms: i64) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join(".credentials.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let auth = value.get("claudeAiOauth").unwrap_or(&value);
+    let has_refresh = auth
+        .get("refreshToken")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|token| !token.trim().is_empty());
+    has_refresh && claude_oauth_expired(auth, now_ms)
+}
+
+/// The config folder whose expired Claude sign-in a click can renew: only when no
+/// folder of [`claude_config_dirs`] still holds a live token.
+pub(crate) fn expired_claude_session_dir(
+    dirs: &[PathBuf],
+    live: impl Fn(&Path) -> bool,
+    expired: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if dirs.iter().any(|dir| live(dir)) {
+        return None;
+    }
+    dirs.iter().find(|dir| expired(dir)).cloned()
+}
+
+fn active_claude_config_dirs(home: &Path) -> Vec<PathBuf> {
+    let process = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    claude_config_dirs(claude_config_dir_from_user_environment(), process, home)
+}
+
+/// The Claude Code config folder whose sign-in has expired, when Claude has no live token.
+#[must_use]
+pub fn claude_session_expired() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    if env_token(&["ANTHROPIC_API_KEY"]).is_some() {
+        return None;
+    }
+    let now_ms = unix_now_ms();
+    expired_claude_session_dir(
+        &active_claude_config_dirs(&home),
+        |dir| read_claude_token_in(dir, now_ms).is_some(),
+        |dir| claude_token_expired_in(dir, now_ms),
+    )
+}
+
+/// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.
+fn claude_cli_program() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join(r".local\bin\claude.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("claude"))
+}
+
+static CLAUDE_RENEWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a Claude sign-in renewal started by [`renew_claude_session`] is running.
+#[must_use]
+pub fn claude_session_renewing() -> bool {
+    CLAUDE_RENEWING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Renews an expired Claude Code sign-in by running one minimal, hidden Claude Code
+/// request in that config folder: the CLI refreshes its OAuth token and writes it back,
+/// so the CLI stays the only owner of the refresh token. Blocks up to a minute; call it
+/// off the UI thread. Returns `true` when a live token is readable afterwards.
+pub fn renew_claude_session() -> bool {
+    use std::sync::atomic::Ordering;
+    let Some(dir) = claude_session_expired() else {
+        return false;
+    };
+    if CLAUDE_RENEWING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let child = Command::new(claude_cli_program())
+        .args([
+            "-p",
+            "Reply with OK",
+            "--model",
+            "haiku",
+            "--max-turns",
+            "1",
+        ])
+        .env("CLAUDE_CONFIG_DIR", &dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Ok(mut child) = child {
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if started.elapsed() >= Duration::from_secs(60) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    } else {
+        opentaskbar_core::log::warn("Claude sign-in renewal could not start Claude Code");
+    }
+    CLAUDE_RENEWING.store(false, Ordering::Release);
+    read_claude_token_in(&dir, unix_now_ms()).is_some()
 }
 
 pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)> {

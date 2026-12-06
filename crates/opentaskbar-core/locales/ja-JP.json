@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "利用可能な残高",
     "AiUsageBalanceLeft": "残り {0}",
     "AiUsageConfigured": "AI プロバイダーを設定済み",
+    "AiUsageClaudeExpired": "セッションの有効期限切れ · クリックして更新",
+    "AiUsageClaudeRenewing": "セッションを更新しています…",
     "AiUsageFullRefresh": "使用量を更新",
     "AiUsageFullRefreshAll": "すべての使用量を更新",
     "AiUsageLiveUsageNote": "リアルタイム使用データ",

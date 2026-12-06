@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Доступний баланс",
     "AiUsageBalanceLeft": "Залишилось {0}",
     "AiUsageConfigured": "Постачальника ШІ налаштовано",
+    "AiUsageClaudeExpired": "Сеанс завершився · натисніть, щоб оновити",
+    "AiUsageClaudeRenewing": "Оновлення сеансу…",
     "AiUsageFullRefresh": "Оновити використання",
     "AiUsageFullRefreshAll": "Оновити все використання",
     "AiUsageLiveUsageNote": "Дані про використання наживо",

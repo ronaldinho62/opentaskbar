@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "사용 가능한 잔액",
     "AiUsageBalanceLeft": "{0} 남음",
     "AiUsageConfigured": "AI 공급자가 설정됨",
+    "AiUsageClaudeExpired": "세션 만료 · 클릭하여 갱신",
+    "AiUsageClaudeRenewing": "세션 갱신 중…",
     "AiUsageFullRefresh": "사용량 새로 고침",
     "AiUsageFullRefreshAll": "모든 사용량 새로 고침",
     "AiUsageLiveUsageNote": "실시간 사용 데이터",

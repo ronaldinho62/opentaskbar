@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Kullanılabilir bakiye",
     "AiUsageBalanceLeft": "{0} kaldı",
     "AiUsageConfigured": "AI sağlayıcısı yapılandırıldı",
+    "AiUsageClaudeExpired": "Oturum süresi doldu · yenilemek için tıklayın",
+    "AiUsageClaudeRenewing": "Oturum yenileniyor…",
     "AiUsageFullRefresh": "Kullanımı yenile",
     "AiUsageFullRefreshAll": "Tüm kullanımı yenile",
     "AiUsageLiveUsageNote": "Canlı kullanım verileri",

@@ -475,3 +475,63 @@ fn claude_reads_the_account_of_the_current_config_dir_first() {
         [main, home.join(".claude")]
     );
 }
+
+#[test]
+fn claude_token_counts_as_expired_only_with_a_refresh_token_past_its_deadline() {
+    let dir =
+        std::env::temp_dir().join(format!("opentaskbar-claude-expired-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(".credentials.json");
+    let now = 1_800_000_000_000;
+
+    for (credentials, expected) in [
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1799999999999}}"#,
+            true,
+        ),
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1800003600000}}"#,
+            false,
+        ),
+        // Nothing a renewal could use: no refresh token.
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","expiresAt":1799999999999}}"#,
+            false,
+        ),
+        ("not json", false),
+    ] {
+        std::fs::write(&path, credentials).unwrap();
+        assert_eq!(
+            claude_token_expired_in(&dir, now),
+            expected,
+            "{credentials}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        !claude_token_expired_in(&dir, now),
+        "missing file is not expired"
+    );
+}
+
+#[test]
+fn claude_renewal_targets_the_first_expired_folder_only_without_a_live_token() {
+    let dirs = [PathBuf::from("user"), PathBuf::from("home")];
+    let live = |name: &'static str| move |dir: &Path| dir == Path::new(name);
+    let none = |_: &Path| false;
+
+    assert_eq!(
+        expired_claude_session_dir(&dirs, none, |_| true),
+        Some(PathBuf::from("user"))
+    );
+    assert_eq!(
+        expired_claude_session_dir(&dirs, none, live("home")),
+        Some(PathBuf::from("home"))
+    );
+    // Another folder still signed in: Claude has data, nothing to renew.
+    assert_eq!(
+        expired_claude_session_dir(&dirs, live("home"), |_| true),
+        None
+    );
+    assert_eq!(expired_claude_session_dir(&dirs, none, none), None);
+}

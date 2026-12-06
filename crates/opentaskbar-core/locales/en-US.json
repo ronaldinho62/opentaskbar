@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Available balance",
     "AiUsageBalanceLeft": "{0} left",
     "AiUsageConfigured": "AI provider configured",
+    "AiUsageClaudeExpired": "Session expired · click to renew",
+    "AiUsageClaudeRenewing": "Renewing session…",
     "AiUsageFullRefresh": "Refresh usage",
     "AiUsageFullRefreshAll": "Refresh all usage",
     "AiUsageLiveUsageNote": "Live usage data",

@@ -16,7 +16,7 @@ use opentaskbar_core::settings::DockSettings;
 use crate::design::{self, Rgb};
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
-use super::telemetry::{AiUsageSnapshot, ai_provider_meta};
+use super::telemetry::{self, AiUsageSnapshot, ai_provider_meta};
 
 /// `AiUsageService.Severity` — drives the status dot color in the flyout header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -210,6 +210,12 @@ pub fn build_ai_flyout(
         plan.clone()
     } else if has_data {
         loc::t("AiUsageAccountConnected")
+    } else if id.eq_ignore_ascii_case("aiusage_claude") && telemetry::claude_session_renewing() {
+        loc::t("AiUsageClaudeRenewing")
+    } else if id.eq_ignore_ascii_case("aiusage_claude")
+        && telemetry::claude_session_expired().is_some()
+    {
+        loc::t("AiUsageClaudeExpired")
     } else if snap.has_cred {
         loc::t("AiUsageConfigured")
     } else {

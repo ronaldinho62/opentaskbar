@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Доступный баланс",
     "AiUsageBalanceLeft": "Осталось {0}",
     "AiUsageConfigured": "Поставщик ИИ настроен",
+    "AiUsageClaudeExpired": "Сеанс истёк · нажмите, чтобы обновить",
+    "AiUsageClaudeRenewing": "Обновление сеанса…",
     "AiUsageFullRefresh": "Обновить использование",
     "AiUsageFullRefreshAll": "Обновить всё использование",
     "AiUsageLiveUsageNote": "Данные об использовании в реальном времени",

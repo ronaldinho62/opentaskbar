@@ -1228,6 +1228,8 @@
     "AiUsageAvailableBalance": "Saldo disponible",
     "AiUsageBalanceLeft": "Quedan {0}",
     "AiUsageConfigured": "Proveedor de IA configurado",
+    "AiUsageClaudeExpired": "Sesión caducada · haz clic para renovar",
+    "AiUsageClaudeRenewing": "Renovando sesión…",
     "AiUsageFullRefresh": "Actualizar el uso",
     "AiUsageFullRefreshAll": "Actualizar todo el uso",
     "AiUsageLiveUsageNote": "Datos de uso en vivo",
