@@ -17,7 +17,8 @@ Güncelleme: 2026-12-06
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
 - Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): koyu camda x-k·x² eğrisiyle parlak arka planı kısar, koyu/orta tonları korur (37d2b56a; TableTransfer ve ağaç olmayan grafik Composition'da reddediliyor, hata log.txt'ye yazılır)
 - Temalar alt boşluğa dokunmuyor, geri alma kullanıcının kendi görünümünü (extra.ShellPresetRestore) geri getiriyor (6e008958; upstream #356'ya birleştirildi, #357-#362 yeniden kuruldu)
-- Ses kaydırıcısı (ses/medya/Hızlı Ayarlar) bırakılınca Varsayılan Bip çalıyor, sessizde çalmıyor (59662393); upstream #369 (ayrı PR; #356 birleşirse QS kolu device_picker almalı)
+- Ses kaydırıcısı bırakılınca Varsayılan Bip (59662393); upstream #369 birleşti
+- GPU widget'ı ara ara %100: PDH art arda iki kez okunup büyüğü alınıyordu (~0 ms aralık); artık tek okuma, yalnız ilk sorgu 500 ms bekliyor
 - Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
@@ -27,4 +28,4 @@ Güncelleme: 2026-12-06
 - 12 upstream PR'ın hepsi açıldı: #351 #352 #353 (bağımsız) + #354-#362 üst üste (sırayla birleşmeli). Maintainer yorumlarını takip et. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
-- Kullanıcı denesin: okunurluk kaydırıcısı açık arka planda yeterli mi; mpc-hc tam ekranda Fn+P ile dock gizli kalıyor mu (eski exe: OpenTaskbar.exe.bak-readability)
+- Upstream #350/#351/#363/#365/#369 birleşti; #352 (casus artık live_tray/spy.rs) ve #356-#362 (locale anahtar sayıları, model.rs) çakışıyor, yeniden kurulmalı (onay bekleniyor)

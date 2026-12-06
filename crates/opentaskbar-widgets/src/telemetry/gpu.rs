@@ -110,7 +110,12 @@ pub struct PdhGpu {
     pub(crate) counter: isize,
     /// `u64` backing store keeps the `PDH_FMT_COUNTERVALUE_ITEM_W` array 8-byte aligned.
     pub(crate) buffer: Vec<u64>,
+    /// Whether the rate counter already holds a baseline collection.
+    pub(crate) primed: bool,
 }
+
+/// Wait between a new query's baseline collection and its first rated sample.
+const GPU_PRIME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl PdhGpu {
     pub(crate) fn new() -> Option<Self> {
@@ -133,6 +138,7 @@ impl PdhGpu {
                 query,
                 counter,
                 buffer: vec![0u64; 512],
+                primed: false,
             })
         }
     }
@@ -246,28 +252,24 @@ pub static GPU_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
 
 /// One PDH sample of the GPU engine counter: `(load in [0, 1], busiest engine name)`.
 ///
-/// Non-blocking: a poisoned/contended query or a collection failure yields `None` rather than
-/// stalling a UI frame. A valid but idle GPU yields `Some((0.0, engine))`.
+/// Runs on the background GPU worker: a poisoned/contended query or a collection failure yields
+/// `None`, and only a new query's first sample waits briefly for its baseline. A valid but idle
+/// GPU yields `Some((0.0, engine))`.
 pub fn sample_gpu_pdh() -> Option<(f32, String)> {
     let slot = GPU_QUERY.get_or_init(|| Mutex::new(PdhGpu::new()));
     let mut guard = slot.try_lock().ok()?;
     let best = {
         let query = guard.as_mut()?;
-        // A rate counter's first collection has no baseline; collect twice and keep the larger value.
-        let mut best = (0.0f64, String::new());
-        let mut saw_data = false;
-        for _ in 0..2 {
-            if let Some((value, engine)) = query.read_max() {
-                saw_data = true;
-                if value >= best.0 {
-                    best = (value, engine);
-                }
-            }
+        // The query is long-lived, so each read measures the time since the previous refresh.
+        // Only a brand-new query lacks a baseline: prime it and wait a short, real interval.
+        // Two back-to-back reads would rate the engines over a near-zero window, which
+        // spikes to 100% whenever an engine happened to be busy at that instant.
+        if !query.primed {
+            let _ = query.read_max();
+            query.primed = true;
+            std::thread::sleep(GPU_PRIME_INTERVAL);
         }
-        if !saw_data {
-            return None;
-        }
-        best
+        query.read_max()?
     };
     drop(guard);
     let ratio = (best.0 / 100.0) as f32;
