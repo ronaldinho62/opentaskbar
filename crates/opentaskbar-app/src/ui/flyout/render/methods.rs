@@ -250,6 +250,8 @@ pub fn show_flyout_impl<'a>(
         hover_t: HashMap::new(),
         hover_anim: false,
         hover_frame: Instant::now(),
+        hover_since: Instant::now(),
+        marquee_active: false,
         dragging_slider: None,
         editing: None,
         keyboard_index: None,

@@ -50,6 +50,8 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let marquee_elapsed = now.saturating_duration_since(self.hover_since);
+        let mut marquee_running = false;
         let dragging_slider = self.dragging_slider;
         let editing_state = &self.editing;
         let keyboard_index = self.keyboard_index;
@@ -2155,20 +2157,67 @@ impl FlyoutState<'_> {
                                     sf(14.5),
                                     icon_fg,
                                 );
-                                d2d.draw_text(
-                                    label,
-                                    d2d_rect(
-                                        left + sf(4.0),
-                                        top + sf(28.0),
-                                        left + bwf - sf(4.0),
-                                        top + bhf - sf(4.0),
-                                    ),
-                                    sf(10.0),
-                                    DWRITE_FONT_WEIGHT_MEDIUM,
-                                    TextAlign::Center,
-                                    if hot || *active { text_fg } else { muted_fg },
-                                    false,
+                                let label_rect = d2d_rect(
+                                    left + sf(4.0),
+                                    top + sf(28.0),
+                                    left + bwf - sf(4.0),
+                                    top + bhf - sf(4.0),
                                 );
+                                let label_fg = if hot || *active { text_fg } else { muted_fg };
+                                // A hovered label that does not fit scrolls instead of
+                                // staying cut short (unless motion is reduced).
+                                let overflow = if hovered_id == Some(*id) && hover_ms > 0 {
+                                    d2d.measure_text_width(
+                                        label,
+                                        sf(10.0),
+                                        DWRITE_FONT_WEIGHT_MEDIUM,
+                                        false,
+                                    )
+                                    .map_or(0.0, |width| {
+                                        width - (label_rect.right - label_rect.left)
+                                    })
+                                } else {
+                                    0.0
+                                };
+                                if overflow > sf(0.5) {
+                                    marquee_running = true;
+                                    let offset =
+                                        sf(marquee_offset_dips(overflow / dpi, marquee_elapsed));
+                                    let start = label_rect.left - offset;
+                                    unsafe {
+                                        d2d.target().PushAxisAlignedClip(
+                                            &label_rect,
+                                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                        );
+                                    }
+                                    d2d.draw_text(
+                                        label,
+                                        d2d_rect(
+                                            start,
+                                            label_rect.top,
+                                            label_rect.right + overflow + sf(1.0) - offset,
+                                            label_rect.bottom,
+                                        ),
+                                        sf(10.0),
+                                        DWRITE_FONT_WEIGHT_MEDIUM,
+                                        TextAlign::Left,
+                                        label_fg,
+                                        false,
+                                    );
+                                    unsafe {
+                                        d2d.target().PopAxisAlignedClip();
+                                    }
+                                } else {
+                                    d2d.draw_text(
+                                        label,
+                                        label_rect,
+                                        sf(10.0),
+                                        DWRITE_FONT_WEIGHT_MEDIUM,
+                                        TextAlign::Center,
+                                        label_fg,
+                                        false,
+                                    );
+                                }
                             }
                             let rows = buttons.len().div_ceil(cols as usize) as i32;
                             y += rows * bh + (rows - 1).max(0) * gap + s(6.0);
@@ -2274,6 +2323,10 @@ impl FlyoutState<'_> {
             }
         };
         paint_buffered_d2d(self.hwnd, &mut self.buffer, self.dcomp_fg.as_mut(), draw);
+        self.marquee_active = marquee_running;
+        if marquee_running {
+            self.sync_hover_animation();
+        }
     }
 }
 

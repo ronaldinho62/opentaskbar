@@ -637,6 +637,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 .any(|t| Some(t.id) == hit && t.is_slider);
             if hit != state.hovered_id {
                 state.hovered_id = hit;
+                state.hover_since = Instant::now();
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -708,7 +709,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if state.animating {
                 state.step_animation();
             }
-            if state.hover_anim && !state.step_hover_animation() {
+            if state.hover_anim && state.marquee_active {
+                state.step_hover_animation();
+                unsafe {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            } else if state.hover_anim && !state.step_hover_animation() {
                 state.hover_anim = false;
                 if !state.animating {
                     unsafe {

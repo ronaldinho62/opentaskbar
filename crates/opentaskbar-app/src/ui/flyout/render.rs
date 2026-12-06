@@ -63,6 +63,11 @@ pub struct FlyoutState<'a> {
     /// (stopped once every value settles; no continuous timer while idle).
     pub(crate) hover_anim: bool,
     pub(crate) hover_frame: Instant,
+    /// When the pointer last moved onto another target; a hovered label that does not
+    /// fit scrolls from this moment.
+    pub(crate) hover_since: Instant,
+    /// Set by `paint` while a hovered label scrolls, so the animation timer keeps running.
+    pub(crate) marquee_active: bool,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
     pub(crate) dragging_slider: Option<(u32, RECT, bool)>,
     /// In-place C2 `TextInput` editor: `(id, buffer)`.

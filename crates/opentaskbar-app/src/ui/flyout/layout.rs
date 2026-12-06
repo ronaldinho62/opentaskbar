@@ -157,6 +157,23 @@ pub fn wheel_next_ratio(current: f32, step: f32, wheel_delta: i16) -> Option<f32
     (next.is_finite() && (next - current).abs() > f32::EPSILON).then_some(next)
 }
 
+/// How long a scrolling label rests at each end before moving on.
+const MARQUEE_HOLD_SECS: f32 = 0.8;
+/// How fast a scrolling label moves, in DIPs per second.
+const MARQUEE_DIPS_PER_SEC: f32 = 30.0;
+
+/// How far a hovered label that is `overflow` DIPs too wide has scrolled left after
+/// `elapsed`: it rests at the start, scrolls to its end, rests there and starts over.
+pub fn marquee_offset_dips(overflow: f32, elapsed: Duration) -> f32 {
+    if !overflow.is_finite() || overflow <= 0.0 {
+        return 0.0;
+    }
+    let travel = overflow / MARQUEE_DIPS_PER_SEC;
+    let cycle = travel + 2.0 * MARQUEE_HOLD_SECS;
+    let at = elapsed.as_secs_f32() % cycle;
+    ((at - MARQUEE_HOLD_SECS) * MARQUEE_DIPS_PER_SEC).clamp(0.0, overflow)
+}
+
 #[inline]
 pub const fn rect_i32(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT {

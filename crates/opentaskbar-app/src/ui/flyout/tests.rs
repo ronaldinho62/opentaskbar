@@ -1011,6 +1011,22 @@ fn seek_drag_uses_start_and_end_events_for_the_media_timeline() {
 }
 
 #[test]
+fn marquee_rests_scrolls_to_the_end_and_starts_over() {
+    use super::marquee_offset_dips;
+    let at = |ms: u64| marquee_offset_dips(30.0, Duration::from_millis(ms));
+    let near = |ms: u64, dips: f32| (at(ms) - dips).abs() < 0.01;
+    // Rests at the start, then scrolls 30 DIPs a second.
+    assert!(near(0, 0.0) && near(700, 0.0));
+    assert!(near(1300, 15.0));
+    // Rests at the end, then starts over.
+    assert!(near(1900, 30.0) && near(2500, 30.0));
+    assert!(near(2700, 0.0));
+    // A label that fits never moves.
+    assert_eq!(marquee_offset_dips(0.0, Duration::from_secs(3)), 0.0);
+    assert_eq!(marquee_offset_dips(f32::NAN, Duration::from_secs(3)), 0.0);
+}
+
+#[test]
 fn wheel_stepping_clamps_and_ignores_no_op_moves() {
     use super::wheel_next_ratio;
 
