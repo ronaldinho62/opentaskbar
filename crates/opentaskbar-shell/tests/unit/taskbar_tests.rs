@@ -200,3 +200,12 @@ fn end_replacement_order_tears_down_session_before_restore() {
     assert!(src.contains("pub fn end_replacement() {\n    finish_replacement(true);"));
     assert!(src.contains("pub(crate) fn abort_replacement() {\n    finish_replacement(false);"));
 }
+
+#[test]
+fn a_session_baseline_beats_the_dock_own_auto_hide() {
+    // The dock's ABS_AUTOHIDE (1) seen on a visible tray must not replace the
+    // normal taskbar (0) this session recorded when it started.
+    assert_eq!(restore_target(Some(0), 1), 0);
+    assert_eq!(restore_target(Some(3), 0), 3);
+    assert_eq!(restore_target(None, 1), 1);
+}

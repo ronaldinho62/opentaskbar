@@ -359,37 +359,21 @@ pub fn reconcile_once(
     // One send with the *desired* state: never publish `previous` and then flip
     // ABS_AUTOHIDE back on in the same pass. `replacement_baseline()` (upstream's
     // stale-journal fix) keeps the pre-replacement state during Explorer recovery.
+    taskbar::heal_journal();
     let previous = taskbar::replacement_baseline();
     let releases = releases_native_strip(desired_total_px);
     let desired = reconcile_desired_state(previous, releases);
     let state_verified = appbar::set_and_verify_state(desired, &format!("{reason}/SetState"));
     if !state_verified {
-        log::result(
-            "Reconcile",
-            reason,
-            false,
-            false,
-            &[("ms", log::elapsed_ms(start).to_string())],
-        );
-        taskbar::abort_replacement();
+        // Explorer is still busy (typically right after `TaskbarCreated`). Giving the
+        // taskbar back here left it on screen for good; keep it hidden and retry.
+        retry_reconcile_later(reason, start);
         return false;
     }
     if may_register_appbar(auto_hide, state_verified, dock_hwnd, desired_total_px) {
         if !taskbar::register_bottom_appbar(dock_hwnd, desired_total_px) {
-            if !appbar::set_and_verify_state(previous, &format!("{reason}/Rollback")) {
-                log::warn(format!(
-                    "Could not verify taskbar state rollback after {reason} AppBar registration failure."
-                ));
-            }
             taskbar::clear_appbar_registration();
-            log::result(
-                "Reconcile",
-                reason,
-                false,
-                false,
-                &[("ms", log::elapsed_ms(start).to_string())],
-            );
-            taskbar::abort_replacement();
+            retry_reconcile_later(reason, start);
             return false;
         }
     } else if auto_hide || desired_total_px <= 0 {
@@ -406,6 +390,35 @@ pub fn reconcile_once(
         &[("ms", log::elapsed_ms(start).to_string())],
     );
     true
+}
+
+/// A failed reconcile keeps the replacement: the native taskbar stays hidden and
+/// the bounded degraded worker tries again instead of handing the taskbar back.
+fn retry_reconcile_later(reason: &str, start: std::time::Instant) {
+    taskbar::ensure_hidden();
+    log::result(
+        "Reconcile",
+        reason,
+        false,
+        false,
+        &[("ms", log::elapsed_ms(start).to_string())],
+    );
+    start_degraded_reconcile(reason);
+}
+
+/// The degraded worker stops as soon as one attempt reconciles; only failures
+/// keep spending the bounded budget.
+#[must_use]
+pub const fn degraded_step_decision(budget: RetryDecision, reconciled: bool) -> RetryDecision {
+    if reconciled {
+        RetryDecision {
+            should_retry: false,
+            delay_ms: 0,
+            exhausted: false,
+        }
+    } else {
+        budget
+    }
 }
 
 // ---- Bounded production drivers --------------------------------------------------
@@ -722,15 +735,16 @@ pub fn run_degraded_reconcile_step() -> RetryDecision {
         (state.degraded_attempts, state.config)
     };
     let decision = evaluate_degraded_reconcile_retry(attempt);
-    if decision.should_retry {
-        let _ = reconcile_once(
-            config.dock_hwnd,
-            config.auto_hide,
-            config.desired_total_px,
-            "DegradedReconcile",
-        );
+    if !decision.should_retry {
+        return decision;
     }
-    decision
+    let reconciled = reconcile_once(
+        config.dock_hwnd,
+        config.auto_hide,
+        config.desired_total_px,
+        "DegradedReconcile",
+    );
+    degraded_step_decision(decision, reconciled)
 }
 
 fn start_degraded_reconcile(_reason: &str) {

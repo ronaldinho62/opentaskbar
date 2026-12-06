@@ -286,3 +286,22 @@ fn shown_tray_is_hidden_at_once_unless_explorer_is_still_settling() {
         "a restarted Explorer keeps the delayed, stability-checked path"
     );
 }
+
+#[test]
+fn a_reconciled_degraded_attempt_stops_the_worker() {
+    let budget = evaluate_degraded_reconcile_retry(3);
+    let done = degraded_step_decision(budget, true);
+    assert!(!done.should_retry && !done.exhausted);
+    assert_eq!(degraded_step_decision(budget, false), budget);
+}
+
+#[test]
+fn a_failed_reconcile_retries_instead_of_giving_the_taskbar_back() {
+    let source = include_str!("../../src/session.rs");
+    let body = &source[source
+        .find("pub fn reconcile_once(")
+        .expect("reconcile_once")..];
+    let body = &body[..body.find("\n}\n").expect("end of reconcile_once")];
+    assert_eq!(body.matches("abort_replacement").count(), 1);
+    assert_eq!(body.matches("retry_reconcile_later").count(), 2);
+}

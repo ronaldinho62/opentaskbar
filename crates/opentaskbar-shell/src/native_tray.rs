@@ -1,5 +1,6 @@
-//! Locates Explorer's taskbar and secondary trays without ever mistaking an
-//! OpenTaskbar-owned fake `Shell_TrayWnd` for the real thing.
+//! Locates Explorer's taskbar and secondary trays without ever mistaking a
+//! fake `Shell_TrayWnd` (ours, another OpenTaskbar's or a test's) for the real
+//! thing: only trays owned by the shell's own process count.
 //!
 //! Every returned handle is wrapped in a re-validated lease: a candidate can be
 //! destroyed and its HWND recycled between `FindWindowExW` and the PID query, so
@@ -10,7 +11,7 @@
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, GetWindowThreadProcessId, IsWindow,
+    EnumWindows, FindWindowExW, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
 };
 
 const TRAY_WINDOW_CLASS: &str = "Shell_TrayWnd";
@@ -35,7 +36,26 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..length as usize])
 }
 
-/// A validated handle to a tray window owned by a process other than ours.
+/// The shell's process (Explorer), or 0 while no shell runs.
+fn shell_process_id() -> u32 {
+    // SAFETY: no arguments; returns the shell's desktop window or null.
+    let shell = unsafe { GetShellWindow() };
+    if shell.is_null() {
+        0
+    } else {
+        process_id(shell)
+    }
+}
+
+/// Whether a tray window of process `pid` belongs to the shell. Other processes
+/// can register `Shell_TrayWnd` too (a tray spy, a test, a second dock), and
+/// sending AppBar or show/hide calls to theirs would desync Explorer's state.
+#[must_use]
+pub const fn is_shell_owned(pid: u32, shell_pid: u32) -> bool {
+    pid != 0 && pid == shell_pid
+}
+
+/// A validated handle to a tray window owned by the shell (never by us).
 #[derive(Clone, Copy, Debug)]
 pub struct TaskbarLease {
     pub hwnd: usize,
@@ -51,7 +71,8 @@ impl TaskbarLease {
         }
         let hwnd = self.hwnd as HWND;
         // SAFETY: HWND came from an earlier validated enumeration.
-        unsafe { IsWindow(hwnd) != 0 && process_id(hwnd) == self.pid }
+        let alive = unsafe { IsWindow(hwnd) != 0 && process_id(hwnd) == self.pid };
+        alive && is_shell_owned(self.pid, shell_process_id())
     }
 
     pub fn capture(hwnd: HWND) -> Option<Self> {
@@ -67,7 +88,7 @@ impl TaskbarLease {
     }
 }
 
-/// Explorer's primary taskbar, skipping any `Shell_TrayWnd` owned by this process.
+/// Explorer's primary taskbar, skipping any `Shell_TrayWnd` the shell does not own.
 pub fn find() -> Option<TaskbarLease> {
     let class = wide(TRAY_WINDOW_CLASS);
     let mut candidate: HWND = std::ptr::null_mut();

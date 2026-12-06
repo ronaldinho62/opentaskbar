@@ -5,7 +5,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::log;
@@ -43,6 +43,13 @@ static END_REPLACEMENT_DONE: AtomicBool = AtomicBool::new(false);
 /// sites use `restore_from_journal()` as a statement; only `end_replacement`
 /// consumes it to authorize the clean-exit signal.
 static LAST_RESTORE_VERIFIED: AtomicBool = AtomicBool::new(false);
+/// Marks "no replacement baseline recorded by this process".
+const NO_BASELINE: u32 = u32::MAX;
+/// The taskbar state recorded when this process began replacing the taskbar.
+/// Kept in memory as well as in the journal: the journal can vanish (watchdog,
+/// manual cleanup) and a visible tray carrying *our* auto-hide state would then
+/// be mistaken for the user's own setting and restored on exit.
+static SESSION_BASELINE: AtomicU32 = AtomicU32::new(NO_BASELINE);
 
 /// `TaskbarCreated` broadcasts carry a source tag in `wParam`, matching reference
 /// `TrayHost.BroadcastTaskbarCreated(source)`.
@@ -120,8 +127,36 @@ pub fn active_state() -> u32 {
 
 pub(crate) fn replacement_baseline() -> u32 {
     // A live replacement can briefly see a visible tray during Explorer recovery.
-    // Keep using the pre-replacement state while the journal belongs to this session.
-    journal::read_state_valid().unwrap_or_else(active_state)
+    // Keep using the pre-replacement state recorded by this session.
+    session_baseline()
+        .or_else(journal::read_state_valid)
+        .unwrap_or_else(active_state)
+}
+
+fn session_baseline() -> Option<u32> {
+    let state = SESSION_BASELINE.load(Ordering::SeqCst);
+    (state != NO_BASELINE).then_some(state & journal::SUPPORTED_STATE_MASK)
+}
+
+/// The state a restore publishes: the baseline this session recorded when it has
+/// one, otherwise the journal with the stale-journal rule. The live state alone
+/// is never trusted mid-session, because it is the dock's own auto-hide.
+#[must_use]
+pub const fn restore_target(session_baseline: Option<u32>, journal_state: u32) -> u32 {
+    match session_baseline {
+        Some(state) => state & journal::SUPPORTED_STATE_MASK,
+        None => journal_state,
+    }
+}
+
+/// Rewrites a recovery journal that disappeared while this session still hides
+/// the taskbar, so a crash after that point restores the user's state.
+pub(crate) fn heal_journal() {
+    if let Some(state) = session_baseline()
+        && journal::read_state_valid().is_none()
+    {
+        let _ = journal::write_state(state);
+    }
 }
 
 pub fn set_taskbar_state(state: u32) -> bool {
@@ -283,7 +318,8 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     } else {
         active_state()
     };
-    let journal_valid = journal::read_state_valid().is_some();
+    let journal_state = journal::read_state_valid();
+    let journal_valid = journal_state.is_some();
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
@@ -293,6 +329,9 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
             "Could not write taskbar-state recovery journal; refusing to replace the native taskbar: {err}"
         ));
         return;
+    }
+    if session_baseline().is_none() {
+        SESSION_BASELINE.store(journal_state.unwrap_or(prev), Ordering::SeqCst);
     }
     // The shell-hook drivers are armed only after the recovery journal is durable.
     // Record where Windows put its own flyouts *before* we anchor them. The
@@ -318,8 +357,9 @@ pub fn restore_from_journal() {
     // Flyouts are hosted by long-lived shell processes, so put them back first.
     flyout_writer::restore_from_journal();
     // Default state 0, stale journal ignored when the tray is already visible
-    // with a different state (reference ForceRestore).
-    let prev = active_state();
+    // with a different state (reference ForceRestore) - unless this session
+    // recorded the state itself, which a visible tray cannot override.
+    let prev = restore_target(session_baseline(), active_state());
     let tray = find_primary_tray();
     let verified = if tray.is_null() {
         false
@@ -363,6 +403,7 @@ pub fn restore_from_journal() {
         return;
     }
     journal::clear();
+    SESSION_BASELINE.store(NO_BASELINE, Ordering::SeqCst);
     broadcast_taskbar_created("restore");
 }
 
