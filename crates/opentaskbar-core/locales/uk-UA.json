@@ -884,7 +884,8 @@
     "StickyNotesFull": "Можна зберігати не більше {0} нотаток.",
     "StickyNoteLinesFull": "Нотатка може мати не більше {0} рядків.",
     "StickyNotesSaveFailed": "Не вдалося зберегти нотатки.",
-    "QuickThemeResetHint": "Натисніть вибрану тему ще раз, щоб повернути стандартний вигляд."
+    "QuickThemeResetHint": "Натисніть вибрану тему ще раз, щоб повернути стандартний вигляд.",
+    "AlertBannerDismissHint": "Натисніть, щоб закрити"
   },
   "widgets": {
     "AiUsageCompact": "Компактне використання ШІ",

@@ -4,6 +4,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 
+pub mod alert_banner;
 pub mod components;
 pub mod flyout;
 pub mod hotkey_capture;

@@ -884,7 +884,8 @@
     "StickyNotesFull": "Puoi tenere fino a {0} note.",
     "StickyNoteLinesFull": "Una nota può avere fino a {0} righe.",
     "StickyNotesSaveFailed": "Impossibile salvare le note.",
-    "QuickThemeResetHint": "Fai di nuovo clic sul tema selezionato per tornare all’aspetto predefinito."
+    "QuickThemeResetHint": "Fai di nuovo clic sul tema selezionato per tornare all’aspetto predefinito.",
+    "AlertBannerDismissHint": "Fai clic per chiudere"
   },
   "widgets": {
     "AiUsageCompact": "Utilizzo IA compatto",

@@ -884,7 +884,8 @@
     "StickyNotesFull": "保存できるメモは {0} 件までです。",
     "StickyNoteLinesFull": "1 つのメモは {0} 行までです。",
     "StickyNotesSaveFailed": "メモを保存できませんでした。",
-    "QuickThemeResetHint": "選択中のテーマをもう一度クリックすると既定の外観に戻ります。"
+    "QuickThemeResetHint": "選択中のテーマをもう一度クリックすると既定の外観に戻ります。",
+    "AlertBannerDismissHint": "クリックして閉じる"
   },
   "widgets": {
     "AiUsageCompact": "AI 使用状況をコンパクト表示",

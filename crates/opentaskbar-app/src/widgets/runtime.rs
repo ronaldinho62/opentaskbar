@@ -901,15 +901,23 @@ impl WidgetRuntime {
 
     /// Shows a toast for every reminder that came due. Until the next one is
     /// due this only compares two times.
+    /// Toasts the reminders that came due and queues them for the dock's alert banner.
     pub(crate) fn show_due_reminders(&mut self, settings: &DockSettings) {
         for due in self
             .reminders
             .poll(SystemTime::now(), reminders::LocalMoment::now)
         {
-            if !toast::show_info_toast(&due.toast_text(settings.clock_24_hour)) {
+            let text = due.toast_text(settings.clock_24_hour);
+            if !toast::show_info_toast(&text) {
                 opentaskbar_core::log::warn("A reminder toast could not be shown");
             }
+            self.pending_alerts.push(text);
         }
+    }
+
+    /// Reminder texts the dock has not shown across itself yet.
+    pub(crate) fn take_alerts(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_alerts)
     }
 
     pub fn tick(&mut self, settings: &DockSettings) {

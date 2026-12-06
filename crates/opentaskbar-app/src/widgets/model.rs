@@ -206,6 +206,8 @@ pub struct WidgetRuntime {
     pub(crate) shutdown_timer: super::shutdown_timer::ShutdownTimer,
     /// Calendar day reminders and the next one due.
     pub(crate) reminders: super::reminders::ReminderService,
+    /// Reminder texts toasted but not yet shown across the dock; see `take_alerts`.
+    pub(crate) pending_alerts: Vec<String>,
     /// Sticky Notes, read once the widget is enabled.
     pub(crate) sticky_notes: super::sticky_notes::NoteService,
     /// The stats flyout's system info section is unfolded.
@@ -349,6 +351,7 @@ impl WidgetRuntime {
             speedtest_servers: speedtest::SpeedTestServerList::default(),
             shutdown_timer: super::shutdown_timer::ShutdownTimer::default(),
             reminders: super::reminders::ReminderService::default(),
+            pending_alerts: Vec::new(),
             sticky_notes: super::sticky_notes::NoteService::default(),
             system_info_open: false,
             system_info: None,

@@ -884,7 +884,8 @@
     "StickyNotesFull": "Możesz przechowywać maksymalnie {0} notatek.",
     "StickyNoteLinesFull": "Notatka może mieć maksymalnie {0} wierszy.",
     "StickyNotesSaveFailed": "Nie udało się zapisać notatek.",
-    "QuickThemeResetHint": "Kliknij ponownie wybrany motyw, aby wrócić do domyślnego wyglądu."
+    "QuickThemeResetHint": "Kliknij ponownie wybrany motyw, aby wrócić do domyślnego wyglądu.",
+    "AlertBannerDismissHint": "Kliknij, aby zamknąć"
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",

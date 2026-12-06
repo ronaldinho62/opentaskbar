@@ -884,7 +884,8 @@
     "StickyNotesFull": "En fazla {0} not tutabilirsiniz.",
     "StickyNoteLinesFull": "Bir not en fazla {0} satır olabilir.",
     "StickyNotesSaveFailed": "Notlar kaydedilemedi.",
-    "QuickThemeResetHint": "Varsayılan görünüme dönmek için seçili temaya tekrar tıklayın."
+    "QuickThemeResetHint": "Varsayılan görünüme dönmek için seçili temaya tekrar tıklayın.",
+    "AlertBannerDismissHint": "Kapatmak için tıklayın"
   },
   "widgets": {
     "AiUsageCompact": "Kompakt yapay zekâ kullanımı",

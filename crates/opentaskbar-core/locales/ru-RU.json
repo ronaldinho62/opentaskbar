@@ -884,7 +884,8 @@
     "StickyNotesFull": "Можно хранить не более {0} заметок.",
     "StickyNoteLinesFull": "В заметке может быть не более {0} строк.",
     "StickyNotesSaveFailed": "Не удалось сохранить заметки.",
-    "QuickThemeResetHint": "Нажмите выбранную тему ещё раз, чтобы вернуть стандартный вид."
+    "QuickThemeResetHint": "Нажмите выбранную тему ещё раз, чтобы вернуть стандартный вид.",
+    "AlertBannerDismissHint": "Нажмите, чтобы закрыть"
   },
   "widgets": {
     "AiUsageCompact": "Компактное использование ИИ",
