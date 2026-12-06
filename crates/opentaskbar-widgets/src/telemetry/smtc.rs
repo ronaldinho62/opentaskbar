@@ -988,6 +988,52 @@ fn enumerate_smtc_sessions(
     out
 }
 
+/// Shows a source picked in the media switcher at once: the cached snapshot takes the title,
+/// artist and play state that Windows already listed for that session, and drops the previous
+/// player's artwork and timeline, until the SMTC refresh fills in the rest. Returns `false`
+/// when the source is unknown or already shown.
+pub fn preview_media_source(cache: &Arc<Mutex<MediaSessionSnapshot>>, source_app_id: &str) -> bool {
+    let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+    preview_media_source_in(&mut snapshot, source_app_id)
+}
+
+pub(crate) fn preview_media_source_in(
+    snapshot: &mut MediaSessionSnapshot,
+    source_app_id: &str,
+) -> bool {
+    if snapshot.source_app_id.eq_ignore_ascii_case(source_app_id) {
+        return false;
+    }
+    let Some(session) = snapshot
+        .active_sessions
+        .iter()
+        .find(|s| s.source_app_id.eq_ignore_ascii_case(source_app_id))
+        .cloned()
+    else {
+        return false;
+    };
+    snapshot.title = session.title;
+    snapshot.artist = session.artist;
+    snapshot.source_app_id = session.source_app_id;
+    snapshot.session_id.clear();
+    snapshot.playing = session.playing;
+    snapshot.optimistic_playing = None;
+    snapshot.position_secs = 0;
+    snapshot.duration_secs = 0;
+    snapshot.position_secs_f64 = 0.0;
+    snapshot.duration_secs_f64 = 0.0;
+    snapshot.start_secs_f64 = 0.0;
+    snapshot.playback_rate = None;
+    snapshot.can_seek = false;
+    snapshot.timeline_status = TimelineStatus::Pending;
+    snapshot.timeline_updated_100ns = None;
+    snapshot.timeline_updated_at = None;
+    if snapshot.cover_pixels.take().is_some() {
+        snapshot.artwork_revision = snapshot.artwork_revision.saturating_add(1);
+    }
+    true
+}
+
 /// Clears the poll throttle and schedules fast coalesced follow-up SMTC refreshes (~200 ms and
 /// ~600 ms) after a transport command (Play/Pause/Next/Prev) so new track metadata and cover
 /// art appear immediately instead of waiting for the next background tick.

@@ -47,3 +47,46 @@ fn in_flight_guard_resets_on_drop_even_after_poison() {
     .join();
     assert!(!cache.lock().unwrap_or_else(|e| e.into_inner()).in_flight);
 }
+
+#[test]
+fn previewing_a_listed_source_shows_its_track_at_once_and_drops_the_old_artwork() {
+    let session = |id: &str, title: &str, playing: bool| SmtcSessionSummary {
+        source_app_id: id.to_owned(),
+        app_name: id.to_owned(),
+        title: title.to_owned(),
+        artist: format!("{title} artist"),
+        playing,
+    };
+    let mut snapshot = MediaSessionSnapshot {
+        title: "Stream".to_owned(),
+        source_app_id: "brave.exe".to_owned(),
+        playing: false,
+        position_secs: 90,
+        duration_secs: 180,
+        can_seek: true,
+        timeline_status: TimelineStatus::Ready,
+        cover_pixels: Some(Arc::new((1, 1, vec![0; 4]))),
+        artwork_revision: 3,
+        active_sessions: vec![
+            session("brave.exe", "Stream", false),
+            session("Meiro.exe", "Song", true),
+        ],
+        ..MediaSessionSnapshot::default()
+    };
+
+    assert!(preview_media_source_in(&mut snapshot, "meiro.EXE"));
+    assert_eq!(snapshot.title, "Song");
+    assert_eq!(snapshot.artist, "Song artist");
+    assert_eq!(snapshot.source_app_id, "Meiro.exe");
+    assert!(snapshot.playing);
+    assert_eq!((snapshot.position_secs, snapshot.duration_secs), (0, 0));
+    assert!(!snapshot.can_seek);
+    assert_eq!(snapshot.timeline_status, TimelineStatus::Pending);
+    assert!(snapshot.cover_pixels.is_none());
+    assert_eq!(snapshot.artwork_revision, 4);
+
+    // Already shown or not listed: nothing changes.
+    assert!(!preview_media_source_in(&mut snapshot, "Meiro.exe"));
+    assert!(!preview_media_source_in(&mut snapshot, "spotify.exe"));
+    assert_eq!(snapshot.title, "Song");
+}

@@ -1250,6 +1250,8 @@ impl WidgetRuntime {
                         let idx = (id - 200) as usize;
                         if let Some(source_id) = rendered_smtc_ids.borrow().get(idx).cloned() {
                             self.cancel_media_drag();
+                            // Show the picked player's listed track before SMTC answers.
+                            telemetry::preview_media_source(&self.media_session, &source_id);
                             media_ext::select_media_source_id(Some(source_id));
                             telemetry::refresh_media_session(&self.media_session, true);
                             telemetry::schedule_fast_media_refresh(&self.media_session);
