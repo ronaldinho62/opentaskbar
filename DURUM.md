@@ -17,8 +17,8 @@ Güncelleme: 2026-12-06
 - Hız testi sunucusu yalnız widget ayarında: varsayılan Otomatik (en düşük ping); pencere sadece sunucuyu yazıyor (0b7df6e1)
 - Hız testi satırı sunucu adı + pingi yazıyor (d21c4af3)
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
-- Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): parlak arka planları TableTransfer ile kısar (a9e40f15)
-- Tam ekran uygulamada Win+Shift+S / Fn+P: dock artık alıntı katmanında görünmüyor (c9123741)
+- Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): parlak arka planları GammaTransfer ile kısar (TableTransfer Composition'da desteklenmiyordu, cam hiç çizilmiyordu: 7526d62f)
+- Tam ekran uygulamada Win+Shift+S / Fn+P: dock alıntıda gizli kalıyor (c9123741), tam ekrandan çıkınca anında geliyor (59754624)
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
