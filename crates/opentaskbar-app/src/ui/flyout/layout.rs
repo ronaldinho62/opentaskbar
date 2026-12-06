@@ -684,6 +684,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
             FlyoutBlock::AudioSliderSection {
                 mute_id,
+                device_id,
                 slider_id,
                 compact,
                 ..
@@ -706,9 +707,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     y += audio_slider_section_height_px(true, dpi);
                 } else {
                     let card_top = y + s(21.0);
-                    if matches!(*mute_id, 1 | 3) {
+                    if let Some(device_id) = *device_id {
                         targets.push(HitTarget::click(
-                            if *mute_id == 1 { 6 } else { 7 },
+                            device_id,
                             rect_i32(pad, card_top, pad + content_w, card_top + s(30.0)),
                         ));
                     }
@@ -965,6 +966,7 @@ mod height_parity_tests {
             ratio: 0.5,
             muted: false,
             mute_id: id_base,
+            device_id: None,
             slider_id: id_base + 1,
             icon: None,
             compact,

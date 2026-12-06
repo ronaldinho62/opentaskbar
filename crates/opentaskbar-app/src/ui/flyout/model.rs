@@ -493,6 +493,9 @@ pub enum FlyoutBlock {
         ratio: f32,
         muted: bool,
         mute_id: u32,
+        /// Click id of the device header, which opens a device picker; `None` when the
+        /// section has no device to change.
+        device_id: Option<u32>,
         slider_id: u32,
         icon: Option<FlyoutIcon>,
         compact: bool,

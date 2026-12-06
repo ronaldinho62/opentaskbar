@@ -675,6 +675,7 @@ impl FlyoutState<'_> {
                         ratio,
                         muted,
                         mute_id,
+                        device_id,
                         slider_id,
                         icon,
                         compact,
@@ -903,17 +904,20 @@ impl FlyoutState<'_> {
                                 false,
                             );
 
-                            d2d.draw_glyph(
-                                '\u{E70D}',
-                                d2d_rect(
-                                    pad_f + content_wf - sf(26.0),
-                                    card_top_f + sf(7.0),
-                                    pad_f + content_wf - sf(8.0),
-                                    card_top_f + sf(27.0),
-                                ),
-                                sf(11.0),
-                                muted_fg,
-                            );
+                            // The chevron marks a header that opens a device picker.
+                            if device_id.is_some() {
+                                d2d.draw_glyph(
+                                    '\u{E70D}',
+                                    d2d_rect(
+                                        pad_f + content_wf - sf(26.0),
+                                        card_top_f + sf(7.0),
+                                        pad_f + content_wf - sf(8.0),
+                                        card_top_f + sf(27.0),
+                                    ),
+                                    sf(11.0),
+                                    muted_fg,
+                                );
+                            }
 
                             let mute_sz = sf(26.0);
                             let row_top_f = card_top_f + sf(32.0);
