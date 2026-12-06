@@ -675,6 +675,14 @@ impl DcompEngine {
                     let is_island_bare = chrome == ChipChrome::Bare && width_dips >= 180.0;
 
                     let show_wd = !crate::widgets::clock_weekday_is_redundant(date, weekday);
+                    // Layout is measured on the time with every digit as '0', so a
+                    // ticking seconds clock keeps one width: otherwise narrow digits
+                    // ("11") made room for the sky motif and wide ones took it away,
+                    // and the motif blinked in and out from one second to the next.
+                    let steady_time: String = time
+                        .chars()
+                        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+                        .collect();
                     let clock_glyph = icons::named_glyph("Clock").unwrap_or("\u{E823}");
                     if is_island_bare {
                         // Minimized Dynamic Island single-row layout: bold time on the left,
@@ -722,7 +730,7 @@ impl DcompEngine {
                         || (!date.is_empty() && width_dips < 126.0);
                     if date.is_empty() {
                         // Hidden date style: centered clock icon + crisp tabular time.
-                        let time_w = measure_text_w(time, &fmt_15_b_l);
+                        let time_w = measure_text_w(&steady_time, &fmt_15_b_l);
                         let width_dips = reserve_motif(26.0 + time_w)?;
                         let start_x = ((width_dips - (18.0 + time_w)) * 0.5).max(8.0);
                         draw_glyph(
@@ -747,7 +755,7 @@ impl DcompEngine {
                             date.clone()
                         };
                         let show_icon = width_dips >= 106.0;
-                        let text_width = measure_text_w(time, &fmt_14_b_l)
+                        let text_width = measure_text_w(&steady_time, &fmt_14_b_l)
                             .max(measure_text_w(&sub_line, &fmt_10_l));
                         let width_dips = reserve_motif(29.0 + text_width)?;
                         let (l, r, t_fmt, s_fmt) = if show_icon {
@@ -783,7 +791,7 @@ impl DcompEngine {
                         } else {
                             &fmt_15_b_l
                         };
-                        let measured = measure_text_w(time, time_fmt)
+                        let measured = measure_text_w(&steady_time, time_fmt)
                             .clamp(40.0, (width_dips - 86.0).max(46.0));
                         let time_r = 28.0 + measured + 2.0;
                         draw_text(time, time_fmt, rect(28.0, 0.0, time_r, height_dips), &p_brush);

@@ -13,6 +13,7 @@ Güncelleme: 2026-12-06
 - Arka plan uygulamaları: casus Shell_TrayWnd, Explorer taskbar'ı öne aldığında WinEvent kancasıyla tekrar en üste çıkıyor (sonradan açılan tepsi uygulamaları artık listede)
 
 - Saat penceresi açıkken dock saati donuyordu: pencerenin tiki artık dock saatini de güncelliyor, tik saniye sınırına hizalı
+- Saat çipindeki gökyüzü noktası (güneş/ay motifi) saniyeye göre yanıp sönüyordu; genişlik artık rakamdan bağımsız ölçülüyor
 
 ## Yarım / açık
 - Saat saniyesinin ara sıra atlaması: ölçümde (7 dk) UI gecikmesi ya da sistem saati sıçraması görülmedi; neden bulunamadı, düzeltme yapılmadı
