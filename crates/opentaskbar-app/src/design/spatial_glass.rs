@@ -58,14 +58,14 @@ fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) ->
     (1.0 - tint, tint)
 }
 
-/// Entries of the glass readability transfer table.
-const READABILITY_TABLE_LEN: usize = 17;
-
-/// Transfer table applied to the blurred backdrop so it cannot wash out the glass text.
-/// On dark glass, levels above a knee bend smoothly toward a ceiling: a white page behind
-/// the dock dims, while a dark wallpaper below the knee passes through unchanged. Light
-/// glass mirrors it with a floor. `None` when the limit is off.
-fn readability_table(readability: f32, is_dark: bool) -> Option<[f32; READABILITY_TABLE_LEN]> {
+/// Gamma transfer `amplitude * x^exponent + offset` applied to the blurred backdrop so it
+/// cannot wash out the glass text. Dark glass caps white at `amplitude` and pushes mid
+/// tones down harder than dark ones; light glass mirrors it with a floor that lifts dark
+/// backdrops while white stays white. `None` when the limit is off.
+///
+/// Gamma transfer is used rather than a table transfer because Windows.UI.Composition
+/// only accepts a subset of Direct2D effects, and table transfer is not among them.
+fn readability_gamma(readability: f32, is_dark: bool) -> Option<(f32, f32, f32)> {
     let strength = if readability.is_finite() {
         readability.clamp(0.0, 1.0)
     } else {
@@ -74,49 +74,41 @@ fn readability_table(readability: f32, is_dark: bool) -> Option<[f32; READABILIT
     if strength <= 0.0 {
         return None;
     }
-    let ceiling = 1.0 - 0.55 * strength;
-    let knee = ceiling * 0.55;
-    let span = ceiling - knee;
-    // Slope 1 at the knee, approaching the ceiling without reaching it.
-    let bend = |x: f32| {
-        if x <= knee {
-            x
-        } else {
-            knee + span * (1.0 - (-(x - knee) / span).exp())
-        }
-    };
-    let mut table = [0.0; READABILITY_TABLE_LEN];
-    for (index, slot) in table.iter_mut().enumerate() {
-        let x = index as f32 / (READABILITY_TABLE_LEN - 1) as f32;
-        *slot = if is_dark {
-            bend(x)
-        } else {
-            1.0 - bend(1.0 - x)
-        };
-    }
-    Some(table)
+    let limit = 0.55 * strength;
+    let curve = 1.0 + 0.8 * strength;
+    Some(if is_dark {
+        (1.0 - limit, curve, 0.0)
+    } else {
+        (1.0 - limit, curve.recip(), limit)
+    })
 }
 
 #[cfg(test)]
 #[test]
-fn readability_dims_bright_backdrops_and_keeps_dark_ones() {
-    assert!(readability_table(0.0, true).is_none());
-    assert!(readability_table(f32::NAN, false).is_none());
+fn readability_dims_bright_backdrops_on_dark_glass_and_lifts_dark_ones_on_light_glass() {
+    let apply = |(amplitude, exponent, offset): (f32, f32, f32), x: f32| {
+        amplitude * x.powf(exponent) + offset
+    };
+    assert!(readability_gamma(0.0, true).is_none());
+    assert!(readability_gamma(f32::NAN, false).is_none());
     for strength in [0.25, 0.5, 1.0] {
-        let dark = readability_table(strength, true).expect("dark table");
-        let light = readability_table(strength, false).expect("light table");
+        let dark = readability_gamma(strength, true).expect("dark curve");
+        let light = readability_gamma(strength, false).expect("light curve");
+        // Dark glass: black stays black, white is held under the ceiling.
+        assert!(apply(dark, 0.0).abs() < 1e-6);
+        assert!(apply(dark, 1.0) <= 1.0 - 0.55 * strength + 1e-6);
+        // Light glass: white stays white, black is lifted.
+        assert!((apply(light, 1.0) - 1.0).abs() < 1e-6);
+        assert!(apply(light, 0.0) >= 0.55 * strength - 1e-6);
         // Monotonic, so the backdrop keeps its shapes.
-        assert!(dark.windows(2).all(|pair| pair[1] > pair[0]));
-        assert!(light.windows(2).all(|pair| pair[1] > pair[0]));
-        // Dark wallpaper levels pass through; white is held under the ceiling.
-        assert!((dark[2] - 2.0 / 16.0).abs() < 1e-6);
-        assert!(dark[16] < 1.0 - 0.55 * strength + 1e-6);
-        // Light glass mirrors it: black is lifted, near-white stays.
-        assert!(light[0] > 0.55 * strength - 1e-6);
-        assert!((light[14] - 14.0 / 16.0).abs() < 1e-6);
+        for step in 0..16 {
+            let (x0, x1) = (step as f32 / 16.0, (step + 1) as f32 / 16.0);
+            assert!(apply(dark, x1) > apply(dark, x0));
+            assert!(apply(light, x1) > apply(light, x0));
+        }
     }
     // A stronger limit dims white further.
-    let white = |s| readability_table(s, true).expect("table")[16];
+    let white = |s| apply(readability_gamma(s, true).expect("curve"), 1.0);
     assert!(white(1.0) < white(0.5) && white(0.5) < white(0.25));
 }
 
@@ -205,7 +197,7 @@ pub struct SpatialGlassConfig {
     pub rim_rgb: Option<crate::design::Rgb>,
     pub rim_style: GlassRimStyle,
     pub noise: f32,
-    /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_table`.
+    /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_gamma`.
     pub readability: f32,
 }
 
@@ -355,8 +347,8 @@ mod imp {
         D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
     };
     use windows::Win32::Graphics::Direct2D::{
-        CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur,
-        CLSID_D2D1Saturation, CLSID_D2D1TableTransfer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GammaTransfer,
+        CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
         D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_MULTI_THREADED,
         D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Device,
@@ -385,8 +377,7 @@ mod imp {
     use windows_numerics::{Vector2, Vector3};
 
     use super::{
-        GlassRect, GlassRimStyle, READABILITY_TABLE_LEN, SpatialGlassConfig, glass_body_weights,
-        readability_table,
+        GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights, readability_gamma,
     };
 
     // One DispatcherQueueController per UI thread (Windows rejects creating a second one on
@@ -689,17 +680,19 @@ mod imp {
         }
     }
 
-    /// D2D `TableTransfer` with one table for red, green and blue; alpha passes through.
+    /// D2D `GammaTransfer` with the same curve on red, green and blue; alpha passes through.
     #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-    struct TableTransferEffect {
+    struct GammaTransferEffect {
         name: RefCell<HSTRING>,
-        table: [f32; READABILITY_TABLE_LEN],
+        amplitude: f32,
+        exponent: f32,
+        offset: f32,
         source: IGraphicsEffectSource,
     }
 
-    impl IGraphicsEffectSource_Impl for TableTransferEffect_Impl {}
+    impl IGraphicsEffectSource_Impl for GammaTransferEffect_Impl {}
 
-    impl IGraphicsEffect_Impl for TableTransferEffect_Impl {
+    impl IGraphicsEffect_Impl for GammaTransferEffect_Impl {
         fn Name(&self) -> WinResult<HSTRING> {
             Ok(self.name.borrow().clone())
         }
@@ -709,9 +702,9 @@ mod imp {
         }
     }
 
-    impl IGraphicsEffectD2D1Interop_Impl for TableTransferEffect_Impl {
+    impl IGraphicsEffectD2D1Interop_Impl for GammaTransferEffect_Impl {
         fn GetEffectId(&self) -> WinResult<GUID> {
-            Ok(CLSID_D2D1TableTransfer)
+            Ok(CLSID_D2D1GammaTransfer)
         }
         fn GetNamedPropertyMapping(
             &self,
@@ -722,16 +715,21 @@ mod imp {
             Err(windows::Win32::Foundation::E_INVALIDARG.into())
         }
         fn GetPropertyCount(&self) -> WinResult<u32> {
-            Ok(9)
+            Ok(17)
         }
         fn GetProperty(&self, index: u32) -> WinResult<IPropertyValue> {
-            // D2D1_TABLETRANSFER_PROP: red/green/blue table + disable pairs (0..=5),
-            // alpha table (6), alpha disable (7), clamp output (8).
+            // D2D1_GAMMATRANSFER_PROP: amplitude, exponent, offset, disable for red (0..=3),
+            // green (4..=7), blue (8..=11) and alpha (12..=15), then clamp output (16).
             match index {
-                0 | 2 | 4 => PropertyValue::CreateSingleArray(&self.table)?.cast(),
-                1 | 3 | 5 => PropertyValue::CreateBoolean(false)?.cast(),
-                6 => PropertyValue::CreateSingleArray(&[0.0, 1.0])?.cast(),
-                7 | 8 => PropertyValue::CreateBoolean(true)?.cast(),
+                15 | 16 => PropertyValue::CreateBoolean(true)?.cast(),
+                12 | 13 => PropertyValue::CreateSingle(1.0)?.cast(),
+                14 => PropertyValue::CreateSingle(0.0)?.cast(),
+                i if i < 12 => match i % 4 {
+                    0 => PropertyValue::CreateSingle(self.amplitude)?.cast(),
+                    1 => PropertyValue::CreateSingle(self.exponent)?.cast(),
+                    2 => PropertyValue::CreateSingle(self.offset)?.cast(),
+                    _ => PropertyValue::CreateBoolean(false)?.cast(),
+                },
                 _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
             }
         }
@@ -1216,7 +1214,15 @@ mod imp {
             {
                 segment.detach_from(&self.root, &self.point_light);
             }
-            if !self.config.enabled || (self.brush_dirty && self.rebuild_glass_brush().is_err()) {
+            if !self.config.enabled {
+                return;
+            }
+            if self.brush_dirty
+                && let Err(error) = self.rebuild_glass_brush()
+            {
+                // Retried on the next config change rather than every frame.
+                self.brush_dirty = false;
+                opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
                 return;
             }
             self.primary
@@ -1271,10 +1277,12 @@ mod imp {
             })
             .cast()?;
             // Keeps a bright backdrop from washing out the text drawn on the glass.
-            let shaped: IGraphicsEffectSource = match readability_table(p.readability, p.is_dark) {
-                Some(table) => IGraphicsEffect::from(TableTransferEffect {
+            let shaped: IGraphicsEffectSource = match readability_gamma(p.readability, p.is_dark) {
+                Some((amplitude, exponent, offset)) => IGraphicsEffect::from(GammaTransferEffect {
                     name: RefCell::new(HSTRING::from("Readability")),
-                    table,
+                    amplitude,
+                    exponent,
+                    offset,
                     source: sat,
                 })
                 .cast()?,
