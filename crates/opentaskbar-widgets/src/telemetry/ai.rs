@@ -655,7 +655,7 @@ pub fn json_has_non_empty_str(val: &serde_json::Value, keys: &[&str]) -> bool {
 }
 
 pub fn claude_cli_file_has_token(home: Option<&PathBuf>) -> bool {
-    home.is_some_and(|path| read_claude_cli_token(path, unix_now_ms()).is_some())
+    home.is_some_and(|path| read_active_claude_token(path, unix_now_ms()).is_some())
 }
 
 pub fn codex_cli_file_has_token(home: Option<&PathBuf>) -> bool {
@@ -959,9 +959,78 @@ pub(crate) fn claude_oauth_expired(auth: &serde_json::Value, now_ms: i64) -> boo
         .is_some_and(|expires_ms| expires_ms <= now_ms.saturating_add(60_000))
 }
 
+/// `CLAUDE_CONFIG_DIR` as the user's environment holds it now. Read from the
+/// registry rather than this process's environment, which is frozen at launch:
+/// switching Claude accounts by changing the variable must reach a running dock.
+fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (subkey, name) = (wide("Environment"), wide("CLAUDE_CONFIG_DIR"));
+    let mut buf = [0u16; 1024];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: both names are NUL-terminated; `buf`/`len` describe a writable buffer.
+    // A REG_EXPAND_SZ value is expanded by RegGetValueW and returned as REG_SZ.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let chars = (len as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..chars]);
+    let text = text.trim_end_matches(' ').trim();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// Claude Code config folders to read the signed-in account from, in order: the
+/// user's current `CLAUDE_CONFIG_DIR`, this process's copy of it, then the default
+/// `~/.claude`. Each folder is listed once.
+#[must_use]
+pub(crate) fn claude_config_dirs(
+    user_setting: Option<PathBuf>,
+    process_setting: Option<PathBuf>,
+    home: &Path,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in [user_setting, process_setting, Some(home.join(".claude"))]
+        .into_iter()
+        .flatten()
+    {
+        if !dirs.iter().any(|seen| seen == &dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// The token of the Claude account Claude Code currently uses: the first
+/// config folder of [`claude_config_dirs`] with a live token.
+pub(crate) fn read_active_claude_token(
+    home: &Path,
+    now_ms: i64,
+) -> Option<(String, Option<String>)> {
+    let process = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    claude_config_dirs(claude_config_dir_from_user_environment(), process, home)
+        .iter()
+        .find_map(|dir| read_claude_token_in(dir, now_ms))
+}
+
 /// Reads Claude Code's current access token. Claude Code owns renewal of this file.
 pub(crate) fn read_claude_cli_token(home: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
-    let path = home.join(".claude").join(".credentials.json");
+    read_claude_token_in(&home.join(".claude"), now_ms)
+}
+
+/// Reads the access token stored in the Claude Code config folder `dir`.
+pub(crate) fn read_claude_token_in(dir: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
+    let path = dir.join(".credentials.json");
     let raw = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let auth = value.get("claudeAiOauth").unwrap_or(&value);
@@ -1001,7 +1070,7 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
         .map(|t| (t, None)),
         "aiusage_claude" => env_token(&["ANTHROPIC_API_KEY"])
             .map(|key| (key, None))
-            .or_else(|| read_claude_cli_token(home.as_deref()?, unix_now_ms()))
+            .or_else(|| read_active_claude_token(home.as_deref()?, unix_now_ms()))
             .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
         "aiusage_codex" => {
             if let Some(key) = env_token(&["CODEX_API_KEY"]) {

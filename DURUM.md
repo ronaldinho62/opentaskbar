@@ -16,6 +16,7 @@ Güncelleme: 2026-12-06
 - Saat çipindeki gökyüzü noktası (güneş/ay motifi) saniyeye göre yanıp sönüyordu; genişlik artık rakamdan bağımsız ölçülüyor
 
 - Saniye atlaması: zamanlayıcı hassas saatle, çip kaba GetLocalTime ile ölçülüyordu; artık ikisi aynı saat
+- Claude widget'ı: CLAUDE_CONFIG_DIR (kayıt defterinden canlı) hesabını okuyor, yoksa ~/.claude
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok

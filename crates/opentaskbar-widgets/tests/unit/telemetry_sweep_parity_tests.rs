@@ -455,3 +455,21 @@ fn ai_auth_probe_covers_all_seven_providers_with_secret_keys_and_env_hints() {
     assert_eq!(unknown.secret_key, "");
     assert!(ai_secret_key_for_provider("unknown_ai_provider").is_none());
 }
+
+#[test]
+fn claude_reads_the_account_of_the_current_config_dir_first() {
+    let home = std::path::Path::new(r"C:\Users\someone");
+    let main = home.join(".claude-main");
+    let spare = home.join(".claude-spare");
+    // The user's current setting wins over the process's stale copy and the default.
+    assert_eq!(
+        claude_config_dirs(Some(main.clone()), Some(spare.clone()), home),
+        [main.clone(), spare, home.join(".claude")]
+    );
+    // Without the variable only the default folder is read; duplicates collapse.
+    assert_eq!(claude_config_dirs(None, None, home), [home.join(".claude")]);
+    assert_eq!(
+        claude_config_dirs(Some(main.clone()), Some(main.clone()), home),
+        [main, home.join(".claude")]
+    );
+}
