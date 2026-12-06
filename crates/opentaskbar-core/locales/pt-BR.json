@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{0} de {1} concluídos",
     "StickyNoteAddLine": "Adicionar uma linha",
     "StickyNoteEditLine": "Editar linha",
-    "StickyNoteHint": "Pressione Enter para salvar um item. Marque um item quando estiver concluído, arraste os itens para reordená-los e apague o texto de um item para excluí-lo.",
     "StickyNoteDone": "Concluído",
     "StickyNoteDelete": "Excluir nota",
     "StickyNotesFull": "Você pode manter até {0} notas.",

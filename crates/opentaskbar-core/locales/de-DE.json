@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{0} von {1} erledigt",
     "StickyNoteAddLine": "Zeile hinzufügen",
     "StickyNoteEditLine": "Zeile bearbeiten",
-    "StickyNoteHint": "Drücken Sie die Eingabetaste, um einen Punkt zu speichern. Haken Sie erledigte Punkte ab, ziehen Sie Punkte zum Umsortieren und leeren Sie einen Punkt, um ihn zu löschen.",
     "StickyNoteDone": "Fertig",
     "StickyNoteDelete": "Notiz löschen",
     "StickyNotesFull": "Sie können bis zu {0} Notizen behalten.",

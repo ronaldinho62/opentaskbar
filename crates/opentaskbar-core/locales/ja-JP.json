@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{1} 件中 {0} 件完了",
     "StickyNoteAddLine": "行を追加",
     "StickyNoteEditLine": "行を編集",
-    "StickyNoteHint": "Enter キーで項目を保存します。完了した項目にはチェックを付け、ドラッグで並べ替え、空にすると削除されます。",
     "StickyNoteDone": "完了",
     "StickyNoteDelete": "メモを削除",
     "StickyNotesFull": "保存できるメモは {0} 件までです。",

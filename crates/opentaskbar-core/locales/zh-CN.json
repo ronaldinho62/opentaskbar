@@ -878,7 +878,6 @@
     "StickyNoteProgress": "已完成 {0}/{1}",
     "StickyNoteAddLine": "添加一行",
     "StickyNoteEditLine": "编辑此行",
-    "StickyNoteHint": "按 Enter 保存一项。完成后勾选该项，拖动可调整顺序，清空即可删除。",
     "StickyNoteDone": "完成",
     "StickyNoteDelete": "删除便笺",
     "StickyNotesFull": "最多可保存 {0} 条便笺。",

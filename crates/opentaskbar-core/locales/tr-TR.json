@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{1} maddeden {0} tamamlandı",
     "StickyNoteAddLine": "Satır ekle",
     "StickyNoteEditLine": "Satırı düzenle",
-    "StickyNoteHint": "Maddeyi kaydetmek için Enter'a basın. Biten maddeyi işaretleyin, sıralamak için maddeleri sürükleyin, silmek için maddeyi boşaltın.",
     "StickyNoteDone": "Bitti",
     "StickyNoteDelete": "Notu sil",
     "StickyNotesFull": "En fazla {0} not tutabilirsiniz.",

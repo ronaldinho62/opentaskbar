@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{0} of {1} done",
     "StickyNoteAddLine": "Add a line",
     "StickyNoteEditLine": "Edit line",
-    "StickyNoteHint": "Press Enter to save an item. Tick an item when it is done, drag items to reorder them, and clear an item to delete it.",
     "StickyNoteDone": "Done",
     "StickyNoteDelete": "Delete note",
     "StickyNotesFull": "You can keep up to {0} notes.",

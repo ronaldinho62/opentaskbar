@@ -878,7 +878,6 @@
     "StickyNoteProgress": "Ukończono {0} z {1}",
     "StickyNoteAddLine": "Dodaj wiersz",
     "StickyNoteEditLine": "Edytuj wiersz",
-    "StickyNoteHint": "Naciśnij Enter, aby zapisać pozycję. Zaznacz ukończoną pozycję, przeciągaj pozycje, aby zmienić kolejność, i wyczyść pozycję, aby ją usunąć.",
     "StickyNoteDone": "Gotowe",
     "StickyNoteDelete": "Usuń notatkę",
     "StickyNotesFull": "Możesz przechowywać maksymalnie {0} notatek.",

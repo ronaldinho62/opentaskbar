@@ -34,13 +34,13 @@ const CLASS_NAME: &str = "OpenTaskBarAlertBanner";
 const TIMER_PULSE: usize = 1;
 /// About 30 frames a second while the tint pulses.
 const PULSE_FRAME_MS: u32 = 33;
-/// One full pulse.
-const PULSE_PERIOD: Duration = Duration::from_millis(1600);
-/// The tint pulses this long, then stays steady until the banner is dismissed.
-const PULSE_FOR: Duration = Duration::from_secs(20);
-/// Tint opacity at rest and at the peak of a pulse.
-const TINT_LOW: f32 = 0.28;
-const TINT_HIGH: f32 = 0.62;
+/// One full blink.
+const PULSE_PERIOD: Duration = Duration::from_millis(1200);
+/// The tint blinks this long, then stays steady until the banner is dismissed.
+const PULSE_FOR: Duration = Duration::from_secs(60);
+/// Tint opacity at the dim and bright ends of a blink.
+const TINT_LOW: f32 = 0.12;
+const TINT_HIGH: f32 = 0.85;
 /// Segoe Fluent Icons `Ringer`.
 const BELL_GLYPH: char = '\u{EA8F}';
 /// Below this height (DIPs) the dismiss hint does not fit under the message.
@@ -55,7 +55,7 @@ pub struct BannerRequest<'a> {
     pub dpi: f32,
     pub is_dark: bool,
     pub glass: SpatialGlassConfig,
-    /// `false` when motion is reduced: the tint does not pulse.
+    /// `false` when Windows animations are off: the tint does not blink.
     pub animate: bool,
 }
 
@@ -359,11 +359,11 @@ mod tests {
     fn the_tint_pulses_for_a_while_then_rests() {
         let at = |ms: u64| tint_alpha(Duration::from_millis(ms), true);
         assert!((at(0) - TINT_LOW).abs() < 1e-4);
-        assert!((at(800) - TINT_HIGH).abs() < 1e-4);
-        assert!((at(1600) - TINT_LOW).abs() < 1e-4);
+        assert!((at(600) - TINT_HIGH).abs() < 1e-4);
+        assert!((at(1200) - TINT_LOW).abs() < 1e-4);
         let rest = (TINT_LOW + TINT_HIGH) / 2.0;
-        assert!((at(20_000) - rest).abs() < 1e-4);
         assert!((at(60_000) - rest).abs() < 1e-4);
+        assert!((at(120_000) - rest).abs() < 1e-4);
         // Reduced motion: steady from the start.
         assert!((tint_alpha(Duration::from_millis(800), false) - rest).abs() < 1e-4);
     }

@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{0} de {1} hechos",
     "StickyNoteAddLine": "Añadir una línea",
     "StickyNoteEditLine": "Editar línea",
-    "StickyNoteHint": "Pulsa Intro para guardar un elemento. Marca un elemento cuando esté hecho, arrastra los elementos para reordenarlos y vacía uno para eliminarlo.",
     "StickyNoteDone": "Listo",
     "StickyNoteDelete": "Eliminar nota",
     "StickyNotesFull": "Puedes guardar hasta {0} notas.",

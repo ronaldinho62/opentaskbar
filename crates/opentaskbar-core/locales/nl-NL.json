@@ -878,7 +878,6 @@
     "StickyNoteProgress": "{0} van {1} klaar",
     "StickyNoteAddLine": "Regel toevoegen",
     "StickyNoteEditLine": "Regel bewerken",
-    "StickyNoteHint": "Druk op Enter om een item op te slaan. Vink een item af als het klaar is, sleep items om ze te ordenen en maak een item leeg om het te verwijderen.",
     "StickyNoteDone": "Gereed",
     "StickyNoteDelete": "Notitie verwijderen",
     "StickyNotesFull": "U kunt maximaal {0} notities bewaren.",

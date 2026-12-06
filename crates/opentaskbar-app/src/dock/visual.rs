@@ -1379,10 +1379,9 @@ impl DockState {
                 self.is_dark,
                 false,
             ),
-            animate: effective_animations_enabled(
-                self.settings.animations_enabled,
-                self.settings.focus_mode,
-            ),
+            // The blink is the alert itself, so the dock's own animation switch
+            // does not silence it; only the Windows "show animations" setting does.
+            animate: crate::platform::win32::client_area_animations_enabled(),
         };
         if !crate::ui::alert_banner::show(&request) {
             opentaskbar_core::log::warn("The reminder alert banner could not be shown");

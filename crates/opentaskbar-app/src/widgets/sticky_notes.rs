@@ -621,7 +621,6 @@ impl NotesPanel {
                     min: 0.0,
                     max: 0.0,
                 });
-                blocks.push(FlyoutBlock::Note(loc::t("StickyNoteHint")));
                 let mut buttons = vec![(DONE_ID, loc::t("StickyNoteDone"), true)];
                 if note.is_some() {
                     buttons.push((RENAME_ID, loc::t("StickyNoteRename"), false));

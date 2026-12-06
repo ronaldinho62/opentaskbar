@@ -4,10 +4,10 @@ Güncelleme: 2026-12-06
 
 ## Bitti (local master, fork'a gönderildi: 07e04850)
 - Takvim hatırlatıcıları + toast (2da1311e)
-- Yapışkan Notlar widget'ı (36351708); başlık + tiklenebilir, sürüklenebilir maddeler (4f5f7ec3); tik sağda, biten madde yeşil, madde silme butonu, uzun yazıda kutu sona kayıyor
+- Yapışkan Notlar widget'ı (36351708); başlık + tiklenebilir, sürüklenebilir maddeler (4f5f7ec3); tik sağda, biten madde yeşil, madde silme butonu, uzun yazıda kutu sona kayıyor, alttaki ipucu kaldırıldı
 - Hızlı Ayarlar: tek ikon ızgarası, tema geri alma (0d739da2); çıkış cihazı seçici, otomatik gizleme modu satırı (9d50685a)
 - Sığmayan döşeme etiketleri üzerine gelince kayıyor (e2eea916)
-- Hatırlatıcı gelince dock'u kaplayan, nabız atan bulanık uyarı bandı (07e04850); ekranda denendi, çalışıyor
+- Hatırlatıcı gelince dock'u kaplayan, nabız atan bulanık uyarı bandı (07e04850); artık dock animasyonları kapalıyken de 60 sn belirgin yanıp sönüyor (yalnız Windows animasyonları kapalıysa durur)
 - Taskbar sağlamlığı: yalnız Explorer'ın taskbar'ı kabul ediliyor (test casusu reddedilir), kayıt hatasında geri bırakmak yerine yeniden deneme, oturum temel durumu bellekte (çıkışta otomatik gizleme kalmıyor). Kullanıcı durumu 0'a onarıldı, çalışma alanı dock'un üstünde bitiyor
 
 - Arka plan uygulamaları: casus Shell_TrayWnd, Explorer taskbar'ı öne aldığında WinEvent kancasıyla tekrar en üste çıkıyor (sonradan açılan tepsi uygulamaları artık listede)
@@ -17,6 +17,7 @@ Güncelleme: 2026-12-06
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
+- Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Elle dene: taskbar/Başlat'a tıkla, sonra tepsi uygulaması aç, Arka plan uygulamalarında görünsün
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
