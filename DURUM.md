@@ -18,6 +18,8 @@ Güncelleme: 2026-12-06
 - Hız testi sunucusu yalnız widget ayarında: varsayılan Otomatik (en düşük ping); pencere sadece sunucuyu yazıyor (0b7df6e1)
 - Hız testi satırı sunucu adı + pingi yazıyor (d21c4af3)
 - Meiro medya kontrolleri: casus Shell_TrayWnd'de TaskbandHWND yoktu, ITaskbarList::HrInit E_NOTIMPL veriyordu; artık kopyalanıyor (db5ebe83)
+- Cam okunurluğu kaydırıcısı (Tema > Cam, varsayılan %50): parlak arka planları TableTransfer ile kısar (a9e40f15)
+- Tam ekran uygulamada Win+Shift+S / Fn+P: dock artık alıntı katmanında görünmüyor (c9123741)
 
 ## Yarım / açık
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
@@ -26,5 +28,4 @@ Güncelleme: 2026-12-06
 - 12 upstream PR'ın hepsi açıldı: #351 #352 #353 (bağımsız) + #354-#362 üst üste (sırayla birleşmeli). Maintainer yorumlarını takip et. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
-- Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
-- Saniye atlaması bitti mi, kullanıcı gözlesin; Meiro yeniden açılınca medya widget'ında görünüyor mu?
+- Kullanıcı denesin: okunurluk kaydırıcısı açık arka planda yeterli mi; mpc-hc tam ekranda Fn+P ile dock gizli kalıyor mu (eski exe: OpenTaskbar.exe.bak-readability)
