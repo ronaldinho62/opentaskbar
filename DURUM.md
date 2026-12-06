@@ -1,5 +1,5 @@
 # DURUM
-Güncelleme: 2026-12-06
+Güncelleme: 2026-12-06 (upstream 7230d223 birleştirildi: 0e446fe7)
 
 ## Bitti (local master, fork'a gönderildi: 07e04850)
 - Takvim hatırlatıcıları + toast (2da1311e)
@@ -27,4 +27,4 @@ Güncelleme: 2026-12-06
 ## Sıradaki adım
 - PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Ekranda dene: uyarı bandının yanıp sönmesi (gerçek hatırlatıcıyla), notlarda yeni satır düzeni
-- Upstream #350/#351/#363/#365/#369 birleşti; #352 (casus artık live_tray/spy.rs) ve #356-#362 (locale anahtar sayıları, model.rs) çakışıyor, yeniden kurulmalı (onay bekleniyor). #353-#355 temiz. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
+- Upstream #350/#351/#363/#365/#369 birleşti; #352, #356-#362 çakışıyor: bakımcının işi, yorumla isterse bakarız. #361/#362'de http başlıkları LF ile ayrılıyor (yerelde CRLF'ye düzeltildi). GPU PR'ı hazır: agent-02 pr/gpu-usage-spike 5df024a5 (onay bekliyor)
