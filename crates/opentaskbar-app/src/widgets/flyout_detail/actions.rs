@@ -430,97 +430,55 @@ impl WidgetRuntime {
             // `NetSpeedWidget`: live throughput, per-app list and the speed test.
             "netspeed" => {
                 let per_app = setting_bool(settings, NET_SPEED_PER_APP_SETTING, false);
-                let mut settings_changed = false;
                 // The speed-test section starts folded each time the flyout opens.
                 let panel = std::cell::Cell::new(speedtest::SpeedTestPanel::default());
-                // The LibreSpeed rows as last shown, so a click resolves the row the
-                // user saw even if the ranked list arrived in between.
-                let shown_servers: std::cell::RefCell<Vec<speedtest::RankedServer>> =
-                    std::cell::RefCell::new(Vec::new());
-                let saved_server = |cfg: &DockSettings| {
-                    SpeedTestServer::from_setting(
+                // A test asked for while an automatic choice still ranks the servers
+                // starts as soon as they are ranked.
+                let waiting = std::cell::Cell::new(false);
+                let choice = |cfg: &DockSettings| {
+                    speedtest::SpeedTestChoice::from_setting(
                         setting_value(cfg, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
                     )
                 };
                 let build = |runtime: &Self, cfg: &DockSettings| {
-                    let mut shown = shown_servers.borrow_mut();
-                    *shown = runtime
-                        .speedtest_servers
-                        .choices(&saved_server(cfg), panel.get().all_servers);
-                    runtime.netspeed_flyout(cfg, is_dark, panel.get(), &shown)
+                    runtime.netspeed_flyout(cfg, is_dark, panel.get(), waiting.get())
                 };
-                let update_panel = |change: &dyn Fn(&mut speedtest::SpeedTestPanel)| {
-                    let mut next = panel.get();
-                    change(&mut next);
-                    panel.set(next);
+                let start = |runtime: &mut Self, cfg: &DockSettings| {
+                    if let Some(server) = choice(cfg).resolve(&runtime.speedtest_servers) {
+                        waiting.set(false);
+                        runtime.speedtest.start(server);
+                    } else {
+                        runtime.speedtest_servers.request();
+                        waiting.set(true);
+                    }
                 };
                 let init = build(self, settings);
                 show_live!("netspeed", init, |ev| match ev {
                     LiveEvent::Click(
                         speedtest::SPEEDTEST_START_ID | speedtest::SPEEDTEST_RUN_AGAIN_ID,
                     ) => {
-                        self.start_speedtest(settings);
+                        start(self, settings);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(speedtest::SPEEDTEST_CANCEL_ID) => {
+                        waiting.set(false);
                         self.speedtest.cancel();
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(speedtest::SPEEDTEST_SECTION_ID) => {
-                        update_panel(&|p| p.open = !p.open);
-                        if saved_server(settings).provider()
-                            == speedtest::SpeedTestProvider::LibreSpeed
-                        {
+                        let mut next = panel.get();
+                        next.open = !next.open;
+                        panel.set(next);
+                        // Rank the servers early so the section names the one picked.
+                        if choice(settings) == speedtest::SpeedTestChoice::Auto {
                             self.speedtest_servers.request();
                         }
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(speedtest::SPEEDTEST_DETAILS_ID) => {
-                        update_panel(&|p| p.details_open = !p.details_open);
-                        LiveOutcome::Update(build(self, settings))
-                    }
-                    LiveEvent::Click(speedtest::SPEEDTEST_ALL_SERVERS_ID) => {
-                        update_panel(&|p| p.all_servers = !p.all_servers);
-                        LiveOutcome::Update(build(self, settings))
-                    }
-                    LiveEvent::Click(speedtest::SPEEDTEST_CLOUDFLARE_ID) => {
-                        update_panel(&|p| {
-                            p.provider = Some(speedtest::SpeedTestProvider::Cloudflare);
-                        });
-                        if saved_server(settings).provider()
-                            != speedtest::SpeedTestProvider::Cloudflare
-                        {
-                            set_setting(
-                                settings,
-                                NET_SPEED_TEST_SERVER_SETTING,
-                                serde_json::Value::Null,
-                            );
-                            settings_changed = true;
-                        }
-                        LiveOutcome::Update(build(self, settings))
-                    }
-                    LiveEvent::Click(speedtest::SPEEDTEST_LIBRESPEED_ID) => {
-                        update_panel(&|p| {
-                            p.provider = Some(speedtest::SpeedTestProvider::LibreSpeed);
-                        });
-                        self.speedtest_servers.request();
-                        settings_changed |= self.adopt_closest_speedtest_server(settings);
-                        LiveOutcome::Update(build(self, settings))
-                    }
-                    LiveEvent::Click(id) if id >= speedtest::SPEEDTEST_SERVER_BASE_ID => {
-                        let index = (id - speedtest::SPEEDTEST_SERVER_BASE_ID) as usize;
-                        let chosen = shown_servers
-                            .borrow()
-                            .get(index)
-                            .map(|entry| entry.server.clone());
-                        if let Some(server) = chosen {
-                            set_setting(
-                                settings,
-                                NET_SPEED_TEST_SERVER_SETTING,
-                                server.setting_value(),
-                            );
-                            settings_changed = true;
-                        }
+                        let mut next = panel.get();
+                        next.details_open = !next.details_open;
+                        panel.set(next);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(NETWORK_SETTINGS_ID) => {
@@ -544,11 +502,8 @@ impl WidgetRuntime {
                         // The widget tick waits while this flyout is open.
                         self.sample_net_speed();
                         self.speedtest.poll();
-                        if self.speedtest_servers.poll()
-                            && panel.get().provider
-                                == Some(speedtest::SpeedTestProvider::LibreSpeed)
-                        {
-                            settings_changed |= self.adopt_closest_speedtest_server(settings);
+                        if self.speedtest_servers.poll() && waiting.get() {
+                            start(self, settings);
                         }
                         if per_app {
                             self.net_monitor.poll(now);
@@ -557,7 +512,7 @@ impl WidgetRuntime {
                         LiveOutcome::Update(build(self, settings))
                     }
                 });
-                return Self::flyout_settings_changed("netspeed", settings_changed);
+                return Self::flyout_settings_changed("netspeed", false);
             }
             // `BluetoothBatteryWidget.PopulateHoverFlyoutPanel` + device management.
             "bluetoothbattery" => {

@@ -137,7 +137,8 @@ pub use registry::{
     widget_descriptor, widget_has_flyout, widget_has_inline_settings, widget_layout, widget_name,
 };
 pub use speedtest::{
-    NET_SPEED_TEST_SERVER_SETTING, SpeedTestController, SpeedTestServer, SpeedTestState,
+    NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,
+    SpeedTestState,
 };
 #[allow(unused_imports)]
 pub use telemetry::{

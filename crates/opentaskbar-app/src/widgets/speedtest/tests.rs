@@ -86,7 +86,7 @@ fn panicked_worker_marks_the_state_failed() {
     assert_eq!(controller.state, SpeedTestState::Failed);
 }
 
-/// The action bar comes last; the provider tabs above it are a bar too.
+/// The action bar comes last.
 fn status_action(blocks: &[FlyoutBlock]) -> Option<u32> {
     blocks.iter().rev().find_map(|b| match b {
         FlyoutBlock::ButtonBar(buttons) => buttons.first().map(|button| button.0),
@@ -108,18 +108,17 @@ fn ranked(name: &str, host: &str, ping_ms: Option<u32>) -> RankedServer {
 }
 
 struct Fixture {
-    server: SpeedTestServer,
+    choice: SpeedTestChoice,
     servers: SpeedTestServerList,
-    choices: Vec<RankedServer>,
+    waiting: bool,
 }
 
 impl Fixture {
-    fn new(server: SpeedTestServer, servers: SpeedTestServerList, all: bool) -> Self {
-        let choices = servers.choices(&server, all);
+    fn new(choice: SpeedTestChoice, servers: SpeedTestServerList) -> Self {
         Self {
-            server,
+            choice,
             servers,
-            choices,
+            waiting: false,
         }
     }
 
@@ -134,9 +133,9 @@ impl Fixture {
             result,
             &SpeedTestView {
                 panel,
-                server: &self.server,
-                choices: &self.choices,
+                choice: &self.choice,
                 servers: &self.servers,
+                waiting: self.waiting,
                 is_dark: true,
             },
         )
@@ -162,9 +161,8 @@ fn action_row_ids(blocks: &[FlyoutBlock]) -> Vec<u32> {
 
 fn cloudflare_fixture() -> Fixture {
     Fixture::new(
-        SpeedTestServer::cloudflare(),
+        SpeedTestChoice::Server(SpeedTestServer::cloudflare()),
         SpeedTestServerList::default(),
-        false,
     )
 }
 
@@ -234,64 +232,58 @@ fn details_stay_folded_until_opened() {
 }
 
 #[test]
-fn librespeed_tab_lists_servers_closest_first_and_says_while_loading() {
-    let fixture = cloudflare_fixture();
-    let panel = SpeedTestPanel {
-        provider: Some(SpeedTestProvider::LibreSpeed),
-        ..open_panel()
-    };
-    let blocks = fixture.blocks(SpeedTestState::Idle, None, panel);
-    assert!(blocks.iter().any(|b| matches!(b, FlyoutBlock::Note(_))));
-
+fn flyout_names_the_server_without_listing_any() {
     let list = SpeedTestServerList::Loaded(vec![
         ranked("Near", "near.example", Some(12)),
         ranked("Mid", "mid.example", Some(40)),
-        ranked("Gone", "gone.example", None),
     ]);
-    let fixture = Fixture::new(SpeedTestServer::cloudflare(), list, false);
-    let blocks = fixture.blocks(SpeedTestState::Idle, None, panel);
-    let rows: Vec<(String, Option<String>)> = blocks
+    let fixture = Fixture::new(SpeedTestChoice::Auto, list);
+    let blocks = fixture.blocks(SpeedTestState::Idle, None, open_panel());
+    assert_eq!(action_row_ids(&blocks), [SPEEDTEST_SECTION_ID]);
+    let notes: Vec<&String> = blocks
         .iter()
         .filter_map(|b| match b {
-            FlyoutBlock::GlyphActionRow {
-                id, title, badge, ..
-            } if *id >= SPEEDTEST_SERVER_BASE_ID => Some((title.clone(), badge.clone())),
+            FlyoutBlock::Note(text) => Some(text),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        rows,
-        [
-            ("Near".to_owned(), Some("12 ms".to_owned())),
-            ("Mid".to_owned(), Some("40 ms".to_owned())),
-            ("Gone".to_owned(), Some("—".to_owned())),
-        ]
-    );
+    assert!(notes.iter().any(|n| n.contains("Near")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("Mid")), "{notes:?}");
 }
 
 #[test]
-fn choices_keep_the_saved_server_and_shorten_the_list() {
+fn waiting_for_the_ranking_offers_cancel() {
+    let mut fixture = Fixture::new(SpeedTestChoice::Auto, SpeedTestServerList::default());
+    fixture.waiting = true;
+    let blocks = fixture.blocks(SpeedTestState::Idle, None, open_panel());
+    assert_eq!(status_action(&blocks), Some(SPEEDTEST_CANCEL_ID));
+}
+
+#[test]
+fn automatic_resolves_to_the_closest_server_once_ranked() {
+    assert_eq!(
+        SpeedTestChoice::Auto.resolve(&SpeedTestServerList::NotLoaded),
+        None
+    );
     let list = SpeedTestServerList::Loaded(
-        (0..8)
+        (0..4)
             .map(|i| ranked(&format!("S{i}"), &format!("s{i}.example"), Some(10 + i)))
             .collect(),
     );
-    let saved = ranked("Far", "far.example", None).server;
-    let names = |choices: Vec<RankedServer>| {
-        choices
-            .into_iter()
-            .map(|entry| entry.server.name)
-            .collect::<Vec<_>>()
-    };
     assert_eq!(
-        names(list.choices(&saved, false)),
-        ["S0", "S1", "S2", "S3", "Far"]
+        SpeedTestChoice::Auto.resolve(&list).map(|s| s.name),
+        Some("S0".to_owned())
     );
-    assert_eq!(list.choices(&saved, true).len(), 9);
-    assert_eq!(list.best().map(|s| s.name.as_str()), Some("S0"));
     assert_eq!(
-        names(list.choices(&SpeedTestServer::cloudflare(), false)).len(),
-        SERVER_SHORT_LIST
+        SpeedTestChoice::Auto
+            .resolve(&SpeedTestServerList::Failed)
+            .map(|s| s.name),
+        Some("Cloudflare".to_owned())
+    );
+    let saved = ranked("Far", "far.example", None).server;
+    assert_eq!(
+        SpeedTestChoice::Server(saved.clone()).resolve(&SpeedTestServerList::NotLoaded),
+        Some(saved)
     );
 }
 
@@ -313,12 +305,10 @@ fn ranking_puts_unreachable_servers_last() {
 }
 
 #[test]
-fn settings_choices_list_cloudflare_once() {
-    let names: Vec<String> = server_choices(&SpeedTestServer::cloudflare(), &[])
-        .into_iter()
-        .map(|server| server.name)
-        .collect();
-    assert_eq!(names, ["Cloudflare"]);
+fn settings_choices_start_with_automatic_and_list_cloudflare_once() {
+    let cloudflare = SpeedTestChoice::Server(SpeedTestServer::cloudflare());
+    let choices = server_choices(&cloudflare, &[SpeedTestServer::cloudflare()]);
+    assert_eq!(choices, [SpeedTestChoice::Auto, cloudflare]);
 }
 
 #[test]
@@ -357,24 +347,29 @@ fn librespeed_entries_build_request_paths() {
 }
 
 #[test]
-fn server_setting_round_trips_and_defaults_to_cloudflare() {
+fn server_setting_round_trips_and_defaults_to_automatic() {
+    assert_eq!(SpeedTestChoice::from_setting(None), SpeedTestChoice::Auto);
     assert_eq!(
-        SpeedTestServer::from_setting(None),
-        SpeedTestServer::cloudflare()
+        SpeedTestChoice::from_setting(Some(&serde_json::Value::Null)),
+        SpeedTestChoice::Auto
     );
     assert_eq!(
-        SpeedTestServer::from_setting(Some(&serde_json::Value::Null)),
-        SpeedTestServer::cloudflare()
-    );
-    assert_eq!(
-        SpeedTestServer::cloudflare().setting_value(),
+        SpeedTestChoice::Auto.setting_value(),
         serde_json::Value::Null
+    );
+    let cloudflare = SpeedTestChoice::Server(SpeedTestServer::cloudflare());
+    assert_eq!(
+        SpeedTestChoice::from_setting(Some(&cloudflare.setting_value())),
+        cloudflare
     );
     let servers = parse_librespeed_servers(
         r#"[{"name":"Tokyo","server":"https://tyo.example.jp/","dlURL":"garbage.php","ulURL":"empty.php"}]"#,
     );
-    let saved = servers[0].setting_value();
-    assert_eq!(SpeedTestServer::from_setting(Some(&saved)), servers[0]);
+    let saved = SpeedTestChoice::Server(servers[0].clone());
+    assert_eq!(
+        SpeedTestChoice::from_setting(Some(&saved.setting_value())),
+        saved
+    );
 }
 
 #[test]

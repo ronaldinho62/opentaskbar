@@ -853,31 +853,31 @@ impl SettingsView {
 }
 
 impl SettingsView {
-    /// NetSpeed test server picker: Cloudflare, then the public LibreSpeed
-    /// servers, which are fetched the first time the picker opens.
+    /// NetSpeed test server picker: automatic (lowest ping), Cloudflare, then
+    /// the public LibreSpeed servers, fetched the first time the picker opens.
     fn speedtest_server_dropdown(&self, t: &UiTheme, cx: &mut Context<Self>) -> gpui::Div {
         const ID: &str = "netspeed-test-server";
-        let current = widgets::SpeedTestServer::from_setting(
+        let current = widgets::SpeedTestChoice::from_setting(
             widgets::setting_value(&self.settings, widgets::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
         );
-        let servers = widgets::speedtest::server_choices(&current, &self.speedtest_servers);
+        let choices = widgets::speedtest::server_choices(&current, &self.speedtest_servers);
         let entity = cx.entity().downgrade();
-        let options = servers
+        let options = choices
             .into_iter()
-            .map(|server| {
+            .map(|choice| {
                 let entity = entity.clone();
                 DropdownOption {
-                    label: SharedString::from(server.name.clone()),
+                    label: SharedString::from(choice.label()),
                     flag_path: None,
                     glyph: None,
-                    selected: server == current,
+                    selected: choice == current,
                     on_select: std::rc::Rc::new(move |_win, app| {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
                             widgets::set_setting(
                                 &mut this.settings,
                                 widgets::NET_SPEED_TEST_SERVER_SETTING,
-                                server.setting_value(),
+                                choice.setting_value(),
                             );
                             this.auto_save(cx);
                         });
