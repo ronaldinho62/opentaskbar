@@ -715,6 +715,7 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.island_gap_dips = settings.island_gap_dips.clamp(0, 200);
     settings.icon_container_opacity = settings.icon_container_opacity.clamp(0.0, 1.0);
     settings.glass_noise = settings.glass_noise.clamp(0.0, 1.0);
+    settings.glass_readability = settings.glass_readability.clamp(0.0, 1.0);
     settings.ui_font_size = settings.ui_font_size.clamp(9.0, 24.0);
     let errors = settings.validate();
     if errors.is_empty() {

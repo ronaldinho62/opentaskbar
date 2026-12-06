@@ -57,6 +57,13 @@ pub fn default_icon_container_opacity() -> f64 {
     DEFAULT_ICON_CONTAINER_OPACITY
 }
 
+/// Default strength of the glass readability limit (see `DockSettings::glass_readability`).
+pub const DEFAULT_GLASS_READABILITY: f64 = 0.5;
+
+pub fn default_glass_readability() -> f64 {
+    DEFAULT_GLASS_READABILITY
+}
+
 /// Maps a per-surface opacity (`0.0..=1.0`, default `0.90`) into Clear Crystal's
 /// neutral glass tint alpha so default `0.90` lands on the verified Clear Crystal
 /// sweet spot (`0.12` dark / `0.18` light) while remaining user-adjustable.

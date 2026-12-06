@@ -1086,6 +1086,11 @@ pub struct DockSettings {
     /// Fine film-grain intensity mixed into the glass fill (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub glass_noise: f64,
+    /// How strongly glass keeps a bright backdrop from washing out dark-theme text (and a
+    /// dark backdrop from muddying light-theme text): `0.0` is off, `1.0` the strongest
+    /// limit (default `0.5`). Backdrops darker than the limit are left untouched.
+    #[serde(default = "default_glass_readability")]
+    pub glass_readability: f64,
     /// Gallery preset currently applied (`None` = fully custom look). Tracked so the
     /// Settings theme gallery can highlight the active card; not a rendering input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1265,6 +1270,7 @@ impl Default for DockSettings {
             active_indicator_style: ActiveIndicatorStyle::Dot,
             glass_rim_style: GlassRimStyle::Sheen,
             glass_noise: 0.0,
+            glass_readability: default_glass_readability(),
             active_shell_preset: None,
 
             extra: Map::new(),

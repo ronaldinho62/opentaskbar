@@ -465,6 +465,9 @@ impl DockSettings {
         if !is_finite(self.glass_noise) || !(0.0..=1.0).contains(&self.glass_noise) {
             errors.push("GlassNoiseOutOfRange");
         }
+        if !is_finite(self.glass_readability) || !(0.0..=1.0).contains(&self.glass_readability) {
+            errors.push("GlassReadabilityOutOfRange");
+        }
         if self.weather_city.len() > 80 {
             errors.push("WeatherCityTooLong");
         }

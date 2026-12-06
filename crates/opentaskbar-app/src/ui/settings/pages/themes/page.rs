@@ -458,6 +458,8 @@ impl SettingsView {
             let sat_pct = (self.settings.glass_saturation.clamp(0.8, 2.0) * 100.0).round() as i32;
             let edge_pct = (self.settings.glass_edge_glow.clamp(0.0, 1.0) * 100.0).round() as i32;
             let noise_pct = (self.settings.glass_noise.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let readability_pct =
+                (self.settings.glass_readability.clamp(0.0, 1.0) * 100.0).round() as i32;
             color_mode_rows.extend([
                 self.target_row(
                     "GlassBlurLabel",
@@ -519,6 +521,28 @@ impl SettingsView {
                             let next = ((i as f64) * 0.04).clamp(0.0, 1.0);
                             if (this.settings.glass_edge_glow - next).abs() > 0.001 {
                                 this.settings.glass_edge_glow = next;
+                                this.sync_settings_glass(win);
+                                this.auto_save(cx);
+                            }
+                        },
+                        cx,
+                    ),
+                ),
+                self.target_row(
+                    "GlassReadabilityLabel",
+                    t,
+                    Some("\u{E7B3}"),
+                    loc::t("GlassReadabilityLabel"),
+                    self.setting_slider(
+                        "glass-readability",
+                        t,
+                        self.settings.glass_readability.clamp(0.0, 1.0) as f32,
+                        21,
+                        loc::t_fmt("OpacityPercent", &[&readability_pct.to_string()]),
+                        |this, i, win, cx| {
+                            let next = ((i as f64) * 0.05).clamp(0.0, 1.0);
+                            if (this.settings.glass_readability - next).abs() > 0.001 {
+                                this.settings.glass_readability = next;
                                 this.sync_settings_glass(win);
                                 this.auto_save(cx);
                             }

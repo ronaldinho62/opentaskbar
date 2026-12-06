@@ -692,6 +692,11 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
                 "glass edge glow light kenar isigi clear crystal",
             ),
             (
+                "GlassReadabilityLabel",
+                "",
+                "glass readability contrast text bright backdrop okunurluk kontrast",
+            ),
+            (
                 "GlassPointerLightLabel",
                 "",
                 "glass pointer cursor reflection imlec yansima clear crystal",

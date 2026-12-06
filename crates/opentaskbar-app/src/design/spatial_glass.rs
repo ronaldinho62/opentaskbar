@@ -23,7 +23,8 @@
 #![allow(clippy::struct_excessive_bools)]
 
 use opentaskbar_core::settings::{
-    DockSettings, GlassRimStyle, SurfaceBackground, clear_crystal_tint_alpha,
+    DEFAULT_GLASS_READABILITY, DockSettings, GlassRimStyle, SurfaceBackground,
+    clear_crystal_tint_alpha,
 };
 
 fn glass_radius_px(radius: f32, width: f32, height: f32) -> f32 {
@@ -55,6 +56,68 @@ fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) ->
         rich
     };
     (1.0 - tint, tint)
+}
+
+/// Entries of the glass readability transfer table.
+const READABILITY_TABLE_LEN: usize = 17;
+
+/// Transfer table applied to the blurred backdrop so it cannot wash out the glass text.
+/// On dark glass, levels above a knee bend smoothly toward a ceiling: a white page behind
+/// the dock dims, while a dark wallpaper below the knee passes through unchanged. Light
+/// glass mirrors it with a floor. `None` when the limit is off.
+fn readability_table(readability: f32, is_dark: bool) -> Option<[f32; READABILITY_TABLE_LEN]> {
+    let strength = if readability.is_finite() {
+        readability.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if strength <= 0.0 {
+        return None;
+    }
+    let ceiling = 1.0 - 0.55 * strength;
+    let knee = ceiling * 0.55;
+    let span = ceiling - knee;
+    // Slope 1 at the knee, approaching the ceiling without reaching it.
+    let bend = |x: f32| {
+        if x <= knee {
+            x
+        } else {
+            knee + span * (1.0 - (-(x - knee) / span).exp())
+        }
+    };
+    let mut table = [0.0; READABILITY_TABLE_LEN];
+    for (index, slot) in table.iter_mut().enumerate() {
+        let x = index as f32 / (READABILITY_TABLE_LEN - 1) as f32;
+        *slot = if is_dark {
+            bend(x)
+        } else {
+            1.0 - bend(1.0 - x)
+        };
+    }
+    Some(table)
+}
+
+#[cfg(test)]
+#[test]
+fn readability_dims_bright_backdrops_and_keeps_dark_ones() {
+    assert!(readability_table(0.0, true).is_none());
+    assert!(readability_table(f32::NAN, false).is_none());
+    for strength in [0.25, 0.5, 1.0] {
+        let dark = readability_table(strength, true).expect("dark table");
+        let light = readability_table(strength, false).expect("light table");
+        // Monotonic, so the backdrop keeps its shapes.
+        assert!(dark.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(light.windows(2).all(|pair| pair[1] > pair[0]));
+        // Dark wallpaper levels pass through; white is held under the ceiling.
+        assert!((dark[2] - 2.0 / 16.0).abs() < 1e-6);
+        assert!(dark[16] < 1.0 - 0.55 * strength + 1e-6);
+        // Light glass mirrors it: black is lifted, near-white stays.
+        assert!(light[0] > 0.55 * strength - 1e-6);
+        assert!((light[14] - 14.0 / 16.0).abs() < 1e-6);
+    }
+    // A stronger limit dims white further.
+    let white = |s| readability_table(s, true).expect("table")[16];
+    assert!(white(1.0) < white(0.5) && white(0.5) < white(0.25));
 }
 
 #[cfg(test)]
@@ -142,6 +205,8 @@ pub struct SpatialGlassConfig {
     pub rim_rgb: Option<crate::design::Rgb>,
     pub rim_style: GlassRimStyle,
     pub noise: f32,
+    /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_table`.
+    pub readability: f32,
 }
 
 impl SpatialGlassConfig {
@@ -160,6 +225,7 @@ impl SpatialGlassConfig {
             rim_rgb: None,
             rim_style: GlassRimStyle::Sheen,
             noise: 0.0,
+            readability: DEFAULT_GLASS_READABILITY as f32,
         }
     }
 
@@ -178,6 +244,7 @@ impl SpatialGlassConfig {
             rim_rgb: None,
             rim_style: GlassRimStyle::Sheen,
             noise: 0.0,
+            readability: 0.0,
         }
     }
 
@@ -228,6 +295,11 @@ impl SpatialGlassConfig {
                 settings.glass_noise.clamp(0.0, 1.0) as f32
             } else {
                 0.0
+            },
+            readability: if settings.glass_readability.is_finite() {
+                settings.glass_readability.clamp(0.0, 1.0) as f32
+            } else {
+                DEFAULT_GLASS_READABILITY as f32
             },
         }
     }
@@ -284,10 +356,11 @@ mod imp {
     };
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1ArithmeticComposite, CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur,
-        CLSID_D2D1Saturation, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BUFFER_PRECISION_8BPC_UNORM,
-        D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP,
-        D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-        D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+        CLSID_D2D1Saturation, CLSID_D2D1TableTransfer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+        D2D1_COLOR_SPACE_SRGB, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_MULTI_THREADED,
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Device,
+        ID2D1DeviceContext, ID2D1Factory1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -311,7 +384,10 @@ mod imp {
     use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result as WinResult, implement};
     use windows_numerics::{Vector2, Vector3};
 
-    use super::{GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights};
+    use super::{
+        GlassRect, GlassRimStyle, READABILITY_TABLE_LEN, SpatialGlassConfig, glass_body_weights,
+        readability_table,
+    };
 
     // One DispatcherQueueController per UI thread (Windows rejects creating a second one on
     // the same thread, so multi-monitor docks + Dynamic Islands reuse the thread-local instance).
@@ -598,6 +674,64 @@ mod imp {
         fn GetProperty(&self, index: u32) -> WinResult<IPropertyValue> {
             match index {
                 0 => PropertyValue::CreateSingle(self.saturation)?.cast(),
+                _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+            }
+        }
+        fn GetSource(&self, index: u32) -> WinResult<IGraphicsEffectSource> {
+            if index == 0 {
+                Ok(self.source.clone())
+            } else {
+                Err(windows::Win32::Foundation::E_INVALIDARG.into())
+            }
+        }
+        fn GetSourceCount(&self) -> WinResult<u32> {
+            Ok(1)
+        }
+    }
+
+    /// D2D `TableTransfer` with one table for red, green and blue; alpha passes through.
+    #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+    struct TableTransferEffect {
+        name: RefCell<HSTRING>,
+        table: [f32; READABILITY_TABLE_LEN],
+        source: IGraphicsEffectSource,
+    }
+
+    impl IGraphicsEffectSource_Impl for TableTransferEffect_Impl {}
+
+    impl IGraphicsEffect_Impl for TableTransferEffect_Impl {
+        fn Name(&self) -> WinResult<HSTRING> {
+            Ok(self.name.borrow().clone())
+        }
+        fn SetName(&self, name: &HSTRING) -> WinResult<()> {
+            *self.name.borrow_mut() = name.clone();
+            Ok(())
+        }
+    }
+
+    impl IGraphicsEffectD2D1Interop_Impl for TableTransferEffect_Impl {
+        fn GetEffectId(&self) -> WinResult<GUID> {
+            Ok(CLSID_D2D1TableTransfer)
+        }
+        fn GetNamedPropertyMapping(
+            &self,
+            _name: &PCWSTR,
+            _index: *mut u32,
+            _mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+        ) -> WinResult<()> {
+            Err(windows::Win32::Foundation::E_INVALIDARG.into())
+        }
+        fn GetPropertyCount(&self) -> WinResult<u32> {
+            Ok(9)
+        }
+        fn GetProperty(&self, index: u32) -> WinResult<IPropertyValue> {
+            // D2D1_TABLETRANSFER_PROP: red/green/blue table + disable pairs (0..=5),
+            // alpha table (6), alpha disable (7), clamp output (8).
+            match index {
+                0 | 2 | 4 => PropertyValue::CreateSingleArray(&self.table)?.cast(),
+                1 | 3 | 5 => PropertyValue::CreateBoolean(false)?.cast(),
+                6 => PropertyValue::CreateSingleArray(&[0.0, 1.0])?.cast(),
+                7 | 8 => PropertyValue::CreateBoolean(true)?.cast(),
                 _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
             }
         }
@@ -1136,6 +1270,16 @@ mod imp {
                 source: blur,
             })
             .cast()?;
+            // Keeps a bright backdrop from washing out the text drawn on the glass.
+            let shaped: IGraphicsEffectSource = match readability_table(p.readability, p.is_dark) {
+                Some(table) => IGraphicsEffect::from(TableTransferEffect {
+                    name: RefCell::new(HSTRING::from("Readability")),
+                    table,
+                    source: sat,
+                })
+                .cast()?,
+                None => sat,
+            };
 
             // Complementary weights keep the glass opaque to unblurred backdrop pixels.
             let (c2, c3) = glass_body_weights(
@@ -1148,7 +1292,7 @@ mod imp {
                 c2,
                 c3,
                 c4: 0.0,
-                source1: sat,
+                source1: shaped,
                 source2: tint_param,
             });
 
@@ -2517,6 +2661,13 @@ mod diff_tests {
             config,
             SpatialGlassConfig {
                 noise: 0.12,
+                ..config
+            }
+        );
+        assert_ne!(
+            config,
+            SpatialGlassConfig {
+                readability: 0.9,
                 ..config
             }
         );
