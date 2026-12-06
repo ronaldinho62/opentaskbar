@@ -881,7 +881,8 @@
     "StickyNoteDelete": "删除便笺",
     "StickyNotesFull": "最多可保存 {0} 条便笺。",
     "StickyNoteLinesFull": "一条便笺最多 {0} 行。",
-    "StickyNotesSaveFailed": "无法保存便笺。"
+    "StickyNotesSaveFailed": "无法保存便笺。",
+    "QuickThemeResetHint": "再次点击所选主题即可恢复默认外观。"
   },
   "widgets": {
     "AiUsageCompact": "紧凑显示 AI 用量",

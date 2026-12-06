@@ -1335,29 +1335,14 @@ impl WidgetRuntime {
                             "QuickChangeFailed"
                         })
                     });
-                    let radio_state = |on: bool| {
-                        if runtime.radio_unavailable {
-                            loc::t("QuickUnavailable")
-                        } else {
-                            change_error
-                                .clone()
-                                .unwrap_or_else(|| radio_label(on, runtime.radio_loading))
-                        }
-                    };
                     let (vol, muted) = get_audio_state();
                     let out_name = telemetry::default_audio_device_name(false)
                         .unwrap_or_else(|| loc::t("Speakers"));
-                    let hide_label = match settings.auto_hide {
-                        AutoHideMode::Disabled => loc::t("QuickOff"),
-                        AutoHideMode::Smart => loc::t("AutoHideSmart"),
-                        AutoHideMode::Always => loc::t("AutoHideAlways"),
-                    };
                     let theme_label = match settings.theme {
                         AppTheme::System => loc::t("ThemeSystem"),
                         AppTheme::Dark => loc::t("Dark"),
                         AppTheme::Light => loc::t("Light"),
                     };
-                    let on_off = |on: bool| loc::t(if on { "QuickOn" } else { "QuickOff" });
                     // One-click theme switcher: the six featured presets as three compact
                     // 2-wide `ButtonBar` rows (34 DIP each) instead of three tall 52 DIP
                     // toggle tiles, so all six favorites stay above the fold without
@@ -1379,45 +1364,35 @@ impl WidgetRuntime {
                             .chunks(2)
                             .map(|row| FlyoutBlock::ButtonBar(row.to_vec()))
                             .collect();
-                    let mut blocks = vec![
-                        FlyoutBlock::ToggleGrid(vec![
-                            (
-                                5,
-                                loc::t("WiFi"),
-                                radio_state(runtime.wifi_on),
-                                runtime.wifi_on,
-                            ),
-                            (
-                                6,
-                                loc::t("Bluetooth"),
-                                radio_state(runtime.bluetooth_on),
-                                runtime.bluetooth_on,
-                            ),
-                            (
-                                1,
-                                loc::t("FocusMode"),
-                                on_off(settings.focus_mode),
-                                settings.focus_mode,
-                            ),
+                    // Control Center tiles in rows of four: the dock's own toggles
+                    // and the Windows shortcuts. Only stateful toggles highlight ON.
+                    let mut blocks = vec![FlyoutBlock::IconBar {
+                        buttons: vec![
+                            (5, loc::t("WiFi"), 0xE701, runtime.wifi_on),
+                            (6, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
+                            (7, loc::t("NightLight"), 0xE708, runtime.night_light_on),
+                            (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
+                            (105, loc::t("QuickBrightness"), 0xE7F3, false),
+                            (107, loc::t("Battery"), 0xE7EF, false),
+                            (113, loc::t("QuickProject"), 0xEC15, false),
+                            (110, loc::t("Focus"), 0xE7ED, false),
+                            (1, loc::t("FocusMode"), 0xE890, settings.focus_mode),
                             (
                                 2,
                                 loc::t("AutoHide"),
-                                hide_label,
+                                0xE70D,
                                 settings.auto_hide != AutoHideMode::Disabled,
                             ),
-                            (
-                                3,
-                                loc::t("Theme"),
-                                theme_label,
-                                settings.theme != AppTheme::System,
-                            ),
-                            (
-                                7,
-                                loc::t("NightLight"),
-                                on_off(runtime.night_light_on),
-                                runtime.night_light_on,
-                            ),
-                        ]),
+                            (3, theme_label, 0xE790, settings.theme != AppTheme::System),
+                        ],
+                    }];
+                    // The tiles carry no state line, so radio problems get one here.
+                    if runtime.radio_unavailable {
+                        blocks.push(FlyoutBlock::Note(loc::t("QuickUnavailable")));
+                    } else if let Some(error) = change_error {
+                        blocks.push(FlyoutBlock::Note(error));
+                    }
+                    blocks.extend([
                         FlyoutBlock::Separator,
                         FlyoutBlock::AudioSliderSection {
                             label: loc::t("Volume"),
@@ -1439,7 +1414,7 @@ impl WidgetRuntime {
                             label: loc::t("QuickThemeSwitcher"),
                             value: String::new(),
                         },
-                    ];
+                    ]);
                     if quick_settings_keyboard_layout_enabled(settings) {
                         let layouts = telemetry::installed_keyboard_layouts();
                         // A single layout has nothing to switch to.
@@ -1458,20 +1433,10 @@ impl WidgetRuntime {
                         }
                     }
                     blocks.extend(theme_rows);
+                    if settings.active_shell_preset.is_some() {
+                        blocks.push(FlyoutBlock::Note(loc::t("QuickThemeResetHint")));
+                    }
                     blocks.push(FlyoutBlock::Separator);
-                    // 8 crisp Control Center shortcuts (2 neat rows of 4): only live stateful radios highlight ON.
-                    blocks.push(FlyoutBlock::IconBar {
-                        buttons: vec![
-                            (100, loc::t("WiFi"), 0xE701, runtime.wifi_on),
-                            (101, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
-                            (102, loc::t("NightLight"), 0xE708, runtime.night_light_on),
-                            (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
-                            (105, loc::t("QuickBrightness"), 0xE7F3, false),
-                            (107, loc::t("Battery"), 0xE7EF, false),
-                            (113, loc::t("QuickProject"), 0xEC15, false),
-                            (110, loc::t("Focus"), 0xE7ED, false),
-                        ],
-                    });
                     blocks.push(FlyoutBlock::ButtonBar(vec![
                         (8, loc::t("Settings"), true),
                         (9, loc::t("WidgetShowDesktop"), false),
@@ -1563,7 +1528,7 @@ impl WidgetRuntime {
                         self.toggle_radio("bluetooth");
                         LiveOutcome::Update(build_qs_spec(self, settings))
                     }
-                    LiveEvent::Click(7 | 102) => {
+                    LiveEvent::Click(7) => {
                         if telemetry::toggle_night_light() {
                             self.night_light_on =
                                 telemetry::read_night_light().unwrap_or(!self.night_light_on);
@@ -1588,7 +1553,8 @@ impl WidgetRuntime {
                         );
                         LiveOutcome::Update(build_qs_spec(self, settings))
                     }
-                    // "Quick Theme" tiles: apply the preset in one click and rebuild the panel.
+                    // "Quick Theme" tiles: apply the preset in one click; clicking the
+                    // active one again returns to the default look.
                     LiveEvent::Click(id)
                         if (QUICK_THEME_TILE_BASE..QUICK_THEME_TILE_BASE + 6).contains(&id) =>
                     {
@@ -1596,7 +1562,7 @@ impl WidgetRuntime {
                         if let Some(preset) =
                             crate::design::shell_style::featured_shell_presets().nth(index)
                         {
-                            crate::design::shell_style::apply_shell_preset(settings, preset);
+                            crate::design::shell_style::toggle_shell_preset(settings, preset);
                             settings_changed = true;
                         }
                         LiveOutcome::Update(build_qs_spec(self, settings))

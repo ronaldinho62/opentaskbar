@@ -228,3 +228,54 @@ fn presets_reference_locale_keys_that_all_catalogs_carry() {
         }
     }
 }
+
+#[test]
+fn clicking_the_active_preset_again_returns_to_the_default_look() {
+    let stock = DockSettings::default();
+    let mut settings = DockSettings {
+        user_pinned_apps: vec!["C:/a.exe".to_owned()],
+        ..DockSettings::default()
+    };
+    let rose = find_shell_preset("rose_pine").expect("preset");
+    let dock_like = find_shell_preset("dock_like").expect("preset");
+
+    toggle_shell_preset(&mut settings, rose);
+    assert_eq!(settings.active_shell_preset.as_deref(), Some("rose_pine"));
+    // Another preset switches instead of resetting.
+    toggle_shell_preset(&mut settings, dock_like);
+    assert_eq!(settings.active_shell_preset.as_deref(), Some("dock_like"));
+    toggle_shell_preset(&mut settings, rose);
+    toggle_shell_preset(&mut settings, rose);
+
+    assert_eq!(settings.active_shell_preset, None);
+    assert_eq!(settings.dock_shell_style, stock.dock_shell_style);
+    assert_eq!(settings.dock_corner_style, stock.dock_corner_style);
+    assert_eq!(settings.dock_background, stock.dock_background);
+    assert_eq!(settings.glass_rim_style, stock.glass_rim_style);
+    assert_eq!(settings.dock_opacity, stock.dock_opacity);
+    assert_eq!(settings.dock_border_color, stock.dock_border_color);
+    assert_eq!(
+        settings.dock_bottom_gap_pixels,
+        stock.dock_bottom_gap_pixels
+    );
+    assert!(
+        !settings.extra.contains_key("ThemeTokens"),
+        "preset token overrides are released"
+    );
+    assert_eq!(settings.validate().len(), 0);
+    assert_eq!(settings.user_pinned_apps, vec!["C:/a.exe".to_owned()]);
+}
+
+#[test]
+fn clearing_keeps_a_theme_the_preset_did_not_set() {
+    let mut settings = DockSettings {
+        theme: AppTheme::Dark,
+        ..DockSettings::default()
+    };
+    let preset = featured_shell_presets()
+        .find(|preset| preset.app_theme.is_none())
+        .expect("a featured preset without a theme");
+    toggle_shell_preset(&mut settings, preset);
+    toggle_shell_preset(&mut settings, preset);
+    assert_eq!(settings.theme, AppTheme::Dark);
+}

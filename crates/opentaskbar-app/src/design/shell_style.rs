@@ -508,19 +508,63 @@ pub fn apply_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
     if let Some(theme) = preset.app_theme {
         settings.theme = theme;
     }
-    sync_preset_tokens(&mut settings.extra, preset);
+    sync_preset_tokens(
+        &mut settings.extra,
+        preset.dock_bg_override,
+        preset.accent_override,
+    );
     settings.active_shell_preset = Some(preset.id.to_string());
+}
+
+/// Applies `preset`, or returns to the default look when it is already active.
+pub fn toggle_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
+    if settings.active_shell_preset.as_deref() == Some(preset.id) {
+        clear_shell_preset(settings);
+    } else {
+        apply_shell_preset(settings, preset);
+    }
+}
+
+/// Undoes [`apply_shell_preset`]: every look field it writes returns to the
+/// stock `DockSettings::default()` value and no preset is active. The app
+/// theme is reset only when the active preset had set it.
+pub fn clear_shell_preset(settings: &mut DockSettings) {
+    let stock = DockSettings::default();
+    let preset_set_theme = settings
+        .active_shell_preset
+        .as_deref()
+        .and_then(find_shell_preset)
+        .is_some_and(|preset| preset.app_theme.is_some());
+    settings.dock_shell_style = stock.dock_shell_style;
+    settings.dock_corner_style = stock.dock_corner_style;
+    settings.island_gap_dips = stock.island_gap_dips;
+    settings.icon_container_style = stock.icon_container_style;
+    settings.icon_container_opacity = stock.icon_container_opacity;
+    settings.active_indicator_style = stock.active_indicator_style;
+    settings.glass_rim_style = stock.glass_rim_style;
+    settings.glass_noise = stock.glass_noise;
+    settings.dock_background = stock.dock_background;
+    settings.glass_blur_sigma = stock.glass_blur_sigma;
+    settings.glass_saturation = stock.glass_saturation;
+    settings.glass_edge_glow = stock.glass_edge_glow;
+    settings.dock_opacity = stock.dock_opacity;
+    settings.dock_corner_radius = stock.dock_corner_radius;
+    settings.dock_border_thickness = stock.dock_border_thickness;
+    settings.dock_border_color = stock.dock_border_color;
+    settings.dock_bottom_gap_pixels = stock.dock_bottom_gap_pixels;
+    if preset_set_theme {
+        settings.theme = stock.theme;
+    }
+    sync_preset_tokens(&mut settings.extra, None, None);
+    settings.active_shell_preset = None;
 }
 
 /// Rewrites the preset-owned brushes in `extra["ThemeTokens"]`. `DockMaterial`
 /// (dock fill) and `AccentBrush` (accent) are the only keys managed here, so a
 /// user's unrelated token edits and theme-pack tokens survive a preset switch;
 /// the map is dropped entirely once it holds no overrides.
-fn sync_preset_tokens(extra: &mut Map<String, Value>, preset: &ShellPreset) {
-    let owned: [(&str, Option<&str>); 2] = [
-        ("DockMaterial", preset.dock_bg_override),
-        ("AccentBrush", preset.accent_override),
-    ];
+fn sync_preset_tokens(extra: &mut Map<String, Value>, dock_bg: Option<&str>, accent: Option<&str>) {
+    let owned: [(&str, Option<&str>); 2] = [("DockMaterial", dock_bg), ("AccentBrush", accent)];
     if !extra.contains_key("ThemeTokens") && owned.iter().all(|(_, value)| value.is_none()) {
         return;
     }

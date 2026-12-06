@@ -881,7 +881,8 @@
     "StickyNoteDelete": "Excluir nota",
     "StickyNotesFull": "Você pode manter até {0} notas.",
     "StickyNoteLinesFull": "Uma nota pode ter até {0} linhas.",
-    "StickyNotesSaveFailed": "Não foi possível salvar as notas."
+    "StickyNotesSaveFailed": "Não foi possível salvar as notas.",
+    "QuickThemeResetHint": "Clique novamente no tema selecionado para voltar à aparência padrão."
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",

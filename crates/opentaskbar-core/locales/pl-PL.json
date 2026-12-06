@@ -881,7 +881,8 @@
     "StickyNoteDelete": "Usuń notatkę",
     "StickyNotesFull": "Możesz przechowywać maksymalnie {0} notatek.",
     "StickyNoteLinesFull": "Notatka może mieć maksymalnie {0} wierszy.",
-    "StickyNotesSaveFailed": "Nie udało się zapisać notatek."
+    "StickyNotesSaveFailed": "Nie udało się zapisać notatek.",
+    "QuickThemeResetHint": "Kliknij ponownie wybrany motyw, aby wrócić do domyślnego wyglądu."
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",
