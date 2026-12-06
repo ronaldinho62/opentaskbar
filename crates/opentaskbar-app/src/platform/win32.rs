@@ -795,10 +795,19 @@ pub(crate) fn fullscreen_scan_verdict(fullscreen: bool, topmost: bool) -> Option
 
 /// The dock hides for a fullscreen app only while that app owns the foreground.
 /// A game or video left running behind another window (or on the desktop) must
-/// not keep the dock hidden: switching away should bring it back.
+/// not keep the dock hidden: switching away should bring it back. A screen-capture
+/// overlay (`Win+Shift+S`, Snipping Tool) taking the foreground is not switching
+/// away: it floats over the fullscreen app, so the dock stays hidden like the
+/// native taskbar instead of popping up inside the capture.
 #[must_use]
-pub(crate) const fn fullscreen_suppresses_dock(fullscreen_pid: u32, foreground_pid: u32) -> bool {
-    fullscreen_pid != 0 && foreground_pid == fullscreen_pid
+pub(crate) const fn fullscreen_suppresses_dock(
+    fullscreen_pid: u32,
+    foreground_pid: u32,
+    foreground_is_screen_capture: bool,
+) -> bool {
+    fullscreen_pid != 0
+        && foreground_pid != 0
+        && (foreground_pid == fullscreen_pid || foreground_is_screen_capture)
 }
 
 /// True when the top-most application window on `monitor` is fullscreen **and**
@@ -917,7 +926,9 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
     if !foreground.is_null() {
         unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
     }
-    fullscreen_suppresses_dock(scan.found_pid, foreground_pid)
+    let foreground_is_screen_capture =
+        foreground_pid != scan.found_pid && pid_is_screen_capture_exe(foreground_pid);
+    fullscreen_suppresses_dock(scan.found_pid, foreground_pid, foreground_is_screen_capture)
 }
 
 /// True when `exe_path` belongs to a Windows screen-capture overlay host

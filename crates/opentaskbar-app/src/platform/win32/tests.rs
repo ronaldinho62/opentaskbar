@@ -406,12 +406,15 @@ fn fullscreen_hides_the_dock_only_while_it_owns_the_foreground() {
     const GAME: u32 = 4242;
     const OTHER: u32 = 9001;
     // Game in front: suppress the dock.
-    assert!(fullscreen_suppresses_dock(GAME, GAME));
+    assert!(fullscreen_suppresses_dock(GAME, GAME, false));
     // Alt-tabbed to another app (or to the desktop/start menu): keep it visible.
-    assert!(!fullscreen_suppresses_dock(GAME, OTHER));
+    assert!(!fullscreen_suppresses_dock(GAME, OTHER, false));
+    // A screen-capture overlay over the fullscreen app keeps the dock hidden.
+    assert!(fullscreen_suppresses_dock(GAME, OTHER, true));
     // No fullscreen window was found, or the foreground is unknown.
-    assert!(!fullscreen_suppresses_dock(0, OTHER));
-    assert!(!fullscreen_suppresses_dock(GAME, 0));
+    assert!(!fullscreen_suppresses_dock(0, OTHER, false));
+    assert!(!fullscreen_suppresses_dock(0, OTHER, true));
+    assert!(!fullscreen_suppresses_dock(GAME, 0, false));
 }
 
 #[test]
