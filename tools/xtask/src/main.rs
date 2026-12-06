@@ -23,6 +23,7 @@ mod locale;
 mod locale_groups;
 mod manifests;
 mod msi;
+mod msi_ice;
 mod policy;
 mod portable;
 mod release;

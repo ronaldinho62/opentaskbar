@@ -205,7 +205,8 @@ pub fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+/// Decodes unpadded (or padded) base64url. Shared by JWT/payload readers.
+pub fn decode_base64url(input: &str) -> Option<Vec<u8>> {
     let mut normalized = input.replace('-', "+").replace('_', "/");
     match normalized.len() % 4 {
         2 => normalized.push_str("=="),

@@ -93,40 +93,21 @@ pub fn button_with_state(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let metrics = ButtonSize::Default.metrics();
-    let (bg, hover_bg, fg, border) = match variant {
-        ButtonVariant::Primary => (
-            theme.accent,
-            theme.accent_hover,
-            theme.accent_fg,
-            theme.accent,
-        ),
-        ButtonVariant::Secondary => (
-            theme.surface_muted,
-            theme.surface_hover,
-            theme.text_primary,
-            theme.border,
-        ),
-        ButtonVariant::Destructive => (
-            theme.destructive_soft,
-            theme.destructive_hover,
-            theme.destructive,
-            theme.destructive,
-        ),
-    };
+    let colors = button_colors(theme, variant);
 
     let theme_copy = *theme;
-    let pressed_bg = theme.accent_pressed;
     div()
         .id(id)
+        .min_h(px(CONTROL_HEIGHT))
         .px(px(metrics.px))
         .py(px(metrics.py))
         .rounded(px(metrics.radius))
-        .bg(rgba(bg))
+        .bg(rgba(colors.bg))
         .border_1()
-        .border_color(rgba(border))
+        .border_color(rgba(colors.border))
         .text_size(px(fonts::scaled_size(metrics.font_size)))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgba(fg))
+        .text_color(rgba(colors.fg))
         .flex_shrink_0()
         .when(!enabled, |b| b.opacity(DISABLED_OPACITY).cursor_default())
         .when(enabled, move |b| {
@@ -135,14 +116,65 @@ pub fn button_with_state(
                 &theme_copy,
                 FocusPolicy::FocusVisible,
             )
-            .hover(move |s| s.bg(rgba(hover_bg)))
+            .hover(move |s| s.bg(rgba(colors.hover_bg)))
             .active(move |s| match variant {
-                ButtonVariant::Primary => s.bg(rgba(pressed_bg)),
+                ButtonVariant::Primary => s.bg(rgba(colors.pressed_bg)),
                 _ => s.opacity(BUTTON_ACTIVE_OPACITY),
             })
             .on_click(on_click)
         })
         .child(label.into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ButtonColors {
+    pub bg: u32,
+    pub hover_bg: u32,
+    pub pressed_bg: u32,
+    pub fg: u32,
+    pub border: u32,
+}
+
+/// One colour contract for every standard button variant. Kept pure so contrast and
+/// variant distinctness can be asserted without rendering a GPUI element.
+pub(crate) fn button_colors(theme: &UiTheme, variant: ButtonVariant) -> ButtonColors {
+    match variant {
+        ButtonVariant::Primary => ButtonColors {
+            bg: theme.accent,
+            hover_bg: theme.accent_hover,
+            pressed_bg: theme.accent_pressed,
+            fg: theme.accent_fg,
+            border: theme.accent,
+        },
+        ButtonVariant::Secondary => ButtonColors {
+            bg: theme.surface_muted,
+            hover_bg: theme.surface_hover,
+            pressed_bg: theme.surface_hover,
+            fg: theme.text_primary,
+            border: theme.border,
+        },
+        ButtonVariant::Danger => ButtonColors {
+            bg: theme.destructive,
+            hover_bg: theme.destructive_hover_solid,
+            pressed_bg: theme.destructive_hover_solid,
+            fg: theme.destructive_fg,
+            border: theme.destructive,
+        },
+        ButtonVariant::DangerSubtle => ButtonColors {
+            bg: theme.destructive_soft,
+            hover_bg: theme.destructive_hover,
+            pressed_bg: theme.destructive_hover,
+            fg: theme.destructive,
+            border: theme.destructive,
+        },
+        ButtonVariant::Warning => ButtonColors {
+            bg: theme.warning_soft,
+            hover_bg: theme.warning_hover,
+            pressed_bg: theme.warning_hover,
+            fg: theme.warning_fg,
+            border: theme.warning,
+        },
+    }
 }
 
 /// Settings widget-card pill: glyph + label with the card click suppressed.
@@ -210,20 +242,50 @@ pub fn card_button(
     )
 }
 
-/// Text-only card action (Approve / Folder / Edit / Remove).
+/// Text-only compact card action (Approve / Folder / Edit / Remove / Clear).
+///
+/// Uses the same semantic variants as [`button`] but a smaller tier, so destructive
+/// card actions can no longer be confused with neutral ones.
 pub fn compact_card_button(
     id: impl Into<SharedString>,
     theme: &UiTheme,
     label: impl Into<SharedString>,
-    accent: bool,
+    variant: ButtonVariant,
     on_press: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
     let id: SharedString = id.into();
     let metrics = ButtonSize::Compact.metrics();
-    let (bg, fg) = if accent {
-        (theme.accent_soft, theme.accent)
-    } else {
-        (theme.surface_muted, theme.text_secondary)
+    let (bg, hover_bg, fg, border) = match variant {
+        ButtonVariant::Primary => (
+            theme.accent_soft,
+            theme.accent_soft,
+            theme.accent,
+            theme.accent,
+        ),
+        ButtonVariant::Secondary => (
+            theme.surface_muted,
+            theme.surface_hover,
+            theme.text_secondary,
+            theme.border,
+        ),
+        ButtonVariant::Danger => (
+            theme.destructive,
+            theme.destructive_hover_solid,
+            theme.destructive_fg,
+            theme.destructive,
+        ),
+        ButtonVariant::DangerSubtle => (
+            theme.destructive_soft,
+            theme.destructive_hover,
+            theme.destructive,
+            theme.destructive,
+        ),
+        ButtonVariant::Warning => (
+            theme.warning_soft,
+            theme.warning_hover,
+            theme.warning_fg,
+            theme.warning,
+        ),
     };
     apply_focus_ring(
         div()
@@ -234,16 +296,13 @@ pub fn compact_card_button(
             .rounded(px(metrics.radius))
             .bg(rgba(bg))
             .border_1()
-            .border_color(rgba(theme.border))
+            .border_color(rgba(border))
             .cursor_pointer()
             .tab_index(0),
         theme,
         FocusPolicy::FocusVisible,
     )
-    .hover({
-        let hover = theme.surface_hover;
-        move |s| s.bg(rgba(hover))
-    })
+    .hover(move |s| s.bg(rgba(hover_bg)))
     .active(|s| s.opacity(BUTTON_ACTIVE_OPACITY))
     .on_click(on_press)
     .child(
@@ -470,13 +529,146 @@ where
         )
 }
 
-fn stepper_button(
-    id: impl Into<gpui::ElementId>,
+pub type StepHandler = dyn Fn(&StepKind, &mut gpui::Window, &mut gpui::App);
+pub type StepReleaseHandler = dyn Fn(&mut gpui::Window, &mut gpui::App);
+
+/// Step size requested by the keyboard modifiers held when a stepper button is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// Shift asks for a finer adjustment (`base / 10`, at least 1).
+    Fine,
+    /// No modifier.
+    Normal,
+    /// Ctrl asks for a coarser adjustment (`base * 10`).
+    Coarse,
+}
+
+impl StepKind {
+    #[must_use]
+    pub fn from_modifiers(shift: bool, control: bool) -> Self {
+        if control {
+            Self::Coarse
+        } else if shift {
+            Self::Fine
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// Maps the stepper's base increment through the current Shift/Ctrl modifier state.
+#[must_use]
+pub fn step_amount(base: i32, kind: StepKind) -> i32 {
+    let base = base.max(1);
+    match kind {
+        StepKind::Fine => (base / 10).max(1),
+        StepKind::Normal => base,
+        StepKind::Coarse => base.saturating_mul(10),
+    }
+}
+
+/// Delay before the first repeat, then the interval for successive repeats.
+/// The interval shortens steeply so a long hold accelerates without busy-looping.
+#[must_use]
+pub fn repeat_delay(tick: usize) -> std::time::Duration {
+    const INITIAL_MS: u64 = 350;
+    const INTERVALS: [u64; 5] = [110, 75, 50, 35, 25];
+    if tick == 0 {
+        std::time::Duration::from_millis(INITIAL_MS)
+    } else {
+        std::time::Duration::from_millis(INTERVALS[(tick - 1).min(INTERVALS.len() - 1)])
+    }
+}
+
+fn stepper_shell(
+    theme: &UiTheme,
+    value_text: impl Into<SharedString>,
+    minus: impl IntoElement,
+    plus: impl IntoElement,
+) -> Div {
+    div()
+        .min_w(px(CONTROL_RAIL_WIDTH))
+        .h(px(CONTROL_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .p(px(2.0))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(rgba(theme.surface_muted))
+        .border_1()
+        .border_color(rgba(theme.border))
+        .flex_shrink_0()
+        .child(minus)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(STEPPER_READOUT_MIN_W))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .text_size(px(fonts::scaled_size(11.5)))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgba(theme.text_primary))
+                .child(value_text.into()),
+        )
+        .child(plus)
+}
+
+/// Stepper whose +/- buttons apply one step on press and then repeat with acceleration
+/// while the mouse button stays down. Shift/Ctrl select the fine/coarse increment and
+/// `on_release` is called on mouse up, mouse out and window focus loss so the owner can
+/// stop its repeat task and persist one debounced save.
+#[allow(clippy::too_many_arguments)]
+pub fn hold_stepper(
+    id_minus: impl Into<gpui::ElementId>,
+    id_plus: impl Into<gpui::ElementId>,
+    theme: &UiTheme,
+    value_text: impl Into<SharedString>,
+    on_minus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_plus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_release: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let on_minus: std::rc::Rc<StepHandler> = std::rc::Rc::new(on_minus);
+    let on_plus: std::rc::Rc<StepHandler> = std::rc::Rc::new(on_plus);
+    let on_release: std::rc::Rc<StepReleaseHandler> = std::rc::Rc::new(on_release);
+    stepper_shell(
+        theme,
+        value_text,
+        hold_stepper_button(
+            id_minus.into(),
+            theme,
+            "-",
+            {
+                let step = on_minus.clone();
+                move |kind, window, app| step(kind, window, app)
+            },
+            on_release.clone(),
+        ),
+        hold_stepper_button(
+            id_plus.into(),
+            theme,
+            "+",
+            move |kind, window, app| on_plus(kind, window, app),
+            on_release,
+        ),
+    )
+}
+
+fn hold_stepper_button(
+    id: gpui::ElementId,
     theme: &UiTheme,
     label: &'static str,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_step: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_release: std::rc::Rc<StepReleaseHandler>,
 ) -> gpui::Stateful<Div> {
     let hover = theme.surface_hover;
+    let step = std::rc::Rc::new(on_step);
+    let step_mouse = step.clone();
+    let step_keys = step;
+    let release_mouse = on_release.clone();
+    let release_out = on_release.clone();
     apply_focus_ring(
         div()
             .id(id)
@@ -497,45 +689,32 @@ fn stepper_button(
     .cursor_pointer()
     .hover(move |s| s.bg(rgba(hover)))
     .active(|s| s.opacity(0.82))
-    .on_click(on_click)
+    .on_mouse_down(
+        gpui::MouseButton::Left,
+        move |event: &gpui::MouseDownEvent, window, app| {
+            let kind = StepKind::from_modifiers(event.modifiers.shift, event.modifiers.control);
+            step_mouse(&kind, window, app);
+        },
+    )
+    .on_mouse_up(
+        gpui::MouseButton::Left,
+        move |_: &gpui::MouseUpEvent, window, app| release_mouse(window, app),
+    )
+    .on_mouse_up_out(
+        gpui::MouseButton::Left,
+        move |_: &gpui::MouseUpEvent, window, app| release_out(window, app),
+    )
+    .on_key_down(move |event: &gpui::KeyDownEvent, window, app| {
+        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+            step_keys(&StepKind::Normal, window, app);
+        }
+    })
+    .on_key_up(move |event: &gpui::KeyUpEvent, window, app| {
+        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+            on_release(window, app);
+        }
+    })
     .child(label)
-}
-
-pub fn stepper(
-    id_minus: impl Into<gpui::ElementId>,
-    id_plus: impl Into<gpui::ElementId>,
-    theme: &UiTheme,
-    value_text: impl Into<SharedString>,
-    on_minus: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-    on_plus: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Div {
-    div()
-        .min_w(px(CONTROL_RAIL_WIDTH))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(4.0))
-        .p(px(2.0))
-        .rounded(px(CONTROL_RADIUS))
-        .bg(rgba(theme.surface_muted))
-        .border_1()
-        .border_color(rgba(theme.border))
-        .flex_shrink_0()
-        .child(stepper_button(id_minus, theme, "-", on_minus))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(STEPPER_READOUT_MIN_W))
-                .flex()
-                .items_center()
-                .justify_center()
-                .whitespace_nowrap()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(theme.text_primary))
-                .child(value_text.into()),
-        )
-        .child(stepper_button(id_plus, theme, "+", on_plus))
 }
 
 pub fn sidebar_nav_item(

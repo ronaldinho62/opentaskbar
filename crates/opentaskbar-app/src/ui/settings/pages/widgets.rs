@@ -124,7 +124,7 @@ impl SettingsView {
             );
 
             let item_ids: Vec<&'static str> = items.iter().map(|w| w.id).collect();
-            let planned = plan_widget_rows(&item_ids, self.expanded_widget, columns);
+            let planned = plan_widget_rows(&item_ids, self.widget_card_open_id(), columns);
             for grid_row in planned {
                 match grid_row {
                     WidgetGridRow::Expanded(wid) => {

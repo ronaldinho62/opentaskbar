@@ -66,7 +66,7 @@ impl SettingsView {
                 SharedString::from(format!("theme-apply-{card_id}")),
                 t,
                 loc::t("ThemeApply"),
-                false,
+                ButtonVariant::Secondary,
                 cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
                     this.settings.theme_pack = apply_id.clone().unwrap_or_default();

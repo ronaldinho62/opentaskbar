@@ -424,7 +424,7 @@ impl SettingsView {
                                     "figma-stop-remove",
                                     t,
                                     loc::t("ColorRemove"),
-                                    ButtonVariant::Destructive,
+                                    ButtonVariant::DangerSubtle,
                                     cx.listener(|this, _, _, cx| this.remove_brush_stop(cx)),
                                 )),
                         )

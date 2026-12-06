@@ -2,6 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones)]
+use crate::ui::components::hold_stepper;
 use crate::ui::settings::*;
 
 impl SettingsView {
@@ -243,31 +244,46 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let step = step.max(1);
-        let read = std::rc::Rc::new(read);
-        let write = std::rc::Rc::new(write);
+        let read: std::rc::Rc<StepperRead> = std::rc::Rc::new(read);
+        let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(write);
         let minus_read = read.clone();
         let minus_write = write.clone();
         let plus_read = read;
         let plus_write = write;
-        stepper(
+        let entity = cx.entity().downgrade();
+        let end_repeat = move |_window: &mut Window, app: &mut App| {
+            let _ = entity.update(app, SettingsView::end_stepper_repeat);
+        };
+        hold_stepper(
             SharedString::from(format!("{id}-minus")),
             SharedString::from(format!("{id}-plus")),
             t,
             SharedString::from(format!("{value}{suffix}")),
-            cx.listener(move |this, _, _, cx| {
-                let next = (minus_read(&this.settings) - step).clamp(min, max);
-                if next != minus_read(&this.settings) {
-                    minus_write(&mut this.settings, next);
-                    this.auto_save(cx);
-                }
+            cx.listener(move |this, kind, _, cx| {
+                this.begin_stepper_repeat(
+                    min,
+                    max,
+                    step,
+                    *kind,
+                    -1,
+                    minus_read.clone(),
+                    minus_write.clone(),
+                    cx,
+                );
             }),
-            cx.listener(move |this, _, _, cx| {
-                let next = (plus_read(&this.settings) + step).clamp(min, max);
-                if next != plus_read(&this.settings) {
-                    plus_write(&mut this.settings, next);
-                    this.auto_save(cx);
-                }
+            cx.listener(move |this, kind, _, cx| {
+                this.begin_stepper_repeat(
+                    min,
+                    max,
+                    step,
+                    *kind,
+                    1,
+                    plus_read.clone(),
+                    plus_write.clone(),
+                    cx,
+                );
             }),
+            end_repeat,
         )
     }
 

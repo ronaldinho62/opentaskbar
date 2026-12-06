@@ -96,7 +96,7 @@ impl SettingsView {
                             "btn-restore-tb",
                             t,
                             loc::t("RestoreWindowsTaskbar"),
-                            ButtonVariant::Destructive,
+                            ButtonVariant::Warning,
                             |_, _, _| opentaskbar_shell::taskbar::restore_from_journal(),
                         ),
                     )

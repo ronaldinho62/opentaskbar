@@ -222,11 +222,16 @@ impl SettingsView {
             ),
         )];
         let off = !self.settings.magnification_enabled;
-        rows.extend(
-            tuning
-                .into_iter()
-                .map(|row| dim_when(off, row).into_any_element()),
-        );
+        rows.extend(tuning.into_iter().enumerate().map(|(index, row)| {
+            disabled_hint(
+                SharedString::from(format!("hint-animations-mag-{index}")),
+                t,
+                off,
+                loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
+                row,
+            )
+            .into_any_element()
+        }));
         section_card(t, loc::t("AnimMagnifySection"), rows).into_any_element()
     }
 
@@ -484,12 +489,15 @@ impl SettingsView {
                         cx,
                     ),
                 ),
-                dim_when(
+                disabled_hint(
+                    SharedString::from("hint-animations-1"),
+                    t,
                     !enabled,
+                    loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
                     self.target_row(
                         "AnimGenieEffect",
                         t,
-                        None,
+                        Some("\u{E945}"),
                         loc::t("AnimGenieEffect"),
                         self.bool_switch(
                             "sw-anim-genie",
@@ -530,11 +538,16 @@ impl SettingsView {
         cards.push(self.vanish_card(t, cx));
 
         std::iter::once(master)
-            .chain(
-                cards
-                    .into_iter()
-                    .map(|card| dim_when(!enabled, card).into_any_element()),
-            )
+            .chain(cards.into_iter().enumerate().map(|(index, card)| {
+                disabled_hint(
+                    SharedString::from(format!("hint-animations-card-{index}")),
+                    t,
+                    !enabled,
+                    loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
+                    card,
+                )
+                .into_any_element()
+            }))
             .collect()
     }
 }

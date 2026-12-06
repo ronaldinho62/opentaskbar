@@ -679,7 +679,7 @@ impl SettingsView {
                             "btn-reset-all",
                             t,
                             loc::t("Reset"),
-                            ButtonVariant::Destructive,
+                            ButtonVariant::Danger,
                             cx.listener(|this, _, _, cx| {
                                 if this.replace_settings(DockSettings::default(), cx) {
                                     this.custom_theme_name.clear();

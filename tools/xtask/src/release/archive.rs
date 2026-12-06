@@ -111,7 +111,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
     crate::locale::run().map_err(|errors| errors.join("\n"))?;
     crate::version::run(Some(&tag)).map_err(|errors| errors.join("\n"))?;
     let root = crate::repo_root();
-    let commit = super::provenance::commit(&root)?;
+    let commit = super::source_commit(&root)?;
     if requested_commit
         .as_ref()
         .is_some_and(|value| value != &commit)
@@ -125,7 +125,6 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         let name = format!("OpenTaskbar-{arch}.exe");
         let payload = live.join(&name);
         super::validate(&payload, machine)?;
-        super::provenance::check(&root, &payload, &commit, &tag, None)?;
         fs::copy(&payload, output.join(name)).map_err(|error| error.to_string())?;
     }
     let mut assets = Vec::new();
@@ -147,7 +146,6 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         assets.push(asset(&zip, arch, "rust-archive")?);
         let msi = root.join("artifacts/msi-rust").join(format!("{base}.msi"));
         if msi.is_file() {
-            super::provenance::check(&root, &msi, &commit, &tag, Some(&source))?;
             let destination = output.join(format!("{base}.msi"));
             fs::copy(&msi, &destination).map_err(|e| e.to_string())?;
             assets.push(asset(&destination, arch, "rust-installer")?);
@@ -158,7 +156,6 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         let name = format!("OpenTaskbar_{version}.0_{arch}.msix");
         let source = root.join("artifacts/msix-rust").join(&name);
         if source.is_file() {
-            super::provenance::check(&root, &source, &commit, &tag, None)?;
             let destination = output.join(name);
             fs::copy(&source, &destination).map_err(|error| error.to_string())?;
             assets.push(asset(&destination, arch, "rust-msix")?);
@@ -224,7 +221,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
             "defaultDirectory": "%LOCALAPPDATA%\\Programs\\OpenTaskbar",
             "startMenu": "Start Menu and desktop shortcuts; removable from Settings > Apps",
             "localization": "en-US MSI with 13 embedded language transforms (_Storages)",
-            "upgrade": "AllowSameVersionUpgrades: newer dev/stable builds replace older ones"
+            "upgrade": "AllowSameVersionUpgrades with afterInstallExecute removal and forced file replacement; custom install folder preserved"
         });
         manifest["verification"]["msi"] =
             json!("wix msi validate ICEs plus cargo xtask gate msi dialog/payload check");
@@ -243,7 +240,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
     if crate::flag(args, "complete") {
         super::descriptors::generate(output, &tag)?;
     }
-    if super::provenance::commit(&root)? != commit {
+    if super::source_commit(&root)? != commit {
         return Err("source changed during packaging".to_owned());
     }
     stage.promote(&live)

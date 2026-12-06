@@ -2,5 +2,6 @@
 <WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="fr-FR">
   <String Id="ProductLanguage" Value="1036" />
   <String Id="DowngradeError" Value="Une version plus récente d'OpenTaskbar est déjà installée." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar s'installe uniquement pour l'utilisateur actuel. Supprimez l'option ALLUSERS, puis relancez le programme d'installation." />
   <String Id="LaunchAfterInstall" Value="Lancer OpenTaskbar" />
 </WixLocalization>

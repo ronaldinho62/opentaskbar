@@ -38,6 +38,83 @@ impl SettingsView {
         }
     }
 
+    /// Advisory local key-shape warning. It never includes the entered key and does not
+    /// authenticate anything; the connection test is the real provider check.
+    fn ai_key_format_warning(check: &widgets::telemetry::AiApiKeyCheck) -> Option<String> {
+        match check.shape {
+            widgets::telemetry::AiApiKeyShape::UnexpectedPrefix => Some(loc::t_fmt(
+                "AiUsageKeyFormatUnexpectedPrefix",
+                &[check.expected_prefix.unwrap_or("—")],
+            )),
+            widgets::telemetry::AiApiKeyShape::UnexpectedFormat => {
+                Some(loc::t("AiUsageKeyFormatUnexpectedFormat"))
+            }
+            widgets::telemetry::AiApiKeyShape::InvalidCharacters => {
+                Some(loc::t("AiUsageKeyFormatInvalidCharacters"))
+            }
+            widgets::telemetry::AiApiKeyShape::Empty
+            | widgets::telemetry::AiApiKeyShape::Recognized
+            | widgets::telemetry::AiApiKeyShape::Unverified => None,
+        }
+    }
+
+    /// Invalidates every built-in provider's cached display identity.
+    pub(crate) fn invalidate_ai_identity_cache(&mut self) {
+        self.ai_identity_cache.clear();
+        self.ai_identity_dirty
+            .extend(widgets::telemetry::AI_PROVIDERS.iter().map(|meta| meta.id));
+    }
+
+    /// Invalidates one built-in provider. Unknown ids are ignored so the cache stays
+    /// bounded to the provider catalog and can never hold another provider's identity.
+    pub(crate) fn invalidate_ai_identity(&mut self, provider: &'static str) {
+        if widgets::telemetry::ai_provider_meta(provider).is_none() {
+            return;
+        }
+        self.ai_identity_cache.remove(provider);
+        self.ai_identity_dirty.insert(provider);
+    }
+
+    /// Loads dirty display identities once per UI event, not once per render. Only
+    /// session-backed sources are read; API-key/env sources cache an empty identity.
+    pub(crate) fn refresh_ai_identity_cache(&mut self) {
+        if self.ai_identity_dirty.is_empty() {
+            return;
+        }
+        let dirty = std::mem::take(&mut self.ai_identity_dirty);
+        for meta in widgets::telemetry::AI_PROVIDERS {
+            if !dirty.contains(meta.id) {
+                continue;
+            }
+            let probe = widgets::telemetry::ai_auth_probe(meta.id);
+            let identity = if matches!(
+                probe.source,
+                AiAuthSource::CliFile | AiAuthSource::GhKeyring | AiAuthSource::CursorPkce
+            ) {
+                widgets::telemetry::ai_account_identity(meta.id)
+            } else {
+                widgets::telemetry::AiAccountIdentity::default()
+            };
+            self.ai_identity_cache.insert(meta.id, identity);
+        }
+        self.ai_identity_cache
+            .retain(|id, _| widgets::telemetry::ai_provider_meta(id).is_some());
+    }
+
+    /// Refreshes the cache only when entering the AI Accounts page; normal renders read
+    /// the cached display values without touching provider session files.
+    pub(crate) fn sync_ai_identity_cache_for_page(&mut self) {
+        if self.page == SettingsPage::AiAccounts {
+            if !self.ai_identity_page_visible {
+                self.ai_identity_page_visible = true;
+                self.invalidate_ai_identity_cache();
+            }
+            self.refresh_ai_identity_cache();
+        } else {
+            self.ai_identity_page_visible = false;
+        }
+    }
+
     /// Account, sign-in (Cursor PKCE / CLI), DPAPI API key, and connection-test rows
     /// rendered on the dedicated `SettingsPage::AiAccounts` page.
     pub(crate) fn render_ai_provider_account_rows(
@@ -52,6 +129,36 @@ impl SettingsView {
         let probe = widgets::telemetry::ai_auth_probe(wid);
         let is_testing = self.ai_testing.contains(wid);
 
+        // Only a CLI/OAuth session can carry trustworthy local account identity. Env and
+        // DPAPI API-key sources deliberately show no identity. The display value comes from
+        // the per-provider cache filled on page entry or an explicit account action.
+        let identity = if matches!(
+            probe.source,
+            AiAuthSource::CliFile | AiAuthSource::GhKeyring | AiAuthSource::CursorPkce
+        ) {
+            self.ai_identity_cache.get(wid).cloned().unwrap_or_default()
+        } else {
+            widgets::telemetry::AiAccountIdentity::default()
+        };
+        let email_revealed = self.ai_revealed_emails.contains(wid);
+        let has_identity_email = identity.email.is_some();
+        let identity_text = {
+            let mut parts = Vec::new();
+            if let Some(email) = identity.email.as_deref() {
+                parts.push(if email_revealed {
+                    email.to_owned()
+                } else {
+                    widgets::telemetry::mask_email(email)
+                });
+            } else if let Some(account) = identity.account.as_deref() {
+                parts.push(account.to_owned());
+            }
+            if let Some(plan) = identity.plan.as_deref().filter(|plan| !plan.is_empty()) {
+                parts.push(plan.to_owned());
+            }
+            parts.join(" · ")
+        };
+
         let status_label = Self::ai_provider_status_label(&probe);
 
         let mut status_controls = div()
@@ -62,6 +169,24 @@ impl SettingsView {
             .gap(px(6.0));
         if probe.has_token || probe.env_override {
             status_controls = status_controls.child(badge(t, status_label, true));
+        }
+        if has_identity_email {
+            status_controls = status_controls.child(button(
+                SharedString::from(format!("ai-reveal-email-{wid}")),
+                t,
+                loc::t(if email_revealed {
+                    "AiUsageAccountHideEmail"
+                } else {
+                    "AiUsageAccountShowEmail"
+                }),
+                ButtonVariant::Secondary,
+                cx.listener(move |this, _, _, cx| {
+                    if !this.ai_revealed_emails.remove(wid) {
+                        this.ai_revealed_emails.insert(wid);
+                    }
+                    cx.notify();
+                }),
+            ));
         }
         status_controls = status_controls.child(button_with_state(
             SharedString::from(format!("ai-test-{wid}")),
@@ -105,12 +230,22 @@ impl SettingsView {
         let is_first_provider = widgets::telemetry::AI_PROVIDERS
             .first()
             .is_some_and(|first| first.id == wid);
-        let account_row = setting_row(
-            t,
-            Some("\u{E99A}"),
-            loc::t("AiUsageAccountLabel"),
-            status_controls,
-        );
+        let account_row = if identity_text.is_empty() {
+            setting_row(
+                t,
+                Some("\u{E99A}"),
+                loc::t("AiUsageAccountLabel"),
+                status_controls,
+            )
+        } else {
+            setting_row_desc(
+                t,
+                Some("\u{E99A}"),
+                loc::t("AiUsageAccountLabel"),
+                identity_text,
+                status_controls,
+            )
+        };
         rows.push(if is_first_provider {
             self.mark_target("SettingDescAiUsageAccount", t, account_row)
                 .into_any_element()
@@ -154,7 +289,7 @@ impl SettingsView {
                     loc::t("AiUsageCursorSignIn")
                 },
                 if signed_in {
-                    ButtonVariant::Secondary
+                    ButtonVariant::DangerSubtle
                 } else {
                     ButtonVariant::Primary
                 },
@@ -164,6 +299,8 @@ impl SettingsView {
                         this.settings.extra.remove("CursorAuthToken");
                         this.ai_status = loc::t("AiCursorNotSignedIn");
                         this.ai_test_status.remove(wid);
+                        this.ai_revealed_emails.remove(wid);
+                        this.invalidate_ai_identity(wid);
                         this.save_immediately(cx);
                         return;
                     }
@@ -181,6 +318,8 @@ impl SettingsView {
                                 view.settings.extra.remove("CursorAuthToken");
                                 view.ai_status = loc::t("AiCursorSignedIn");
                                 view.ai_test_status.remove(wid);
+                                view.ai_revealed_emails.remove(wid);
+                                view.invalidate_ai_identity(wid);
                                 view.save_immediately(cx);
                             } else {
                                 view.ai_status = loc::t("AiUsageCursorSignInTimedOut");
@@ -236,6 +375,9 @@ impl SettingsView {
                                 },
                             ),
                         );
+                        if launched {
+                            this.invalidate_ai_identity(wid);
+                        }
                         cx.notify();
                     }),
                 )
@@ -285,6 +427,11 @@ impl SettingsView {
                 .unwrap_or("");
             let is_focused = focus_handle.is_focused(window);
             let has_input = !raw_buf.trim().is_empty();
+            let format_warning = if has_input && !probe.env_override {
+                Self::ai_key_format_warning(&widgets::telemetry::ai_api_key_check(wid, raw_buf))
+            } else {
+                None
+            };
 
             let input_display = if !raw_buf.is_empty() {
                 let masked = "•".repeat(raw_buf.chars().count());
@@ -301,13 +448,11 @@ impl SettingsView {
                             .child(masked),
                     )
                     .when(is_focused, |line| {
-                        line.child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(1.0))
-                                .h(px(13.0))
-                                .bg(rgba(t.text_primary)),
-                        )
+                        line.child(crate::ui::text_input::blinking_caret(
+                            SharedString::from(format!("ai-secret-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
                     })
             } else {
                 let placeholder = if has_dpapi {
@@ -328,39 +473,43 @@ impl SettingsView {
 
             let focus_for_click = focus_handle.clone();
             let focus_for_keys = focus_handle.clone();
-            let secret_inner = div()
-                .id(SharedString::from(format!("ai-secret-input-{wid}")))
-                .track_focus(&focus_handle)
-                .tab_index(0)
-                .w(px(190.0))
-                .min_w(px(140.0))
-                .max_w(px(220.0))
-                .h(px(28.0))
-                .px(px(9.0))
-                .flex()
-                .items_center()
-                .rounded(px(7.0))
-                .bg(rgba(t.surface))
-                .border_1()
-                .border_color(rgba(if is_focused {
-                    t.focus_indicator
-                } else {
-                    t.border
-                }))
-                .cursor_text()
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    focus_for_click.focus(window);
-                    cx.notify();
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if !focus_for_keys.is_focused(window) {
-                        return;
-                    }
-                    if this.handle_text_field_key_down(ActiveTextField::AiSecret(wid), event, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(input_display);
+            let secret_inner = apply_focus_ring(
+                div()
+                    .id(SharedString::from(format!("ai-secret-input-{wid}")))
+                    .track_focus(&focus_handle)
+                    .tab_index(0)
+                    .w(px(190.0))
+                    .min_w(px(140.0))
+                    .max_w(px(220.0))
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(rgba(t.surface))
+                    .border_1()
+                    .border_color(rgba(if is_focused {
+                        t.focus_indicator
+                    } else {
+                        t.border
+                    }))
+                    .cursor_text(),
+                t,
+                FocusPolicy::Always,
+            )
+            .on_click(cx.listener(move |_, _, window, cx| {
+                focus_for_click.focus(window);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !focus_for_keys.is_focused(window) {
+                    return;
+                }
+                if this.handle_text_field_key_down(ActiveTextField::AiSecret(wid), event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(input_display);
 
             let secret_input = TextInput::new(secret_inner, focus_handle, cx.entity());
             let key_controls = div()
@@ -390,6 +539,7 @@ impl SettingsView {
                             this.ai_secret_selections.remove(wid);
                             this.ai_testing.insert(wid);
                             this.ai_test_status.remove(wid);
+                            this.invalidate_ai_identity(wid);
                             notify_docks_reload();
                             cx.notify();
                             cx.spawn(async move |this, cx| {
@@ -418,19 +568,28 @@ impl SettingsView {
                     SharedString::from(format!("ai-key-clear-{wid}")),
                     t,
                     loc::t("AiUsageApiKeyClear"),
-                    ButtonVariant::Secondary,
+                    ButtonVariant::DangerSubtle,
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
                         widgets::telemetry::clear_dpapi_secret(secret_key);
                         this.ai_secret_buffers.remove(wid);
                         this.ai_secret_selections.remove(wid);
                         this.ai_test_status.remove(wid);
+                        this.invalidate_ai_identity(wid);
                         notify_docks_reload();
                         cx.notify();
                     }),
                 ));
 
-            let api_key_row = if probe.env_override && !probe.env_var_hint.is_empty() {
+            let api_key_row = if let Some(warning) = format_warning {
+                setting_row_desc(
+                    t,
+                    Some("\u{E8D7}"),
+                    loc::t("AiUsageApiKeyLabel"),
+                    warning,
+                    key_controls,
+                )
+            } else if probe.env_override && !probe.env_var_hint.is_empty() {
                 setting_row_desc(
                     t,
                     Some("\u{E8D7}"),

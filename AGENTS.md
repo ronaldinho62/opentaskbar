@@ -12,6 +12,8 @@ These rules apply to all automated contributors and all changes in this reposito
 
 - Fetch the latest upstream state before starting. Read relevant code, tests, repository instructions and overlapping PRs before editing.
 - Use a dedicated branch, worktree and isolated Cargo target directory for each independent task. Never modify another agent's worktree, stash, branch or build outputs.
+- For one-shot agent builds, tests, checks and clippy runs, set `CARGO_INCREMENTAL=0`. Those runs never reuse incremental state, and the per-worktree `incremental/` caches otherwise grow without bound.
+- Before removing your worktree, run `cargo xtask target gc --yes` (or `cargo clean`) while no Cargo build is running. Do not delete another agent's target or incremental cache.
 - Never create temporary files in the repository root. Use ignored directories such as `tmp/`, `.tmp/`, `build/`, `dist/`, `.cache/` or `logs/` as appropriate; follow existing repository conventions.
 - Never discard unrelated changes, force-push shared branches, or use destructive cleanup commands. Remove only your own clean worktree after verifying its changes are integrated and cleanup is authorized.
 
@@ -25,6 +27,15 @@ These rules apply to all automated contributors and all changes in this reposito
 - No two agents edit the same files concurrently; if tasks overlap, serialize them.
 - A worktree is not reset or removed until its commits are cherry-picked and verified on `master`.
 - Uncommitted work is snapshotted (patch in an ignored directory such as `tmp/`) before any ref or worktree operation that could discard it.
+
+## Batch integration and cleanup
+
+- Merge multiple PRs in a dedicated integration worktree, in dependency order, using `git merge --no-ff` on the PR refs. Resolve every conflict semantically and re-run the full combined check suite on the integrated tree before updating `master`.
+- Never merge a draft or aggregate PR that reintroduces deleted files or reverts recently integrated work. Compare `git diff --stat master..pr` with the individually merged result and verify that removed code stays removed.
+- When merged PRs change locale catalogs, derive the single combined key count from the merged catalogs and update all contract tests plus `xtask locale` together. Do not take either side's stale count.
+- After integration, run `git worktree list`, confirm a worktree is clean and `git rev-list --count master..HEAD` is zero (or its commits are verified on master), and check source/index write times. Remove only idle, clean worktrees; never touch dirty or recently active ones.
+- Close a superseded PR only after its unique commits are either merged or proven superseded on master, and state exactly what the PR would revert in the closing comment.
+- A direct push to `master` requires explicit user approval for that push. If branch protection warns that a PR flow or required check was bypassed, stop, report the bypass, and verify the post-push CI run on the pushed SHA. Never hide the warning.
 
 ## Scope and review
 

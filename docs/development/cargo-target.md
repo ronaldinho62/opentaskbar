@@ -2,7 +2,7 @@
 
 Compiler output is not written to the default `target/` directory. `.cargo/config.toml` sets `build.target-dir` to `artifacts/cargo`. `CARGO_TARGET_DIR` overrides that path when it is set. Relative values in the environment are resolved from the current working directory. Relative values in `.cargo/config.toml` are resolved from the repository root. The command reads `CARGO_TARGET_DIR`, this repository's `.cargo/config.toml`, and then `<repo>/target`; it does not read `$CARGO_HOME` or parent-directory configs.
 
-`cargo xtask release clean` removes generated release bundles only: `artifacts/release`, `artifacts/msi-rust`, `artifacts/msix-rust` and `artifacts/release-provenance`. It does not remove `artifacts/cargo`.
+`cargo xtask release clean` removes generated release bundles only: `artifacts/release`, `artifacts/msi-rust` and `artifacts/msix-rust`. It does not remove `artifacts/cargo`.
 
 ## Inspect
 

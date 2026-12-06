@@ -1328,12 +1328,7 @@ impl WidgetRuntime {
         };
         match canonical {
             "clock" => clock_width_dips(settings),
-            "weather" => {
-                let compact = setting_bool(settings, "WeatherCompactMode", false)
-                    || opentaskbar_core::settings::resolve_widget_density(settings, "weather")
-                        == WidgetDensityMode::Compact;
-                weather_width_dips(compact)
-            }
+            "weather" => weather_width_dips(weather_compact(settings)),
             "prayer" => {
                 let compact = setting_bool(settings, "PrayerCompactMode", false)
                     || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")

@@ -26,6 +26,10 @@ OpenTaskbar only makes outbound HTTPS requests when a relevant feature is enable
 - **Lyrics display — LRCLIB:** when enabled, synced-lyrics lookups send the currently playing track title and artist to `lrclib.net`. Exact-match lookups also include track duration when available.
 - **AI usage widgets — provider APIs:** each provider is opt-in. The app queries the provider for quota, plan, or balance when its widget is enabled, when you test the connection, or when you save an API key and the app tests it. Depending on the provider, the app reads a credential from an environment variable, an existing CLI credential file, the GitHub CLI keyring via `gh`, or OpenTaskbar's own secret store. The app reads third-party credential files without changing them and asks you to sign in again when a Claude Code token expires. OpenTaskbar encrypts the credentials it stores locally with Windows DPAPI. Requests send the access credential to the corresponding provider and may also send the ChatGPT account ID. OpenTaskbar does not send prompts, conversations, or source code. Credentials are never sent to the developer, written to diagnostics, or added to backups.
 
+  API-key format checks are local and advisory: they compare the key's documented prefix and, where the provider publishes one, its length and character class. They do not contact the provider or authenticate the key; the connection test is the only authentication step. The warning text never includes the key.
+
+  When you connect a CLI or OAuth account, OpenTaskbar may show the account e-mail, login and subscription/plan that are already present in that tool's local session file (for example Claude Code's `subscriptionType`, Codex's local ID token, or a GitHub Copilot login). It reads these values only for display, never fetches them from the network, and never stores them in OpenTaskbar's own files. An e-mail address is masked by default and is shown in full only after you choose **Show email** in Settings.
+
   | Provider | Service used by OpenTaskbar |
   | --- | --- |
   | Anthropic (Claude Code) | `api.anthropic.com/api/oauth/usage` |

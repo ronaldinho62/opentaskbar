@@ -75,6 +75,37 @@ fn execute(root: &Path, program: &Path, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs a tool and returns its combined stdout/stderr so callers can inspect
+/// warnings that still exit successfully (WiX ICE diagnostics do this).
+pub(super) fn execute_captured(
+    root: &Path,
+    program: &Path,
+    args: &[&str],
+) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
+    let mut captured = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if !captured.is_empty() {
+            captured.push('\n');
+        }
+        captured.push_str(stderr.trim_end());
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "{} failed ({}): {}",
+            program.display(),
+            output.status,
+            captured.trim()
+        ));
+    }
+    Ok(captured)
+}
+
 fn pe_machine(bytes: &[u8]) -> Option<u16> {
     if bytes.get(..2)? != b"MZ" {
         return None;
@@ -103,6 +134,15 @@ fn target_for_arch(arch: &str) -> (&'static str, u16) {
     }
 }
 
+/// Release production starts from a clean checkout. The commit is kept in
+/// `release-manifest.json`; no separate provenance file is written.
+pub(super) fn source_commit(root: &Path) -> Result<String, String> {
+    if !crate::git::run(root, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+        return Err("release production requires a clean Git checkout".to_owned());
+    }
+    crate::git::head(root)
+}
+
 fn build(options: &Options, tag: &str) -> Result<(), String> {
     let (target, machine) = target_for_arch(&options.arch);
     if !options.skip_target_install {
@@ -117,7 +157,7 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
     }
     crate::version::run(Some(tag)).map_err(|errors| errors.join("\n"))?;
     let root = crate::repo_root();
-    let commit = provenance::commit(&root)?;
+    let commit = source_commit(&root)?;
     if !options.skip_target_install {
         execute(&root, Path::new("rustup"), &["target", "add", target])?;
     }
@@ -172,10 +212,9 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&staging);
     }
     result?;
-    if provenance::commit(&root)? != commit {
+    if source_commit(&root)? != commit {
         return Err("source changed during portable build".to_owned());
     }
-    provenance::record(&root, &destination, &commit, tag, None)?;
     println!("Portable executable: {}", destination.display());
     Ok(())
 }
@@ -186,7 +225,6 @@ mod descriptors;
 mod doctor;
 pub(crate) mod installer;
 mod pipeline;
-mod provenance;
 mod store;
 mod workspace;
 

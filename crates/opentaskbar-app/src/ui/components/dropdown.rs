@@ -260,7 +260,7 @@ pub fn dropdown_labeled(
         div()
             .id(SharedString::from(format!("dd-trig-{id}")))
             .min_w(px(CONTROL_RAIL_WIDTH))
-            .h(px(32.0))
+            .h(px(CONTROL_HEIGHT))
             .px(px(11.0))
             .rounded(px(CONTROL_RADIUS))
             .bg(rgba(trigger_bg))
@@ -332,7 +332,7 @@ pub fn dropdown_labeled(
 
         wrap = wrap.child(dropdown_popover(
             dropdown_scroll_shell(id.as_ref(), menu_list, theme, &handle, options.len()),
-            32.0,
+            CONTROL_HEIGHT,
         ));
     }
 

@@ -8,7 +8,7 @@ use crate::dock::dcomp::*;
 use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::widgets::{
     STOPWATCH_TEXT_GAP_DIPS, STOPWATCH_TEXT_LEFT_DIPS, TIMED_CHIP_BUTTON_INSET_DIPS,
-    TIMED_CHIP_BUTTON_MAX_DIPS,
+    TIMED_CHIP_BUTTON_MAX_DIPS, stats_column_layout, stats_row_layout, weather_show_range,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
@@ -960,7 +960,7 @@ impl DcompEngine {
                             &well_b,
                         );
                         draw_glyph(glyph, well_rect, 15.0, weather_col, 0.98)?;
-                        let temp_fmt = if width_dips >= 184.0 {
+                        let temp_fmt = if weather_show_range(width_dips) {
                             &fmt_18_b_l
                         } else {
                             &fmt_15_b_l
@@ -974,7 +974,7 @@ impl DcompEngine {
                             &p_brush,
                         );
                         let px = temp_l + temp_w + 5.0;
-                        let show_range = today_range.is_some() && width_dips >= 184.0;
+                        let show_range = today_range.is_some() && weather_show_range(width_dips);
                         let label_w = measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l));
                         let width_dips = reserve_motif(px + label_w + if show_range { 58.0 } else { 0.0 })?;
                         let pr = if show_range {
@@ -1245,61 +1245,55 @@ impl DcompEngine {
                     if columns.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(8.0, 0.0, width_dips - 8.0, height_dips), &s_brush);
                     } else {
-                        let count = columns.len().min(crate::widgets::STATS_MAX_COLUMNS);
-                        let (pad_x, gap) = (10.0_f32, 10.0_f32);
-                        let col_w = ((width_dips - pad_x * 2.0 - gap * (count.saturating_sub(1) as f32))
-                            .max(24.0))
-                            / count as f32;
+                        let shown = columns.len().min(crate::widgets::STATS_MAX_COLUMNS);
+                        let layout = stats_column_layout(width_dips, shown);
+                        let row =
+                            stats_row_layout(height_dips, design::fonts::scaled_size(1.0));
+                        let label_fmt =
+                            self.cached_text_format(row.label_size.max(1.0), false, 1)?;
+                        let value_fmt =
+                            self.cached_text_format(row.value_size.max(1.0), true, 1)?;
                         let warm_col = if is_dark { pal.warning } else { (0xb4, 0x53, 0x09) };
                         let warm_b = dc.CreateSolidColorBrush(
                             &color_rgba(warm_col.0, warm_col.1, warm_col.2, 0.98),
                             None,
                         )?;
-                        let compact = height_dips < 36.0;
-                        let bar_h = if compact { 2.0_f32 } else { 2.5_f32 };
-                        let bar_y = if compact {
-                            (height_dips - bar_h - 2.0).max(height_dips * 0.80)
-                        } else {
-                            (height_dips - bar_h - 4.5).max(height_dips * 0.76)
-                        };
-                        let label_top = if compact { 2.5_f32 } else { 3.5_f32 };
-                        let label_bottom = (height_dips * 0.40).max(label_top + 9.0);
-                        let value_top = (height_dips * 0.38).max(label_bottom - 0.5);
-                        let value_bottom = (bar_y - 1.5).max(value_top + 10.5);
-                        let label_fmt = if height_dips < 33.0 {
-                            self.cached_text_format(design::fonts::scaled_size(8.5), false, 1)?
-                        } else if compact {
-                            fmt_9_l.clone()
-                        } else {
-                            fmt_10_l.clone()
-                        };
-                        let value_fmt = if height_dips < 33.0 {
-                            self.cached_text_format(design::fonts::scaled_size(10.5), true, 1)?
-                        } else if height_dips < 38.0 {
-                            fmt_11_b_l.clone()
-                        } else {
-                            fmt_12_b_l.clone()
-                        };
                         let vdiv_h = (height_dips - 12.0).clamp(14.0, 20.0);
-                        for (i, col) in columns.iter().take(count).enumerate() {
-                            let cx_l = pad_x + i as f32 * (col_w + gap);
+                        for (i, col) in columns.iter().take(shown).enumerate() {
+                            let cx_l = layout.pad_x
+                                + i as f32 * (layout.column_width + layout.gap);
                             if i > 0 {
-                                draw_vdiv(cx_l - gap * 0.5, vdiv_h);
+                                draw_vdiv(cx_l - layout.gap * 0.5, vdiv_h);
                             }
-                            draw_text(&col.label, &label_fmt, rect(cx_l, label_top, cx_l + col_w, label_bottom), &s_brush);
+                            draw_text(
+                                &col.label,
+                                &label_fmt,
+                                rect(
+                                    cx_l,
+                                    row.label_top,
+                                    cx_l + layout.column_width,
+                                    row.label_bottom,
+                                ),
+                                &s_brush,
+                            );
                             draw_text(
                                 &col.value_text,
                                 &value_fmt,
-                                rect(cx_l, value_top, cx_l + col_w, value_bottom),
+                                rect(
+                                    cx_l,
+                                    row.value_top,
+                                    cx_l + layout.column_width,
+                                    row.value_bottom,
+                                ),
                                 if col.warm_text { &warm_b } else { &p_brush },
                             );
                             draw_bar(
                                 dc,
                                 cx_l,
-                                bar_y,
-                                col_w,
-                                bar_h,
-                                bar_h * 0.5,
+                                row.bar_y,
+                                layout.column_width,
+                                row.bar_h,
+                                row.bar_h * 0.5,
                                 col.ratio,
                                 1.5,
                                 &tr_brush,

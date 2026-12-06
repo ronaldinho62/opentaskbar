@@ -35,6 +35,30 @@ fn widget_glyphs_avoid_unassigned_codepoints() {
 }
 
 #[test]
+fn every_builtin_widget_has_a_distinct_single_glyph() {
+    use std::collections::HashSet;
+
+    let mut seen = HashSet::new();
+    for (id, glyph) in super::WIDGET_GLYPHS {
+        assert_eq!(
+            glyph.chars().count(),
+            1,
+            "widget `{id}` must resolve exactly one Fluent glyph"
+        );
+        let code = glyph.chars().next().unwrap() as u32;
+        assert!(
+            (0xE000..=0xF8FF).contains(&code),
+            "widget `{id}` must stay in the Fluent private-use range"
+        );
+        assert!(seen.insert(*glyph), "duplicate widget glyph for `{id}`");
+        assert_eq!(widget_glyph(id), *glyph);
+    }
+    assert_eq!(seen.len(), super::WIDGET_GLYPHS.len());
+    assert!(!seen.contains(super::FALLBACK_WIDGET_GLYPH));
+    assert!(!seen.contains(super::AI_USAGE_GLYPH));
+}
+
+#[test]
 fn dock_value_steppers_hidden_for_computed_sizes() {
     use opentaskbar_core::settings::{DockHeightMode, DockWidthMode};
     assert!(!super::dock_width_has_value(DockWidthMode::Auto));

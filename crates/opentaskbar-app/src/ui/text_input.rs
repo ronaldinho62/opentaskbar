@@ -11,8 +11,9 @@
 //! `TextInput` flyout block.
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Window,
+    Animation, AnimationExt, AnyElement, App, Bounds, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, Window, div, prelude::*, px, rgba,
 };
 
 pub(crate) struct TextInput<T, D>
@@ -110,6 +111,48 @@ where
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
+    }
+}
+
+/// Full caret-blink cycle honouring Windows accessibility preferences.
+///
+/// `None` means the user disabled caret blinking or client-area animations; callers
+/// then draw a steady caret. The result is read per focused render, not cached or
+/// polled, so no timer runs while the field is unfocused.
+#[must_use]
+pub fn caret_blink_period() -> Option<std::time::Duration> {
+    if !crate::platform::win32::client_area_animations_enabled() {
+        return None;
+    }
+    crate::platform::win32::caret_blink_period()
+}
+
+/// Whether the caret is in its visible half of the blink cycle.
+#[must_use]
+pub fn caret_phase(elapsed: std::time::Duration, period: std::time::Duration) -> bool {
+    let period_ms = period.as_millis();
+    if period_ms == 0 {
+        return true;
+    }
+    elapsed.as_millis() % period_ms < period_ms / 2
+}
+
+/// Shared 1 px caret for settings text fields.
+///
+/// The caret is only constructed while its field is focused, so the animation stops
+/// with focus. Reduced-motion/disabled caret blinking renders a steady caret instead.
+pub fn blinking_caret(id: impl Into<ElementId>, color: u32, focused: bool) -> AnyElement {
+    if !focused {
+        return div().w(px(0.0)).h(px(0.0)).into_any_element();
+    }
+    let caret = div().flex_shrink_0().w(px(1.0)).h(px(13.0)).bg(rgba(color));
+    match caret_blink_period() {
+        Some(period) => caret
+            .with_animation(id, Animation::new(period).repeat(), |caret, phase| {
+                caret.opacity(if phase < 0.5 { 1.0 } else { 0.0 })
+            })
+            .into_any_element(),
+        None => caret.into_any_element(),
     }
 }
 

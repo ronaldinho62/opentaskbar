@@ -68,7 +68,7 @@ All paths are Rust-only, from the workspace root:
 - **SEC-01:** Theme ZIP traversal, duplicate entries, reserved Windows names, size limits, import/export symmetry.
 - **SEC-02:** Update asset selection, SHA-256 verification, signing, atomic replacement, backup/rollback.
 - **SEC-03:** Shell command arguments, special-character paths, log privacy, permission boundaries.
-- **REL-01:** Reproducible release, checksums, pinned Actions, Windows test reporting. `cargo xtask gate version` gates tag ↔ Cargo `0.3.5` ↔ MSIX `0.3.5.0`; `cargo xtask release package` checks source commit, payload PE architecture and SHA-256 provenance, then verifies `checksums.txt` before SLSA attestation.
+- **REL-01:** Reproducible release, checksums, pinned Actions, Windows test reporting. `cargo xtask gate version` gates tag ↔ Cargo `0.3.5` ↔ MSIX `0.3.5.0`; `cargo xtask release package` checks source commit and payload PE architecture, then verifies `checksums.txt` before SLSA attestation.
 - **ARCH-01:** Reduce coupling between the DirectComposition dock, GPUI Settings and the shell taskbar session in small tested changes.
 
 ## Cross-cutting regression controls

@@ -1130,6 +1130,209 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
     }
 }
 
+/// Account details that are already present in a trusted local CLI/OAuth session.
+///
+/// This is display-only data. It is never fetched over the network and the struct
+/// deliberately does not implement `Debug`, so an accidental diagnostic format cannot
+/// print an e-mail address.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AiAccountIdentity {
+    /// Non-secret account label such as a GitHub login.
+    pub account: Option<String>,
+    /// E-mail address from the provider's local session file, if it provides one.
+    pub email: Option<String>,
+    /// Subscription/plan label from the same local session data.
+    pub plan: Option<String>,
+}
+
+impl AiAccountIdentity {
+    pub fn is_empty(&self) -> bool {
+        self.account.is_none() && self.email.is_none() && self.plan.is_none()
+    }
+}
+
+/// Masks the local part of an e-mail while keeping the domain readable.
+pub fn mask_email(email: &str) -> String {
+    let email = email.trim();
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return mask_identity_text(email);
+    };
+    if local.is_empty() || domain.is_empty() {
+        return mask_identity_text(email);
+    }
+    let first = local.chars().next().unwrap_or('*');
+    format!("{first}***@{domain}")
+}
+
+fn mask_identity_text(text: &str) -> String {
+    match text.chars().next() {
+        Some(first) => format!("{first}***"),
+        None => String::new(),
+    }
+}
+
+fn string_field(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        value
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn read_json_file(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Decodes the (unverified) payload of a local JWT so account labels can be shown.
+/// The token is used only for display; no signature check or security decision happens here.
+fn jwt_claims(token: &str) -> Option<serde_json::Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = opentaskbar_platform::cursor_auth::decode_base64url(payload)?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn display_plan(plan: &str) -> String {
+    let label = crate::telemetry::full_plan_label(Some(plan.trim().to_owned())).unwrap_or_default();
+    let mut chars = label.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn claude_identity(home: Option<&Path>) -> AiAccountIdentity {
+    let Some(value) =
+        home.and_then(|home| read_json_file(&home.join(".claude").join(".credentials.json")))
+    else {
+        return AiAccountIdentity::default();
+    };
+    let auth = value.get("claudeAiOauth").unwrap_or(&value);
+    AiAccountIdentity {
+        account: None,
+        email: string_field(auth, &["email"]).or_else(|| string_field(&value, &["email"])),
+        plan: string_field(auth, &["subscriptionType"]).map(|plan| display_plan(&plan)),
+    }
+}
+
+fn codex_identity_from_value(value: &serde_json::Value) -> AiAccountIdentity {
+    let tokens = value.get("tokens").unwrap_or(value);
+    let claims = tokens
+        .get("id_token")
+        .and_then(serde_json::Value::as_str)
+        .and_then(jwt_claims);
+    let email = string_field(tokens, &["email"]).or_else(|| {
+        claims
+            .as_ref()
+            .and_then(|claims| string_field(claims, &["email"]))
+    });
+    let plan = string_field(tokens, &["plan_type", "chatgpt_plan_type"]).or_else(|| {
+        claims.as_ref().and_then(|claims| {
+            claims
+                .get("https://api.openai.com/auth")
+                .and_then(|auth| string_field(auth, &["chatgpt_plan_type"]))
+        })
+    });
+    AiAccountIdentity {
+        account: None,
+        email,
+        plan: plan.map(|plan| display_plan(&plan)),
+    }
+}
+
+fn codex_identity(home: Option<&Path>) -> AiAccountIdentity {
+    let Some(home) = home else {
+        return AiAccountIdentity::default();
+    };
+    let paths = [
+        home.join(".codex").join("auth.json"),
+        home.join(".local")
+            .join("share")
+            .join("codex")
+            .join("auth.json"),
+    ];
+    paths
+        .into_iter()
+        .find_map(|path| read_json_file(&path).map(|value| codex_identity_from_value(&value)))
+        .filter(|identity| !identity.is_empty())
+        .unwrap_or_default()
+}
+
+fn copilot_identity_from_value(value: &serde_json::Value) -> AiAccountIdentity {
+    let Some(entries) = value.as_object() else {
+        return AiAccountIdentity::default();
+    };
+    for entry in entries.values() {
+        if !entry.is_object() {
+            continue;
+        }
+        let email = string_field(entry, &["email"]);
+        let account = string_field(entry, &["user", "login"]).map(|login| format!("@{login}"));
+        let plan = string_field(entry, &["plan", "copilot_plan"]).map(|plan| display_plan(&plan));
+        if email.is_some() || account.is_some() || plan.is_some() {
+            return AiAccountIdentity {
+                account,
+                email,
+                plan,
+            };
+        }
+    }
+    AiAccountIdentity::default()
+}
+
+fn copilot_identity(home: Option<&Path>, local: Option<&Path>) -> AiAccountIdentity {
+    let paths = [
+        home.map(|home| {
+            home.join(".config")
+                .join("github-copilot")
+                .join("apps.json")
+        }),
+        local.map(|local| local.join("github-copilot").join("apps.json")),
+    ];
+    paths
+        .into_iter()
+        .flatten()
+        .find_map(|path| read_json_file(&path).map(|value| copilot_identity_from_value(&value)))
+        .filter(|identity| !identity.is_empty())
+        .unwrap_or_default()
+}
+
+fn cursor_identity() -> AiAccountIdentity {
+    let Some(claims) =
+        opentaskbar_platform::cursor_auth::token().and_then(|token| jwt_claims(&token))
+    else {
+        return AiAccountIdentity::default();
+    };
+    AiAccountIdentity {
+        account: None,
+        email: string_field(&claims, &["email"]),
+        plan: string_field(&claims, &["plan", "planName", "subscription"])
+            .map(|plan| display_plan(&plan)),
+    }
+}
+
+/// Reads account identity and plan from existing trusted CLI/OAuth session data.
+///
+/// Returns empty data for API-key sources and providers whose session files do not
+/// contain a reliable account label. No network request is made and nothing is stored
+/// outside the provider's own local files.
+pub fn ai_account_identity(provider_id: &str) -> AiAccountIdentity {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return AiAccountIdentity::default();
+    };
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    match canonical {
+        "aiusage_claude" => claude_identity(home.as_deref()),
+        "aiusage_codex" => codex_identity(home.as_deref()),
+        "aiusage_copilot" => copilot_identity(home.as_deref(), local.as_deref()),
+        "aiusage_cursor" => cursor_identity(),
+        _ => AiAccountIdentity::default(),
+    }
+}
+
 /// Concise local countdown for a Unix-seconds reset timestamp (used by AI chips & flyout headers).
 pub fn countdown_from_unix(reset_secs: i64, now_secs: u64) -> Option<String> {
     let remaining = reset_secs.saturating_sub(now_secs as i64);
@@ -1729,6 +1932,10 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     }
     (true, parts.join(" · "))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/ai_identity_tests.rs"]
+mod identity_tests;
 
 // ============================================================================================
 // GPU meter (`SystemSensors` GPU Engine counter + WMI thermal zone).

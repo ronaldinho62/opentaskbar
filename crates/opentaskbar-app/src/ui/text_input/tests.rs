@@ -1,4 +1,7 @@
-use super::{MAX_TEXT_CHARS, apply_keystroke, clamp_numeric, normalize_numeric, push_char};
+use super::{
+    MAX_TEXT_CHARS, apply_keystroke, caret_phase, clamp_numeric, normalize_numeric, push_char,
+};
+use std::time::Duration;
 
 #[test]
 fn keystrokes_build_and_erase_text() {
@@ -11,6 +14,18 @@ fn keystrokes_build_and_erase_text() {
     assert_eq!(buf, "weathe");
     assert!(!apply_keystroke(&mut buf, "shift", None, false));
     assert!(!apply_keystroke(&mut buf, "enter", None, false));
+}
+
+#[test]
+fn caret_blinks_once_per_system_period_without_staying_hidden() {
+    let period = Duration::from_millis(1060);
+    assert!(caret_phase(Duration::ZERO, period));
+    assert!(caret_phase(Duration::from_millis(529), period));
+    assert!(!caret_phase(Duration::from_millis(530), period));
+    assert!(!caret_phase(Duration::from_millis(1059), period));
+    assert!(caret_phase(Duration::from_millis(1060), period));
+    // A zero period means the OS disabled blinking; keep the caret visible.
+    assert!(caret_phase(Duration::from_millis(999), Duration::ZERO));
 }
 
 #[test]

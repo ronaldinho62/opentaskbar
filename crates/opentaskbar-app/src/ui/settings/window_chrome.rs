@@ -410,6 +410,18 @@ pub fn apply_app_icon(hwnd: usize) {
     }
 }
 
+/// Restores a maximized Settings window. GPUI's `Window::zoom_window` only maximizes, so the
+/// shared titlebar needs the native `SW_RESTORE` path for its maximize/restore toggle.
+pub fn restore_window(hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    // SAFETY: show-state call on our own live top-level window.
+    unsafe {
+        ShowWindow(hwnd as HWND, SW_RESTORE);
+    }
+}
+
 /// Marks `hwnd` as the live Settings window so other processes can find and focus it.
 pub fn mark_settings_window(hwnd: usize) {
     if hwnd == 0 {

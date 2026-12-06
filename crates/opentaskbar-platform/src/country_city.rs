@@ -463,16 +463,18 @@ pub fn countries() -> Vec<(String, String)> {
 }
 
 fn is_turkey(country: &str) -> bool {
-    let c = country.trim().to_ascii_lowercase();
-    matches!(c.as_str(), "tr" | "tur" | "turkey" | "türkiye" | "turkiye")
+    matches!(
+        opentaskbar_core::text::fold_search_text(country.trim()).as_str(),
+        "tr" | "tur" | "turkey" | "turkiye"
+    )
 }
 
 /// Resolves a country name or ISO code (including API spellings) to its two-letter ISO code.
 pub fn country_code_for(country: &str) -> Option<String> {
-    let needle = country.trim().to_lowercase();
+    let needle = opentaskbar_core::text::fold_search_text(country.trim());
     let matches = |code: &str, name: &str| {
-        code.eq_ignore_ascii_case(&needle)
-            || name.to_lowercase() == needle
+        opentaskbar_core::text::fold_search_text(code) == needle
+            || opentaskbar_core::text::fold_search_text(name) == needle
             || (is_turkey(name) && is_turkey(country))
     };
     if let Ok(list) = COUNTRY_CACHE.lock()
@@ -530,25 +532,20 @@ pub fn has_full_city_list(country: &str) -> bool {
 
 /// Reverse lookup used by the settings city picker (`FindCachedCountryForCity`).
 pub fn find_cached_country_for_city(city: &str) -> Option<&'static str> {
-    let needle = city.trim().to_ascii_lowercase();
+    let needle = opentaskbar_core::text::fold_search_text(city.trim());
     if canonical_turkish_city(city.trim()).is_some() {
         return Some("TR");
     }
-    if VIETNAM_CITIES
-        .iter()
-        .any(|c| c.to_ascii_lowercase() == needle)
-    {
+    let matches = |candidate: &str| opentaskbar_core::text::fold_search_text(candidate) == needle;
+    if VIETNAM_CITIES.iter().any(|c| matches(c)) {
         return Some("VN");
     }
-    if THAILAND_CITIES
-        .iter()
-        .any(|c| c.to_ascii_lowercase() == needle)
-    {
+    if THAILAND_CITIES.iter().any(|c| matches(c)) {
         return Some("TH");
     }
     if let Ok(map) = CACHE.lock() {
         for (code, list) in map.iter() {
-            if list.iter().any(|c| c.to_ascii_lowercase() == needle) {
+            if list.iter().any(|c| matches(c)) {
                 return COUNTRIES.iter().find(|(c, _)| *c == code).map(|(c, _)| *c);
             }
         }
@@ -710,25 +707,11 @@ pub fn fetch_countries() -> Vec<(String, String)> {
 /// The API transliterates Turkish names (`Istanbul`, `Diyarbakir`); restore the canonical
 /// province spelling when the folded names match so saved locations stay readable.
 fn canonical_turkish_city(name: &str) -> Option<&'static str> {
-    fn fold(value: &str) -> String {
-        value
-            .replace('İ', "I")
-            .to_lowercase()
-            .replace('ı', "i")
-            .replace('ş', "s")
-            .replace('ğ', "g")
-            .replace('ü', "u")
-            .replace('ö', "o")
-            .replace('ç', "c")
-            .replace('â', "a")
-            .replace('î', "i")
-            .replace('û', "u")
-    }
-    let needle = fold(name);
+    let needle = opentaskbar_core::text::fold_search_text(name);
     TURKEY_CITIES
         .iter()
         .copied()
-        .find(|province| fold(province) == needle)
+        .find(|province| opentaskbar_core::text::fold_search_text(province) == needle)
 }
 
 /// Live countriesnow.space lookup, cached in memory and on disk.
@@ -844,9 +827,10 @@ pub fn country_display_name(hint: &str) -> String {
     if hint.is_empty() {
         return COUNTRIES[0].1.to_owned();
     }
+    let needle = opentaskbar_core::text::fold_search_text(hint);
     if let Some((_, name)) = COUNTRIES.iter().find(|(code, name)| {
-        code.eq_ignore_ascii_case(hint)
-            || name.eq_ignore_ascii_case(hint)
+        opentaskbar_core::text::fold_search_text(code) == needle
+            || opentaskbar_core::text::fold_search_text(name) == needle
             || (is_turkey(name) && is_turkey(hint))
     }) {
         return (*name).to_owned();

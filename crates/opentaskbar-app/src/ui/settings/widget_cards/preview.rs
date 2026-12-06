@@ -12,6 +12,54 @@ fn net_preview_needs_fixture(down: &str, up: &str, history_missing: bool) -> boo
         && up == loc::t("SystemDataUnavailable")
 }
 
+/// Preview chips use the same width helpers as the dock, evaluated against the
+/// *rendered* spec (after sample fixtures add rows or columns).
+fn preview_width_for_spec(
+    spec: &WidgetChipSpec,
+    default_width: f32,
+    settings: &opentaskbar_core::settings::DockSettings,
+    density: f32,
+) -> f32 {
+    use opentaskbar_core::settings::{WidgetDensityMode, resolve_widget_density};
+
+    let base = match spec {
+        WidgetChipSpec::Clock { .. } => widgets::clock_width_dips(settings),
+        WidgetChipSpec::Weather { .. } => {
+            widgets::weather_width_dips(widgets::weather_compact(settings))
+        }
+        WidgetChipSpec::Prayer { .. } => {
+            let compact = widgets::setting_bool(settings, "PrayerCompactMode", false)
+                || resolve_widget_density(settings, "prayer") == WidgetDensityMode::Compact;
+            let hours = widgets::setting_bool(
+                settings,
+                widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
+                false,
+            );
+            widgets::prayer_width_dips_for(compact, hours)
+        }
+        WidgetChipSpec::SystemStats { columns } => {
+            widgets::stats_width_dips(columns.len().clamp(1, widgets::STATS_MAX_COLUMNS) as u8)
+        }
+        WidgetChipSpec::NetSpeed { compact, .. } => widgets::netspeed_width_dips(*compact),
+        WidgetChipSpec::Storage { drives } => widgets::storage_width_dips_for(
+            drives.len(),
+            widgets::setting_bool(settings, "StorageCompactMode", false),
+            resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact,
+        ),
+        WidgetChipSpec::Bluetooth { devices } => widgets::bluetooth_width_dips(devices.len()),
+        WidgetChipSpec::Media { time_left, .. } => {
+            return default_width
+                + if time_left.is_some() {
+                    crate::dock::MEDIA_TIME_LEFT_EXTRA_DIPS
+                } else {
+                    0.0
+                };
+        }
+        _ => return default_width,
+    };
+    base * density
+}
+
 impl SettingsView {
     pub(crate) fn render_widget_preview(&self, id: &str, t: &UiTheme, is_dark: bool) -> AnyElement {
         let pal = crate::design::active_palette(is_dark);
@@ -19,11 +67,10 @@ impl SettingsView {
         let widget_surface = ThemeManager::get_surface(SurfaceKind::Widget);
         let chip_height = crate::dock::layout::size_profile(&self.settings).cell;
         let chip_radius = crate::dock::dcomp::preview_chip_radius(chip_height);
-        let chip_width = self.widget_runtime.widget_width_dips_for_density(
-            id,
-            &self.settings,
-            settings::widget_density_for(&self.settings, id).clamp(0.45, 1.35),
-        );
+        let density = settings::widget_density_for(&self.settings, id).clamp(0.45, 1.35);
+        let default_width =
+            self.widget_runtime
+                .widget_width_dips_for_density(id, &self.settings, density);
         let opacity = (widget_surface.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         let glass_alpha = ((0x10u16 * u16::from(opacity)) / 255) as u8;
         let chip_bg = match widget_surface.background {
@@ -98,19 +145,45 @@ impl SettingsView {
             WidgetChipSpec::SystemStats { columns } => {
                 use crate::dock::dcomp::SystemStatColumn;
                 if stats_preview_needs_fixture(columns) {
-                    sample = true;
-                    columns.clear();
-                    for (key, pct, color) in [
-                        ("StatsCpuShort", 24, pal.widget_blue),
-                        ("StatsRamShort", 50, pal.widget_accent),
-                    ] {
-                        columns.push(SystemStatColumn {
-                            label: loc::t(key),
-                            value_text: widgets::format_percent(pct),
-                            ratio: pct as f32 / 100.0,
-                            bar_color: color,
-                            warm_text: false,
-                        });
+                    let show_cpu = self.settings.stats_meters & 1 != 0;
+                    let show_ram = self.settings.stats_meters & 2 != 0;
+                    let show_gpu = self.settings.stats_meters & 16 != 0;
+                    let show_gpu_temp = self.settings.stats_meters & 32 != 0;
+                    if show_cpu || show_ram || show_gpu || show_gpu_temp {
+                        sample = true;
+                        columns.clear();
+                        for (show, key, pct, color) in [
+                            (show_cpu, "StatsCpuShort", 24, pal.widget_blue),
+                            (show_ram, "StatsRamShort", 50, pal.widget_accent),
+                            (show_gpu, "StatsGpuShort", 37, pal.success),
+                        ] {
+                            if show {
+                                columns.push(SystemStatColumn {
+                                    label: loc::t(key),
+                                    value_text: widgets::format_percent(pct),
+                                    ratio: pct as f32 / 100.0,
+                                    bar_color: color,
+                                    warm_text: false,
+                                });
+                            }
+                        }
+                        if show_gpu_temp {
+                            let unit = widgets::weather_unit(&self.settings);
+                            columns.push(SystemStatColumn {
+                                label: loc::t(match unit {
+                                    opentaskbar_core::settings::TemperatureUnit::Celsius => {
+                                        "GpuCelsius"
+                                    }
+                                    opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+                                        "GpuFahrenheit"
+                                    }
+                                }),
+                                value_text: widgets::telemetry::format_temperature(68.0, unit),
+                                ratio: 0.68,
+                                bar_color: pal.success,
+                                warm_text: false,
+                            });
+                        }
                     }
                 }
             }
@@ -211,20 +284,7 @@ impl SettingsView {
             }
             _ => {}
         }
-        let chip_width = if sample {
-            match &spec {
-                // Net Speed must show the real compact/full width so its preview
-                // matches the dock chip instead of always reserving the graph.
-                WidgetChipSpec::NetSpeed { .. } => chip_width,
-                WidgetChipSpec::Weather { .. }
-                | WidgetChipSpec::Storage { .. }
-                | WidgetChipSpec::AiOpenCode { .. } => chip_width.max(200.0),
-                WidgetChipSpec::Media { .. } => chip_width.max(176.0),
-                _ => chip_width.max(136.0),
-            }
-        } else {
-            chip_width
-        };
+        let chip_width = preview_width_for_spec(&spec, default_width, &self.settings, density);
         let dark_sky = is_dark || widget_surface.background == SurfaceBackground::TrueBlack;
         let system_colors = matches!(
             spec,
@@ -243,12 +303,12 @@ impl SettingsView {
                     && system_colors.is_none()
             })
             .map(|scene| scene.palette(dark_sky));
-        let chip = |inner: gpui::Div| -> AnyElement {
+        let chip_with_pad = |inner: gpui::Div, pad_x: f32| -> AnyElement {
             let content = div()
                 .w(px(chip_width))
                 .h(px(chip_height))
                 .flex_shrink_0()
-                .px(px(8.0))
+                .px(px(pad_x))
                 .rounded(px(chip_radius))
                 .bg(rgba(chip_bg))
                 .when(
@@ -294,6 +354,7 @@ impl SettingsView {
                 .child(inner);
             content.into_any_element()
         };
+        let chip = |inner: gpui::Div| chip_with_pad(inner, 8.0);
         let meter = |ratio: f32, col: (u8, u8, u8), bar_w: f32, height: f32| {
             let Some(fill_w) = preview_meter_fill_width(ratio, bar_w) else {
                 return div()
@@ -385,9 +446,17 @@ impl SettingsView {
                 ..
             } => {
                 if !available {
-                    chip(txt(11.0, sub, condition))
+                    chip(
+                        txt(11.0, sub, condition)
+                            .whitespace_nowrap()
+                            .overflow_hidden(),
+                    )
                 } else {
+                    let show_range =
+                        today_range.is_some() && widgets::weather_show_range(chip_width);
+                    let temp_size = if show_range { 18.0 } else { 15.0 };
                     let mut row = hrow(7.0)
+                        .min_w_0()
                         .child(icon_glyph(
                             match kind {
                                 crate::widgets::WeatherKind::Storm => "\u{E945}",
@@ -412,20 +481,39 @@ impl SettingsView {
                                 0xff,
                             ),
                         ))
-                        .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, temp))
+                        .child(
+                            txt_w(temp_size, gpui::FontWeight::BOLD, fg, temp)
+                                .whitespace_nowrap()
+                                .flex_shrink_0(),
+                        )
                         .child(
                             vcol(0.0)
-                                .child(txt_w(10.0, gpui::FontWeight::SEMIBOLD, fg, place))
-                                .child(txt(9.0, sub, condition)),
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    txt_w(10.0, gpui::FontWeight::SEMIBOLD, fg, place)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden(),
+                                )
+                                .child(
+                                    txt(9.0, sub, condition)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden(),
+                                ),
                         );
-                    if let Some(range) = today_range {
+                    if let Some(range) = today_range.filter(|_| show_range) {
                         // Secondary info: extra breathing room around the divider and muted
                         // high/low so the current temperature + city stay the focal point.
                         row = row.child(vdiv().mx(px(4.0))).child(
                             vcol(0.0)
+                                .flex_shrink_0()
                                 .opacity(0.85)
                                 .child(txt(9.0, sub, loc::t("Today")))
-                                .child(txt_w(10.0, gpui::FontWeight::MEDIUM, sub, range)),
+                                .child(
+                                    txt_w(10.0, gpui::FontWeight::MEDIUM, sub, range)
+                                        .whitespace_nowrap(),
+                                ),
                         );
                     }
                     chip(row)
@@ -452,8 +540,19 @@ impl SettingsView {
                     chip(
                         hrow(7.0).child(icon_glyph("\u{E708}", 13.0, sub)).child(
                             vcol(0.0)
-                                .child(txt_w(11.0, gpui::FontWeight::SEMIBOLD, fg, primary))
-                                .child(txt(9.0, sub, secondary)),
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(
+                                    txt_w(11.0, gpui::FontWeight::SEMIBOLD, fg, primary)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden(),
+                                )
+                                .child(
+                                    txt(9.0, sub, secondary)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden(),
+                                ),
                         ),
                     )
                 }
@@ -538,43 +637,62 @@ impl SettingsView {
                     } else {
                         0xb45309ff
                     };
-                    let mut row = hrow(9.0);
-                    for (idx, col) in columns.into_iter().take(4).enumerate() {
+                    let shown = columns.len().min(widgets::STATS_MAX_COLUMNS);
+                    let layout = widgets::stats_column_layout(chip_width, shown);
+                    let metrics = widgets::stats_row_layout(chip_height, 1.0);
+                    let column_gap = (layout.gap - 1.0).max(2.0);
+                    let mut row = hrow(column_gap).h_full();
+                    for (idx, col) in columns.into_iter().take(shown).enumerate() {
                         if idx > 0 {
                             row = row.child(vdiv());
                         }
-                        let fill_w = (36.0 * col.ratio.clamp(0.0, 1.0)).round();
+                        let fill_w = (layout.column_width * col.ratio.clamp(0.0, 1.0)).round();
                         row = row.child(
-                            vcol(2.0)
-                                .min_w(px(36.0))
+                            vcol(1.0)
+                                .h_full()
+                                .w(px(layout.column_width))
+                                .flex_shrink_0()
+                                .justify_center()
                                 .child(
-                                    txt_w(9.0, gpui::FontWeight::SEMIBOLD, sub, col.label)
-                                        .whitespace_nowrap(),
+                                    txt_w(
+                                        metrics.label_size,
+                                        gpui::FontWeight::SEMIBOLD,
+                                        sub,
+                                        col.label,
+                                    )
+                                    .w_full()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden(),
                                 )
-                                .child(txt_w(
-                                    12.0,
-                                    gpui::FontWeight::SEMIBOLD,
-                                    if col.warm_text { warm_col } else { fg },
-                                    col.value_text,
-                                ))
+                                .child(
+                                    txt_w(
+                                        metrics.value_size,
+                                        gpui::FontWeight::SEMIBOLD,
+                                        if col.warm_text { warm_col } else { fg },
+                                        col.value_text,
+                                    )
+                                    .w_full()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden(),
+                                )
                                 .child(
                                     div()
-                                        .w(px(36.0))
-                                        .h(px(2.0))
-                                        .rounded(px(1.0))
+                                        .w_full()
+                                        .h(px(metrics.bar_h))
+                                        .rounded(px(metrics.bar_h / 2.0))
                                         .bg(rgba(track_bg))
                                         .overflow_hidden()
                                         .child(
                                             div()
                                                 .w(px(fill_w))
                                                 .h_full()
-                                                .rounded(px(1.0))
+                                                .rounded(px(metrics.bar_h / 2.0))
                                                 .bg(c_rgba(col.bar_color, 0xff)),
                                         ),
                                 ),
                         );
                     }
-                    chip(row)
+                    chip_with_pad(row, layout.pad_x)
                 }
             }
             WidgetChipSpec::NetSpeed {
@@ -664,7 +782,8 @@ impl SettingsView {
                     } else {
                         0x1818_1b38
                     };
-                    let chamber_w = 82.0_f32;
+                    let battery_w = chip_width.max(64.0);
+                    let chamber_w = (battery_w - 14.0).max(40.0);
                     let fill_w = (chamber_w * ratio).round();
                     let text_col = if !is_dark && percent < 50 {
                         t.text_primary
@@ -672,7 +791,7 @@ impl SettingsView {
                         0xffff_ffff
                     };
                     div()
-                        .w(px(96.0))
+                        .w(px(battery_w))
                         .h(px(chip_height))
                         .p(px(4.0))
                         .rounded(px(12.0))
@@ -835,6 +954,7 @@ impl SettingsView {
                 position_text,
                 duration_text,
                 progress,
+                time_left,
                 ..
             } => {
                 // Use live cover palette when playing, or extract from the deterministic sample
@@ -866,7 +986,7 @@ impl SettingsView {
                 } else {
                     pal.accent
                 };
-                let media_w = chip_width.max(216.0);
+                let media_w = chip_width;
                 let art_sz = (chip_height - 20.0).clamp(16.0, 28.0);
                 let (scrim_rgb, scrim_alpha) =
                     widgets::media_ambient::adaptive_scrim_for_foreground(pal.text_primary);
@@ -965,6 +1085,13 @@ impl SettingsView {
                                 )
                             }),
                     )
+                    .when(time_left.is_some(), |row| {
+                        row.child(
+                            txt(9.0, sub, time_left.clone().unwrap_or_default())
+                                .whitespace_nowrap()
+                                .flex_shrink_0(),
+                        )
+                    })
                     .child(
                         hrow(4.0)
                             .flex_shrink_0()
@@ -1324,5 +1451,72 @@ mod tests {
             &unavailable,
             false
         ));
+    }
+
+    #[test]
+    fn preview_width_uses_the_rendered_spec_not_cached_runtime_counts() {
+        use crate::dock::dcomp::{SystemStatColumn, WidgetChipSpec};
+        use opentaskbar_core::settings::DockSettings;
+
+        let settings = DockSettings::default();
+        let columns = ["CPU", "RAM", "GPU", "GPU °C"]
+            .into_iter()
+            .map(|label| SystemStatColumn {
+                label: label.to_owned(),
+                value_text: "100%".to_owned(),
+                ratio: 1.0,
+                bar_color: (0, 0, 0),
+                warm_text: false,
+            })
+            .collect();
+        let stats = WidgetChipSpec::SystemStats { columns };
+        // Cached `stats_col_count` is 2 while settings can render four meters.
+        assert_eq!(
+            preview_width_for_spec(&stats, 114.0, &settings, 1.0),
+            widgets::stats_width_dips(4)
+        );
+        let bluetooth = WidgetChipSpec::Bluetooth {
+            devices: vec![
+                (
+                    widgets::telemetry::BluetoothDeviceKind::Mouse,
+                    84,
+                    false,
+                    false,
+                ),
+                (
+                    widgets::telemetry::BluetoothDeviceKind::Generic,
+                    62,
+                    false,
+                    false,
+                ),
+            ],
+        };
+        assert_eq!(
+            preview_width_for_spec(&bluetooth, 78.0, &settings, 1.0),
+            widgets::bluetooth_width_dips(2)
+        );
+    }
+
+    #[test]
+    fn compact_weather_preview_uses_the_compact_width_and_hides_the_range() {
+        use opentaskbar_core::settings::DockSettings;
+
+        let mut settings = DockSettings::default();
+        settings
+            .extra
+            .insert("WeatherCompactMode".into(), serde_json::Value::Bool(true));
+        let spec = WidgetChipSpec::Weather {
+            sky_time: crate::dock::dynamic_island::SkyTime::default(),
+            available: true,
+            icon_color: (0, 0, 0),
+            kind: crate::widgets::WeatherKind::Clear,
+            temp: "22°".to_owned(),
+            place: "Istanbul".to_owned(),
+            condition: "Clear".to_owned(),
+            today_range: Some("18° / 24°".to_owned()),
+        };
+        let width = preview_width_for_spec(&spec, 196.0, &settings, 1.0);
+        assert_eq!(width, widgets::weather_width_dips(true));
+        assert!(!widgets::weather_show_range(width));
     }
 }

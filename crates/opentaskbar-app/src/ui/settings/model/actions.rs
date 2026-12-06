@@ -451,7 +451,7 @@ impl SettingsView {
                     SharedString::from(format!("{id}-clear")),
                     t,
                     "\u{00D7}",
-                    false,
+                    ButtonVariant::DangerSubtle,
                     cx.listener(move |this, _, _, cx| this.reset_shell_button_color(kind, cx)),
                 ))
             })

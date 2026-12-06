@@ -2,28 +2,12 @@
 #![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
 use crate::ui::components::*;
 
-/// Case fold used by the searchable pickers.
+/// Case- and accent-insensitive fold used by the searchable pickers.
 ///
-/// ASCII `I` folds to plain `i`, dotted `İ` (and the lowercase sequence `i` + combining dot)
-/// folds to the dotted marker `İ`, and dotless `ı` stays `ı`. The three classes never mix:
-/// `istanbul` finds `Istanbul`, `İstanbul` / `i̇stanbul` find `İstanbul`, `ıstanbul` finds
-/// neither — the distinction Turkish users expect.
-pub fn fold_search_text(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            'I' => out.push('i'),
-            'İ' => out.push('İ'),
-            'i' if chars.peek() == Some(&'\u{307}') => {
-                chars.next();
-                out.push('İ');
-            }
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+/// The shared core implementation folds Turkish dotted/dotless `i` together, strips
+/// combining marks and Latin/Greek diacritics. Only the comparison copy is folded; the
+/// original catalogue labels are always displayed unchanged.
+pub use opentaskbar_core::text::fold_search_text;
 
 /// Indices of options matching every whitespace-separated query token.
 pub fn filter_dropdown_options(options: &[DropdownOption], query: &str) -> Vec<usize> {

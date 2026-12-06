@@ -95,6 +95,7 @@ pub(crate) mod msi_db {
             value_buf: *mut u16,
             cch_value_buf: *mut u32,
         ) -> u32;
+        fn MsiRecordGetInteger(record: u32, field: u32) -> i32;
         fn MsiRecordSetStreamW(record: u32, field: u32, file_path: *const u16) -> u32;
         fn MsiRecordSetStringW(record: u32, field: u32, value: *const u16) -> u32;
         fn MsiSummaryInfoGetPropertyW(
@@ -208,6 +209,46 @@ pub(crate) mod msi_db {
         super::extract_template_language(&template)
     }
 
+    pub(crate) fn read_template(msi_path: &Path) -> Result<String, String> {
+        let db = open_db(msi_path, MSIDBOPEN_READONLY)?;
+        read_summary_template(&db)
+    }
+
+    fn write_summary_template(db: &MsiHandle, template: &str) -> Result<(), String> {
+        let mut summary_raw = 0u32;
+        // SAFETY: request summary info stream with 1 property update slot.
+        let code =
+            unsafe { MsiGetSummaryInformationW(db.0, std::ptr::null(), 1, &raw mut summary_raw) };
+        check(code, "MsiGetSummaryInformationW(write)")?;
+        let summary = MsiHandle(summary_raw);
+        let template_w = wide_str(template);
+        // SAFETY: `PID_TEMPLATE` takes a NUL-terminated `VT_LPSTR` string.
+        let code = unsafe {
+            MsiSummaryInfoSetPropertyW(
+                summary.0,
+                PID_TEMPLATE,
+                VT_LPSTR,
+                0,
+                std::ptr::null(),
+                template_w.as_ptr(),
+            )
+        };
+        check(code, "MsiSummaryInfoSetPropertyW(PID_TEMPLATE)")?;
+        // SAFETY: persist updated summary stream before closing and committing DB.
+        let code = unsafe { MsiSummaryInfoPersist(summary.0) };
+        check(code, "MsiSummaryInfoPersist")
+    }
+
+    /// Replaces the summary template of a package, used to make a copy of a
+    /// multi-language package single-language so WiX/ICE can open it.
+    pub(crate) fn set_summary_template(msi_path: &Path, template: &str) -> Result<(), String> {
+        let db = open_db(msi_path, MSIDBOPEN_TRANSACT)?;
+        write_summary_template(&db, template)?;
+        // SAFETY: commit the updated summary stream atomically.
+        let code = unsafe { MsiDatabaseCommit(db.0) };
+        check(code, "MsiDatabaseCommit(set template)")
+    }
+
     pub(crate) fn embed_transforms_and_update_template(
         base_msi: &Path,
         transforms: &[(String, PathBuf)],
@@ -244,31 +285,7 @@ pub(crate) mod msi_db {
         let existing = read_summary_template(&db)?;
         let lcids: Vec<String> = transforms.iter().map(|(lcid, _)| lcid.clone()).collect();
         let updated = super::merge_template_languages(&existing, &lcids)?;
-        {
-            let mut summary_raw = 0u32;
-            // SAFETY: request summary info stream with 1 property update slot.
-            let code = unsafe {
-                MsiGetSummaryInformationW(db.0, std::ptr::null(), 1, &raw mut summary_raw)
-            };
-            check(code, "MsiGetSummaryInformationW(write)")?;
-            let summary = MsiHandle(summary_raw);
-            let updated_w = wide_str(&updated);
-            // SAFETY: `PID_TEMPLATE` takes a NUL-terminated `VT_LPSTR` string.
-            let code = unsafe {
-                MsiSummaryInfoSetPropertyW(
-                    summary.0,
-                    PID_TEMPLATE,
-                    VT_LPSTR,
-                    0,
-                    std::ptr::null(),
-                    updated_w.as_ptr(),
-                )
-            };
-            check(code, "MsiSummaryInfoSetPropertyW(PID_TEMPLATE)")?;
-            // SAFETY: persist updated summary stream before closing and committing DB.
-            let code = unsafe { MsiSummaryInfoPersist(summary.0) };
-            check(code, "MsiSummaryInfoPersist")?;
-        }
+        write_summary_template(&db, &updated)?;
 
         // SAFETY: commit all embedded `_Storages` and summary stream changes atomically.
         let code = unsafe { MsiDatabaseCommit(db.0) };
@@ -315,6 +332,123 @@ pub(crate) mod msi_db {
             storages.push(String::from_utf16_lossy(&buf[..end]));
         }
         Ok((template, storages))
+    }
+
+    fn record_string(rec: &MsiHandle, field: u32) -> Result<String, String> {
+        let mut buf = vec![0u16; 128];
+        let mut cch = buf.len() as u32;
+        // SAFETY: `rec.0` is a live record and `buf` is writable for `cch` UTF-16 units.
+        let mut code = unsafe { MsiRecordGetStringW(rec.0, field, buf.as_mut_ptr(), &raw mut cch) };
+        if code == ERROR_MORE_DATA {
+            buf.resize(cch as usize + 1, 0);
+            cch = buf.len() as u32;
+            // SAFETY: resized buffer fits the string plus NUL terminator.
+            code = unsafe { MsiRecordGetStringW(rec.0, field, buf.as_mut_ptr(), &raw mut cch) };
+        }
+        check(code, &format!("MsiRecordGetStringW(field {field})"))?;
+        let end = buf.iter().position(|&ch| ch == 0).unwrap_or(cch as usize);
+        Ok(String::from_utf16_lossy(&buf[..end]))
+    }
+
+    fn view_rows(
+        db: &MsiHandle,
+        query: &str,
+        context: &str,
+        mut visit: impl FnMut(&MsiHandle) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let query = wide_str(query);
+        let mut view_raw = 0u32;
+        // SAFETY: `db.0` is an open MSI database and `query` is NUL-terminated.
+        let code = unsafe { MsiDatabaseOpenViewW(db.0, query.as_ptr(), &raw mut view_raw) };
+        check(code, context)?;
+        let view = MsiHandle(view_raw);
+        // SAFETY: parameterless SELECT execution.
+        let code = unsafe { MsiViewExecute(view.0, 0) };
+        check(code, context)?;
+        loop {
+            let mut rec_raw = 0u32;
+            // SAFETY: fetch next row from the executed view.
+            let code = unsafe { MsiViewFetch(view.0, &raw mut rec_raw) };
+            if code == ERROR_NO_MORE_ITEMS {
+                return Ok(());
+            }
+            check(code, context)?;
+            let rec = MsiHandle(rec_raw);
+            visit(&rec)?;
+        }
+    }
+
+    /// Reads a value from the MSI `Property` table, if present.
+    pub(crate) fn read_property(msi_path: &Path, name: &str) -> Result<Option<String>, String> {
+        let db = open_db(msi_path, MSIDBOPEN_READONLY)?;
+        let mut found = None;
+        view_rows(
+            &db,
+            "SELECT `Property`, `Value` FROM `Property`",
+            "read MSI properties",
+            |rec| {
+                if record_string(rec, 1)? == name {
+                    found = Some(record_string(rec, 2)?);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(found)
+    }
+
+    /// One row of the MSI `Upgrade` table used by FindRelatedProducts.
+    #[derive(Debug)]
+    pub(crate) struct UpgradeRow {
+        pub(crate) upgrade_code: String,
+        pub(crate) version_min: String,
+        pub(crate) version_max: String,
+        pub(crate) language: String,
+        pub(crate) attributes: i32,
+        pub(crate) action_property: String,
+    }
+
+    pub(crate) fn read_upgrade_rows(msi_path: &Path) -> Result<Vec<UpgradeRow>, String> {
+        let db = open_db(msi_path, MSIDBOPEN_READONLY)?;
+        let mut rows = Vec::new();
+        view_rows(
+            &db,
+            "SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`, `ActionProperty` FROM `Upgrade`",
+            "read MSI Upgrade table",
+            |rec| {
+                // SAFETY: `rec.0` is a live record from the Upgrade view.
+                let attributes = unsafe { MsiRecordGetInteger(rec.0, 5) };
+                rows.push(UpgradeRow {
+                    upgrade_code: record_string(rec, 1)?,
+                    version_min: record_string(rec, 2)?,
+                    version_max: record_string(rec, 3)?,
+                    language: record_string(rec, 4)?,
+                    attributes,
+                    action_property: record_string(rec, 6)?,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(rows)
+    }
+
+    /// Returns `(Action, Sequence)` rows from `InstallExecuteSequence`.
+    pub(crate) fn read_install_execute_sequence(
+        msi_path: &Path,
+    ) -> Result<Vec<(String, i32)>, String> {
+        let db = open_db(msi_path, MSIDBOPEN_READONLY)?;
+        let mut rows = Vec::new();
+        view_rows(
+            &db,
+            "SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`",
+            "read MSI InstallExecuteSequence",
+            |rec| {
+                // SAFETY: `rec.0` is a live sequence record.
+                let sequence = unsafe { MsiRecordGetInteger(rec.0, 2) };
+                rows.push((record_string(rec, 1)?, sequence));
+                Ok(())
+            },
+        )?;
+        Ok(rows)
     }
 
     #[cfg(test)]
@@ -498,11 +632,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     crate::version::run(Some(tag)).map_err(|errors| errors.join("\n"))?;
     let root = crate::repo_root();
-    let commit = super::provenance::commit(&root)?;
+    let commit = super::source_commit(&root)?;
     let cultures = cultures(&root)?;
     let payload = root.join(format!("artifacts/release/OpenTaskbar-{arch}.exe"));
     super::validate(&payload, if arch == "x64" { 0x8664 } else { 0x014c })?;
-    super::provenance::check(&root, &payload, &commit, tag, None)?;
     let wix = resolve_wix(&root, install)?;
     let output = root.join("artifacts/msi-rust");
     fs::create_dir_all(&output).map_err(|error| error.to_string())?;
@@ -589,25 +722,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
         // Validate the single-language base package: WiX cannot open a package
         // whose template lists several languages (WIX0309), and the transforms
-        // embedded below only add language storages. Preserve the existing
-        // intentional ICE61 and ICE91 exceptions.
-        super::execute(
-            &root,
-            &wix,
-            &["msi", "validate", msi_path, "-sice", "61", "-sice", "91"],
-        )?;
+        // embedded below only add language storages. Run the complete ICE set
+        // and accept only the documented same-version and per-user exceptions.
+        let product_version = format!("{version}.{field}");
+        let diagnostics = super::execute_captured(&root, &wix, &["msi", "validate", msi_path])?;
+        crate::msi_ice::validate(&diagnostics, &product_version)
+            .map_err(|failures| failures.join("; "))?;
         #[cfg(windows)]
         msi_db::embed_transforms_and_update_template(&msi, &embedded_transforms)?;
         if !msi.is_file() {
             return Err(format!("missing WiX output: {}", msi.display()));
         }
-        if super::provenance::commit(&root)? != commit {
+        if super::source_commit(&root)? != commit {
             return Err("source changed during MSI build".to_owned());
         }
-        super::provenance::check(&root, &payload, &commit, tag, None)?;
         let destination = output.join(format!("{base}.msi"));
         fs::rename(&msi, &destination).map_err(|error| error.to_string())?;
-        super::provenance::record(&root, &destination, &commit, tag, Some(&payload))
+        Ok(())
     })();
     let cleanup = fs::remove_dir_all(&staging);
     result?;

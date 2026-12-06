@@ -676,6 +676,21 @@ pub fn weather_width_dips(compact: bool) -> f32 {
     if compact { 152.0 } else { 196.0 }
 }
 
+/// Whether the Weather chip uses its compact 152 DIP layout. The per-widget switch
+/// and the shared density setting both feed this one decision, matching the dock.
+#[must_use]
+pub fn weather_compact(settings: &DockSettings) -> bool {
+    setting_bool(settings, "WeatherCompactMode", false)
+        || opentaskbar_core::settings::resolve_widget_density(settings, "weather")
+            == opentaskbar_core::settings::WidgetDensityMode::Compact
+}
+
+/// Weather chips only have room for the Hi/Lo range at the full 196 DIP layout.
+#[must_use]
+pub fn weather_show_range(width_dips: f32) -> bool {
+    width_dips >= 184.0
+}
+
 /// Whether the Net Speed chip is in its compact, graph-free mode. The per-widget
 /// switch and the shared density setting both feed this one decision.
 #[must_use]
@@ -781,6 +796,136 @@ pub fn stats_width_dips(col_count: u8) -> f32 {
         3 => 168.0,
         4 => 226.0,
         _ => 282.0,
+    }
+}
+
+/// Narrowest System Stats column that still fits a short heading (`GPU °C`) and a
+/// three-digit percentage without trimming at the default typography.
+pub const STATS_MIN_COLUMN_DIPS: f32 = 40.0;
+/// Conservative Segoe UI line height used to reserve non-clipping Stats text rows.
+const STATS_LINE_HEIGHT: f32 = 1.35;
+
+/// Horizontal System Stats metrics shared by the dock painter and the Settings preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsColumnLayout {
+    pub pad_x: f32,
+    pub gap: f32,
+    pub column_width: f32,
+}
+
+/// Fits `count` stat columns into `chip_width`. Full-width chips keep the reference
+/// 10 DIP inset/gap; compact density shrinks the gutters before it clips a column.
+#[must_use]
+pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnLayout {
+    let count = column_count.clamp(1, STATS_MAX_COLUMNS) as f32;
+    let width = if chip_width.is_finite() {
+        chip_width.max(1.0)
+    } else {
+        1.0
+    };
+    let reference = (width - 20.0 - 10.0 * (count - 1.0)).max(0.0) / count;
+    let (pad_x, gap) = if reference >= STATS_MIN_COLUMN_DIPS {
+        (10.0, 10.0)
+    } else {
+        (4.0, 4.0)
+    };
+    let column_width = ((width - pad_x * 2.0 - gap * (count - 1.0)).max(count)) / count;
+    StatsColumnLayout {
+        pad_x,
+        gap,
+        column_width,
+    }
+}
+
+/// Vertical System Stats metrics shared by the dock painter and the Settings preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsRowLayout {
+    /// Already multiplied by the caller's text scale.
+    pub label_size: f32,
+    /// Already multiplied by the caller's text scale, shrunk when the row is short.
+    pub value_size: f32,
+    pub label_top: f32,
+    pub label_bottom: f32,
+    pub value_top: f32,
+    pub value_bottom: f32,
+    pub bar_y: f32,
+    pub bar_h: f32,
+}
+
+/// Lays out a Stats row from the bottom (bar) up so headings and values keep their
+/// full line height instead of being clipped by fixed height fractions.
+#[must_use]
+pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
+    let height = if height_dips.is_finite() {
+        height_dips.max(1.0)
+    } else {
+        1.0
+    };
+    let scale = if text_scale.is_finite() && text_scale > 0.0 {
+        text_scale
+    } else {
+        1.0
+    };
+    let compact = height < 36.0;
+    let tiny = height < 30.0;
+    let label_base = if tiny {
+        8.0
+    } else if height < 33.0 {
+        8.5
+    } else if compact {
+        9.0
+    } else {
+        10.0
+    };
+    let value_base = if tiny {
+        9.5
+    } else if height < 33.0 {
+        10.5
+    } else if height < 38.0 {
+        11.0
+    } else {
+        12.0
+    };
+    let label_size = label_base * scale;
+    let preferred_value = value_base * scale;
+    let bar_h = if tiny {
+        1.5
+    } else if compact {
+        2.0
+    } else {
+        2.5
+    };
+    let bottom_pad = if tiny {
+        1.0
+    } else if compact {
+        1.5
+    } else {
+        2.0
+    };
+    let bar_y = (height - bottom_pad - bar_h).max(0.0);
+    let label_top = if tiny {
+        1.0
+    } else if compact {
+        1.5
+    } else {
+        2.5
+    };
+    let label_bottom =
+        (label_top + label_size * STATS_LINE_HEIGHT).min((bar_y - 0.5).max(label_top));
+    let value_top = label_bottom + 0.5;
+    let value_bottom = (bar_y - 0.5).max(value_top);
+    let value_size = preferred_value
+        .min((value_bottom - value_top).max(0.0) / STATS_LINE_HEIGHT)
+        .max(0.0);
+    StatsRowLayout {
+        label_size,
+        value_size,
+        label_top,
+        label_bottom,
+        value_top,
+        value_bottom,
+        bar_y,
+        bar_h,
     }
 }
 

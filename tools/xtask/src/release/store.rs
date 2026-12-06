@@ -224,7 +224,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     crate::version::run(Some(tag)).map_err(|errors| errors.join("\n"))?;
     let root = crate::repo_root();
-    let commit = super::provenance::commit(&root)?;
+    let commit = super::source_commit(&root)?;
     let tool = sdk_tool()?;
     if !options.skip_target_install {
         super::execute(&root, Path::new("rustup"), &["target", "add", plan.target])?;
@@ -265,11 +265,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 "/o",
             ],
         )?;
-        if super::provenance::commit(&root)? != commit {
+        if super::source_commit(&root)? != commit {
             return Err("source changed during MSIX build".to_owned());
         }
         fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
-        super::provenance::record(&root, &destination, &commit, tag, None)
+        Ok(())
     })();
     let cleanup_staging = fs::remove_dir_all(&staging);
     let _ = fs::remove_dir_all(&watchdog_build);

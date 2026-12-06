@@ -26,6 +26,10 @@ fn catalogue_has_all_countries_and_81_provinces() {
     }
     assert_eq!(country_code_for("Singapore").as_deref(), Some("SG"));
     assert_eq!(country_code_for("ZA").as_deref(), Some("ZA"));
+    assert_eq!(country_code_for("Türkiye").as_deref(), Some("TR"));
+    assert_eq!(country_code_for("turkiye").as_deref(), Some("TR"));
+    assert_eq!(country_code_for("Åland Islands").as_deref(), Some("AX"));
+    assert_eq!(country_code_for("aland islands").as_deref(), Some("AX"));
     assert_eq!(TURKEY_CITIES.len(), 81);
     assert_eq!(cities("TR").len(), 81);
     assert_eq!(cities("turkiye").len(), 81);
@@ -41,6 +45,9 @@ fn reverse_city_lookup() {
     assert_eq!(find_cached_country_for_city("İstanbul"), Some("TR"));
     assert_eq!(find_cached_country_for_city("Istanbul"), Some("TR"));
     assert_eq!(find_cached_country_for_city("  ankara  "), Some("TR"));
+    assert_eq!(find_cached_country_for_city("İzmir"), Some("TR"));
+    assert_eq!(find_cached_country_for_city("izmir"), Some("TR"));
+    assert_eq!(find_cached_country_for_city("IZMIR"), Some("TR"));
     assert_eq!(find_cached_country_for_city("Atlantis"), None);
 }
 
@@ -90,6 +97,8 @@ fn api_turkish_city_names_are_canonicalised() {
     assert_eq!(canonical_turkish_city("Diyarbakir"), Some("Diyarbakır"));
     assert_eq!(canonical_turkish_city("Adiyaman"), Some("Adıyaman"));
     assert_eq!(canonical_turkish_city("İzmir"), Some("İzmir"));
+    assert_eq!(canonical_turkish_city("izmir"), Some("İzmir"));
+    assert_eq!(canonical_turkish_city("IZMIR"), Some("İzmir"));
     assert!(canonical_turkish_city("Atlantis").is_none());
 }
 
@@ -111,6 +120,9 @@ fn geolocation_prefers_civic_address_and_resolves_catalog_hints() {
     );
     assert_eq!(country_display_name("TR"), "Turkey");
     assert_eq!(country_display_name("Türkiye"), "Turkey");
+    assert_eq!(country_display_name("turkiye"), "Turkey");
+    // The catalogue keeps its display spelling; folding is comparison-only.
+    assert_eq!(country_display_name("aland islands"), "Åland Islands");
     assert_eq!(resolve_location("TR", ""), None);
 }
 

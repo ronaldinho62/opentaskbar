@@ -18,6 +18,15 @@ impl SettingsView {
         } else {
             loc::t_fmt("SecondsValue", &[&auto_close_secs.to_string()])
         };
+        let auto_close_read: std::rc::Rc<StepperRead> =
+            std::rc::Rc::new(|settings| settings.dynamic_island_auto_close_secs() as i32);
+        let auto_close_write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(|settings, value| {
+            settings.set_dynamic_island_auto_close_secs(value.clamp(0, 120) as u32);
+        });
+        let repeat_entity = cx.entity().downgrade();
+        let end_repeat = move |_window: &mut gpui::Window, app: &mut gpui::App| {
+            let _ = repeat_entity.update(app, SettingsView::end_stepper_repeat);
+        };
 
         let di_disabled = !self.settings.dynamic_island_enable;
         vec![
@@ -39,8 +48,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-0"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandIdleMode",
                             t,
@@ -70,8 +85,18 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-1"),
+                        t,
                         di_disabled || closed_display_dim,
+                        if di_disabled {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("DynamicIslandEnable")],
+                            )
+                        } else {
+                            loc::t("DisabledReasonClosedDisplayFull")
+                        },
                         self.target_row(
                             "DynamicIslandClosedDisplay",
                             t,
@@ -100,8 +125,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-2"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandHoverExpand",
                             t,
@@ -120,36 +151,69 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-3"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandAutoClose",
                             t,
                             Some("\u{E916}"),
                             loc::t("DynamicIslandAutoClose"),
-                            stepper(
+                            hold_stepper(
                                 "di-auto-close-minus",
                                 "di-auto-close-plus",
                                 t,
                                 auto_close_label,
-                                cx.listener(|this, _, _, cx| {
-                                    let cur = this.settings.dynamic_island_auto_close_secs();
-                                    this.settings
-                                        .set_dynamic_island_auto_close_secs(cur.saturating_sub(2));
-                                    this.auto_save(cx);
-                                }),
-                                cx.listener(|this, _, _, cx| {
-                                    let cur = this.settings.dynamic_island_auto_close_secs();
-                                    this.settings
-                                        .set_dynamic_island_auto_close_secs((cur + 2).min(120));
-                                    this.auto_save(cx);
-                                }),
+                                {
+                                    let read = auto_close_read.clone();
+                                    let write = auto_close_write.clone();
+                                    cx.listener(move |this, kind, _, cx| {
+                                        this.begin_stepper_repeat(
+                                            0,
+                                            120,
+                                            2,
+                                            *kind,
+                                            -1,
+                                            read.clone(),
+                                            write.clone(),
+                                            cx,
+                                        );
+                                    })
+                                },
+                                {
+                                    let read = auto_close_read.clone();
+                                    let write = auto_close_write.clone();
+                                    cx.listener(move |this, kind, _, cx| {
+                                        this.begin_stepper_repeat(
+                                            0,
+                                            120,
+                                            2,
+                                            *kind,
+                                            1,
+                                            read.clone(),
+                                            write.clone(),
+                                            cx,
+                                        );
+                                    })
+                                },
+                                end_repeat,
                             ),
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-4"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         setting_row_desc(
                             t,
                             Some("\u{E7F4}"),
@@ -173,8 +237,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-5"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandScale",
                             t,
@@ -204,8 +274,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-6"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "PrivacyIndicatorsEnabled",
                             t,
@@ -224,8 +300,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-7"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandStyleLabel",
                             t,
@@ -251,8 +333,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-8"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandLayoutLabel",
                             t,
@@ -281,8 +369,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-9"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "DynamicIslandShowFocusWidgets",
                             t,
@@ -301,8 +395,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-10"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row_desc(
                             "DynamicIslandVisibility",
                             t,
@@ -332,8 +432,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-11"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row_desc(
                             "DynamicIslandHideFullscreen",
                             t,
@@ -350,8 +456,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-12"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row_desc(
                             "DynamicIslandAutoHide",
                             t,
@@ -375,8 +487,14 @@ impl SettingsView {
                 t,
                 loc::t("SectionIslandHuds"),
                 vec![
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-13"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudVolumeEnabled",
                             t,
@@ -397,8 +515,18 @@ impl SettingsView {
                     .into_any_element(),
                     // Windows draws its own square volume OSD; with this ON the island's smooth
                     // HUD owns the hardware volume keys instead, so both never appear at once.
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-14"),
+                        t,
                         di_disabled || !self.settings.hud_volume_enabled(),
+                        if di_disabled {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("DynamicIslandEnable")],
+                            )
+                        } else {
+                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("HudVolumeEnabled")])
+                        },
                         self.target_row_desc(
                             "DynamicIslandReplaceVolumeOsd",
                             t,
@@ -415,8 +543,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-15"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudBrightnessEnabled",
                             t,
@@ -435,8 +569,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-16"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudCapsLockEnabled",
                             t,
@@ -455,8 +595,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-17"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudKeyboardLangEnabled",
                             t,
@@ -475,8 +621,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-18"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudPowerEnabled",
                             t,
@@ -495,8 +647,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-19"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudNetworkEnabled",
                             t,
@@ -515,8 +673,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-20"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudBluetoothEnabled",
                             t,
@@ -535,8 +699,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-21"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row(
                             "HudDurationMs",
                             t,
@@ -557,8 +727,14 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-22"),
+                        t,
                         di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
                         self.target_row_desc(
                             "IslandNotificationsEnabled",
                             t,
@@ -578,8 +754,21 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-23"),
+                        t,
                         di_disabled || !self.settings.island_notifications_enabled(),
+                        if di_disabled {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("DynamicIslandEnable")],
+                            )
+                        } else {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("IslandNotificationsEnabled")],
+                            )
+                        },
                         self.target_row(
                             "IslandNotificationsDuration",
                             t,
@@ -604,8 +793,21 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-island-24"),
+                        t,
                         di_disabled || !self.settings.island_notifications_enabled(),
+                        if di_disabled {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("DynamicIslandEnable")],
+                            )
+                        } else {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("IslandNotificationsEnabled")],
+                            )
+                        },
                         self.target_row(
                             "IslandNotificationsRespectFocus",
                             t,

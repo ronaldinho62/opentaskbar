@@ -27,10 +27,25 @@ use crate::design::{self, fonts, gpui_rgba};
 const PANEL_RADIUS: f32 = 14.0;
 const POPOVER_RADIUS: f32 = 10.0;
 pub(crate) const CONTROL_RADIUS: f32 = 8.0;
+/// One vertical rhythm for settings inputs, dropdown triggers, standard buttons and
+/// stepper rails. Controls stay optically aligned across a row instead of each tier
+/// deriving a slightly different height from its own padding.
+pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
+/// Standard text-input height. Inputs sit inside [`CONTROL_HEIGHT`] rows with 2 DIP
+/// breathing room above and below, matching the dropdown/stepper baseline.
+pub(crate) const INPUT_HEIGHT: f32 = 28.0;
 /// Concentric inner radius for controls nested inside a `CONTROL_RADIUS` container
 /// (segmented track items and stepper buttons).
-const CONTROL_INNER_RADIUS: f32 = CONTROL_RADIUS - 3.0;
+pub(crate) const CONTROL_INNER_RADIUS: f32 = CONTROL_RADIUS - 3.0;
 pub(crate) const ROW_INSET: f32 = 16.0;
+/// Descriptions wrap at a readable measure instead of stretching across a wide row.
+pub(crate) const SETTING_DESCRIPTION_MAX_WIDTH: f32 = 420.0;
+/// Shared icon well beside settings rows and widget-card titles.
+pub(crate) const SETTING_ICON_SLOT: f32 = 28.0;
+pub(crate) const SETTING_ICON_GLYPH: f32 = 16.0;
+/// Widget-card icons need a little more presence than inline row icons.
+pub(crate) const WIDGET_ICON_SLOT: f32 = 26.0;
+pub(crate) const WIDGET_ICON_GLYPH: f32 = 20.0;
 
 /// Spacing scale for GPUI Settings. Values are the optical measurements the
 /// current UI was authored with; components use the step that matches their role
@@ -139,6 +154,15 @@ pub struct UiTheme {
     pub destructive: u32,
     pub destructive_soft: u32,
     pub destructive_hover: u32,
+    /// Readable foreground on a solid [`destructive`](Self::destructive) fill.
+    pub destructive_fg: u32,
+    /// Opaque hover fill for solid danger buttons (the soft variant uses
+    /// [`destructive_hover`](Self::destructive_hover)).
+    pub destructive_hover_solid: u32,
+    pub warning: u32,
+    pub warning_soft: u32,
+    pub warning_hover: u32,
+    pub warning_fg: u32,
     pub scrollbar_thumb: u32,
 }
 
@@ -173,6 +197,22 @@ impl UiTheme {
         } else {
             accent.lighten(0.2)
         };
+        let destructive = design::tokens::Rgba::from_rgb(p.danger.0, p.danger.1, p.danger.2);
+        let destructive_fg = destructive.best_foreground(None, 4.5);
+        let destructive_hover_solid = if destructive_fg.luminance() > 0.5 {
+            destructive.darken(0.1)
+        } else {
+            destructive.lighten(0.1)
+        };
+        let warning = design::tokens::Rgba::from_rgb(p.warning.0, p.warning.1, p.warning.2);
+        // Soft warning buttons sit on the elevated control surface; pick the readable
+        // foreground from the actual composite, not from the unblended accent.
+        let warning_surface =
+            design::tokens::Rgba::from_rgb(p.elevated.0, p.elevated.1, p.elevated.2);
+        let warning_fg = warning
+            .with_alpha(0x22)
+            .composite_over(warning_surface)
+            .best_foreground(None, 4.5);
         Self {
             canvas_bg: gpui_rgba(p.canvas, 0xff),
             sidebar_bg: gpui_rgba(p.sidebar, 0xff),
@@ -212,6 +252,12 @@ impl UiTheme {
             destructive: gpui_rgba(p.danger, 0xff),
             destructive_soft: gpui_rgba(p.danger, 0x20),
             destructive_hover: gpui_rgba(p.danger, 0x38),
+            destructive_fg: destructive_fg.to_gpui(),
+            destructive_hover_solid: destructive_hover_solid.to_gpui(),
+            warning: gpui_rgba(p.warning, 0xff),
+            warning_soft: gpui_rgba(p.warning, 0x22),
+            warning_hover: gpui_rgba(p.warning, 0x38),
+            warning_fg: warning_fg.to_gpui(),
             scrollbar_thumb: if is_dark { 0xffffff38 } else { 0x00000038 },
         }
     }
@@ -325,11 +371,23 @@ impl UiTheme {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Semantic button hierarchy shared by settings rows, dialogs and card actions.
+///
+/// Disabled is an explicit state, not a colour variant: use
+/// [`button_with_state`](crate::ui::components::button_with_state) with `enabled = false`
+/// so hover, focus and click handling are removed as well as the dimmed styling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
+    /// The committing action in a group (Save, Apply, Approve).
     Primary,
+    /// Neutral action (Cancel, Open, Reset, secondary save variants).
     Secondary,
-    Destructive,
+    /// Irreversible/destructive action that warrants a solid danger fill.
+    Danger,
+    /// Lower-risk destructive action (Clear, Remove, Restore) with a soft danger fill.
+    DangerSubtle,
+    /// Cautionary action that changes OS or shell state (Restore taskbar).
+    Warning,
 }
 
 /// Opacity applied to a disabled interactive button; it also drops hover, focus and click handling.

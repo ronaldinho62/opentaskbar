@@ -21,6 +21,38 @@ fn caption_maximize_icon(color: u32) -> impl IntoElement {
         .border_color(rgba(color))
 }
 
+/// Restore glyph: two overlapping squares, matching the native maximize/restore pair.
+fn caption_restore_icon(color: u32) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let left = f32::from(bounds.origin.x);
+            let top = f32::from(bounds.origin.y);
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            let mut back = gpui::PathBuilder::stroke(px(1.0));
+            back.move_to(gpui::point(px(left + width * 0.3), px(top)));
+            back.line_to(gpui::point(px(left + width), px(top)));
+            back.line_to(gpui::point(px(left + width), px(top + height * 0.7)));
+            back.line_to(gpui::point(px(left + width * 0.7), px(top + height * 0.7)));
+            if let Ok(path) = back.build() {
+                window.paint_path(path, rgba(color));
+            }
+            let mut front = gpui::PathBuilder::stroke(px(1.0));
+            front.move_to(gpui::point(px(left), px(top + height * 0.3)));
+            front.line_to(gpui::point(px(left + width * 0.7), px(top + height * 0.3)));
+            front.line_to(gpui::point(px(left + width * 0.7), px(top + height)));
+            front.line_to(gpui::point(px(left), px(top + height)));
+            front.line_to(gpui::point(px(left), px(top + height * 0.3)));
+            if let Ok(path) = front.build() {
+                window.paint_path(path, rgba(color));
+            }
+        },
+    )
+    .w(px(9.0))
+    .h(px(9.0))
+}
+
 fn caption_close_icon(color: u32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
@@ -192,13 +224,30 @@ impl EntityInputHandler for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_dark = self.resolve_is_dark();
+        // Every navigation path (sidebar, search result, deep link) reaches the same render
+        // pass; detecting the change here keeps one transition source of truth.
+        if self.page != self.last_rendered_page {
+            self.page_slide_direction =
+                settings_page_slide_direction(self.last_rendered_page, self.page);
+            self.last_rendered_page = self.page;
+            self.page_transition_generation = self.page_transition_generation.wrapping_add(1);
+        }
+        let motion_enabled = !self.settings_motion_reduced();
+        let page_transition_generation = self.page_transition_generation;
+        let page_slide_direction = self.page_slide_direction;
+        let maximized = window.is_maximized();
         self.sync_settings_glass(window);
+        self.sync_ai_identity_cache_for_page();
         let t = UiTheme::for_settings_background(is_dark, self.settings.settings_background)
             .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass
         // host's optical rim when it is active, otherwise a GPUI border on the root.
-        let corner_radius = settings_corner_radius(window_chrome::is_windows_11());
+        let corner_radius = if maximized {
+            0.0
+        } else {
+            settings_corner_radius(window_chrome::is_windows_11())
+        };
         let glass_rim_active = self.spatial_glass.is_some() && {
             let cfg = SpatialGlassConfig::from_settings(
                 &self.settings,
@@ -539,8 +588,29 @@ impl Render for SettingsView {
                     .children(bottom_nav),
             );
 
-        let mut page_content = div().w_full().flex().flex_col().gap(px(20.0));
+        let mut page_content = div().relative().w_full().flex().flex_col().gap(px(20.0));
         page_content = page_content.children(content_blocks);
+        // Fade/slide only on an actual navigation. The generation key makes rapid page
+        // clicks restart from the new page's direction instead of stacking transitions.
+        let page_content = if motion_enabled && page_transition_generation > 0 {
+            let ms = settings_transition_ms(false);
+            page_content
+                .with_animation(
+                    SharedString::from(format!(
+                        "settings-page-transition-{page_transition_generation}"
+                    )),
+                    Animation::new(Duration::from_millis(u64::from(ms)))
+                        .with_easing(gpui::ease_in_out),
+                    move |element, delta| {
+                        element
+                            .opacity(delta)
+                            .top(px(settings_transition_offset(page_slide_direction, delta)))
+                    },
+                )
+                .into_any_element()
+        } else {
+            page_content.into_any_element()
+        };
 
         let scroll_handle = self.scroll_handle.clone();
         let settings_view = cx.entity().downgrade();
@@ -680,13 +750,11 @@ impl Render for SettingsView {
                         .child(text_before.to_owned()),
                 )
                 .when(search_focused, |line| {
-                    line.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(1.0))
-                            .h(px(13.0))
-                            .bg(rgba(t.text_primary)),
-                    )
+                    line.child(blinking_caret(
+                        "settings-search-caret",
+                        t.text_primary,
+                        search_focused,
+                    ))
                 })
                 .child(
                     div()
@@ -826,13 +894,14 @@ impl Render for SettingsView {
             .child(div().flex_shrink_0().mx(px(12.0)).child(search_field))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .h_full()
                     .child(
                         div()
                             .id("cap-min")
-                            .w(px(44.0))
+                            .w(px(46.0))
                             .h_full()
                             .flex()
                             .items_center()
@@ -845,22 +914,34 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .id("cap-max")
-                            .w(px(44.0))
+                            .w(px(46.0))
                             .h_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgba(hover_cap)))
-                            .on_click(|_, window, _| window.zoom_window())
-                            .child(caption_maximize_icon(t.text_primary)),
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                if window.is_maximized() {
+                                    window_chrome::restore_window(Self::window_hwnd(window));
+                                } else {
+                                    window.zoom_window();
+                                }
+                                cx.notify();
+                            }))
+                            .when(maximized, |button| {
+                                button.child(caption_restore_icon(t.text_primary))
+                            })
+                            .when(!maximized, |button| {
+                                button.child(caption_maximize_icon(t.text_primary))
+                            }),
                     )
                     .child(
                         div()
                             .id("cap-close")
                             .w(px(46.0))
                             .h_full()
-                            .rounded_tr(px(corner_radius))
+                            .when(!maximized, |button| button.rounded_tr(px(corner_radius)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -988,6 +1069,7 @@ impl SettingsView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_stepper_repeat(cx);
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }

@@ -230,7 +230,7 @@ impl SettingsView {
                             "btn-radius-auto",
                             t,
                             loc::t("Automatic"),
-                            false,
+                            ButtonVariant::Secondary,
                             cx.listener(|this, _, _, cx| {
                                 this.settings.dock_corner_radius = None;
                                 this.auto_save(cx);
@@ -369,8 +369,11 @@ impl SettingsView {
                 corner_style_dd,
             )
             .into_any_element(),
-            dim_when(
+            disabled_hint(
+                SharedString::from("hint-page-0"),
+                t,
                 self.settings.dock_shell_style != DockShellStyle::SplitIslands,
+                loc::t("DisabledReasonSplitIslands"),
                 crate::ui::components::setting_row(
                     t,
                     Some("\u{E71E}"),
@@ -401,8 +404,11 @@ impl SettingsView {
                 icon_container_dd,
             )
             .into_any_element(),
-            dim_when(
+            disabled_hint(
+                SharedString::from("hint-page-1"),
+                t,
                 self.settings.icon_container_style == IconContainerStyle::None,
+                loc::t("DisabledReasonIconContainerNone"),
                 crate::ui::components::setting_row(
                     t,
                     Some("\u{E771}"),
@@ -790,7 +796,7 @@ impl SettingsView {
                                 "di-bg-color-clear",
                                 t,
                                 "×",
-                                false,
+                                ButtonVariant::DangerSubtle,
                                 cx.listener(|this, _, win, cx| {
                                     this.settings.dynamic_island_background_color = None;
                                     this.settings.dynamic_island_use_theme = true;
@@ -832,32 +838,61 @@ impl SettingsView {
                 3usize,
             ),
         ];
+        let repeat_entity = cx.entity().downgrade();
+        let end_repeat = move |_window: &mut gpui::Window, app: &mut gpui::App| {
+            let _ = repeat_entity.update(app, SettingsView::end_stepper_repeat);
+        };
         for (id, label, thickness, color, index) in border_surfaces {
-            let step = stepper(
+            let read: std::rc::Rc<StepperRead> = std::rc::Rc::new(move |settings| {
+                let value = match index {
+                    0 => settings.dock_border_thickness,
+                    1 => settings.menu_border_thickness,
+                    2 => settings.widget_border_thickness,
+                    _ => settings.settings_border_thickness,
+                };
+                (value * 10.0).round() as i32
+            });
+            let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(move |settings, value| {
+                set_border_thickness(settings, index, f64::from(value) / 10.0);
+            });
+            let step = hold_stepper(
                 SharedString::from(format!("{id}-minus")),
                 SharedString::from(format!("{id}-plus")),
                 t,
                 format!("{thickness:.1}"),
-                cx.listener(move |this, _, _, cx| {
-                    let next = match index {
-                        0 => this.settings.dock_border_thickness,
-                        1 => this.settings.menu_border_thickness,
-                        2 => this.settings.widget_border_thickness,
-                        _ => this.settings.settings_border_thickness,
-                    } - 0.5;
-                    set_border_thickness(&mut this.settings, index, next);
-                    this.auto_save(cx);
-                }),
-                cx.listener(move |this, _, _, cx| {
-                    let next = match index {
-                        0 => this.settings.dock_border_thickness,
-                        1 => this.settings.menu_border_thickness,
-                        2 => this.settings.widget_border_thickness,
-                        _ => this.settings.settings_border_thickness,
-                    } + 0.5;
-                    set_border_thickness(&mut this.settings, index, next);
-                    this.auto_save(cx);
-                }),
+                {
+                    let read = read.clone();
+                    let write = write.clone();
+                    cx.listener(move |this, kind, _, cx| {
+                        this.begin_stepper_repeat(
+                            0,
+                            80,
+                            5,
+                            *kind,
+                            -1,
+                            read.clone(),
+                            write.clone(),
+                            cx,
+                        );
+                    })
+                },
+                {
+                    let read = read.clone();
+                    let write = write.clone();
+                    cx.listener(move |this, kind, _, cx| {
+                        this.begin_stepper_repeat(
+                            0,
+                            80,
+                            5,
+                            *kind,
+                            1,
+                            read.clone(),
+                            write.clone(),
+                            cx,
+                        );
+                    })
+                },
+                end_repeat.clone(),
             );
             let has_custom_color = color.is_some();
             let color_id = SharedString::from(format!("{id}-color"));
@@ -918,7 +953,7 @@ impl SettingsView {
                                 SharedString::from(format!("{id}-color-clear")),
                                 t,
                                 "×",
-                                false,
+                                ButtonVariant::DangerSubtle,
                                 cx.listener(move |this, _, win, cx| {
                                     this.reset_border_picker_color(index, win, cx);
                                 }),
@@ -1054,8 +1089,11 @@ impl SettingsView {
                             cx,
                         ),
                     ),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-page-2"),
+                        t,
                         !self.settings.animations_enabled,
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
                         self.target_row(
                             "Magnification",
                             t,
@@ -1071,8 +1109,11 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-page-3"),
+                        t,
                         !self.settings.magnification_enabled,
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
                         self.target_row_desc(
                             "MagnificationExpandsDock",
                             t,
@@ -1089,8 +1130,15 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-page-4"),
+                        t,
                         !self.settings.animations_enabled || !self.settings.magnification_enabled,
+                        if !self.settings.animations_enabled {
+                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")])
+                        } else {
+                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")])
+                        },
                         self.target_row(
                             "FisheyeIntensity",
                             t,
@@ -1132,8 +1180,11 @@ impl SettingsView {
                                 &[&loc::t("AnimationFpsAuto"), &max_hz.to_string()],
                             ),
                         };
-                        dim_when(
+                        disabled_hint(
+                            SharedString::from("hint-page-5"),
+                            t,
                             !self.settings.animations_enabled,
+                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
                             self.target_row(
                                 "AnimationFps",
                                 t,
@@ -1243,8 +1294,11 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-page-6"),
+                        t,
                         !self.settings.burn_in_shift_enabled,
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("BurnInShift")]),
                         setting_row_desc(
                             t,
                             Some("\u{EC4A}"),
@@ -1282,8 +1336,11 @@ impl SettingsView {
                         ),
                     )
                     .into_any_element(),
-                    dim_when(
+                    disabled_hint(
+                        SharedString::from("hint-page-7"),
+                        t,
                         !self.settings.oled_auto_trigger_enabled,
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("OledAutoTrigger")]),
                         setting_row_desc(
                             t,
                             Some("\u{E81E}"),

@@ -348,13 +348,11 @@ impl SettingsView {
                         .child(name_before.to_owned()),
                 )
                 .when(name_focused, |line| {
-                    line.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(1.0))
-                            .h(px(13.0))
-                            .bg(rgba(t.text_primary)),
-                    )
+                    line.child(crate::ui::text_input::blinking_caret(
+                        "studio-theme-name-caret",
+                        t.text_primary,
+                        name_focused,
+                    ))
                 })
                 .child(
                     div()
@@ -363,38 +361,42 @@ impl SettingsView {
                         .child(name_after.to_owned()),
                 )
         };
-        let name_input_inner = div()
-            .id("studio-theme-name-input")
-            .track_focus(&self.custom_theme_name_focus)
-            .tab_index(0)
-            .flex_1()
-            .min_w(px(160.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(4.0))
-            .bg(rgba(t.surface_muted))
-            .border_1()
-            .border_color(rgba(if name_focused {
-                t.focus_indicator
-            } else {
-                t.border
-            }))
-            .flex()
-            .items_center()
-            .cursor_text()
-            .on_click(cx.listener(|this, _, win, cx| {
-                this.custom_theme_name_focus.focus(win);
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, win, cx| {
-                if !this.custom_theme_name_focus.is_focused(win) {
-                    return;
-                }
-                if this.handle_text_field_key_down(ActiveTextField::CustomThemeName, event, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(name_display);
+        let name_input_inner = apply_focus_ring(
+            div()
+                .id("studio-theme-name-input")
+                .track_focus(&self.custom_theme_name_focus)
+                .tab_index(0)
+                .flex_1()
+                .min_w(px(160.0))
+                .h(px(INPUT_HEIGHT))
+                .px(px(10.0))
+                .rounded(px(4.0))
+                .bg(rgba(t.surface_muted))
+                .border_1()
+                .border_color(rgba(if name_focused {
+                    t.focus_indicator
+                } else {
+                    t.border
+                }))
+                .flex()
+                .items_center()
+                .cursor_text(),
+            t,
+            FocusPolicy::Always,
+        )
+        .on_click(cx.listener(|this, _, win, cx| {
+            this.custom_theme_name_focus.focus(win);
+            cx.notify();
+        }))
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, win, cx| {
+            if !this.custom_theme_name_focus.is_focused(win) {
+                return;
+            }
+            if this.handle_text_field_key_down(ActiveTextField::CustomThemeName, event, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .child(name_display);
         let name_input = TextInput::new(
             name_input_inner,
             self.custom_theme_name_focus.clone(),
@@ -565,7 +567,7 @@ impl SettingsView {
             let pick_token = selected_token.clone();
             let brush_trigger = div()
                 .id("btn-open-brush-picker")
-                .h(px(32.0))
+                .h(px(CONTROL_HEIGHT))
                 .px(px(10.0))
                 .rounded(px(4.0))
                 .bg(rgba(t.surface_muted))
@@ -678,7 +680,7 @@ impl SettingsView {
                                 SharedString::from(format!("tok-clear-{name}")),
                                 t,
                                 "×",
-                                false,
+                                ButtonVariant::DangerSubtle,
                                 cx.listener(move |this, _, win, cx| {
                                     let mut map = this
                                         .settings

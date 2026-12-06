@@ -211,6 +211,62 @@ impl SettingsPage {
     }
 }
 
+/// Position of a page in the sidebar order. Used only to pick the direction of the
+/// fade/slide transition so moving up and down the navigation feels reversible.
+pub(crate) fn settings_page_index(page: SettingsPage) -> usize {
+    SettingsPage::TOP
+        .iter()
+        .chain(SettingsPage::BOTTOM.iter())
+        .position(|candidate| *candidate == page)
+        .unwrap_or(0)
+}
+
+/// `+1` when navigating down the sidebar, `-1` when moving back up.
+pub(crate) fn settings_page_slide_direction(from: SettingsPage, to: SettingsPage) -> f32 {
+    if settings_page_index(to) >= settings_page_index(from) {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// Settings page/card transition length. Reduced motion resolves to zero and callers skip
+/// creating an animation element entirely.
+pub(crate) fn settings_transition_ms(reduced_motion: bool) -> u32 {
+    crate::design::tokens::MotionTokens::resolve_ms(
+        crate::design::tokens::MotionTokens::DIALOG_MS,
+        reduced_motion,
+    )
+}
+
+/// Vertical offset in DIP for the page transition's initial state.
+pub(crate) fn settings_transition_offset(direction: f32, progress: f32) -> f32 {
+    direction * 6.0 * (1.0 - progress.clamp(0.0, 1.0))
+}
+
+/// Interpolates a card drawer from its currently visible progress to the new target.
+pub(crate) fn widget_card_animation_progress(from: f32, target: f32, delta: f32) -> f32 {
+    let from = from.clamp(0.0, 1.0);
+    let target = target.clamp(0.0, 1.0);
+    from + (target - from) * delta.clamp(0.0, 1.0)
+}
+
+/// Visible progress of an in-flight card animation at `now`.
+pub(crate) fn widget_card_animation_current(
+    started: std::time::Instant,
+    collapsing: bool,
+    from: f32,
+    now: std::time::Instant,
+    duration_ms: u32,
+) -> f32 {
+    let elapsed = now
+        .saturating_duration_since(started)
+        .as_millis()
+        .min(u128::from(u32::MAX)) as f32;
+    let progress = (elapsed / duration_ms.max(1) as f32).clamp(0.0, 1.0);
+    widget_card_animation_progress(from, if collapsing { 0.0 } else { 1.0 }, progress)
+}
+
 /// Display label for a widget filter/category value stored in `widget_filter`.
 pub fn category_label(category: &str) -> String {
     match category {
@@ -786,12 +842,42 @@ pub struct SettingsView {
     pub ai_secret_focus: HashMap<&'static str, FocusHandle>,
     pub ai_test_status: HashMap<&'static str, (bool, String)>,
     pub ai_testing: HashSet<&'static str>,
+    /// Providers whose locally stored account e-mail is currently revealed by the user.
+    /// Display-only UI state; never persisted to settings.
+    pub ai_revealed_emails: HashSet<&'static str>,
+    /// Display-only cache of local CLI/OAuth account identity, keyed by a built-in AI
+    /// provider id. It never contains credentials or tokens and is refreshed only on
+    /// explicit UI events, not on every render.
+    pub ai_identity_cache: HashMap<&'static str, widgets::telemetry::AiAccountIdentity>,
+    /// Built-in provider ids whose cached identity must be reloaded on the next render.
+    pub ai_identity_dirty: HashSet<&'static str>,
+    /// True while the AI Accounts page is visible; entering it invalidates the cache once.
+    pub ai_identity_page_visible: bool,
     pub settings: DockSettings,
     pub widget_runtime: widgets::WidgetRuntime,
     /// Localized error message from the last failed custom-widget management action (open/edit/remove),
     /// paired with the widget's manifest hash so stale errors are pruned on external removal/recreation.
     pub custom_widget_errors: HashMap<&'static str, (Option<String>, String)>,
     pub expanded_widget: Option<&'static str>,
+    /// Widget whose drawer is still mounted while its collapse animation runs. The card
+    /// keeps its full-width expanded layout until this clears so the grid does not jump.
+    pub collapsing_widget: Option<&'static str>,
+    /// Animation generation per widget id so rapid toggles restart cleanly instead of
+    /// stacking, and stale completion timers can be ignored.
+    pub widget_card_animations: HashMap<&'static str, u64>,
+    /// Monotonic generation source for card animations. It is never reset when a card
+    /// entry is removed, so a stale timer can never match a freshly restarted animation.
+    pub widget_card_animation_generation: u64,
+    /// Start time, direction and visible progress of the current card animation. Used to
+    /// resume from the current frame when the user reverses a rapid toggle.
+    pub widget_card_animation_start: HashMap<&'static str, (std::time::Instant, bool, f32)>,
+    /// Last measured natural drawer height (DIP) per widget, used for height animation.
+    pub widget_card_drawer_heights: HashMap<&'static str, f32>,
+    /// Page that produced the current animation generation, plus the generation itself.
+    /// Any navigation path (sidebar, search, deep link) is detected during render.
+    pub(crate) last_rendered_page: SettingsPage,
+    pub(crate) page_transition_generation: u64,
+    pub(crate) page_slide_direction: f32,
     pub open_dropdown: Option<String>,
     pub startup_enabled: bool,
     /// Localized error key from the last startup write/read (empty when both succeeded).
@@ -822,6 +908,11 @@ pub struct SettingsView {
     pub save_pending: bool,
     pub save_generation: u64,
     pub save_task: Option<gpui::Task<()>>,
+    /// Generation guard and task for a held +/- stepper. No timer exists while idle.
+    pub stepper_repeat_generation: u64,
+    pub stepper_repeat_task: Option<gpui::Task<()>>,
+    /// True after a held step changed a value; release flushes one debounced save.
+    pub stepper_repeat_dirty: bool,
     /// When `live_save` last wrote, which paces the writes of a dragged slider.
     pub last_live_save: Option<Instant>,
     pub saved_settings: DockSettings,
@@ -1144,6 +1235,202 @@ mod deep_link_tests {
         assert_eq!(
             localize_theme_error("Built-in theme 'nord' cannot be overwritten."),
             loc::t("ErrorThemeInvalid")
+        );
+    }
+}
+
+impl SettingsView {
+    /// App animations, Focus Mode and the OS reduced-motion preference in one gate.
+    pub(crate) fn settings_motion_reduced(&self) -> bool {
+        !crate::dock::layout::effective_decorative_motion_enabled(
+            self.settings.animations_enabled,
+            self.settings.focus_mode,
+        )
+    }
+
+    /// Card id that must keep the expanded grid slot: the open card or the one still
+    /// animating closed.
+    pub(crate) fn widget_card_open_id(&self) -> Option<&'static str> {
+        self.expanded_widget.or(self.collapsing_widget)
+    }
+
+    /// Opens/closes a widget card without stacking animations. A monotonic generation
+    /// prevents stale timers, and the next animation starts from the currently visible
+    /// progress so a rapid reversal does not jump.
+    pub(crate) fn toggle_widget_card(&mut self, wid: &'static str, cx: &mut Context<Self>) {
+        if let Some(previous) = self.expanded_widget
+            && previous != wid
+        {
+            self.widget_card_animations.remove(previous);
+            self.widget_card_animation_start.remove(previous);
+            self.collapsing_widget = None;
+        }
+        let now = std::time::Instant::now();
+        let ms = settings_transition_ms(false);
+        let from = self.widget_card_animation_start.get(wid).map_or_else(
+            || {
+                if self.expanded_widget == Some(wid) {
+                    1.0
+                } else {
+                    0.0
+                }
+            },
+            |(started, collapsing, from)| {
+                widget_card_animation_current(*started, *collapsing, *from, now, ms)
+            },
+        );
+        let collapsing = self.expanded_widget == Some(wid);
+        self.expanded_widget = if collapsing { None } else { Some(wid) };
+        if !collapsing {
+            self.collapsing_widget = None;
+        }
+        self.begin_widget_card_animation(wid, collapsing, from, cx);
+    }
+
+    /// Starts one bounded card animation from `from` progress. Reduced motion resolves
+    /// immediately and never leaves a transient collapsing card or a wake-up timer behind.
+    fn begin_widget_card_animation(
+        &mut self,
+        wid: &'static str,
+        collapsing: bool,
+        from: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let reduced = self.settings_motion_reduced();
+        let generation = self.widget_card_animation_generation.wrapping_add(1).max(1);
+        self.widget_card_animation_generation = generation;
+        if reduced {
+            self.widget_card_animations.remove(wid);
+            self.widget_card_animation_start.remove(wid);
+            self.collapsing_widget = None;
+            return;
+        }
+        self.widget_card_animations.insert(wid, generation);
+        self.widget_card_animation_start.insert(
+            wid,
+            (std::time::Instant::now(), collapsing, from.clamp(0.0, 1.0)),
+        );
+        if collapsing {
+            self.collapsing_widget = Some(wid);
+        }
+        let ms = settings_transition_ms(false);
+        let entity = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(u64::from(ms) + 24))
+                .await;
+            let _ = entity.update(cx, |view, cx| {
+                if view.widget_card_animations.get(wid).copied() != Some(generation) {
+                    return;
+                }
+                view.widget_card_animations.remove(wid);
+                view.widget_card_animation_start.remove(wid);
+                if view.collapsing_widget == Some(wid) && view.expanded_widget != Some(wid) {
+                    view.collapsing_widget = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn page_slide_direction_reverses_with_sidebar_order() {
+        assert_eq!(
+            settings_page_slide_direction(SettingsPage::Dock, SettingsPage::Widgets),
+            1.0
+        );
+        assert_eq!(
+            settings_page_slide_direction(SettingsPage::About, SettingsPage::Dock),
+            -1.0
+        );
+        assert_eq!(
+            settings_page_slide_direction(SettingsPage::Dock, SettingsPage::Dock),
+            1.0
+        );
+    }
+
+    #[test]
+    fn page_index_covers_every_sidebar_entry_once() {
+        let mut indices: Vec<usize> = SettingsPage::TOP
+            .iter()
+            .chain(SettingsPage::BOTTOM.iter())
+            .map(|page| settings_page_index(*page))
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(
+            indices,
+            (0..SettingsPage::TOP.len() + SettingsPage::BOTTOM.len()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn reduced_motion_collapses_transition_duration() {
+        assert_eq!(settings_transition_ms(true), 0);
+        assert_eq!(
+            settings_transition_ms(false),
+            crate::design::tokens::MotionTokens::DIALOG_MS
+        );
+    }
+
+    #[test]
+    fn transition_offset_moves_toward_zero() {
+        assert_eq!(settings_transition_offset(1.0, 0.0), 6.0);
+        assert_eq!(settings_transition_offset(-1.0, 0.0), -6.0);
+        assert_eq!(settings_transition_offset(1.0, 1.0), 0.0);
+        assert_eq!(settings_transition_offset(1.0, 2.0), 0.0);
+    }
+
+    #[test]
+    fn drawer_progress_reverses_from_the_current_frame() {
+        assert_eq!(widget_card_animation_progress(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(widget_card_animation_progress(0.0, 1.0, 0.75), 0.75);
+        assert_eq!(widget_card_animation_progress(1.0, 0.0, 0.0), 1.0);
+        assert_eq!(widget_card_animation_progress(1.0, 0.0, 0.25), 0.75);
+        // Reopening during a collapse resumes from the visible 40%, not from zero.
+        assert_eq!(widget_card_animation_progress(0.4, 1.0, 0.0), 0.4);
+        assert!((widget_card_animation_progress(0.4, 1.0, 0.5) - 0.7).abs() < 1e-6);
+        assert_eq!(widget_card_animation_progress(0.4, 1.0, 1.0), 1.0);
+        assert_eq!(widget_card_animation_progress(2.0, -1.0, 0.5), 0.5);
+    }
+
+    #[test]
+    fn in_flight_progress_samples_the_current_direction() {
+        let start = std::time::Instant::now();
+        assert_eq!(
+            widget_card_animation_current(
+                start,
+                false,
+                0.0,
+                start + Duration::from_millis(110),
+                220
+            ),
+            0.5
+        );
+        assert_eq!(
+            widget_card_animation_current(
+                start,
+                true,
+                1.0,
+                start + Duration::from_millis(110),
+                220
+            ),
+            0.5
+        );
+        assert_eq!(
+            widget_card_animation_current(
+                start,
+                true,
+                0.6,
+                start + Duration::from_millis(110),
+                220
+            ),
+            0.3
         );
     }
 }

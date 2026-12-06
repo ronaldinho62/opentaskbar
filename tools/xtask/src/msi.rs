@@ -80,6 +80,39 @@ fn run_checked(program: &Path, args: &[String], what: &str) -> Result<(), String
     Err(format!("{what} failed ({}): {details}", output.status))
 }
 
+fn run_captured(program: &Path, args: &[String], what: &str) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|error| format!("Cannot run {what}: {error}"))?;
+    let mut captured = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if !captured.is_empty() {
+            captured.push('\n');
+        }
+        captured.push_str(stderr.trim_end());
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "{what} failed ({}): {}",
+            output.status,
+            captured.trim()
+        ));
+    }
+    Ok(captured)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn single_language_template(template: &str) -> Option<String> {
+    let (arch, languages) = template.split_once(';')?;
+    let base = languages.split(',').next()?.trim();
+    if arch.is_empty() || base.is_empty() {
+        return None;
+    }
+    Some(format!("{arch};{base}"))
+}
+
 fn push_msiexec_property(command: &mut Command, name: &str, value: &Path) {
     #[cfg(windows)]
     {
@@ -200,23 +233,61 @@ pub fn run(
         Err(error) => return Err(vec![error]),
     };
 
-    // ICE91 warns about per-user folders in dual-purpose packages and ICE61
-    // about same-version upgrades; both are intentional here.
-    let msi_text = msi.to_string_lossy();
+    // Run the complete ICE set. WiX cannot open a package whose summary lists
+    // several languages (WIX0309), so validate a temporary copy reduced to the
+    // base language. The language transforms only replace localized strings.
+    let work = TempDir::new("opentaskbar-msi-check");
+    #[cfg(windows)]
+    let validation_msi = {
+        let template =
+            crate::release::installer::msi_db::read_template(&msi).map_err(|error| vec![error])?;
+        let single = single_language_template(&template).ok_or_else(|| {
+            vec![format!(
+                "MSI {} has a malformed PID_TEMPLATE: {template:?}",
+                msi.display()
+            )]
+        })?;
+        let copy = work.0.join("validate.msi");
+        fs::copy(&msi, &copy).map_err(|error| {
+            vec![format!(
+                "Cannot copy {} for ICE validation: {error}",
+                msi.display()
+            )]
+        })?;
+        crate::release::installer::msi_db::set_summary_template(&copy, &single)
+            .map_err(|error| vec![error])?;
+        copy
+    };
+    #[cfg(not(windows))]
+    let validation_msi = msi.clone();
+
+    let msi_text = validation_msi.to_string_lossy();
     let validate_args = vec![
         "msi".to_owned(),
         "validate".to_owned(),
         msi_text.into_owned(),
-        "-sice".to_owned(),
-        "61".to_owned(),
-        "-sice".to_owned(),
-        "91".to_owned(),
     ];
-    if let Err(error) = run_checked(&wix, &validate_args, "MSI ICE validation") {
-        return Err(vec![error]);
-    }
+    let diagnostics = match run_captured(&wix, &validate_args, "MSI ICE validation") {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => return Err(vec![error]),
+    };
 
-    let work = TempDir::new("opentaskbar-msi-check");
+    #[cfg(windows)]
+    let product_version = {
+        let property = crate::release::installer::msi_db::read_property(&msi, "ProductVersion")
+            .map_err(|error| vec![error])?;
+        let Some(version) = property else {
+            return Err(vec![format!(
+                "MSI {} has no ProductVersion property.",
+                msi.display()
+            )]);
+        };
+        crate::msi_ice::validate(&diagnostics, &version)?;
+        version
+    };
+    #[cfg(not(windows))]
+    let _ = diagnostics;
+
     let decompiled = work.0.join("package.wxs");
     let intermediate = work.0.join("intermediate");
     let msi_text = msi.to_string_lossy();
@@ -245,6 +316,15 @@ pub fn run(
         ("InstallDirDlg", "Destination Folder dialog"),
         ("WIXUI_INSTALLDIR", "install directory property"),
         ("Scope=\"perUser\"", "per-user install scope"),
+        ("NOT ALLUSERS", "per-user-only launch condition"),
+        (
+            "SetREINSTALLMODE",
+            "forced file replacement for same-version upgrades",
+        ),
+        (
+            "PREVIOUSINSTALLFOLDER AND (WIX_UPGRADE_DETECTED",
+            "install-folder preservation across upgrades",
+        ),
         ("Name=\"OpenTaskbar.exe\"", "OpenTaskbar.exe payload"),
         (
             "ExeCommand=\"--uninstall-cleanup\"",
@@ -294,6 +374,80 @@ pub fn run(
                 )]);
             }
         }
+
+        let rows = crate::release::installer::msi_db::read_upgrade_rows(&msi)
+            .map_err(|error| vec![error])?;
+        let mut same_version_removals = 0;
+        let mut downgrade_detects = 0;
+        let mut row_failures = Vec::new();
+        for row in &rows {
+            if row.upgrade_code.is_empty() || row.language.is_empty() {
+                row_failures.push(format!(
+                    "Upgrade row is missing its upgrade code or language: {row:?}"
+                ));
+            }
+            let version_max_inclusive = row.attributes & 0x200 != 0;
+            let only_detect = row.attributes & 0x2 != 0;
+            if row.action_property == "WIX_UPGRADE_DETECTED"
+                && row.version_min.is_empty()
+                && row.version_max == product_version
+                && version_max_inclusive
+                && !only_detect
+            {
+                same_version_removals += 1;
+            } else if row.action_property == "WIX_DOWNGRADE_DETECTED"
+                && row.version_min == product_version
+                && row.version_max.is_empty()
+                && only_detect
+            {
+                downgrade_detects += 1;
+            } else {
+                row_failures.push(format!("unexpected Upgrade row: {row:?}"));
+            }
+        }
+        if same_version_removals != 1 {
+            row_failures.push(format!(
+                "expected one intentional same-version removal row, found {same_version_removals}"
+            ));
+        }
+        if downgrade_detects != 1 {
+            row_failures.push(format!(
+                "expected one downgrade-detection row, found {downgrade_detects}"
+            ));
+        }
+
+        let sequence = crate::release::installer::msi_db::read_install_execute_sequence(&msi)
+            .map_err(|error| vec![error])?;
+        let sequence_of = |action: &str| {
+            sequence
+                .iter()
+                .find(|(name, _)| name == action)
+                .map(|(_, sequence)| *sequence)
+        };
+        match (
+            sequence_of("InstallInitialize"),
+            sequence_of("InstallExecute"),
+            sequence_of("RemoveExistingProducts"),
+            sequence_of("InstallFinalize"),
+        ) {
+            (Some(initialize), Some(execute), Some(remove), Some(finalize))
+                if initialize < execute && execute < remove && remove < finalize => {}
+            (initialize, execute, remove, finalize) => row_failures.push(format!(
+                "RemoveExistingProducts must run after the new files are installed and inside the install transaction (InstallInitialize={initialize:?}, InstallExecute={execute:?}, RemoveExistingProducts={remove:?}, InstallFinalize={finalize:?})."
+            )),
+        }
+
+        let all_users = crate::release::installer::msi_db::read_property(&msi, "ALLUSERS")
+            .map_err(|error| vec![error])?;
+        if let Some(value) = all_users.as_deref().filter(|value| !value.is_empty()) {
+            row_failures.push(format!(
+                "MSI {} sets ALLUSERS={value}; the package must stay per-user only.",
+                msi.display()
+            ));
+        }
+        if !row_failures.is_empty() {
+            return Err(row_failures);
+        }
     }
 
     if smoke_install {
@@ -330,6 +484,8 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::single_language_template;
+
     const WXS: &str = include_str!("../../../packaging/msi/OpenTaskbar.wxs");
 
     #[test]
@@ -387,5 +543,70 @@ mod tests {
     fn uninstall_cleanup_argument_matches_the_app() {
         let app = include_str!("../../../crates/opentaskbar-app/src/uninstall_cleanup.rs");
         assert!(app.contains("UNINSTALL_CLEANUP_ARG: &str = \"--uninstall-cleanup\""));
+    }
+
+    #[test]
+    fn wxs_keeps_per_user_scope_and_rollback_safe_upgrades() {
+        assert!(WXS.contains("Scope=\"perUser\""));
+        assert!(WXS.contains("Schedule=\"afterInstallExecute\""));
+        assert!(WXS.contains("<SetProperty Id=\"REINSTALLMODE\""));
+        assert!(WXS.contains("Value=\"amus\""));
+        assert!(WXS.contains("<Launch Condition=\"NOT ALLUSERS\""));
+        assert!(WXS.contains("PREVIOUSINSTALLFOLDER AND (WIX_UPGRADE_DETECTED"));
+    }
+
+    #[test]
+    fn single_language_template_keeps_the_architecture_and_base_language() {
+        assert_eq!(
+            single_language_template("x64;1033,1031,1055").as_deref(),
+            Some("x64;1033")
+        );
+        assert_eq!(
+            single_language_template("Intel;3082").as_deref(),
+            Some("Intel;3082")
+        );
+        assert_eq!(single_language_template("x64"), None);
+        assert_eq!(single_language_template(";1033"), None);
+        assert_eq!(single_language_template("x64;"), None);
+    }
+
+    #[test]
+    fn ice_suppression_flags_are_not_used() {
+        assert!(!include_str!("release/installer.rs").contains("\"-sice\""));
+        assert!(!include_str!("msi.rs").contains("\"-sice\".to_owned()"));
+    }
+
+    #[test]
+    fn every_localization_file_has_the_same_string_ids() {
+        let directory = crate::repo_root().join("packaging/msi/localization");
+        let mut files = 0;
+        for entry in std::fs::read_dir(&directory).expect("localization directory") {
+            let path = entry.expect("localization entry").path();
+            if path.extension().and_then(|value| value.to_str()) != Some("wxl") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).expect("localization file");
+            let mut ids: Vec<&str> = text
+                .match_indices("Id=\"")
+                .filter_map(|(start, _)| {
+                    let rest = &text[start + 4..];
+                    rest.split_once('"').map(|(id, _)| id)
+                })
+                .collect();
+            ids.sort_unstable();
+            assert_eq!(
+                ids,
+                [
+                    "DowngradeError",
+                    "LaunchAfterInstall",
+                    "PerUserOnlyError",
+                    "ProductLanguage"
+                ],
+                "{} has a different string set",
+                path.display()
+            );
+        }
+        assert_eq!(files, 14, "expected 14 MSI localization files");
     }
 }

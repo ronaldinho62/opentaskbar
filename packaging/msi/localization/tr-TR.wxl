@@ -2,5 +2,6 @@
 <WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="tr-TR">
   <String Id="ProductLanguage" Value="1055" />
   <String Id="DowngradeError" Value="OpenTaskbar'ın daha yeni bir sürümü zaten yüklü." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar yalnızca geçerli kullanıcı için yüklenir. ALLUSERS seçeneğini kaldırıp yükleyiciyi yeniden çalıştırın." />
   <String Id="LaunchAfterInstall" Value="OpenTaskbar'ı başlat" />
 </WixLocalization>

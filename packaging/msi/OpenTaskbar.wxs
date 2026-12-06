@@ -15,8 +15,9 @@
     Readme    - full path to README.md
     License   - full path to LICENSE
     LicenseRtf - full path to the RTF rendering of LICENSE (WixUILicenseRtf)
-    Localization strings (DowngradeError / LaunchAfterInstall) come from
-    packaging/msi/localization/<culture>.wxl via WiX -loc.
+    Localization strings (DowngradeError / LaunchAfterInstall /
+    PerUserOnlyError) come from packaging/msi/localization/<culture>.wxl via
+    WiX -loc.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -46,22 +47,68 @@
            Scope="perUser">
     <!-- MSI ignores the fourth version field, so same-first-three upgrades must
          be opt-in. This lets a newer dev (or stable) build replace an older one
-         with the same X.Y.Z without an uninstall first. -->
+         with the same X.Y.Z without an uninstall first.
+
+         ICE61 exception: AllowSameVersionUpgrades emits an Upgrade row with
+         VersionMax = ProductVersion and the VersionMaxInclusive bit, so the
+         equal version is intentionally removed. ICE61 warns about exactly that
+         row because it cannot tell an intentional same-version replacement from
+         an accidental self-removal. There is no ICE61-clean authoring for
+         removing an equal version through the Upgrade table (an OnlyDetect row
+         would leave both products installed), so tools/xtask treats this one
+         warning as an architectural exception and still rejects every other
+         ICE61 issue.
+
+         afterInstallExecute keeps the old product installed until the new files
+         are on disk. A failed upgrade therefore leaves a fully working old
+         product behind, and the old removal still participates in the same
+         transaction. Components use stable per-architecture GUIDs and the
+         install folder is fixed during an upgrade, which is required by this
+         schedule. -->
     <MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)"
-                  AllowSameVersionUpgrades="yes" />
+                  AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallExecute" />
     <MediaTemplate EmbedCab="yes" />
     <UIRef Id="WixUI_ErrorProgressText" />
 
     <Icon Id="OpenTaskbarIcon" SourceFile="$(var.Payload)" />
+    <!-- afterInstallExecute installs the new files on top of the old product
+         before RemoveExistingProducts runs. Windows Installer's default file
+         versioning would skip a file whose version is not newer, which can
+         happen for dev/stable builds of the same X.Y.Z or for a lower fourth
+         version field. Force the package's own files to be replaced during an
+         upgrade. This is set at execution time before CostInitialize instead of
+         in the Property table because an authored REINSTALLMODE triggers ICE40. -->
+    <SetProperty Id="REINSTALLMODE"
+                 Value="amus"
+                 Sequence="execute"
+                 After="FindRelatedProducts"
+                 Condition="WIX_UPGRADE_DETECTED" />
     <Property Id="ARPPRODUCTICON" Value="OpenTaskbarIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/alztrk/opentaskbar" />
+    <!-- Enforce per-user installs. Without ALLUSERS the installer already uses
+         the per-user context; this guard also rejects an explicit ALLUSERS=1/2
+         so this package can never be installed per-machine. That is what makes
+         the ICE91 per-user-directory warnings benign: per-user-only directories
+         are never used for an all-users install. -->
+    <Property Id="ALLUSERS" Secure="yes" />
+    <Launch Condition="NOT ALLUSERS"
+            Message="!(loc.PerUserOnlyError)" />
     <!-- A Property with a formatted value would trip WIX1077; SetProperty is the
          supported way to copy another property into ARPINSTALLLOCATION. -->
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
     <!-- MSI does not remember a command-line/Browse directory override at
          uninstall time, so persist the chosen folder and restore it before
-         CostFinalize when removing the product. -->
+         CostFinalize when removing the product. The same value also keeps a
+         custom folder across major upgrades and repairs.
+
+         afterInstallExecute requires the new product to use the same component
+         paths as the old one, so an upgrade always keeps the recorded folder
+         even if the caller passes a different INSTALLFOLDER. Moving an install
+         remains an uninstall + fresh install. A caller-supplied folder still
+         wins for a fresh install, and a leftover registry value from a failed
+         uninstall is ignored for a clean install. -->
     <Property Id="PREVIOUSINSTALLFOLDER">
       <RegistrySearch Id="FindInstallFolder"
                       Root="HKCU"
@@ -72,7 +119,7 @@
     <SetProperty Id="INSTALLFOLDER"
                  Value="[PREVIOUSINSTALLFOLDER]"
                  After="AppSearch"
-                 Condition="Installed AND REMOVE=&quot;ALL&quot; AND PREVIOUSINSTALLFOLDER" />
+                 Condition="PREVIOUSINSTALLFOLDER AND (WIX_UPGRADE_DETECTED OR (NOT INSTALLFOLDER AND (Installed OR REMOVE~=&quot;ALL&quot;)))" />
 
     <!-- Destination Folder dialog; WIXUI_INSTALLDIR is set by the extension. -->
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
@@ -115,6 +162,12 @@
               Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
+    <!-- ICE91 exception: every payload directory below is per-user-only by
+         design (LocalAppData, Program Menu, Desktop). Microsoft documents ICE91
+         as harmless when the package is only installed per-user; the ALLUSERS
+         guard above makes that a hard package invariant. tools/xtask accepts
+         only the ICE91 warnings for this package's three payload files and
+         fails on any other per-user directory. -->
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="OpenTaskbar" />

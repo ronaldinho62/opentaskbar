@@ -76,6 +76,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use opentaskbar_platform::http::parse_retry_after as parse_retry_after_header;
 
 mod ai;
+mod ai_key_format;
 mod app_traffic;
 mod audio;
 mod bluetooth;
@@ -92,6 +93,7 @@ mod smtc;
 mod weather;
 
 pub use self::ai::*;
+pub use self::ai_key_format::*;
 pub use self::app_traffic::*;
 pub use self::audio::*;
 pub use self::bluetooth::*;

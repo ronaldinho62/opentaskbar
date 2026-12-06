@@ -50,14 +50,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, HWND_TOPMOST,
-    IsIconic, IsWindowVisible, IsZoomed, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SC_MOVE, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx, WM_SYSCOMMAND,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+    GWL_STYLE, GetAncestor, GetCaretBlinkTime, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    HTCAPTION, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MF_DISABLED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SC_MOVE, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
+    TrackPopupMenuEx, WM_SYSCOMMAND, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
 
@@ -77,6 +78,20 @@ pub fn client_area_animations_enabled() -> bool {
         )
     };
     enabled != 0
+}
+
+/// Full caret-blink cycle from the Windows accessibility setting, or `None` when the
+/// user disabled caret blinking (`GetCaretBlinkTime` returns 0 / INFINITE).
+pub fn caret_blink_period() -> Option<std::time::Duration> {
+    // SAFETY: GetCaretBlinkTime has no arguments and only reads the current user profile.
+    let half_period_ms = unsafe { GetCaretBlinkTime() };
+    if half_period_ms == 0 || half_period_ms == u32::MAX {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(
+            u64::from(half_period_ms) * 2,
+        ))
+    }
 }
 
 /// Whether the system Forced Colors (High Contrast) mode is active. Atmospheric chip

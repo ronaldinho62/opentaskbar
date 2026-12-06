@@ -56,18 +56,19 @@ use crate::platform::cursor_auth;
 use crate::platform::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
 use crate::platform::{country_city, pins, startup_registration, toast, update, win32};
 use crate::ui::components::{
-    ButtonVariant, DISABLED_OPACITY, DropdownOption, DropdownSelectHandler, FocusModalityObserver,
-    FocusPolicy, InputModality, SearchableDropdownHandlers, SearchableDropdownState, UiTheme,
-    apply_focus_ring, badge, button, button_with_state, card_button, compact_card_button,
-    current_focus_modality, dim_when, dropdown, icon_action_menu, icon_glyph, icon_glyph_owned,
-    ios_switch, live_slider, remove_window_focus_modality, searchable_dropdown, section_card,
-    set_window_focus_modality, setting_row_desc, setting_row_stack, setting_row_with_id,
-    setting_row_with_id_desc, sidebar_nav_item, spacing, stepper, widget_card, window_id_u64,
+    ButtonVariant, CONTROL_HEIGHT, DISABLED_OPACITY, DropdownOption, DropdownSelectHandler,
+    FocusModalityObserver, FocusPolicy, INPUT_HEIGHT, InputModality, SearchableDropdownHandlers,
+    SearchableDropdownState, UiTheme, apply_focus_ring, badge, button, button_with_state,
+    card_button, compact_card_button, current_focus_modality, disabled_hint, dropdown,
+    hold_stepper, icon_action_menu, icon_glyph, icon_glyph_owned, ios_switch, live_slider,
+    remove_window_focus_modality, searchable_dropdown, section_card, set_window_focus_modality,
+    setting_row_desc, setting_row_stack, setting_row_with_id, setting_row_with_id_desc,
+    sidebar_nav_item, spacing, widget_card, window_id_u64,
 };
 use crate::ui::hotkey_capture::{self, CaptureEvent};
 use crate::ui::prompt;
 use crate::ui::settings_search::{self, SettingsSearchEntry};
-use crate::ui::text_input::{TextInput, apply_keystroke};
+use crate::ui::text_input::{TextInput, apply_keystroke, blinking_caret};
 use crate::widgets;
 use crate::widgets::telemetry::AiAuthSource;
 

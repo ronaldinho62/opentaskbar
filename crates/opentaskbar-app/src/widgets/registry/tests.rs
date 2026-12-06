@@ -199,6 +199,52 @@ fn bluetooth_tooltip_tile_matches_the_painted_tile() {
 }
 
 #[test]
+fn stats_columns_stay_readable_at_full_and_compact_density() {
+    for count in 1..=4u8 {
+        let full = stats_width_dips(count);
+        let wide = stats_column_layout(full, usize::from(count));
+        assert_eq!(wide.pad_x, 10.0);
+        assert_eq!(wide.gap, 10.0);
+        assert!(wide.column_width >= STATS_MIN_COLUMN_DIPS);
+
+        // Widget density Compact scales the chip to 82% of its full width.
+        let compact = full * 0.82;
+        let narrow = stats_column_layout(compact, usize::from(count));
+        assert!(
+            narrow.column_width >= STATS_MIN_COLUMN_DIPS - 0.01,
+            "{count} compact columns are {} DIP wide",
+            narrow.column_width
+        );
+        let total = narrow.pad_x * 2.0
+            + narrow.column_width * f32::from(count)
+            + narrow.gap * f32::from(count.saturating_sub(1));
+        assert!((total - compact).abs() < 0.01);
+    }
+}
+
+#[test]
+fn stats_row_rects_never_overlap_or_escape_the_chip() {
+    for height in [26.0_f32, 32.0, 36.0, 38.0, 44.0, 58.0, 76.0] {
+        let row = stats_row_layout(height, 1.0);
+        assert!(row.label_top >= 0.0);
+        assert!(row.label_size > 0.0);
+        assert!(row.value_size > 0.0);
+        assert!(row.label_bottom <= row.value_top);
+        assert!(row.label_bottom - row.label_top >= row.label_size * STATS_LINE_HEIGHT - 0.001);
+        assert!(row.value_top <= row.value_bottom);
+        assert!(row.value_bottom <= row.bar_y);
+        assert!(row.bar_y + row.bar_h <= height + 0.001);
+    }
+}
+
+#[test]
+fn weather_range_only_appears_in_the_full_layout() {
+    assert!(!weather_show_range(weather_width_dips(true)));
+    assert!(weather_show_range(weather_width_dips(false)));
+    assert!(!weather_show_range(weather_width_dips(false) * 0.82));
+}
+
+#[test]
 fn netspeed_compact_uses_one_decision_for_switch_and_density() {
     use opentaskbar_core::settings::WidgetDensityMode;
 

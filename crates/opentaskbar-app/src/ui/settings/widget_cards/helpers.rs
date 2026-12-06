@@ -1,5 +1,6 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ignored_unit_patterns, clippy::ref_option)]
+use crate::ui::components::{WIDGET_ICON_GLYPH, WIDGET_ICON_SLOT};
 use crate::ui::settings::*;
 
 /// Circular progress ring drawn via GPUI `canvas` + `PathBuilder`, matching DComp's arc meters.
@@ -243,6 +244,18 @@ fn brand_logo_canvas(
 /// stay sharp at any DPI instead of falling back to a monogram or a generic robot glyph. Only
 /// providers without a bundled vector keep the monogram.
 pub fn ai_brand_badge(provider_id: &str, brand_color: (u8, u8, u8), is_dark: bool) -> gpui::Div {
+    ai_brand_badge_sized(provider_id, brand_color, is_dark, 20.0, 13.0)
+}
+
+/// Same provider badge at an explicit slot and mark size. Widget cards use the shared
+/// 26 DIP slot so vector logos stay optically equal to Fluent glyph and PNG icons.
+pub fn ai_brand_badge_sized(
+    provider_id: &str,
+    brand_color: (u8, u8, u8),
+    is_dark: bool,
+    slot_px: f32,
+    mark_px: f32,
+) -> gpui::Div {
     let monogram = match provider_id {
         "aiusage_claude" => "C",
         "aiusage_codex" => "Cx",
@@ -259,8 +272,8 @@ pub fn ai_brand_badge(provider_id: &str, brand_color: (u8, u8, u8), is_dark: boo
         brand_color
     };
     let badge = div()
-        .size(px(20.0))
-        .rounded(px(6.0))
+        .size(px(slot_px))
+        .rounded(px((slot_px * 0.3).round()))
         .bg(rgba(crate::design::gpui_rgba(tint, 0x26)))
         .border_1()
         .border_color(rgba(crate::design::gpui_rgba(tint, 0x7a)))
@@ -269,10 +282,10 @@ pub fn ai_brand_badge(provider_id: &str, brand_color: (u8, u8, u8), is_dark: boo
         .justify_center()
         .flex_shrink_0();
     match brand_logo(provider_id) {
-        Some(logo) => badge.child(brand_logo_canvas(logo, tint, 13.0)),
+        Some(logo) => badge.child(brand_logo_canvas(logo, tint, mark_px)),
         None => badge.child(
             div()
-                .text_size(px(fonts::scaled_size(9.5)))
+                .text_size(px(fonts::scaled_size(mark_px * 0.73)))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgba(crate::design::gpui_rgba(tint, 0xff)))
                 .child(monogram),
@@ -300,7 +313,7 @@ fn default_widget_card_icon(wid: &str) -> WidgetIcon {
     WidgetIcon::Glyph(fallback_code as u16)
 }
 
-/// Resolves and renders the 20x20 DIP icon slot shown beside a widget card title.
+/// Resolves and renders the shared DIP icon slot shown beside a widget card title.
 /// Respects custom/theme overrides via `resolve_widget_icon` and renders AI provider
 /// brands with their tinted vector badge.
 pub fn widget_card_icon(
@@ -314,10 +327,12 @@ pub fn widget_card_icon(
     if let Some(brand_path) = crate::design::brand_paths::brand_path_data(wid)
         && matches!(&resolved, WidgetIcon::PathData(data) if data == brand_path)
     {
-        return ai_brand_badge(
+        return ai_brand_badge_sized(
             wid,
             widgets::ai_provider_color_for_theme(wid, is_dark),
             is_dark,
+            WIDGET_ICON_SLOT,
+            WIDGET_ICON_GLYPH,
         )
         .into_any_element();
     }
@@ -329,27 +344,31 @@ pub fn widget_card_icon(
     );
     let inner: gpui::AnyElement = match resolved {
         WidgetIcon::Asset(path) => img(SharedString::from(path.to_string_lossy().into_owned()))
-            .w(px(16.0))
-            .h(px(16.0))
-            .rounded(px(3.0))
+            .w(px(WIDGET_ICON_GLYPH))
+            .h(px(WIDGET_ICON_GLYPH))
+            .rounded(px(4.0))
             .flex_shrink_0()
             .into_any_element(),
-        WidgetIcon::PathData(data) => path_data_canvas(&data, tint_rgb, 16.0).map_or_else(
-            || icon_glyph(widget_glyph(wid), 16.0, theme.text_primary).into_any_element(),
-            IntoElement::into_any_element,
-        ),
+        WidgetIcon::PathData(data) => path_data_canvas(&data, tint_rgb, WIDGET_ICON_GLYPH)
+            .map_or_else(
+                || {
+                    icon_glyph(widget_glyph(wid), WIDGET_ICON_GLYPH, theme.text_primary)
+                        .into_any_element()
+                },
+                IntoElement::into_any_element,
+            ),
         WidgetIcon::Glyph(code) => icon_glyph_owned(
             char::from_u32(u32::from(code))
                 .unwrap_or('\u{F246}')
                 .to_string(),
-            16.0,
+            WIDGET_ICON_GLYPH,
             theme.text_primary,
         )
         .into_any_element(),
     };
 
     div()
-        .size(px(20.0))
+        .size(px(WIDGET_ICON_SLOT))
         .flex()
         .items_center()
         .justify_center()
@@ -514,6 +533,30 @@ mod widget_card_icon_tests {
                 "AI provider `{wid}` should adapt color for light vs dark contrast"
             );
         }
+    }
+
+    #[test]
+    fn every_provider_logo_parses_with_distinct_readable_geometry() {
+        use std::collections::HashSet;
+
+        let mut paths = HashSet::new();
+        for id in BRAND_LOGO_IDS {
+            let data = crate::design::brand_paths::brand_path_data(id)
+                .unwrap_or_else(|| panic!("missing brand path for `{id}`"));
+            assert!(paths.insert(data), "duplicate brand path for `{id}`");
+            let logo = brand_logo(id).unwrap_or_else(|| panic!("failed to parse `{id}`"));
+            assert!(
+                logo.width.is_finite()
+                    && logo.height.is_finite()
+                    && (8.0..=32.0).contains(&logo.width)
+                    && (8.0..=32.0).contains(&logo.height),
+                "provider `{id}` has implausible bounds {}x{}",
+                logo.width,
+                logo.height
+            );
+            assert!(!logo.ops.is_empty(), "provider `{id}` has no draw ops");
+        }
+        assert_eq!(paths.len(), BRAND_LOGO_IDS.len());
     }
 
     #[test]

@@ -11,11 +11,12 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 const HELP: &str = "\
-Usage: cargo xtask target [status|clean] [options]
+Usage: cargo xtask target [status|clean|gc] [options]
 
 Commands:
   status   Print the size of each top-level target entry (default)
   clean    Remove selected target subdirectories
+  gc       Remove Cargo's incremental caches (safe; they are rebuildable)
 
 Clean options:
   --profile <name>  Remove this top-level directory (repeatable)
@@ -29,6 +30,11 @@ names that are `tmp`, start with `flycheck`, or start with `.xtask-delete-`.
 `debug`, `release`, `release-fast`, `debugging` and cross-compile directories
 stay in place until a profile is named. `cargo xtask release clean` does not
 remove this directory.
+
+The `gc` command removes only `incremental/` directories under `debug` and
+`release` profiles, including cross-compile target directories. Dependency
+artifacts and final binaries are kept; the next build simply loses incremental
+reuse. It accepts `--dry-run` (default) and `--yes`.
 
 The target path is `CARGO_TARGET_DIR`, then `build.target-dir` in this
 repository's `.cargo/config.toml`, then `<repo>/target`. Global Cargo configs
@@ -71,10 +77,21 @@ struct CleanReport {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct GcReport {
+    root: PathBuf,
+    dry_run: bool,
+    planned: Vec<(String, u64)>,
+    removed: Vec<String>,
+    skipped: Vec<(String, String)>,
+    notes: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Parsed {
     Help,
     Status,
     Clean(CleanRequest),
+    Gc { apply: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,6 +120,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if request.apply && !report.skipped.is_empty() {
                 return Err(
                     "one or more directories were left in place because they are in use".to_owned(),
+                );
+            }
+            Ok(())
+        }
+        Parsed::Gc { apply } => {
+            let root = locate_target_dir(&crate::repo_root())?;
+            let report = gc_target(&root, apply, directory_in_use)?;
+            print!("{}", render_gc(&report));
+            if apply && !report.skipped.is_empty() {
+                return Err(
+                    "one or more incremental caches were left in place because they are in use"
+                        .to_owned(),
                 );
             }
             Ok(())
@@ -172,6 +201,15 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
                 keep,
                 apply: yes,
             }))
+        }
+        Some("gc") => {
+            if dry_run && yes {
+                return Err("pass only one of --dry-run and --yes".to_owned());
+            }
+            if !profiles.is_empty() || !keep.is_empty() {
+                return Err("gc does not accept --profile or --keep".to_owned());
+            }
+            Ok(Parsed::Gc { apply: yes })
         }
         Some(other) => Err(format!("unknown target command: {other}; use --help")),
     }
@@ -441,6 +479,210 @@ fn render_clean(report: &CleanReport) -> String {
         let _ = writeln!(out, "pass --yes to delete");
     }
     out
+}
+
+fn render_gc(report: &GcReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Cargo target: {}", display_path(&report.root));
+    let _ = writeln!(
+        out,
+        "mode: {}",
+        if report.dry_run { "dry-run" } else { "delete" }
+    );
+    let _ = writeln!(out, "selection: incremental caches");
+    if report.planned.is_empty() && report.removed.is_empty() && report.skipped.is_empty() {
+        let _ = writeln!(out, "nothing to remove");
+    }
+    let verb = if report.dry_run {
+        "would remove"
+    } else {
+        "removed"
+    };
+    if report.dry_run {
+        for (name, bytes) in &report.planned {
+            let _ = writeln!(out, "{verb} {name}  {}", format_bytes(*bytes));
+        }
+    } else {
+        for name in &report.removed {
+            let _ = writeln!(out, "{verb} {name}");
+        }
+    }
+    for (name, reason) in &report.skipped {
+        let _ = writeln!(out, "skipped {name} ({reason})");
+    }
+    for note in &report.notes {
+        let _ = writeln!(out, "note: {note}");
+    }
+    if report.dry_run && !report.planned.is_empty() {
+        let _ = writeln!(out, "pass --yes to delete");
+    }
+    out
+}
+
+fn gc_target(
+    root: &Path,
+    apply: bool,
+    mut probe: impl FnMut(&Path) -> Result<Option<String>, String>,
+) -> Result<GcReport, String> {
+    let root_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(GcReport {
+                root: root.to_path_buf(),
+                dry_run: !apply,
+                planned: Vec::new(),
+                removed: Vec::new(),
+                skipped: Vec::new(),
+                notes: vec!["target directory is absent".to_owned()],
+            });
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", root.display())),
+    };
+    if is_reparse(&root_meta) {
+        return Err(format!(
+            "{} is a symlink or junction; refusing to follow it",
+            root.display()
+        ));
+    }
+    if !root_meta.is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+
+    let mut notes = Vec::new();
+    let mut planned = Vec::new();
+    let mut candidates = Vec::new();
+    for relative in incremental_dirs(root)? {
+        let path = root.join(&relative);
+        let mut warnings = Vec::new();
+        let bytes = tree_size(&path, &mut warnings);
+        notes.extend(warnings);
+        planned.push((display_path(&relative), bytes));
+        candidates.push(relative);
+    }
+
+    if !apply {
+        return Ok(GcReport {
+            root: root.to_path_buf(),
+            dry_run: true,
+            planned,
+            removed: Vec::new(),
+            skipped: Vec::new(),
+            notes,
+        });
+    }
+
+    ensure_build_idle(root)?;
+    let mut removed = Vec::new();
+    let mut skipped = Vec::new();
+    for relative in candidates {
+        ensure_build_idle(root)?;
+        let path = root.join(&relative);
+        if let Some(reason) = probe(&path)? {
+            skipped.push((display_path(&relative), reason));
+            continue;
+        }
+        match delete_descendant(root, &relative) {
+            Ok(()) => removed.push(display_path(&relative)),
+            Err(error) => skipped.push((display_path(&relative), error)),
+        }
+    }
+    Ok(GcReport {
+        root: root.to_path_buf(),
+        dry_run: false,
+        planned,
+        removed,
+        skipped,
+        notes,
+    })
+}
+
+/// Returns `debug/incremental`, `release/incremental`, and the same pair below
+/// every cross-compile or custom profile directory.
+fn incremental_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    for (name, path) in read_children(root)? {
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        if is_reparse(&meta) || !meta.is_dir() {
+            continue;
+        }
+        if validate_profile_name(&name).is_err() {
+            continue;
+        }
+        if name == "debug" || name == "release" {
+            push_incremental(&mut found, root, &path);
+        } else {
+            for profile in ["debug", "release"] {
+                let profile_dir = path.join(profile);
+                let Ok(profile_meta) = fs::symlink_metadata(&profile_dir) else {
+                    continue;
+                };
+                if profile_meta.is_dir() && !is_reparse(&profile_meta) {
+                    push_incremental(&mut found, root, &profile_dir);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn push_incremental(found: &mut Vec<PathBuf>, root: &Path, profile_dir: &Path) {
+    let incremental = profile_dir.join("incremental");
+    let Ok(meta) = fs::symlink_metadata(&incremental) else {
+        return;
+    };
+    if !meta.is_dir() || is_reparse(&meta) {
+        return;
+    }
+    if let Ok(relative) = incremental.strip_prefix(root) {
+        found.push(relative.to_path_buf());
+    }
+}
+
+fn delete_descendant(root: &Path, relative: &Path) -> Result<(), String> {
+    let source = root.join(relative);
+    let root_canon = dunce::canonicalize(root)
+        .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?;
+    let source_canon = dunce::canonicalize(&source)
+        .map_err(|error| format!("cannot resolve {}: {error}", source.display()))?;
+    if source_canon == root_canon || !source_canon.starts_with(&root_canon) {
+        return Err(format!(
+            "{} escapes the target directory",
+            display_path(relative)
+        ));
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid incremental path: {}", source.display()))?;
+    let holding_name = format!(".xtask-delete-{}-{file_name}", std::process::id());
+    let holding = source.with_file_name(&holding_name);
+    if holding.exists() {
+        return Err(format!("refusing to replace {}", holding.display()));
+    }
+    fs::rename(&source, &holding).map_err(|error| {
+        format!(
+            "cannot move {} (it may be in use): {error}",
+            source.display()
+        )
+    })?;
+    if let Err(error) = fs::remove_dir_all(&holding) {
+        if let Err(restore) = fs::rename(&holding, &source) {
+            return Err(format!(
+                "stopped deleting {}: {error}; restore {} manually: {restore}",
+                display_path(relative),
+                holding.display()
+            ));
+        }
+        return Err(format!(
+            "stopped deleting {} because it is in use: {error}",
+            display_path(relative)
+        ));
+    }
+    Ok(())
 }
 
 fn clean_target(
@@ -1116,6 +1358,68 @@ mod tests {
         assert!(!root.join("tmp").exists());
         assert!(!root.join("flycheck1").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gc_dry_run_keeps_incremental_caches() {
+        let root = scratch("gc-dry");
+        write_file(&root.join("debug/incremental/session/marker"), 16);
+        write_file(&root.join("debug/deps/lib.rlib"), 8);
+        let report = gc_target(&root, false, |_| Ok(None)).expect("plan");
+        assert!(report.dry_run);
+        assert_eq!(report.planned.len(), 1);
+        assert!(root.join("debug/incremental/session/marker").is_file());
+        let text = render_gc(&report);
+        assert!(text.contains("would remove"), "{text}");
+        assert!(text.contains("incremental"), "{text}");
+        assert!(text.contains("pass --yes"), "{text}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gc_removes_incremental_caches_but_keeps_dependencies() {
+        let root = scratch("gc-yes");
+        write_file(&root.join("debug/incremental/session/marker"), 16);
+        write_file(&root.join("debug/deps/lib.rlib"), 8);
+        write_file(&root.join("release/incremental/session/marker"), 16);
+        write_file(
+            &root.join("x86_64-pc-windows-msvc/debug/incremental/session/marker"),
+            16,
+        );
+        write_file(&root.join("x86_64-pc-windows-msvc/debug/deps/lib.rlib"), 8);
+        let report = gc_target(&root, true, |_| Ok(None)).expect("delete");
+        assert!(!report.dry_run);
+        assert!(!root.join("debug/incremental").exists());
+        assert!(!root.join("release/incremental").exists());
+        assert!(
+            !root
+                .join("x86_64-pc-windows-msvc/debug/incremental")
+                .exists()
+        );
+        assert!(root.join("debug/deps/lib.rlib").is_file());
+        assert!(
+            root.join("x86_64-pc-windows-msvc/debug/deps/lib.rlib")
+                .is_file()
+        );
+        assert_eq!(report.removed.len(), 3);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gc_parse_accepts_only_dry_run_and_yes() {
+        let gc = ["gc"].map(str::to_owned);
+        assert_eq!(parse_args(&gc).expect("gc"), Parsed::Gc { apply: false });
+        let yes = ["gc", "--yes"].map(str::to_owned);
+        assert_eq!(
+            parse_args(&yes).expect("gc --yes"),
+            Parsed::Gc { apply: true }
+        );
+        assert!(
+            parse_args(&["gc".to_owned(), "--profile".to_owned(), "debug".to_owned()]).is_err()
+        );
+        assert!(
+            parse_args(&["gc".to_owned(), "--dry-run".to_owned(), "--yes".to_owned()]).is_err()
+        );
     }
 
     #[test]
