@@ -62,14 +62,17 @@ fn rows_leave_out_what_could_not_be_read() {
             GpuInfo {
                 name: "GPU A".to_owned(),
                 memory_bytes: 16 * 1_073_741_824,
+                kind: GpuKind::Discrete,
             },
             GpuInfo {
                 name: "GPU B".to_owned(),
                 memory_bytes: 509_378_560,
+                kind: GpuKind::Integrated,
             },
             GpuInfo {
                 name: "GPU C".to_owned(),
                 memory_bytes: 0,
+                kind: GpuKind::Integrated,
             },
         ],
         installed_memory_bytes: 64 * 1_073_741_824,
@@ -96,4 +99,67 @@ fn rows_leave_out_what_could_not_be_read() {
         ]
     );
     assert_eq!(SystemInfo::default().blocks(), []);
+}
+
+#[test]
+fn integrated_graphics_are_told_from_cards() {
+    const GIB: u64 = 1_073_741_824;
+    assert_eq!(
+        GpuKind::classify(VENDOR_AMD, 512 * 1_048_576),
+        GpuKind::Integrated
+    );
+    assert_eq!(
+        GpuKind::classify(VENDOR_INTEL, 128 * 1_048_576),
+        GpuKind::Integrated
+    );
+    assert_eq!(GpuKind::classify(VENDOR_AMD, 16 * GIB), GpuKind::Discrete);
+    assert_eq!(GpuKind::classify(VENDOR_INTEL, 8 * GIB), GpuKind::Discrete);
+    // NVIDIA makes no integrated graphics for PCs, however little memory.
+    assert_eq!(GpuKind::classify(0x10DE, GIB), GpuKind::Discrete);
+}
+
+#[test]
+fn several_gpus_are_numbered_with_their_kind() {
+    let gpu = |name: &str, kind| GpuInfo {
+        name: name.to_owned(),
+        memory_bytes: 0,
+        kind,
+    };
+    let labels = |info: &SystemInfo| -> Vec<String> {
+        info.blocks()
+            .into_iter()
+            .map(|block| match block {
+                FlyoutBlock::InfoRow { label, .. } => label,
+                other => panic!("unexpected block {other:?}"),
+            })
+            .collect()
+    };
+    let mut info = SystemInfo {
+        gpus: vec![gpu("A", GpuKind::Discrete)],
+        ..SystemInfo::default()
+    };
+    assert_eq!(
+        labels(&info),
+        [format!(
+            "{} · {}",
+            loc::t("Gpu"),
+            loc::t("SystemInfoGpuDiscrete")
+        )]
+    );
+    info.gpus.push(gpu("B", GpuKind::Integrated));
+    assert_eq!(
+        labels(&info),
+        [
+            format!(
+                "{} · {}",
+                loc::t_fmt("SystemInfoGpuNumbered", &["1"]),
+                loc::t("SystemInfoGpuDiscrete")
+            ),
+            format!(
+                "{} · {}",
+                loc::t_fmt("SystemInfoGpuNumbered", &["2"]),
+                loc::t("SystemInfoGpuIntegrated")
+            ),
+        ]
+    );
 }

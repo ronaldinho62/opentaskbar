@@ -2176,6 +2176,7 @@ impl FlyoutState<'_> {
                             text,
                             d2d_rect(pad_f, yf, pad_f + content_wf, yf + h as f32),
                             sf(NOTE_TEXT_DIPS),
+                            sf(text_line_dips(NOTE_TEXT_DIPS)),
                             DWRITE_FONT_WEIGHT_NORMAL,
                             muted_fg,
                         );
@@ -2183,10 +2184,11 @@ impl FlyoutState<'_> {
                     }
                     FlyoutBlock::InfoRow { label, value } => {
                         let h = info_row_height_px(value, dpi, content_w);
+                        let label_h = sf(text_line_dips(INFO_LABEL_TEXT_DIPS));
                         d2d.draw_text(
                             label,
-                            d2d_rect(pad_f, yf, pad_f + content_wf, yf + sf(16.0)),
-                            sf(11.0),
+                            d2d_rect(pad_f, yf, pad_f + content_wf, yf + label_h),
+                            sf(INFO_LABEL_TEXT_DIPS),
                             DWRITE_FONT_WEIGHT_NORMAL,
                             TextAlign::Left,
                             muted_fg,
@@ -2196,11 +2198,12 @@ impl FlyoutState<'_> {
                             value,
                             d2d_rect(
                                 pad_f,
-                                yf + sf(16.0),
+                                yf + label_h,
                                 pad_f + content_wf,
                                 yf + h as f32 - sf(6.0),
                             ),
                             sf(INFO_VALUE_TEXT_DIPS),
+                            sf(text_line_dips(INFO_VALUE_TEXT_DIPS)),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             text_fg,
                         );

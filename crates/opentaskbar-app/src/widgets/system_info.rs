@@ -18,11 +18,50 @@ const WINDOWS_11_FIRST_BUILD: u32 = 22_000;
 /// Graphics cards listed at most (laptops show an integrated and a discrete one).
 const MAX_GPUS: usize = 4;
 
+/// PCI vendor ids of the makers whose processors carry graphics.
+const VENDOR_AMD: u32 = 0x1002;
+const VENDOR_INTEL: u32 = 0x8086;
+/// Integrated graphics reserve at most this much memory of their own; cards
+/// from the same makers have far more.
+const INTEGRATED_MAX_MEMORY_BYTES: u64 = 2 * 1_073_741_824;
+
+/// Where a graphics card sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuKind {
+    /// Its own card, with its own memory.
+    Discrete,
+    /// Part of the processor, sharing system memory.
+    Integrated,
+}
+
+impl GpuKind {
+    /// DXGI does not say which adapter is integrated. Integrated graphics come
+    /// from AMD or Intel and reserve little memory of their own, while cards
+    /// (NVIDIA's always) have gigabytes.
+    fn classify(vendor_id: u32, memory_bytes: u64) -> Self {
+        if matches!(vendor_id, VENDOR_AMD | VENDOR_INTEL)
+            && memory_bytes < INTEGRATED_MAX_MEMORY_BYTES
+        {
+            Self::Integrated
+        } else {
+            Self::Discrete
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Discrete => "SystemInfoGpuDiscrete",
+            Self::Integrated => "SystemInfoGpuIntegrated",
+        }
+    }
+}
+
 /// One graphics card and its dedicated memory in bytes (0 for shared-memory GPUs).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuInfo {
     pub name: String,
     pub memory_bytes: u64,
+    pub kind: GpuKind,
 }
 
 /// What the section lists; a part that could not be read stays empty.
@@ -65,13 +104,22 @@ impl SystemInfo {
         if !self.cpu.is_empty() {
             blocks.push(row("Cpu", self.cpu.clone()));
         }
-        for gpu in &self.gpus {
+        for (index, gpu) in self.gpus.iter().enumerate() {
             let value = if gpu.memory_bytes > 0 {
                 format!("{} · {}", gpu.name, gigabytes(gpu.memory_bytes))
             } else {
                 gpu.name.clone()
             };
-            blocks.push(row("Gpu", value));
+            // Numbered only when there is more than one.
+            let title = if self.gpus.len() > 1 {
+                loc::t_fmt("SystemInfoGpuNumbered", &[&(index + 1).to_string()])
+            } else {
+                loc::t("Gpu")
+            };
+            blocks.push(FlyoutBlock::InfoRow {
+                label: format!("{title} · {}", loc::t(gpu.kind.label_key())),
+                value,
+            });
         }
         if self.installed_memory_bytes > 0 {
             blocks.push(row("Memory", gigabytes(self.installed_memory_bytes)));
@@ -206,14 +254,18 @@ fn read_gpus() -> Vec<GpuInfo> {
         if name.is_empty() || gpus.iter().any(|gpu| gpu.name == name) {
             continue;
         }
+        let memory_bytes = desc.DedicatedVideoMemory as u64;
         gpus.push(GpuInfo {
             name,
-            memory_bytes: desc.DedicatedVideoMemory as u64,
+            memory_bytes,
+            kind: GpuKind::classify(desc.VendorId, memory_bytes),
         });
         if gpus.len() == MAX_GPUS {
             break;
         }
     }
+    // Cards first: they are what people mean by their graphics card.
+    gpus.sort_by_key(|gpu| gpu.kind == GpuKind::Integrated);
     gpus
 }
 

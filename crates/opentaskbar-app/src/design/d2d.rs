@@ -116,12 +116,13 @@ mod dc_renderer {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
-        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM,
+        DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        IDWriteTextLayout, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -469,15 +470,17 @@ mod dc_renderer {
             color: D2D1_COLOR_F,
             tabular: bool,
         ) {
-            self.draw_text_layout(text, rect, size_px, weight, align, color, tabular, false);
+            self.draw_text_layout(text, rect, size_px, weight, align, color, tabular, None);
         }
 
-        /// Like `draw_text`, but the text wraps at word boundaries within `rect`.
+        /// Like `draw_text`, but the text wraps at word boundaries within
+        /// `rect`, `line_px` apart, so the caller can size `rect` to its lines.
         pub fn draw_wrapped_text(
             &mut self,
             text: &str,
             rect: D2D_RECT_F,
             size_px: f32,
+            line_px: f32,
             weight: DWRITE_FONT_WEIGHT,
             color: D2D1_COLOR_F,
         ) {
@@ -489,7 +492,7 @@ mod dc_renderer {
                 TextAlign::Left,
                 color,
                 false,
-                true,
+                Some(line_px),
             );
         }
 
@@ -503,7 +506,7 @@ mod dc_renderer {
             align: TextAlign,
             color: D2D1_COLOR_F,
             tabular: bool,
-            wrap: bool,
+            wrap_line_px: Option<f32>,
         ) {
             if text.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
                 return;
@@ -517,8 +520,16 @@ mod dc_renderer {
             let width = (rect.right - rect.left).max(1.0);
             let height = (rect.bottom - rect.top).max(1.0);
             if let Some(layout) = self.text_layout(text, &fmt, width, height, tabular) {
-                if wrap {
-                    let _ = unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP) };
+                if let Some(line_px) = wrap_line_px {
+                    // SAFETY: `layout` is a live text layout created above.
+                    unsafe {
+                        let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                        let _ = layout.SetLineSpacing(
+                            DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                            line_px,
+                            line_px * 0.8,
+                        );
+                    }
                 }
                 unsafe {
                     self.target.DrawTextLayout(
