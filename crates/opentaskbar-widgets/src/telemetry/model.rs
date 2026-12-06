@@ -425,10 +425,14 @@ pub fn calendar_leading_blanks(first_day_of_week: u32, weekday_of_first: u32) ->
 }
 
 pub fn local_minutes_of_day() -> u32 {
+    local_seconds_of_day() / 60
+}
+
+pub fn local_seconds_of_day() -> u32 {
     let mut time = SYSTEMTIME::default();
     // SAFETY: GetLocalTime initializes the writable SYSTEMTIME on the stack.
     unsafe { GetLocalTime(&mut time) };
-    u32::from(time.wHour) * 60 + u32::from(time.wMinute)
+    (u32::from(time.wHour) * 60 + u32::from(time.wMinute)) * 60 + u32::from(time.wSecond)
 }
 
 pub fn local_clock_info() -> LocalClockInfo {
