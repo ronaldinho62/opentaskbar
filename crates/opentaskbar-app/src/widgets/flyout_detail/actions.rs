@@ -8,6 +8,44 @@
 use crate::widgets::*;
 use std::time::Instant;
 
+/// `MessageBeep` type for the "Default Beep" system sound (`MB_OK`).
+const VOLUME_FEEDBACK_BEEP: u32 = 0;
+
+/// Sound to play when a volume slider is released, as the Windows volume flyout does:
+/// the "Default Beep" at the new level, or nothing while the output is muted. The user's
+/// sound scheme decides what (if anything) is heard.
+#[must_use]
+pub(crate) const fn volume_feedback_beep(muted: bool) -> Option<u32> {
+    if muted {
+        None
+    } else {
+        Some(VOLUME_FEEDBACK_BEEP)
+    }
+}
+
+/// Plays [`volume_feedback_beep`] for the current output state.
+fn play_volume_feedback() {
+    let (_, muted) = get_audio_state();
+    if let Some(kind) = volume_feedback_beep(muted) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(u_type: u32) -> i32;
+        }
+        // SAFETY: `MessageBeep` is a stateless, asynchronous Win32 sound call.
+        unsafe {
+            let _ = MessageBeep(kind);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn releasing_a_volume_slider_beeps_unless_the_output_is_muted() {
+    // MB_OK = the "Default Beep" sound the Windows volume flyout plays.
+    assert_eq!(volume_feedback_beep(false), Some(0));
+    assert_eq!(volume_feedback_beep(true), None);
+}
+
 /// Flyout click ID of the first "Quick Theme" pill; pills run `BASE..BASE + 6`, one per
 /// `crate::design::shell_style::featured_shell_presets()` entry (3 compact 2-wide rows).
 const QUICK_THEME_TILE_BASE: u32 = 300;
@@ -368,6 +406,10 @@ impl WidgetRuntime {
                     LiveEvent::Slider { id: 2, ratio } => {
                         set_audio_volume((ratio * 100.0).round() as u32);
                         (self.audio_vol, self.audio_muted) = get_audio_state();
+                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                    }
+                    LiveEvent::SliderEnd { id: 2 } => {
+                        play_volume_feedback();
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
                     }
                     LiveEvent::Click(3) => {
@@ -1269,6 +1311,10 @@ impl WidgetRuntime {
                         (self.audio_vol, self.audio_muted) = get_audio_state();
                         LiveOutcome::Update(build(self, settings))
                     }
+                    LiveEvent::SliderEnd { id: 51 } => {
+                        play_volume_feedback();
+                        LiveOutcome::Update(build(self, settings))
+                    }
                     // Per-app mixer rows (ids 120..=131) from `media_ext::list_app_sessions`.
                     LiveEvent::Click(id) if (120..132).contains(&id) && id % 2 == 0 => {
                         toggle_app_mute(((id - 120) / 2) as usize);
@@ -1518,6 +1564,12 @@ impl WidgetRuntime {
                     } => {
                         set_audio_volume((ratio * 100.0).round() as u32);
                         (self.audio_vol, self.audio_muted) = get_audio_state();
+                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
+                    }
+                    LiveEvent::SliderEnd {
+                        id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
+                    } => {
+                        play_volume_feedback();
                         LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
                     }
                     LiveEvent::Wheel {

@@ -401,6 +401,12 @@ pub enum LiveEvent {
         step: f32,
         delta: i16,
     },
+    /// The pointer released a (non-seek) slider after pressing or dragging it. Volume
+    /// sliders answer with a short feedback sound at the new level, as the Windows
+    /// volume flyout does.
+    SliderEnd {
+        id: u32,
+    },
     /// Media timeline scrubbing — `ratio` is in `0.0..=1.0`.
     Seek {
         id: u32,
