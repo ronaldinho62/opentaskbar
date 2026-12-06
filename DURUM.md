@@ -10,11 +10,14 @@ Güncelleme: 2026-12-06
 - Hatırlatıcı gelince dock'u kaplayan, nabız atan bulanık uyarı bandı (07e04850); ekranda denendi, çalışıyor
 - Taskbar sağlamlığı: yalnız Explorer'ın taskbar'ı kabul ediliyor (test casusu reddedilir), kayıt hatasında geri bırakmak yerine yeniden deneme, oturum temel durumu bellekte (çıkışta otomatik gizleme kalmıyor). Kullanıcı durumu 0'a onarıldı, çalışma alanı dock'un üstünde bitiyor
 
+- Arka plan uygulamaları: casus Shell_TrayWnd, Explorer taskbar'ı öne aldığında WinEvent kancasıyla tekrar en üste çıkıyor (sonradan açılan tepsi uygulamaları artık listede)
+
 ## Yarım / açık
 - Saat saniyesinin ara sıra atlaması: ölçümde (7 dk) UI gecikmesi ya da sistem saati sıçraması görülmedi; neden bulunamadı, düzeltme yapılmadı
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
+- Elle dene: taskbar/Başlat'a tıkla, sonra tepsi uygulaması aç, Arka plan uygulamalarında görünsün
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
 - Saniye atlaması tekrar görülürse saatini not alıp log'a bakmak
 - Bilinen alakasız test hatası: xtask target_dir symlink testi

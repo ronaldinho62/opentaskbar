@@ -11,6 +11,14 @@
 //!
 //! Because all updates arrive via `NIM_ADD` / `NIM_MODIFY` / `NIM_DELETE` /
 //! `NIM_SETVERSION` and `TaskbarCreated`, there is zero background polling.
+//!
+//! `Shell_NotifyIconW` targets whichever `Shell_TrayWnd` `FindWindow` returns
+//! first, i.e. the highest in Z-order. Explorer's taskbar is itself topmost and
+//! re-raises itself (taskbar click, Start, foreground changes), which would
+//! silently push the spy below it and route every later `NIM_ADD` straight to
+//! Explorer. An out-of-context WinEvent hook scoped to Explorer's process
+//! re-raises the spy only when Explorer reorders, shows its tray, or takes the
+//! foreground, and only when the spy actually lost the top slot; no timer.
 #![cfg(windows)]
 
 use std::collections::HashMap;
@@ -20,8 +28,12 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use opentaskbar_shell::native_tray;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT,
+    RECT, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -29,13 +41,13 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_BROADCAST, HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos,
-    TranslateMessage, UnregisterClassW, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
+    SetWindowPos, TranslateMessage, UnregisterClassW, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::tray_host;
@@ -71,6 +83,83 @@ const SELF_BROADCAST_WPARAM: usize = 1;
 
 /// Private message to cleanly shut down the spy thread.
 const WM_STOP_SPY: u32 = WM_USER + 0x72;
+
+/// WinEvent ids that mean Explorer may have re-raised its `Shell_TrayWnd`.
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_REORDER: u32 = 0x8004;
+const OBJID_WINDOW: i32 = 0;
+const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+/// Ping-pong guard: at most this many spy re-raises per window before the
+/// hook backs off until the window elapses (another topmost `Shell_TrayWnd`
+/// fighting for the top slot must never turn into a busy loop).
+const REASSERT_BURST_MAX: u32 = 8;
+const REASSERT_BURST_WINDOW: Duration = Duration::from_secs(1);
+
+type WinEventProc = unsafe extern "system" fn(HANDLE, u32, HWND, i32, i32, u32, u32);
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWinEventHook(
+        event_min: u32,
+        event_max: u32,
+        hmod: HMODULE,
+        callback: Option<WinEventProc>,
+        id_process: u32,
+        id_thread: u32,
+        flags: u32,
+    ) -> HANDLE;
+    fn UnhookWinEvent(hook: HANDLE) -> i32;
+}
+
+/// Whether an Explorer WinEvent can mean its `Shell_TrayWnd` moved above the
+/// spy. Foreground and reorder events are taken as-is (both are rare and the
+/// follow-up check is a single `FindWindowW`); `SHOW` only for the tray itself,
+/// so File Explorer menus and tooltips in the same process are ignored.
+#[must_use]
+pub fn is_reassert_trigger(event: u32, id_object: i32, hwnd: usize, explorer_tray: usize) -> bool {
+    match event {
+        EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_REORDER => true,
+        EVENT_OBJECT_SHOW => id_object == OBJID_WINDOW && hwnd != 0 && hwnd == explorer_tray,
+        _ => false,
+    }
+}
+
+/// Whether the spy lost the top `Shell_TrayWnd` slot that `Shell_NotifyIconW`
+/// delivers to. `top` is `FindWindowW("Shell_TrayWnd")`; 0 means none found.
+#[must_use]
+pub fn spy_needs_raise(top: usize, spy: usize) -> bool {
+    spy != 0 && top != 0 && top != spy
+}
+
+/// Rate limit for spy re-raises (see [`REASSERT_BURST_MAX`]).
+#[derive(Debug, Default)]
+pub struct ReassertBudget {
+    window_start: Option<Instant>,
+    used: u32,
+}
+
+impl ReassertBudget {
+    /// Spends one re-raise at `now`; false once the burst is exhausted until
+    /// [`REASSERT_BURST_WINDOW`] has passed since the window opened.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        match self.window_start {
+            Some(start) if now.saturating_duration_since(start) < REASSERT_BURST_WINDOW => {
+                if self.used >= REASSERT_BURST_MAX {
+                    return false;
+                }
+                self.used += 1;
+            }
+            _ => {
+                self.window_start = Some(now);
+                self.used = 1;
+            }
+        }
+        true
+    }
+}
 
 /// Minimum wire size for `SHELLTRAYDATA` header (8 bytes) + `NOTIFYICONDATA32W`
 /// fixed prefix (`cbSize`, `hWnd`, `uID`, `uFlags`, `uCallbackMessage`, `hIcon` = 24 bytes).
@@ -571,6 +660,99 @@ fn store() -> &'static Mutex<LiveTrayStore> {
     STORE.get_or_init(|| Mutex::new(LiveTrayStore::default()))
 }
 
+thread_local! {
+    /// Explorer-scoped WinEvent hooks owned by the spy thread (callbacks are
+    /// delivered to this thread's message loop).
+    static EXPLORER_HOOKS: RefCell<Vec<HANDLE>> = const { RefCell::new(Vec::new()) };
+    static EXPLORER_HOOK_PID: Cell<u32> = const { Cell::new(0) };
+    static EXPLORER_TRAY_HWND: Cell<usize> = const { Cell::new(0) };
+    static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
+}
+
+fn uninstall_explorer_hooks() {
+    EXPLORER_HOOKS.with_borrow_mut(|hooks| {
+        for hook in hooks.drain(..) {
+            // SAFETY: each handle came from a successful `SetWinEventHook` on
+            // this thread and is released exactly once.
+            unsafe { UnhookWinEvent(hook) };
+        }
+    });
+    EXPLORER_HOOK_PID.set(0);
+    EXPLORER_TRAY_HWND.set(0);
+}
+
+/// (Re)installs the Explorer-scoped Z-order hooks; a no-op while the hooked
+/// Explorer process is unchanged. Must run on the spy thread.
+fn install_explorer_hooks() {
+    let Some(explorer) = native_tray::find() else {
+        uninstall_explorer_hooks();
+        return;
+    };
+    EXPLORER_TRAY_HWND.set(explorer.hwnd);
+    if explorer.pid == 0 || EXPLORER_HOOK_PID.get() == explorer.pid {
+        return;
+    }
+    uninstall_explorer_hooks();
+    EXPLORER_TRAY_HWND.set(explorer.hwnd);
+    let mut installed = Vec::with_capacity(2);
+    for (min, max) in [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER),
+    ] {
+        // SAFETY: out-of-context hook limited to Explorer's process; the
+        // callback never panics and runs on this thread's message loop.
+        let hook = unsafe {
+            SetWinEventHook(
+                min,
+                max,
+                std::ptr::null_mut(),
+                Some(explorer_zorder_event),
+                explorer.pid,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if !hook.is_null() {
+            installed.push(hook);
+        }
+    }
+    if !installed.is_empty() {
+        EXPLORER_HOOK_PID.set(explorer.pid);
+    }
+    EXPLORER_HOOKS.with_borrow_mut(|hooks| hooks.extend(installed));
+}
+
+/// Re-raises the spy above Explorer's `Shell_TrayWnd` when it lost the top slot.
+fn reassert_spy_zorder() {
+    let spy = SPY_HWND.load(Ordering::Acquire);
+    if spy == 0 {
+        return;
+    }
+    let class_name = wide("Shell_TrayWnd");
+    // SAFETY: plain top-level window lookup by class name.
+    let top = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) } as usize;
+    if !spy_needs_raise(top, spy) {
+        return;
+    }
+    if REASSERT_BUDGET.with_borrow_mut(|budget| budget.allow(Instant::now())) {
+        mirror_explorer_rect(spy as HWND);
+    }
+}
+
+unsafe extern "system" fn explorer_zorder_event(
+    _hook: HANDLE,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if is_reassert_trigger(event, id_object, hwnd as usize, EXPLORER_TRAY_HWND.get()) {
+        reassert_spy_zorder();
+    }
+}
+
 fn mirror_explorer_rect(spy_hwnd: HWND) {
     let Some(explorer) = native_tray::find() else {
         return;
@@ -683,6 +865,8 @@ unsafe extern "system" fn spy_wnd_proc(
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
             mirror_explorer_rect(hwnd);
+            // A restarted Explorer has a new PID; follow it.
+            install_explorer_hooks();
         }
         return 0;
     }
@@ -794,6 +978,7 @@ fn run_spy_thread() {
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
     }
     mirror_explorer_rect(hwnd);
+    install_explorer_hooks();
 
     // Ask already-running apps to re-register their tray icons through our spy
     // (which forwards every packet to Explorer so Explorer stays in sync).
@@ -813,6 +998,7 @@ fn run_spy_thread() {
         }
     }
 
+    uninstall_explorer_hooks();
     SPY_HWND.store(0, Ordering::Release);
     if atom != 0 {
         // SAFETY: unregister our class after our window has been destroyed.
