@@ -23,7 +23,8 @@ Güncelleme: 2026-12-06
 - Çok monitörde her dock'un ayrı hatırlatıcı kopyası var (yinelenen bildirim / veri ezme riski); tek monitörde sorun yok
 
 ## Sıradaki adım
-- 12 upstream PR (kullanıcı onayladı, #7 dahil): #351 #352 #353 açıldı; 5 üst üste dal fork'ta (hatırlatıcılara kadar), PR olarak açılmadı. Devam: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md (en alttaki 'Progress log')
+- 12 upstream PR'ın hepsi açıldı: #351 #352 #353 (bağımsız) + #354-#362 üst üste (sırayla birleşmeli). Maintainer yorumlarını takip et. Ayrıntı: C:/Users/gs__y/src/OpenTaskbar-worktrees/PR-PLAN.md
+- PR dışında kalan: HWiNFO CPU sıcaklığı + ölçü sırası (istenirse ayrı PR)
 - Uyarı bandının yanıp sönmesini gerçek bir hatırlatıcıyla dene
 - Notlarda yeni satır düzenini ekranda dene (tik sağda, X ile silme, uzun yazı)
 - Çıkışta taskbar'ın normal göründüğünü kullanıcı denesin
