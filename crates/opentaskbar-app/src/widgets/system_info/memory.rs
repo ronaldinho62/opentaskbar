@@ -183,8 +183,9 @@ fn placeholder(lower: &str) -> bool {
             .any(|word| lower.contains(word))
 }
 
-/// "DDR5 6400 MT/s · XPG": the type, the slowest module's speed and the
-/// brands. Part numbers stay out: they are codes, not product names.
+/// "DDR5 6400 MHz · XPG": the type, the slowest module's speed and the brands.
+/// The speed is in MT/s but labelled MHz, as boxes and BIOS screens show it.
+/// Part numbers stay out: they are codes, not product names.
 pub fn summary(modules: &[MemoryModule]) -> String {
     let mut parts = Vec::new();
     let kind = modules.iter().find_map(|module| module.kind);
@@ -194,9 +195,9 @@ pub fn summary(modules: &[MemoryModule]) -> String {
         .filter(|&speed| speed > 0)
         .min();
     match (kind, speed) {
-        (Some(kind), Some(speed)) => parts.push(format!("{kind} {speed} MT/s")),
+        (Some(kind), Some(speed)) => parts.push(format!("{kind} {speed} MHz")),
         (Some(kind), None) => parts.push(kind.to_owned()),
-        (None, Some(speed)) => parts.push(format!("{speed} MT/s")),
+        (None, Some(speed)) => parts.push(format!("{speed} MHz")),
         (None, None) => {}
     }
     let mut brands: Vec<&str> = Vec::new();
