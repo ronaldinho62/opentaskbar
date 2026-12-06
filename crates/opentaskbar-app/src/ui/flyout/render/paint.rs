@@ -2171,15 +2171,38 @@ impl FlyoutState<'_> {
                         y += s(14.0);
                     }
                     FlyoutBlock::Note(text) => {
-                        let h = s(24.0);
-                        d2d.draw_text(
+                        let h = note_height_px(text, dpi, content_w);
+                        d2d.draw_wrapped_text(
                             text,
                             d2d_rect(pad_f, yf, pad_f + content_wf, yf + h as f32),
-                            sf(11.5),
+                            sf(NOTE_TEXT_DIPS),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            muted_fg,
+                        );
+                        y += h;
+                    }
+                    FlyoutBlock::InfoRow { label, value } => {
+                        let h = info_row_height_px(value, dpi, content_w);
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(pad_f, yf, pad_f + content_wf, yf + sf(16.0)),
+                            sf(11.0),
                             DWRITE_FONT_WEIGHT_NORMAL,
                             TextAlign::Left,
                             muted_fg,
                             false,
+                        );
+                        d2d.draw_wrapped_text(
+                            value,
+                            d2d_rect(
+                                pad_f,
+                                yf + sf(16.0),
+                                pad_f + content_wf,
+                                yf + h as f32 - sf(6.0),
+                            ),
+                            sf(INFO_VALUE_TEXT_DIPS),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            text_fg,
                         );
                         y += h;
                     }

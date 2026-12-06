@@ -611,7 +611,14 @@ pub enum FlyoutBlock {
     },
 
     Separator,
+    /// Muted note; long text wraps onto more lines.
     Note(String),
+    /// A small muted label above a value that wraps instead of being cut, for
+    /// long values such as hardware names.
+    InfoRow {
+        label: String,
+        value: String,
+    },
     /// Empty space as tall as this many `GlyphStatRow`s, so a list whose
     /// row count changes keeps the blocks below it in place.
     BlankRows(usize),

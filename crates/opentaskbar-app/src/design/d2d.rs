@@ -120,8 +120,8 @@ mod dc_renderer {
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
         DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-        IDWriteTextLayout, IDWriteTypography,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -469,6 +469,42 @@ mod dc_renderer {
             color: D2D1_COLOR_F,
             tabular: bool,
         ) {
+            self.draw_text_layout(text, rect, size_px, weight, align, color, tabular, false);
+        }
+
+        /// Like `draw_text`, but the text wraps at word boundaries within `rect`.
+        pub fn draw_wrapped_text(
+            &mut self,
+            text: &str,
+            rect: D2D_RECT_F,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            color: D2D1_COLOR_F,
+        ) {
+            self.draw_text_layout(
+                text,
+                rect,
+                size_px,
+                weight,
+                TextAlign::Left,
+                color,
+                false,
+                true,
+            );
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn draw_text_layout(
+            &mut self,
+            text: &str,
+            rect: D2D_RECT_F,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            align: TextAlign,
+            color: D2D1_COLOR_F,
+            tabular: bool,
+            wrap: bool,
+        ) {
             if text.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
                 return;
             }
@@ -481,6 +517,9 @@ mod dc_renderer {
             let width = (rect.right - rect.left).max(1.0);
             let height = (rect.bottom - rect.top).max(1.0);
             if let Some(layout) = self.text_layout(text, &fmt, width, height, tabular) {
+                if wrap {
+                    let _ = unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP) };
+                }
                 unsafe {
                     self.target.DrawTextLayout(
                         Vector2 {

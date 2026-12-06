@@ -513,9 +513,44 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             }
         }
         FlyoutBlock::Separator => s(14.0),
-        FlyoutBlock::Note(_) => s(24.0),
+        FlyoutBlock::Note(text) => note_height_px(text, dpi, content_w),
+        FlyoutBlock::InfoRow { value, .. } => info_row_height_px(value, dpi, content_w),
         FlyoutBlock::BlankRows(rows) => s(30.0) * *rows as i32,
     }
+}
+
+/// Text size of a `Note` and of an `InfoRow` value, in DIPs.
+pub const NOTE_TEXT_DIPS: f32 = 11.5;
+pub const INFO_VALUE_TEXT_DIPS: f32 = 12.5;
+/// Line height of wrapped note and info text, in DIPs.
+const NOTE_LINE_DIPS: f32 = 16.0;
+const INFO_LINE_DIPS: f32 = 18.0;
+/// Lines a wrapped block may take; longer text is trimmed on the last one.
+const MAX_WRAPPED_LINES: i32 = 6;
+
+/// Lines `text` takes when wrapped to `width_px`. Layout and paint share this
+/// estimate; it errs long because whole words wrap and the estimate is for
+/// regular weight, so a block may end with a little room but never cuts text.
+#[must_use]
+pub fn wrapped_line_count(text: &str, size_dips: f32, width_px: i32, dpi: f32) -> i32 {
+    let width_dips = (width_px as f32 / dpi).max(1.0);
+    let text_dips = crate::ui::menu::estimate_text_width_dips(text, size_dips) * 1.15;
+    ((text_dips / width_dips).ceil() as i32).clamp(1, MAX_WRAPPED_LINES)
+}
+
+/// Height of a `Note`: 24 DIPs for one line, 16 more per wrapped line.
+#[must_use]
+pub fn note_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    s(8.0) + wrapped_line_count(text, NOTE_TEXT_DIPS, content_w, dpi) * s(NOTE_LINE_DIPS)
+}
+
+/// Height of an `InfoRow`: the label line, the wrapped value and a gap.
+#[must_use]
+pub fn info_row_height_px(value: &str, dpi: f32, content_w: i32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let lines = wrapped_line_count(value, INFO_VALUE_TEXT_DIPS, content_w, dpi);
+    s(16.0) + lines * s(INFO_LINE_DIPS) + s(6.0)
 }
 
 /// Returns `true` when a block spanning `[block_top, block_bottom)` overlaps the
@@ -808,7 +843,10 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 }
             }
             FlyoutBlock::Separator => y += s(14.0),
-            FlyoutBlock::Note(_) => y += s(24.0),
+            FlyoutBlock::Note(text) => y += note_height_px(text, dpi, content_w),
+            FlyoutBlock::InfoRow { value, .. } => {
+                y += info_row_height_px(value, dpi, content_w);
+            }
             FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
         }
     }
@@ -832,6 +870,28 @@ pub fn row_value_width(row_w: f32, label_w: f32, value_w: f32, label_share: f32)
 #[cfg(test)]
 mod value_width_tests {
     use super::*;
+
+    #[test]
+    fn notes_grow_a_line_at_a_time_and_stop_at_six() {
+        let width = 300;
+        assert_eq!(note_height_px("Short", 1.0, width), 24);
+        let long = "Graphics and temperature readings appear only when Windows reports them.";
+        assert!(wrapped_line_count(long, NOTE_TEXT_DIPS, width, 1.0) >= 2);
+        assert_eq!(
+            note_height_px(long, 1.0, width),
+            8 + 16 * wrapped_line_count(long, NOTE_TEXT_DIPS, width, 1.0)
+        );
+        assert_eq!(
+            wrapped_line_count(&"word ".repeat(400), 11.5, width, 1.0),
+            6
+        );
+        // The same text takes the same lines at any scale.
+        assert_eq!(
+            wrapped_line_count(long, NOTE_TEXT_DIPS, width, 1.0),
+            wrapped_line_count(long, NOTE_TEXT_DIPS, width * 2, 2.0)
+        );
+        assert_eq!(info_row_height_px("64 GB", 1.0, width), 16 + 18 + 6);
+    }
 
     #[test]
     fn values_keep_their_width_and_take_room_from_the_label() {
@@ -1029,6 +1089,11 @@ mod height_parity_tests {
             },
             FlyoutBlock::Separator,
             FlyoutBlock::Note("note".to_owned()),
+            FlyoutBlock::Note("a long note that wraps onto more than one line ".repeat(3)),
+            FlyoutBlock::InfoRow {
+                label: "Processor".to_owned(),
+                value: "AMD Ryzen 9 7950X3D 16-Core Processor with a long name".to_owned(),
+            },
             audio_block(30, true),
             audio_block(32, false),
         ];

@@ -57,7 +57,7 @@ impl SystemInfo {
 
     /// The section's rows; parts that could not be read are left out.
     pub fn blocks(&self) -> Vec<FlyoutBlock> {
-        let row = |key: &str, value: String| FlyoutBlock::StatRow {
+        let row = |key: &str, value: String| FlyoutBlock::InfoRow {
             label: loc::t(key),
             value,
         };

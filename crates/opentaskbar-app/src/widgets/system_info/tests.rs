@@ -80,7 +80,7 @@ fn rows_leave_out_what_could_not_be_read() {
         .blocks()
         .into_iter()
         .map(|block| match block {
-            FlyoutBlock::StatRow { value, .. } => value,
+            FlyoutBlock::InfoRow { value, .. } => value,
             other => panic!("unexpected block {other:?}"),
         })
         .collect();
