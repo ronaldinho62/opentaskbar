@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "ディスプレイを管理",
     "DisplaySingleMonitorHint": "接続されているディスプレイは 1 台です。別のモニターを接続するとマルチディスプレイ設定が有効になります。",
     "DisplayDisconnectedNote": "保存済みのメインディスプレイ ({0}) が切断されています。再接続されるまでプライマリ画面を使用します。",
-    "AppGroupDefaultName": "グループ {0}"
+    "AppGroupDefaultName": "グループ {0}",
+    "ReminderToast": "リマインダー: {0}",
+    "ReminderMissedToast": "見逃したリマインダー ({0}): {1}",
+    "ReminderDayHeading": "リマインダー — {0}",
+    "ReminderCreate": "リマインダーを作成",
+    "ReminderText": "内容",
+    "ReminderTime": "時刻",
+    "ReminderSave": "保存",
+    "ReminderDelete": "削除",
+    "ReminderTextEmpty": "リマインダーの内容を入力してください。",
+    "ReminderInThePast": "その時刻はすでに過ぎています。",
+    "ReminderSaveFailed": "リマインダーを保存できませんでした。"
   },
   "widgets": {
     "AiUsageCompact": "AI 使用状況をコンパクト表示",

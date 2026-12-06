@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Ekranları yönet",
     "DisplaySingleMonitorHint": "Tek ekran bağlı. İkinci bir ekran bağlandığında çoklu ekran seçenekleri etkinleşir.",
     "DisplayDisconnectedNote": "Kayıtlı ana ekran ({0}) bağlı değil. Yeniden bağlanana kadar birincil ekran kullanılıyor.",
-    "AppGroupDefaultName": "Grup {0}"
+    "AppGroupDefaultName": "Grup {0}",
+    "ReminderToast": "Hatırlatıcı: {0}",
+    "ReminderMissedToast": "Kaçırılan hatırlatıcı ({0}): {1}",
+    "ReminderDayHeading": "Hatırlatıcılar — {0}",
+    "ReminderCreate": "Hatırlatıcı oluştur",
+    "ReminderText": "Ne hakkında?",
+    "ReminderTime": "Saat",
+    "ReminderSave": "Kaydet",
+    "ReminderDelete": "Sil",
+    "ReminderTextEmpty": "Hatırlatıcının ne hakkında olduğunu yazın.",
+    "ReminderInThePast": "Bu saat çoktan geçti.",
+    "ReminderSaveFailed": "Hatırlatıcılar kaydedilemedi."
   },
   "widgets": {
     "AiUsageCompact": "Kompakt yapay zekâ kullanımı",

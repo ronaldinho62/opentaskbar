@@ -479,6 +479,8 @@ pub enum FlyoutBlock {
         next_year_id: u32,
         /// Clickable day cell IDs are `day_id_base + cell_index` (`0..42`).
         day_id_base: u32,
+        /// Bit `cell_index` is set for a day cell that carries a reminder dot.
+        marked_cells: u64,
     },
     /// `AudioWidget` Output/Input/App mixer card.
     /// When `compact` is false, renders a channel header + unified device card with inline mute & slider.

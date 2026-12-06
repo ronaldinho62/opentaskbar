@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Manage displays",
     "DisplaySingleMonitorHint": "One display connected. Multi-display options unlock when another monitor is attached.",
     "DisplayDisconnectedNote": "Saved main display ({0}) is disconnected. Using the primary display until it reconnects.",
-    "AppGroupDefaultName": "Group {0}"
+    "AppGroupDefaultName": "Group {0}",
+    "ReminderToast": "Reminder: {0}",
+    "ReminderMissedToast": "Missed reminder ({0}): {1}",
+    "ReminderDayHeading": "Reminders — {0}",
+    "ReminderCreate": "Create reminder",
+    "ReminderText": "What is it about?",
+    "ReminderTime": "Time",
+    "ReminderSave": "Save",
+    "ReminderDelete": "Delete",
+    "ReminderTextEmpty": "Type what the reminder is about.",
+    "ReminderInThePast": "That time has already passed.",
+    "ReminderSaveFailed": "The reminders could not be saved."
   },
   "widgets": {
     "AiUsageCompact": "Compact AI usage",

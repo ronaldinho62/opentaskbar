@@ -1370,7 +1370,14 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
         Some(SurfaceAtmosphere::Clock(_))
     ));
     assert!(matches!(
-        WidgetRuntime::build_calendar_spec(2026, 12, None).atmosphere,
+        WidgetRuntime::build_calendar_spec(
+            2026,
+            12,
+            None,
+            &reminders::ReminderBook::default(),
+            None
+        )
+        .atmosphere,
         Some(SurfaceAtmosphere::Clock(_))
     ));
     assert_eq!(

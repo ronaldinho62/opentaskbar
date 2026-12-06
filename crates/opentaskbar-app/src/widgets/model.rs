@@ -204,6 +204,8 @@ pub struct WidgetRuntime {
     /// LibreSpeed servers for the NetSpeed flyout's server picker.
     pub(crate) speedtest_servers: speedtest::SpeedTestServerList,
     pub(crate) shutdown_timer: super::shutdown_timer::ShutdownTimer,
+    /// Calendar day reminders and the next one due.
+    pub(crate) reminders: super::reminders::ReminderService,
     /// The stats flyout's system info section is unfolded.
     pub(crate) system_info_open: bool,
     /// Read the first time the section is unfolded; it does not change while running.
@@ -344,6 +346,7 @@ impl WidgetRuntime {
             speedtest: SpeedTestController::new(),
             speedtest_servers: speedtest::SpeedTestServerList::default(),
             shutdown_timer: super::shutdown_timer::ShutdownTimer::default(),
+            reminders: super::reminders::ReminderService::default(),
             system_info_open: false,
             system_info: None,
             net_monitor: NetMonitorClient::default(),

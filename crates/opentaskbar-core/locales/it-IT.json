@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Gestisci schermi",
     "DisplaySingleMonitorHint": "Uno schermo collegato. Le opzioni multischermo si attivano collegando un altro monitor.",
     "DisplayDisconnectedNote": "Lo schermo principale salvato ({0}) è scollegato. Uso lo schermo principale finché non viene ricollegato.",
-    "AppGroupDefaultName": "Gruppo {0}"
+    "AppGroupDefaultName": "Gruppo {0}",
+    "ReminderToast": "Promemoria: {0}",
+    "ReminderMissedToast": "Promemoria perso ({0}): {1}",
+    "ReminderDayHeading": "Promemoria — {0}",
+    "ReminderCreate": "Crea promemoria",
+    "ReminderText": "Di cosa si tratta?",
+    "ReminderTime": "Ora",
+    "ReminderSave": "Salva",
+    "ReminderDelete": "Elimina",
+    "ReminderTextEmpty": "Scrivi di cosa tratta il promemoria.",
+    "ReminderInThePast": "Quell’ora è già passata.",
+    "ReminderSaveFailed": "Impossibile salvare i promemoria."
   },
   "widgets": {
     "AiUsageCompact": "Utilizzo IA compatto",

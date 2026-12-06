@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Bildschirme verwalten",
     "DisplaySingleMonitorHint": "Ein Bildschirm verbunden. Mehrmonitor-Optionen werden aktiv, sobald ein weiterer Bildschirm verbunden ist.",
     "DisplayDisconnectedNote": "Gespeicherter Hauptbildschirm ({0}) ist getrennt. Bis zur erneuten Verbindung wird der Primärbildschirm verwendet.",
-    "AppGroupDefaultName": "Gruppe {0}"
+    "AppGroupDefaultName": "Gruppe {0}",
+    "ReminderToast": "Erinnerung: {0}",
+    "ReminderMissedToast": "Verpasste Erinnerung ({0}): {1}",
+    "ReminderDayHeading": "Erinnerungen – {0}",
+    "ReminderCreate": "Erinnerung erstellen",
+    "ReminderText": "Worum geht es?",
+    "ReminderTime": "Uhrzeit",
+    "ReminderSave": "Speichern",
+    "ReminderDelete": "Löschen",
+    "ReminderTextEmpty": "Geben Sie ein, worum es bei der Erinnerung geht.",
+    "ReminderInThePast": "Diese Uhrzeit ist bereits vorbei.",
+    "ReminderSaveFailed": "Die Erinnerungen konnten nicht gespeichert werden."
   },
   "widgets": {
     "AiUsageCompact": "Kompakte KI-Nutzung",

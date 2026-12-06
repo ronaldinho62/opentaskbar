@@ -484,6 +484,7 @@ impl FlyoutState<'_> {
                         next_month_id,
                         next_year_id,
                         day_id_base,
+                        marked_cells,
                     } => {
                         let nav_h = s(30.0);
                         let nav_hf = nav_h as f32;
@@ -660,6 +661,10 @@ impl FlyoutState<'_> {
                                 fg,
                                 true,
                             );
+                            if marked_cells & (1 << cell) != 0 {
+                                let dot = if is_today { primary_fg } else { accent_blue };
+                                d2d.fill_circle((l + r) / 2.0, b - sf(4.0), sf(1.8), dot);
+                            }
                         }
                         y += 6 * cell_h + s(6.0);
                     }

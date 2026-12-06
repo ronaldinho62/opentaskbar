@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Administrar pantallas",
     "DisplaySingleMonitorHint": "Hay una pantalla conectada. Las opciones multipantalla se activan al conectar otro monitor.",
     "DisplayDisconnectedNote": "La pantalla principal guardada ({0}) está desconectada. Se usa la pantalla principal hasta que se reconecte.",
-    "AppGroupDefaultName": "Grupo {0}"
+    "AppGroupDefaultName": "Grupo {0}",
+    "ReminderToast": "Recordatorio: {0}",
+    "ReminderMissedToast": "Recordatorio perdido ({0}): {1}",
+    "ReminderDayHeading": "Recordatorios — {0}",
+    "ReminderCreate": "Crear recordatorio",
+    "ReminderText": "¿De qué se trata?",
+    "ReminderTime": "Hora",
+    "ReminderSave": "Guardar",
+    "ReminderDelete": "Eliminar",
+    "ReminderTextEmpty": "Escribe de qué trata el recordatorio.",
+    "ReminderInThePast": "Esa hora ya ha pasado.",
+    "ReminderSaveFailed": "No se pudieron guardar los recordatorios."
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",

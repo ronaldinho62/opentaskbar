@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Керувати екранами",
     "DisplaySingleMonitorHint": "Підключено один екран. Параметри кількох екранів стануть доступні після підключення іншого монітора.",
     "DisplayDisconnectedNote": "Збережений основний екран ({0}) відключено. До повторного підключення використовується основний екран.",
-    "AppGroupDefaultName": "Група {0}"
+    "AppGroupDefaultName": "Група {0}",
+    "ReminderToast": "Нагадування: {0}",
+    "ReminderMissedToast": "Пропущене нагадування ({0}): {1}",
+    "ReminderDayHeading": "Нагадування — {0}",
+    "ReminderCreate": "Створити нагадування",
+    "ReminderText": "Про що нагадати?",
+    "ReminderTime": "Час",
+    "ReminderSave": "Зберегти",
+    "ReminderDelete": "Видалити",
+    "ReminderTextEmpty": "Введіть, про що нагадати.",
+    "ReminderInThePast": "Цей час уже минув.",
+    "ReminderSaveFailed": "Не вдалося зберегти нагадування."
   },
   "widgets": {
     "AiUsageCompact": "Компактне використання ШІ",

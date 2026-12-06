@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Schermen beheren",
     "DisplaySingleMonitorHint": "Eén scherm aangesloten. Opties voor meerdere schermen worden actief zodra een tweede scherm is verbonden.",
     "DisplayDisconnectedNote": "Opgeslagen hoofdscherm ({0}) is losgekoppeld. Het primaire scherm wordt gebruikt tot het weer verbonden is.",
-    "AppGroupDefaultName": "Groep {0}"
+    "AppGroupDefaultName": "Groep {0}",
+    "ReminderToast": "Herinnering: {0}",
+    "ReminderMissedToast": "Gemiste herinnering ({0}): {1}",
+    "ReminderDayHeading": "Herinneringen — {0}",
+    "ReminderCreate": "Herinnering maken",
+    "ReminderText": "Waar gaat het over?",
+    "ReminderTime": "Tijd",
+    "ReminderSave": "Opslaan",
+    "ReminderDelete": "Verwijderen",
+    "ReminderTextEmpty": "Typ waar de herinnering over gaat.",
+    "ReminderInThePast": "Dat tijdstip is al voorbij.",
+    "ReminderSaveFailed": "De herinneringen konden niet worden opgeslagen."
   },
   "widgets": {
     "AiUsageCompact": "Compact AI-gebruik",

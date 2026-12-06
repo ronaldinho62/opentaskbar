@@ -687,6 +687,7 @@ fn live_tick_keeps_the_navigated_calendar_month() {
             next_month_id: 4,
             next_year_id: 5,
             day_id_base: 100,
+            marked_cells: 0,
         };
     let current = FlyoutSpec {
         atmosphere: None,

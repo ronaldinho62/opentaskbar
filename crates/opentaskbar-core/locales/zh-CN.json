@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "管理显示器",
     "DisplaySingleMonitorHint": "当前仅连接一台显示器。连接另一台显示器后将启用多显示器选项。",
     "DisplayDisconnectedNote": "已保存的主显示器（{0}）已断开连接。重新连接前将使用主显示器。",
-    "AppGroupDefaultName": "分组 {0}"
+    "AppGroupDefaultName": "分组 {0}",
+    "ReminderToast": "提醒：{0}",
+    "ReminderMissedToast": "错过的提醒（{0}）：{1}",
+    "ReminderDayHeading": "提醒 — {0}",
+    "ReminderCreate": "创建提醒",
+    "ReminderText": "提醒内容",
+    "ReminderTime": "时间",
+    "ReminderSave": "保存",
+    "ReminderDelete": "删除",
+    "ReminderTextEmpty": "请输入提醒内容。",
+    "ReminderInThePast": "该时间已经过去。",
+    "ReminderSaveFailed": "无法保存提醒。"
   },
   "widgets": {
     "AiUsageCompact": "紧凑显示 AI 用量",

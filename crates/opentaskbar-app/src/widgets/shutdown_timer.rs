@@ -234,7 +234,7 @@ pub fn run_shutdown_exe(args: &[&str]) -> Option<i32> {
 
 /// Reads a typed time of day as a local minute: `23:30`, `23.30`, `2330`,
 /// `23`, or a 12-hour time with an AM/PM suffix (English or the locale's).
-fn parse_time(text: &str) -> Option<u32> {
+pub(super) fn parse_time(text: &str) -> Option<u32> {
     let text = text.trim().to_lowercase();
     let (clock, pm) = split_meridiem(&text);
     let clock = clock.trim();
@@ -280,7 +280,7 @@ fn split_meridiem(text: &str) -> (&str, Option<bool>) {
 }
 
 /// An hour from now, rounded up to the next step.
-fn default_target(now_minute: u32) -> u32 {
+pub(super) fn default_target(now_minute: u32) -> u32 {
     (now_minute + DEFAULT_LEAD_MINUTES).div_ceil(STEP_MINUTES) * STEP_MINUTES % MINUTES_PER_DAY
 }
 

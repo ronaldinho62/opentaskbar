@@ -19,6 +19,8 @@ impl WidgetRuntime {
                     info.year,
                     info.month,
                     Some((info.year, info.month, info.day)),
+                    self.reminders.book(),
+                    None,
                 )
             }
             "stats" => {

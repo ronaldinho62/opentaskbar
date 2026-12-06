@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Zarządzaj ekranami",
     "DisplaySingleMonitorHint": "Podłączono jeden ekran. Opcje wielu ekranów odblokują się po podłączeniu kolejnego monitora.",
     "DisplayDisconnectedNote": "Zapisany główny ekran ({0}) jest odłączony. Do czasu ponownego podłączenia używany jest ekran podstawowy.",
-    "AppGroupDefaultName": "Grupa {0}"
+    "AppGroupDefaultName": "Grupa {0}",
+    "ReminderToast": "Przypomnienie: {0}",
+    "ReminderMissedToast": "Pominięte przypomnienie ({0}): {1}",
+    "ReminderDayHeading": "Przypomnienia — {0}",
+    "ReminderCreate": "Utwórz przypomnienie",
+    "ReminderText": "Czego dotyczy?",
+    "ReminderTime": "Godzina",
+    "ReminderSave": "Zapisz",
+    "ReminderDelete": "Usuń",
+    "ReminderTextEmpty": "Wpisz, czego dotyczy przypomnienie.",
+    "ReminderInThePast": "Ta godzina już minęła.",
+    "ReminderSaveFailed": "Nie udało się zapisać przypomnień."
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",

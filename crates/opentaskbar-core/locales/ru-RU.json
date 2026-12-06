@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Управление экранами",
     "DisplaySingleMonitorHint": "Подключён один экран. Параметры нескольких экранов станут доступны при подключении второго монитора.",
     "DisplayDisconnectedNote": "Сохранённый основной экран ({0}) отключён. Используется основной экран Windows до повторного подключения.",
-    "AppGroupDefaultName": "Группа {0}"
+    "AppGroupDefaultName": "Группа {0}",
+    "ReminderToast": "Напоминание: {0}",
+    "ReminderMissedToast": "Пропущенное напоминание ({0}): {1}",
+    "ReminderDayHeading": "Напоминания — {0}",
+    "ReminderCreate": "Создать напоминание",
+    "ReminderText": "О чём напомнить?",
+    "ReminderTime": "Время",
+    "ReminderSave": "Сохранить",
+    "ReminderDelete": "Удалить",
+    "ReminderTextEmpty": "Введите, о чём напомнить.",
+    "ReminderInThePast": "Это время уже прошло.",
+    "ReminderSaveFailed": "Не удалось сохранить напоминания."
   },
   "widgets": {
     "AiUsageCompact": "Компактное использование ИИ",

@@ -261,13 +261,76 @@ impl WidgetRuntime {
         }
     }
 
+    /// The clock flyout with the reminder panel of the selected day.
+    pub(crate) fn calendar_spec(
+        &mut self,
+        shown_y: i32,
+        shown_m: u32,
+        selected: Option<(i32, u32, u32)>,
+        panel: &reminders::ReminderPanel,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let book = self.reminders.book();
+        let panel_blocks =
+            selected.map(|day| panel.blocks(day, book, settings.clock_24_hour, is_dark));
+        Self::build_calendar_spec(shown_y, shown_m, selected, book, panel_blocks)
+    }
+
     pub(crate) fn build_calendar_spec(
         shown_y: i32,
         shown_m: u32,
         selected: Option<(i32, u32, u32)>,
+        book: &reminders::ReminderBook,
+        panel: Option<Vec<FlyoutBlock>>,
     ) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
+        let first_day = telemetry::first_day_of_week();
+        let marked_cells = (0..42).fold(0u64, |marked, cell| {
+            let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
+            if book.has_on(date) {
+                marked | 1 << cell
+            } else {
+                marked
+            }
+        });
+        let mut blocks = vec![
+            FlyoutBlock::Hero {
+                value: info.time_hm,
+                caption: Some(info.full_date.clone()),
+                centered: false,
+                large: false,
+                right_meta: Some(Self::compact_tz_badge(&info.tz_name, &info.tz_label)),
+            },
+            FlyoutBlock::Separator,
+            FlyoutBlock::CalendarGrid {
+                year: shown_y,
+                month: shown_m,
+                today,
+                selected,
+                prev_year_id: 1,
+                prev_month_id: 2,
+                title_id: 3,
+                next_month_id: 4,
+                next_year_id: 5,
+                day_id_base: 100,
+                marked_cells,
+            },
+            FlyoutBlock::Separator,
+        ];
+        if let Some(panel) = panel {
+            blocks.extend(panel);
+            blocks.push(FlyoutBlock::Separator);
+        }
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t_fmt("TodayDate", &[&info.full_date]),
+            value: String::new(),
+        });
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            (10, loc::t("GoToToday"), false),
+            (11, loc::t("LauncherDateTime"), false),
+        ]));
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
                 info.hour * 60 + info.minute,
@@ -275,37 +338,7 @@ impl WidgetRuntime {
             title: String::new(),
             subtitle: None,
             width_dips: 316.0,
-            blocks: vec![
-                FlyoutBlock::Hero {
-                    value: info.time_hm,
-                    caption: Some(info.full_date.clone()),
-                    centered: false,
-                    large: false,
-                    right_meta: Some(Self::compact_tz_badge(&info.tz_name, &info.tz_label)),
-                },
-                FlyoutBlock::Separator,
-                FlyoutBlock::CalendarGrid {
-                    year: shown_y,
-                    month: shown_m,
-                    today,
-                    selected,
-                    prev_year_id: 1,
-                    prev_month_id: 2,
-                    title_id: 3,
-                    next_month_id: 4,
-                    next_year_id: 5,
-                    day_id_base: 100,
-                },
-                FlyoutBlock::Separator,
-                FlyoutBlock::StatRow {
-                    label: loc::t_fmt("TodayDate", &[&info.full_date]),
-                    value: String::new(),
-                },
-                FlyoutBlock::ButtonBar(vec![
-                    (10, loc::t("GoToToday"), false),
-                    (11, loc::t("LauncherDateTime"), false),
-                ]),
-            ],
+            blocks,
         }
     }
 

@@ -856,7 +856,18 @@
     "DisplayOpenSettings": "Gérer les écrans",
     "DisplaySingleMonitorHint": "Un seul écran connecté. Les options multi-écrans s'activent dès qu'un autre écran est branché.",
     "DisplayDisconnectedNote": "L'écran principal enregistré ({0}) est déconnecté. Utilisation de l'écran principal jusqu'à sa reconnexion.",
-    "AppGroupDefaultName": "Groupe {0}"
+    "AppGroupDefaultName": "Groupe {0}",
+    "ReminderToast": "Rappel : {0}",
+    "ReminderMissedToast": "Rappel manqué ({0}) : {1}",
+    "ReminderDayHeading": "Rappels — {0}",
+    "ReminderCreate": "Créer un rappel",
+    "ReminderText": "De quoi s’agit-il ?",
+    "ReminderTime": "Heure",
+    "ReminderSave": "Enregistrer",
+    "ReminderDelete": "Supprimer",
+    "ReminderTextEmpty": "Saisissez l’objet du rappel.",
+    "ReminderInThePast": "Cette heure est déjà passée.",
+    "ReminderSaveFailed": "Impossible d’enregistrer les rappels."
   },
   "widgets": {
     "AiUsageCompact": "Utilisation de l’IA compacte",
