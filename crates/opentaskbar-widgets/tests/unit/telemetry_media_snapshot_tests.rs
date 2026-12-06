@@ -90,3 +90,33 @@ fn previewing_a_listed_source_shows_its_track_at_once_and_drops_the_old_artwork(
     assert!(!preview_media_source_in(&mut snapshot, "spotify.exe"));
     assert_eq!(snapshot.title, "Song");
 }
+
+#[test]
+fn previewing_a_source_restores_its_cached_cover() {
+    let cover: SmtcCoverPixels = Arc::new((2, 2, vec![7; 16]));
+    remember_source_cover(
+        SourceCoverKey::new("PreviewCover.exe", "Cached song", "Band"),
+        Some(Arc::clone(&cover)),
+        ArtworkState::default(),
+    );
+    let mut snapshot = MediaSessionSnapshot {
+        title: "Other".to_owned(),
+        source_app_id: "previewother.exe".to_owned(),
+        active_sessions: vec![SmtcSessionSummary {
+            source_app_id: "previewcover.exe".to_owned(),
+            app_name: "Preview".to_owned(),
+            title: "Cached song".to_owned(),
+            artist: "Band".to_owned(),
+            playing: true,
+        }],
+        ..MediaSessionSnapshot::default()
+    };
+
+    assert!(preview_media_source_in(&mut snapshot, "previewcover.exe"));
+    let shown = snapshot
+        .cover_pixels
+        .as_ref()
+        .expect("cached cover restored");
+    assert!(Arc::ptr_eq(shown, &cover));
+    assert_eq!(snapshot.artwork_revision, 1);
+}

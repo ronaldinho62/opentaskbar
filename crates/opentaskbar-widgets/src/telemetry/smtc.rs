@@ -956,10 +956,12 @@ fn enumerate_smtc_sessions(
         if source_app_id.is_empty() {
             continue;
         }
-        let (title, artist) = session
+        let props = session
             .TryGetMediaPropertiesAsync()
             .ok()
-            .and_then(|op| op.join().ok())
+            .and_then(|op| op.join().ok());
+        let (title, artist) = props
+            .as_ref()
             .map(|props| {
                 (
                     props.Title().map(|s| s.to_string()).unwrap_or_default(),
@@ -969,6 +971,26 @@ fn enumerate_smtc_sessions(
             .unwrap_or_default();
         if title.is_empty() && artist.is_empty() {
             continue;
+        }
+        // With several players listed, read each one's cover once per track so picking it
+        // in the switcher can show the artwork at once.
+        if count >= 2
+            && let Some(props) = props.as_ref()
+        {
+            let key = SourceCoverKey::new(&source_app_id, &title, &artist);
+            if cached_source_cover(&key).is_none() {
+                let bytes = read_smtc_thumbnail(props);
+                let thumbnail_hash = bytes.as_deref().map(hash_thumbnail);
+                let cover = bytes
+                    .as_deref()
+                    .and_then(crate::artwork::decode_artwork_bounded);
+                let artwork = ArtworkState {
+                    session: Some(Arc::new(session.clone())),
+                    checked_at: Some(Instant::now()),
+                    thumbnail_hash,
+                };
+                remember_source_cover(key, cover, artwork);
+            }
         }
         if out
             .iter()
@@ -1028,10 +1050,73 @@ pub(crate) fn preview_media_source_in(
     snapshot.timeline_status = TimelineStatus::Pending;
     snapshot.timeline_updated_100ns = None;
     snapshot.timeline_updated_at = None;
-    if snapshot.cover_pixels.take().is_some() {
-        snapshot.artwork_revision = snapshot.artwork_revision.saturating_add(1);
-    }
+    // The SMTC refresh sees the previewed track as unchanged and keeps this artwork, so
+    // either restore the picked track's cached cover or force a fresh thumbnail read.
+    let cached = cached_source_cover(&SourceCoverKey::new(
+        &snapshot.source_app_id,
+        &snapshot.title,
+        &snapshot.artist,
+    ));
+    let (cover, artwork) = cached.unwrap_or_default();
+    snapshot.apply_artwork(cover, artwork);
     true
+}
+
+/// Identity of one player's current track, for [`SOURCE_COVERS`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceCoverKey {
+    source_app_id: String,
+    title: String,
+    artist: String,
+}
+
+impl SourceCoverKey {
+    pub(crate) fn new(source_app_id: &str, title: &str, artist: &str) -> Self {
+        Self {
+            source_app_id: source_app_id.to_ascii_lowercase(),
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+        }
+    }
+}
+
+type CachedCover = (Option<SmtcCoverPixels>, ArtworkState);
+
+/// Last decoded cover of each player's current track (one entry per player), so switching
+/// sources in the media flyout shows the picked player's artwork without waiting for SMTC.
+static SOURCE_COVERS: LazyLock<Mutex<Vec<(SourceCoverKey, CachedCover)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Players whose covers are kept; older entries are dropped first.
+const SOURCE_COVER_LIMIT: usize = 8;
+
+pub(crate) fn cached_source_cover(key: &SourceCoverKey) -> Option<CachedCover> {
+    SOURCE_COVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(cached, _)| cached == key)
+        .map(|(_, cover)| cover.clone())
+}
+
+pub(crate) fn remember_source_cover(
+    key: SourceCoverKey,
+    cover: Option<SmtcCoverPixels>,
+    artwork: ArtworkState,
+) {
+    let mut covers = SOURCE_COVERS.lock().unwrap_or_else(|e| e.into_inner());
+    covers.retain(|(cached, _)| cached.source_app_id != key.source_app_id);
+    if covers.len() >= SOURCE_COVER_LIMIT {
+        covers.remove(0);
+    }
+    covers.push((key, (cover, artwork)));
+}
+
+fn hash_thumbnail(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Clears the poll throttle and schedules fast coalesced follow-up SMTC refreshes (~200 ms and
@@ -1209,7 +1294,6 @@ pub fn query_smtc_session(
     session: &SmtcSession,
     previous: &MediaSessionSnapshot,
 ) -> Option<MediaSessionSnapshot> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
@@ -1238,11 +1322,7 @@ pub fn query_smtc_session(
         (previous.artwork.clone(), previous.cover_pixels.clone())
     } else {
         let bytes = read_smtc_thumbnail(&props);
-        let thumbnail_hash = bytes.as_ref().map(|bytes| {
-            let mut hasher = DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            hasher.finish()
-        });
+        let thumbnail_hash = bytes.as_deref().map(hash_thumbnail);
         let cover = if same_track && thumbnail_hash == previous.artwork.thumbnail_hash {
             previous.cover_pixels.clone()
         } else {
@@ -1264,6 +1344,11 @@ pub fn query_smtc_session(
             cover,
         )
     };
+    remember_source_cover(
+        SourceCoverKey::new(&source_app_id, &title, &artist),
+        cover_pixels.clone(),
+        artwork.clone(),
+    );
     // Use the stable source AUMID rather than the raw COM proxy pointer address:
     // each background worker calls `RequestAsync()` and may receive a different
     // COM proxy pointer for the exact same logical session.
