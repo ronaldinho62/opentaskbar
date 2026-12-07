@@ -564,20 +564,32 @@ impl Render for SettingsView {
                 panel
                     .w(px(SIDEBAR_WIDTH))
                     .h_full()
+                    .min_h_0()
                     .border_r_1()
                     .rounded_bl(px(corner_radius))
             })
             .child(
                 div()
+                    .id("settings-sidebar-scroll")
                     .w_full()
                     .flex()
                     .gap(px(4.0))
                     .when(narrow, |nav| nav.flex_wrap())
-                    .when(!narrow, |nav| nav.flex_col())
+                    .when(!narrow, |nav| {
+                        nav.flex_1()
+                            .min_h_0()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll_handle)
+                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
+                                cx.notify();
+                            }))
+                    })
                     .children(top_nav),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .w_full()
                     .pt(px(10.0))
                     .border_t_1()

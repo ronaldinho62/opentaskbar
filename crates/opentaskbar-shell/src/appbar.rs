@@ -12,11 +12,14 @@
 //! currently wired `ABN_*` dispatcher.
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Shell::{APPBARDATA, SHAppBarMessage};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BOTTOM, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageTimeoutW, SetWindowPos,
+};
 
 use opentaskbar_core::log;
 
@@ -79,6 +82,68 @@ pub fn pin_rect_to_edge(mut rect: RECT, edge: u32, requested: RECT) -> RECT {
 }
 
 static NOTIFICATION_GATE: AtomicU32 = AtomicU32::new(0);
+static SHELL_TRAY_SPY_HWND: AtomicUsize = AtomicUsize::new(0);
+
+/// Registers (or clears with `0`) the community `live_tray` forwarding spy
+/// window so [`send`] can temporarily lower it behind Explorer's real
+/// `Shell_TrayWnd` while `SHAppBarMessage` runs.
+///
+/// `SHAppBarMessage` resolves `FindWindowW("Shell_TrayWnd", NULL)` and
+/// allocates `SHAllocShared` handles for that window's PID. When our hidden
+/// spy sits above Explorer in Z-order, `SHAppBarMessage` targets OpenTaskbar's
+/// PID instead of Explorer's, causing `ABM_QUERYPOS`/`ABM_SETPOS` to fail to
+/// transfer `APPBARDATA` and leaving the desktop work area unreserved.
+pub fn set_shell_tray_spy_hwnd(hwnd: usize) {
+    SHELL_TRAY_SPY_HWND.store(hwnd, Ordering::Release);
+}
+
+struct SpyYieldGuard {
+    hwnd: usize,
+}
+
+impl SpyYieldGuard {
+    fn enter() -> Self {
+        let hwnd = SHELL_TRAY_SPY_HWND.load(Ordering::Acquire);
+        if hwnd != 0 {
+            // SAFETY: `hwnd` is our own hidden live-tray spy window registered
+            // via `set_shell_tray_spy_hwnd`; moving it to `HWND_BOTTOM` ensures
+            // `FindWindowW("Shell_TrayWnd")` inside `SHAppBarMessage` reaches
+            // Explorer directly.
+            unsafe {
+                SetWindowPos(
+                    hwnd as HWND,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+        Self { hwnd }
+    }
+}
+
+impl Drop for SpyYieldGuard {
+    fn drop(&mut self) {
+        if self.hwnd != 0 && SHELL_TRAY_SPY_HWND.load(Ordering::Acquire) == self.hwnd {
+            // SAFETY: restores our own hidden live-tray spy window above
+            // Explorer after `SHAppBarMessage` completes.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd as HWND,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
 
 /// True while an AppBar call is in flight. A future callback WndProc should
 /// check this and defer `ABN_*` work instead of handling it inline.
@@ -168,20 +233,41 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
     let sequence = log::next_sequence();
     let result = {
         let _scope = NotificationScope::suspend();
+        let _spy_yield = SpyYieldGuard::enter();
         // SAFETY: properly sized `APPBARDATA`, sent on the caller's UI thread.
         unsafe { SHAppBarMessage(message, data) }
     };
 
-    log::event(
-        "AppBarMessage",
-        &[
-            ("seq", sequence.to_string()),
-            ("reason", reason.to_owned()),
-            ("message", message.to_string()),
-            ("result", result.to_string()),
-            ("pid", taskbar.pid.to_string()),
-        ],
-    );
+    if matches!(message, ABM_QUERYPOS | ABM_SETPOS) {
+        log::event(
+            "AppBarMessage",
+            &[
+                ("seq", sequence.to_string()),
+                ("reason", reason.to_owned()),
+                ("message", message.to_string()),
+                ("result", result.to_string()),
+                ("pid", taskbar.pid.to_string()),
+                (
+                    "rc",
+                    format!(
+                        "{},{},{},{}",
+                        data.rc.left, data.rc.top, data.rc.right, data.rc.bottom
+                    ),
+                ),
+            ],
+        );
+    } else {
+        log::event(
+            "AppBarMessage",
+            &[
+                ("seq", sequence.to_string()),
+                ("reason", reason.to_owned()),
+                ("message", message.to_string()),
+                ("result", result.to_string()),
+                ("pid", taskbar.pid.to_string()),
+            ],
+        );
+    }
     result
 }
 

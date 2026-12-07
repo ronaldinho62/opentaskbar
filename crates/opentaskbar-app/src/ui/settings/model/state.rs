@@ -192,6 +192,7 @@ impl SettingsView {
             startup_enabled,
             startup_status: startup_error.map(loc::t).unwrap_or_default(),
             scroll_handle,
+            sidebar_scroll_handle: ScrollHandle::new(),
             scrollbar_drag: None,
             highlight_row: deep_link_widget.map(|id| format!("widget-{id}")),
             scroll_anchor,

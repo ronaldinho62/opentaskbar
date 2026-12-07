@@ -888,6 +888,7 @@ pub struct SettingsView {
     /// Localized error key from the last startup write/read (empty when both succeeded).
     pub startup_status: String,
     pub scroll_handle: ScrollHandle,
+    pub sidebar_scroll_handle: ScrollHandle,
     pub(crate) scrollbar_drag: Option<(f32, f32)>,
     /// Row targeted by the most recent Settings search result. Rendered with a transient
     /// highlight and used to select which row receives the scroll anchor.

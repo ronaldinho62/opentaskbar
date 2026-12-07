@@ -74,3 +74,11 @@ fn state_verification_compares_supported_bits_and_probe_is_250ms() {
     assert!(!state_matches(0, 2));
     assert_eq!(EXPLORER_PROBE_TIMEOUT_MS, 250);
 }
+
+#[test]
+fn shell_tray_spy_hwnd_registers_and_clears() {
+    set_shell_tray_spy_hwnd(0x1234);
+    assert_eq!(SHELL_TRAY_SPY_HWND.load(Ordering::Acquire), 0x1234);
+    set_shell_tray_spy_hwnd(0);
+    assert_eq!(SHELL_TRAY_SPY_HWND.load(Ordering::Acquire), 0);
+}

@@ -431,6 +431,7 @@ unsafe extern "system" fn spy_wnd_proc(
             let name = wide(TASKBAND_PROP);
             // SAFETY: a window's properties must be removed before it is destroyed.
             unsafe { RemovePropW(hwnd, name.as_ptr()) };
+            opentaskbar_shell::appbar::set_shell_tray_spy_hwnd(0);
             // SAFETY: exits the spy thread's `GetMessageW` loop.
             unsafe { PostQuitMessage(0) };
             0
@@ -511,12 +512,14 @@ fn run_spy_thread() {
     }
 
     SPY_HWND.store(hwnd as usize, Ordering::Release);
+    opentaskbar_shell::appbar::set_shell_tray_spy_hwnd(hwnd as usize);
     if STOP_REQUESTED.load(Ordering::Acquire) {
         // `stop()` raced ahead of `CreateWindowExW`; tear down immediately
         // instead of entering `GetMessageW` and deadlocking `thread.join()`.
         // SAFETY: destroying our own window on its owning thread.
         unsafe { DestroyWindow(hwnd) };
         SPY_HWND.store(0, Ordering::Release);
+        opentaskbar_shell::appbar::set_shell_tray_spy_hwnd(0);
         if atom != 0 {
             // SAFETY: unregister our class after our window has been destroyed.
             unsafe { UnregisterClassW(class_name.as_ptr(), hinstance) };
