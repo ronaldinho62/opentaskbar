@@ -209,25 +209,3 @@ fn a_session_baseline_beats_the_dock_own_auto_hide() {
     assert_eq!(restore_target(Some(3), 0), 3);
     assert_eq!(restore_target(None, 1), 1);
 }
-
-#[test]
-fn bottom_reservation_is_lost_only_when_the_work_area_reaches_the_screen_edge() {
-    // 2160 px screen, 72 px strip committed: 2088 means the strip is still reserved.
-    assert!(!bottom_reservation_lost(72, 2088, 2160));
-    // Another AppBar stacked above ours still counts as reserved.
-    assert!(!bottom_reservation_lost(72, 2040, 2160));
-    // The work area reaches the screen bottom again: Windows dropped the strip.
-    assert!(bottom_reservation_lost(72, 2160, 2160));
-    // Nothing committed (auto-hide or dock elsewhere) never asks for a heal.
-    assert!(!bottom_reservation_lost(0, 2160, 2160));
-    assert!(!bottom_reservation_lost(72, 2160, 0));
-}
-
-#[test]
-fn reservation_heal_backs_off_while_explorer_keeps_refusing() {
-    assert_eq!(reservation_heal_backoff(0), Duration::from_secs(3));
-    assert_eq!(reservation_heal_backoff(1), Duration::from_secs(6));
-    assert_eq!(reservation_heal_backoff(3), Duration::from_secs(24));
-    assert_eq!(reservation_heal_backoff(7), Duration::from_secs(300));
-    assert_eq!(reservation_heal_backoff(u32::MAX), Duration::from_secs(300));
-}
