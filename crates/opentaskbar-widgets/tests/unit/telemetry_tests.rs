@@ -250,7 +250,7 @@ fn weather_refresh_resets_loading_on_spawn_failure_and_keeps_loading_on_success(
 
     // Spawn failure must clear `loading` so future refreshes are not wedged.
     let mut attempts = 0usize;
-    refresh_weather_with_spawner(&cache, "Ankara", false, |name, _work| {
+    refresh_weather_with_spawner(&cache, "Ankara", None, false, |name, _work| {
         assert_eq!(name, "opentaskbar-weather");
         attempts += 1;
         Err(std::io::Error::other("simulated thread spawn failure"))
@@ -264,7 +264,7 @@ fn weather_refresh_resets_loading_on_spawn_failure_and_keeps_loading_on_success(
     assert_eq!(requested_city, "Ankara");
 
     // Subsequent retry after spawn failure must be allowed and keep `loading == true` while in flight.
-    refresh_weather_with_spawner(&cache, "Ankara", false, |_name, _work| {
+    refresh_weather_with_spawner(&cache, "Ankara", None, false, |_name, _work| {
         attempts += 1;
         Ok(())
     });
@@ -272,7 +272,7 @@ fn weather_refresh_resets_loading_on_spawn_failure_and_keeps_loading_on_success(
     assert!(cache.lock().unwrap().loading);
 
     // While in flight, a concurrent call must be coalesced without spawning another worker.
-    refresh_weather_with_spawner(&cache, "Ankara", true, |_name, _work| {
+    refresh_weather_with_spawner(&cache, "Ankara", None, true, |_name, _work| {
         attempts += 1;
         Ok(())
     });
@@ -632,4 +632,71 @@ fn keyboard_pick_also_switches_our_own_foreground_flyout() {
     // No foreground window or unknown owner.
     assert!(!own_foreground_takes_layout(0, 0x100, 42, 42));
     assert!(!own_foreground_takes_layout(0x200, 0x100, 0, 0));
+}
+
+#[test]
+fn place_search_lists_each_place_with_the_areas_it_belongs_to() {
+    let path = build_place_search_path("Kadıköy", Some("tr"), "tr");
+    assert!(path.starts_with("/v1/search?count=100&"), "{path}");
+    assert!(path.ends_with("&countryCode=TR"), "{path}");
+    assert!(!build_place_search_path("Moda", None, "en").contains("countryCode"));
+
+    let body = r#"{"results":[
+        {"name":"Moda","latitude":40.98,"longitude":29.03,"admin1":"İstanbul","admin2":"Kadıköy"},
+        {"name":"Kadıköy","latitude":40.99,"longitude":29.02,"admin1":"İstanbul","admin2":"Kadıköy"},
+        {"name":"Ankara","latitude":39.92,"longitude":32.85,"admin1":"Ankara"},
+        {"name":"","latitude":1.0,"longitude":1.0},
+        {"name":"No coordinates"}
+    ]}"#;
+    let places = parse_place_suggestions(body, "");
+    let labels: Vec<String> = places.iter().map(PlaceSuggestion::label).collect();
+    // No city: district seats first, then the search order.
+    assert_eq!(
+        labels,
+        ["Kadıköy — İstanbul", "Moda — Kadıköy, İstanbul", "Ankara"]
+    );
+    assert_eq!(places[1].to_place().latitude, 40.98);
+    assert_eq!(parse_place_suggestions("not json", ""), []);
+}
+
+#[test]
+fn place_search_puts_the_selected_citys_district_ahead_of_bigger_villages() {
+    // Open-Meteo's own order for "Kadıköy": villages first, İstanbul's district 26th.
+    let body = r#"{"results":[
+        {"name":"Kadıköy","latitude":40.62,"longitude":29.22,"feature_code":"PPL","admin1":"Yalova","admin2":"Yalova","population":2741},
+        {"name":"Kadıköy","latitude":41.14,"longitude":28.36,"feature_code":"PPL","admin1":"İstanbul","admin2":"Silivri","population":1454},
+        {"name":"Kadıköy Burnu","latitude":40.99,"longitude":29.02,"feature_code":"CAPE","admin1":"İstanbul","admin2":"Kadıköy"},
+        {"name":"Kadıköy","latitude":40.98,"longitude":29.08,"feature_code":"PPL","admin1":"İstanbul","admin2":"Kadıköy"}
+    ]}"#;
+    let labels: Vec<String> = parse_place_suggestions(body, "Istanbul")
+        .iter()
+        .map(PlaceSuggestion::label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Kadıköy — İstanbul",
+            "Kadıköy — Silivri, İstanbul",
+            "Kadıköy — Yalova"
+        ]
+    );
+}
+
+#[test]
+fn a_weather_place_changes_the_request_key_of_its_city() {
+    let place = opentaskbar_core::settings::WeatherPlace {
+        name: "Kadıköy".to_owned(),
+        latitude: 40.99,
+        longitude: 29.02,
+    };
+    assert_eq!(
+        weather_request_key(" İstanbul, Turkey ", None),
+        "İstanbul, Turkey"
+    );
+    assert_eq!(
+        weather_request_key("İstanbul, Turkey", Some(&place)),
+        "İstanbul, Turkey @40.9900,29.0200"
+    );
+    // No city means no request at all, whatever the place.
+    assert_eq!(weather_request_key("", Some(&place)), "");
 }

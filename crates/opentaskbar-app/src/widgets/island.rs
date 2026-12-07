@@ -2612,7 +2612,12 @@ impl WidgetRuntime {
                 true
             }
             ("weather", "refresh") => {
-                telemetry::refresh_weather(&self.weather, &settings.weather_city, true);
+                telemetry::refresh_weather(
+                    &self.weather,
+                    &settings.weather_city,
+                    settings.weather_place.as_ref(),
+                    true,
+                );
                 self.weather_retry_at = Some(Instant::now() + Duration::from_secs(30 * 60));
                 true
             }

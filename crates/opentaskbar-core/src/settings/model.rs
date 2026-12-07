@@ -790,6 +790,32 @@ pub fn canonicalize_widget_token(item: &str) -> String {
     format!("widget:{}", canonical_widget_setting_id(id))
 }
 
+/// A precise weather location inside `DockSettings::weather_city`, such as a
+/// district of a large city or a detected position. The forecast is read for
+/// these coordinates instead of the geocoded city centre.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct WeatherPlace {
+    /// Short label shown on the Weather chip, e.g. `Kadıköy`.
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl WeatherPlace {
+    /// A usable place: a short non-empty name and finite, in-range coordinates.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let name = self.name.trim();
+        !name.is_empty()
+            && name.len() <= 80
+            && self.latitude.is_finite()
+            && self.longitude.is_finite()
+            && (-90.0..=90.0).contains(&self.latitude)
+            && (-180.0..=180.0).contains(&self.longitude)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct DockAppGroup {
@@ -986,6 +1012,10 @@ pub struct DockSettings {
     #[serde(alias = "Widgets", deserialize_with = "deserialize_null_default")]
     pub enabled_widgets: Vec<String>,
     pub weather_city: String,
+    /// A district or detected position inside `weather_city`; `None` reads the
+    /// forecast for the city itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_place: Option<WeatherPlace>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub supabase_project_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1300,6 +1330,7 @@ impl Default for DockSettings {
             show_system_stats_widget: false,
             enabled_widgets: Vec::new(),
             weather_city: String::new(),
+            weather_place: None,
             supabase_project_ref: String::new(),
             leetcode_username: String::new(),
             calendar_ics_path: String::new(),

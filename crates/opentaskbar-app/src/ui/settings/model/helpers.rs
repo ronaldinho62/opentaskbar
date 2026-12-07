@@ -1172,6 +1172,13 @@ pub struct SettingsView {
     pub city_picker: SearchableDropdownState,
     pub country_picker_focus: FocusHandle,
     pub city_picker_focus: FocusHandle,
+    /// District / neighbourhood search under the city picker.
+    pub place_picker: SearchableDropdownState,
+    pub place_picker_focus: FocusHandle,
+    /// Results of the latest place search, for the place picker's options.
+    pub(crate) weather_place_results: Vec<crate::widgets::telemetry::PlaceSuggestion>,
+    /// Bumped on every keystroke so only the newest place search lands.
+    pub(crate) weather_place_search_generation: u64,
     pub(crate) weather_location_detection: WeatherLocationDetection,
     pub(crate) weather_location_generation: u64,
     pub weather_reload_generation: u64,

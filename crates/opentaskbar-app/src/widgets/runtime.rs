@@ -1278,7 +1278,12 @@ impl WidgetRuntime {
             let can_fetch = self.weather_retry_at.is_none_or(|at| now >= at);
             if can_fetch {
                 let had_data = self.weather.lock().is_ok_and(|g| !g.temp_c.is_empty());
-                telemetry::refresh_weather(&self.weather, &settings.weather_city, false);
+                telemetry::refresh_weather(
+                    &self.weather,
+                    &settings.weather_city,
+                    settings.weather_place.as_ref(),
+                    false,
+                );
                 self.weather_retry_at = if had_data {
                     Some(now + std::time::Duration::from_secs(30 * 60))
                 } else {

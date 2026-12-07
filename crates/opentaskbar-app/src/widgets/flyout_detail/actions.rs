@@ -2041,7 +2041,12 @@ impl WidgetRuntime {
                 let snap = self.weather.lock().map(|g| g.clone()).unwrap_or_default();
                 let spec = Self::weather_spec(&snap, settings, is_dark);
                 if show_primary(spec) == Some(1) {
-                    telemetry::refresh_weather(&self.weather, &settings.weather_city, true);
+                    telemetry::refresh_weather(
+                        &self.weather,
+                        &settings.weather_city,
+                        settings.weather_place.as_ref(),
+                        true,
+                    );
                     self.weather_retry_at =
                         Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
                 }

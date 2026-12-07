@@ -123,6 +123,37 @@ pub fn urlencode_query(s: &str) -> String {
     out
 }
 
+/// One result of the Weather settings place search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaceSuggestion {
+    pub name: String,
+    /// Larger areas the place belongs to, e.g. `Kadıköy, İstanbul`; may be empty.
+    pub area: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl PlaceSuggestion {
+    /// Picker label: `Moda — Kadıköy, İstanbul`, or just the name.
+    #[must_use]
+    pub fn label(&self) -> String {
+        if self.area.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} — {}", self.name, self.area)
+        }
+    }
+
+    #[must_use]
+    pub fn to_place(&self) -> opentaskbar_core::settings::WeatherPlace {
+        opentaskbar_core::settings::WeatherPlace {
+            name: self.name.clone(),
+            latitude: self.latitude,
+            longitude: self.longitude,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeoLocationMatch {
     pub name: String,
@@ -313,8 +344,146 @@ pub(super) fn is_current_weather_request(cache: &mut WeatherCache, city: &str) -
     }
 }
 
-pub fn refresh_weather(cache: &Arc<Mutex<WeatherCache>>, city: &str, force: bool) {
-    refresh_weather_with_spawner(cache, city, force, |name, work| {
+/// Districts and neighbourhoods offered by the Weather settings place search.
+pub const PLACE_SEARCH_LIMIT: usize = 10;
+/// Places requested from Open-Meteo before ranking: its own order puts small
+/// villages ahead of a big city's district of the same name (Kadıköy is 26th).
+const PLACE_SEARCH_FETCH: usize = 100;
+
+/// Open-Meteo search for places named like `query`, optionally limited to one
+/// country (ISO alpha-2), in the UI language.
+#[must_use]
+pub fn build_place_search_path(query: &str, country_code: Option<&str>, lang: &str) -> String {
+    let mut path = format!(
+        "/v1/search?count={PLACE_SEARCH_FETCH}&format=json&language={lang}&name={}",
+        urlencode_query(query.trim())
+    );
+    if let Some(code) = country_code.filter(|code| code.len() == 2) {
+        path.push_str("&countryCode=");
+        path.push_str(&code.to_ascii_uppercase());
+    }
+    path
+}
+
+/// Sort key of a place search result: outside the city, not a district seat,
+/// then the larger population first.
+type PlaceRank = (bool, bool, std::cmp::Reverse<u64>);
+
+/// Populated places from an Open-Meteo search payload, each with the larger
+/// areas it belongs to (`Moda` → `Kadıköy, İstanbul`) so equal names stay
+/// apart. Places in `city` come first, district seats (a place named like its
+/// district) before villages, then by population; the best
+/// [`PLACE_SEARCH_LIMIT`] are kept.
+#[must_use]
+pub fn parse_place_suggestions(body: &str, city: &str) -> Vec<PlaceSuggestion> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(results) = root.get("results").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let city = opentaskbar_core::text::fold_search_text(city.trim());
+    let mut ranked: Vec<(PlaceRank, PlaceSuggestion)> = results
+        .iter()
+        .filter(|entry| {
+            // Capes, hills and other features are no place to read a forecast for.
+            entry
+                .get("feature_code")
+                .and_then(|v| v.as_str())
+                .is_none_or(|code| code.starts_with("PPL") || code.starts_with("ADM"))
+        })
+        .filter_map(|entry| {
+            let text = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            };
+            let name = text("name")?;
+            let latitude = entry.get("latitude")?.as_f64()?;
+            let longitude = entry.get("longitude")?.as_f64()?;
+            let mut areas: Vec<&str> = Vec::new();
+            for key in ["admin2", "admin1"] {
+                if let Some(area) = text(key)
+                    && !area.eq_ignore_ascii_case(name)
+                    && !areas.iter().any(|a| a.eq_ignore_ascii_case(area))
+                {
+                    areas.push(area);
+                }
+            }
+            let folded = |key: &str| text(key).map(opentaskbar_core::text::fold_search_text);
+            let in_city = !city.is_empty()
+                && [folded("admin1"), folded("admin2")]
+                    .into_iter()
+                    .flatten()
+                    .any(|area| area == city);
+            let seat = text("admin2").is_some_and(|area| area.eq_ignore_ascii_case(name));
+            let population = entry
+                .get("population")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let rank = (!in_city, !seat, std::cmp::Reverse(population));
+            Some((
+                rank,
+                PlaceSuggestion {
+                    name: name.to_owned(),
+                    area: areas.join(", "),
+                    latitude,
+                    longitude,
+                },
+            ))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked
+        .into_iter()
+        .map(|(_, place)| place)
+        .take(PLACE_SEARCH_LIMIT)
+        .collect()
+}
+
+/// Searches Open-Meteo for places named like `query` (blocking; call off the UI thread).
+#[must_use]
+pub fn search_places(
+    query: &str,
+    country_code: Option<&str>,
+    city: &str,
+    lang: &str,
+) -> Vec<PlaceSuggestion> {
+    if query.trim().chars().count() < 2 {
+        return Vec::new();
+    }
+    let path = build_place_search_path(query, country_code, lang);
+    winhttp_get("geocoding-api.open-meteo.com", &path, &[])
+        .filter(|(status, _)| *status == 200)
+        .map(|(_, body)| parse_place_suggestions(&body, city))
+        .unwrap_or_default()
+}
+
+/// Cache key of a weather request: the city label, plus the coordinates of a
+/// precise place so picking another district of the same city refetches.
+#[must_use]
+pub fn weather_request_key(
+    city: &str,
+    place: Option<&opentaskbar_core::settings::WeatherPlace>,
+) -> String {
+    let city = city.trim();
+    match place {
+        Some(place) if !city.is_empty() => {
+            format!("{city} @{:.4},{:.4}", place.latitude, place.longitude)
+        }
+        _ => city.to_owned(),
+    }
+}
+
+pub fn refresh_weather(
+    cache: &Arc<Mutex<WeatherCache>>,
+    city: &str,
+    place: Option<&opentaskbar_core::settings::WeatherPlace>,
+    force: bool,
+) {
+    refresh_weather_with_spawner(cache, city, place, force, |name, work| {
         std::thread::Builder::new()
             .name(name)
             .spawn(work)
@@ -325,6 +494,7 @@ pub fn refresh_weather(cache: &Arc<Mutex<WeatherCache>>, city: &str, force: bool
 pub(crate) fn refresh_weather_with_spawner<S>(
     cache: &Arc<Mutex<WeatherCache>>,
     city: &str,
+    place: Option<&opentaskbar_core::settings::WeatherPlace>,
     force: bool,
     spawn: S,
 ) where
@@ -338,7 +508,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
         return;
     }
     let should = if let Ok(mut g) = cache.lock() {
-        let changed = set_requested_city(&mut g, city);
+        let changed = set_requested_city(&mut g, &weather_request_key(city, place));
         let stale = g.last_fetch.is_none_or(|t| t.elapsed().as_secs() >= 1800);
         if !g.loading && (force || stale || changed) {
             g.loading = true;
@@ -354,6 +524,14 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     }
     let worker_cache = Arc::clone(cache);
     let city_owned = city.to_owned();
+    // A district or detected position skips geocoding the city name.
+    let place = place.filter(|place| place.is_valid()).map(|place| {
+        (
+            place.name.trim().to_owned(),
+            place.latitude,
+            place.longitude,
+        )
+    });
     let lang_prefix = loc::language()
         .split(['-', '_'])
         .next()
@@ -363,12 +541,15 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     let spawned = spawn(
         "opentaskbar-weather".into(),
         Box::new(move || {
-            let (geo_path, country_hint) = build_weather_geocode_path(&city_owned, &lang_prefix);
-            let geo = winhttp_get("geocoding-api.open-meteo.com", &geo_path, &[])
-                .filter(|(st, _)| *st == 200)
-                .and_then(|(_, body)| {
-                    select_geocode_result(&body, &city_owned, country_hint.as_deref())
-                });
+            let geo = place.or_else(|| {
+                let (geo_path, country_hint) =
+                    build_weather_geocode_path(&city_owned, &lang_prefix);
+                winhttp_get("geocoding-api.open-meteo.com", &geo_path, &[])
+                    .filter(|(st, _)| *st == 200)
+                    .and_then(|(_, body)| {
+                        select_geocode_result(&body, &city_owned, country_hint.as_deref())
+                    })
+            });
 
             let parsed = geo.and_then(|(place_name, lat, lon)| {
                 let fc_path = format!(

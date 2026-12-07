@@ -2186,3 +2186,44 @@ fn taskbar_replacement_answer_round_trips_and_stops_prompting() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn weather_place_is_optional_and_invalid_coordinates_are_dropped_on_load() {
+    let place = |latitude: f64, longitude: f64| WeatherPlace {
+        name: "Kadıköy".to_owned(),
+        latitude,
+        longitude,
+    };
+    assert!(place(40.99, 29.02).is_valid());
+    assert!(!place(91.0, 29.02).is_valid());
+    assert!(!place(40.99, f64::NAN).is_valid());
+    assert!(
+        !WeatherPlace {
+            name: "  ".to_owned(),
+            ..place(40.99, 29.02)
+        }
+        .is_valid()
+    );
+
+    // Older settings files have no place; the default writes none either.
+    assert_eq!(DockSettings::default().weather_place, None);
+    let json = serde_json::to_string(&DockSettings::default()).unwrap();
+    assert!(!json.contains("WeatherPlace"), "{json}");
+
+    let dir = temp_dir("weather-place");
+    let path = dir.join("settings.json");
+    let mut settings = DockSettings {
+        weather_city: "İstanbul, Turkey".to_owned(),
+        weather_place: Some(place(40.99, 29.02)),
+        ..DockSettings::default()
+    };
+    fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(
+        try_load_from(&path).unwrap().weather_place,
+        Some(place(40.99, 29.02))
+    );
+    settings.weather_place = Some(place(140.0, 29.02));
+    fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+    assert_eq!(try_load_from(&path).unwrap().weather_place, None);
+    let _ = fs::remove_dir_all(&dir);
+}

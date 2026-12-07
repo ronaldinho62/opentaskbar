@@ -719,6 +719,7 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.icon_container_opacity = settings.icon_container_opacity.clamp(0.0, 1.0);
     settings.glass_noise = settings.glass_noise.clamp(0.0, 1.0);
     settings.glass_readability = settings.glass_readability.clamp(0.0, 1.0);
+    settings.weather_place = settings.weather_place.take().filter(WeatherPlace::is_valid);
     settings.ui_font_size = settings.ui_font_size.clamp(9.0, 24.0);
     let errors = settings.validate();
     if errors.is_empty() {

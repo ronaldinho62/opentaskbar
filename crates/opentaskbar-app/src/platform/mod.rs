@@ -19,12 +19,31 @@ pub mod launcher_compat;
 pub mod country_city {
     pub use opentaskbar_platform::country_city::*;
 
-    /// Resolves an explicit location fix off the UI thread.
-    pub fn resolve_detected_location(sample: GeolocationSample) -> Option<(String, String)> {
-        sample.resolve_with(|lat, lon, lang| {
+    /// Resolves an explicit location fix off the UI thread into `(country, city)`
+    /// plus the fix itself as a precise weather place, when its coordinates are usable.
+    pub fn resolve_detected_location(
+        sample: GeolocationSample,
+    ) -> Option<(
+        String,
+        String,
+        Option<opentaskbar_core::settings::WeatherPlace>,
+    )> {
+        let (country, city) = sample.resolve_with(|lat, lon, lang| {
             crate::widgets::telemetry::reverse_geocode(lat, lon, lang)
                 .map(|geo| (geo.country, geo.name))
-        })
+        })?;
+        let place = opentaskbar_core::settings::WeatherPlace {
+            name: city.clone(),
+            latitude: sample.latitude,
+            longitude: sample.longitude,
+        };
+        // Some civic-address providers report no position (0, 0).
+        let has_fix = place.latitude != 0.0 || place.longitude != 0.0;
+        Some((
+            country,
+            city,
+            (has_fix && place.is_valid()).then_some(place),
+        ))
     }
 }
 

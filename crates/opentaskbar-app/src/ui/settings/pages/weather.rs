@@ -3,6 +3,7 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
 use crate::ui::settings::*;
+use opentaskbar_core::settings::WeatherPlace;
 
 pub(crate) fn weather_picker_selection(settings: &DockSettings) -> (String, Vec<String>, usize) {
     let city_label = settings.weather_city.trim();
@@ -106,12 +107,122 @@ impl SettingsView {
             return;
         };
         self.reset_weather_location_detection();
-        self.settings.weather_city = if self.weather_country.is_empty() {
+        let next = if self.weather_country.is_empty() {
             city
         } else {
             format!("{city}, {}", self.weather_country)
         };
+        if next != self.settings.weather_city {
+            // A district belongs to the city it was picked in.
+            self.settings.weather_place = None;
+            self.weather_place_results.clear();
+        }
+        self.settings.weather_city = next;
         self.auto_save(cx);
+    }
+
+    /// Searches districts and neighbourhoods for the place picker's query, a
+    /// moment after the last keystroke, in the selected country.
+    pub(crate) fn search_weather_places(&mut self, cx: &mut Context<Self>) {
+        self.weather_place_search_generation = self.weather_place_search_generation.wrapping_add(1);
+        let generation = self.weather_place_search_generation;
+        let query = self.place_picker.query.trim().to_owned();
+        if query.chars().count() < 2 {
+            self.weather_place_results.clear();
+            return;
+        }
+        let country_code = country_city::country_code_for(&self.weather_country);
+        let city = self
+            .weather_cities
+            .get(self.weather_city_index)
+            .cloned()
+            .unwrap_or_default();
+        let lang = loc::language()
+            .split(['-', '_'])
+            .next()
+            .filter(|part| part.len() == 2)
+            .unwrap_or("en")
+            .to_ascii_lowercase();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let current = this.update(cx, |view, _| {
+                view.weather_place_search_generation == generation
+            });
+            if !matches!(current, Ok(true)) {
+                return;
+            }
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::widgets::telemetry::search_places(
+                        &query,
+                        country_code.as_deref(),
+                        &city,
+                        &lang,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.weather_place_search_generation == generation {
+                    view.weather_place_results = results;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn select_weather_place(&mut self, place: Option<WeatherPlace>, cx: &mut Context<Self>) {
+        self.reset_weather_location_detection();
+        self.settings.weather_place = place;
+        self.auto_save(cx);
+    }
+
+    /// "Whole city" first, then the saved place (until a search lists it) and
+    /// the latest search results.
+    fn weather_place_options(&self, cx: &mut Context<Self>) -> Vec<DropdownOption> {
+        let current = self.settings.weather_place.as_ref();
+        let same = |place: &WeatherPlace, latitude: f64, longitude: f64| {
+            (place.latitude - latitude).abs() < 1e-4 && (place.longitude - longitude).abs() < 1e-4
+        };
+        let mut entries: Vec<(String, bool, Option<WeatherPlace>)> =
+            vec![(loc::t("WeatherPlaceWholeCity"), current.is_none(), None)];
+        if let Some(place) = current
+            && !self
+                .weather_place_results
+                .iter()
+                .any(|result| same(place, result.latitude, result.longitude))
+        {
+            entries.push((place.name.clone(), true, Some(place.clone())));
+        }
+        for result in &self.weather_place_results {
+            let selected =
+                current.is_some_and(|place| same(place, result.latitude, result.longitude));
+            entries.push((result.label(), selected, Some(result.to_place())));
+        }
+        entries
+            .into_iter()
+            .map(|(label, selected, place)| {
+                let entity = cx.entity().downgrade();
+                DropdownOption {
+                    label: SharedString::from(label),
+                    flag_path: None,
+                    glyph: None,
+                    selected,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let place = place.clone();
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            this.place_picker.clear();
+                            this.select_weather_place(place, cx);
+                            cx.notify();
+                        });
+                    }),
+                }
+            })
+            .collect()
     }
 
     fn reset_weather_location_detection(&mut self) {
@@ -149,9 +260,11 @@ impl SettingsView {
                 if view.weather_location_generation != generation {
                     return;
                 }
-                if let Some((country, city)) = detected {
+                if let Some((country, city, place)) = detected {
                     view.settings.weather_city = format!("{city}, {country}");
                     view.sync_weather_picker(cx);
+                    // The exact fix, not the geocoded city centre.
+                    view.settings.weather_place = place;
                     view.weather_location_detection = WeatherLocationDetection::Applied;
                     view.auto_save(cx);
                 } else {
@@ -246,6 +359,14 @@ impl SettingsView {
                     }
                 },
             );
+        if let Some(place) = &self.settings.weather_place
+            && self
+                .weather_cities
+                .get(self.weather_city_index)
+                .is_some_and(|city| !place.name.eq_ignore_ascii_case(city))
+        {
+            label = format!("{} · {label}", place.name);
+        }
         match self.weather_location_detection {
             WeatherLocationDetection::Applied => {
                 label.push_str(" · ");
@@ -316,6 +437,8 @@ impl SettingsView {
             })
             .collect();
 
+        let place_opts = self.weather_place_options(cx);
+
         let unit_opts: Vec<DropdownOption> = [
             (TemperatureUnit::Celsius, "°C"),
             (TemperatureUnit::Fahrenheit, "°F"),
@@ -364,6 +487,20 @@ impl SettingsView {
                     t,
                     &self.city_picker_focus,
                     &city_opts,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            setting_row_desc(
+                t,
+                Some("\u{E819}"),
+                loc::t("WeatherPlace"),
+                loc::t("SettingDescWeatherPlace"),
+                self.make_searchable_dropdown(
+                    "weather-place",
+                    t,
+                    &self.place_picker_focus,
+                    &place_opts,
                     cx,
                 ),
             )
