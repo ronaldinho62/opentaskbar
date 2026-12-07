@@ -1372,16 +1372,20 @@ impl WidgetRuntime {
                     }
                 }
             }
+            // Zones follow `quick_settings_zone`: each radio toggle is followed by its
+            // picker chevron, then Night light and the full-flyout chevron.
             "quicksettings" => match sub {
                 Some(0) => loc::t_fmt(
                     "RadioWifiStatus",
                     &[&radio_label(self.wifi_on, self.radio_loading)],
                 ),
-                Some(1) => loc::t_fmt(
+                Some(1) => loc::t("QuickAvailableNetworks"),
+                Some(2) => loc::t_fmt(
                     "RadioBluetoothStatus",
                     &[&radio_label(self.bluetooth_on, self.radio_loading)],
                 ),
-                Some(2) => loc::t_fmt(
+                Some(3) => loc::t("BluetoothDevices"),
+                Some(4) => loc::t_fmt(
                     "NightLightStatus",
                     &[&if self.night_light_on {
                         loc::t("QuickOn")
@@ -1389,7 +1393,7 @@ impl WidgetRuntime {
                         loc::t("QuickOff")
                     }],
                 ),
-                Some(3) => loc::t("QuickSettingsPanel"),
+                Some(5) => loc::t("QuickSettingsPanel"),
                 _ => loc::t("WidgetQuickSettings").to_owned(),
             },
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
