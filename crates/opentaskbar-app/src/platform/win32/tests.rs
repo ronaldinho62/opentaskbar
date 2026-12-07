@@ -6,8 +6,8 @@ use super::{
     STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION, WS_THICKFRAME,
     WidgetContextAction, build_dock_menu_entries, dock_menu_entries, folder_stack_menu_entries,
     fullscreen_pid_on_monitor, fullscreen_scan_verdict, fullscreen_suppresses_dock,
-    invalidate_stale_jump_lists, is_borderless_fullscreen_candidate, jump_list_key,
-    map_context_action, map_widget_context_action, monitor_from_raw, order_monitors,
+    invalidate_stale_jump_lists, is_borderless_fullscreen_candidate, is_capture_app_overlay,
+    jump_list_key, map_context_action, map_widget_context_action, monitor_from_raw, order_monitors,
     record_fullscreen_step, widget_menu_entries,
 };
 use opentaskbar_core::i18n as loc;
@@ -651,4 +651,58 @@ fn fullscreen_scan_cache_is_shared_for_its_ttl_and_forced_rescans_bypass_it() {
     assert_eq!(scan_at(&mut cache, expired, false, 0), vec![(1, 0)]);
     let _ = scan_at;
     assert_eq!(scans, 3);
+}
+
+#[test]
+fn snipping_tool_capture_surface_counts_as_an_overlay_but_its_editor_does_not() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+    let mon = MonitorInfo {
+        handle: 1,
+        device_name: "DISPLAY1".to_owned(),
+        left: 0,
+        top: 0,
+        right: 3840,
+        bottom: 2160,
+        dpi_scale: 2.0,
+        is_primary: true,
+    };
+    let snip = r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool.exe";
+    // Win+Shift+S surface: topmost and covering the monitor (it keeps a caption style).
+    assert!(is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        false,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
+    // The editor left after a capture: a normal window, not topmost or monitor-sized.
+    assert!(!is_capture_app_overlay(
+        snip,
+        0,
+        false,
+        (200, 100, 1800, 1200),
+        &mon
+    ));
+    assert!(!is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        false,
+        (200, 100, 1800, 1200),
+        &mon
+    ));
+    assert!(!is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        true,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
+    // Other topmost fullscreen apps are not capture overlays.
+    assert!(!is_capture_app_overlay(
+        r"C:\Games\game.exe",
+        WS_EX_TOPMOST,
+        false,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
 }

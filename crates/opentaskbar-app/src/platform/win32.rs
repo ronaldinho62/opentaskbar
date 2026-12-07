@@ -1483,8 +1483,11 @@ fn fullscreen_pid_suppresses_dock(found_pid: u32) -> bool {
     if !foreground.is_null() {
         unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
     }
+    // The capture overlay runs in different hosts across Windows builds
+    // (`ScreenClippingHost.exe`, `SnippingTool.exe`), so it is recognized by its
+    // topmost borderless full-monitor surface, as the menu and flyout guards do.
     let foreground_is_screen_capture =
-        foreground_pid != found_pid && pid_is_screen_capture_exe(foreground_pid);
+        foreground_pid != found_pid && is_screen_capture_overlay_active_foreground();
     fullscreen_suppresses_dock(found_pid, foreground_pid, foreground_is_screen_capture)
 }
 
@@ -1587,6 +1590,10 @@ pub fn is_topmost_fullscreen_overlay(
     if cloaked || (ex_style & WS_EX_TOPMOST) == 0 || (style & WS_CAPTION) != 0 {
         return false;
     }
+    rect_covers_monitor(rect, monitor)
+}
+
+fn rect_covers_monitor(rect: (i32, i32, i32, i32), monitor: &MonitorInfo) -> bool {
     let tol = 4;
     rect.0 <= monitor.left + tol
         && rect.1 <= monitor.top + tol
@@ -1594,8 +1601,47 @@ pub fn is_topmost_fullscreen_overlay(
         && rect.3 >= monitor.bottom - tol
 }
 
-/// True when `pid` runs one of the screen-capture hosts of [`is_screen_capture_exe`].
-pub(crate) fn pid_is_screen_capture_exe(pid: u32) -> bool {
+/// True for the capture surface Snipping Tool draws in its own process on newer
+/// Windows builds (`Win+Shift+S`): a topmost window covering `monitor` that keeps a
+/// caption style, so [`is_topmost_fullscreen_overlay`] alone misses it. Only that
+/// window counts; the editor left in the foreground after a capture is neither
+/// topmost nor monitor-sized, so menus and flyouts leave capture mode with it.
+#[must_use]
+pub fn is_capture_app_overlay(
+    exe_path: &str,
+    ex_style: u32,
+    cloaked: bool,
+    rect: (i32, i32, i32, i32),
+    monitor: &MonitorInfo,
+) -> bool {
+    let file = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);
+    (file.eq_ignore_ascii_case("SnippingTool.exe") || file.eq_ignore_ascii_case("ScreenSketch.exe"))
+        && !cloaked
+        && (ex_style & WS_EX_TOPMOST) != 0
+        && rect_covers_monitor(rect, monitor)
+}
+
+/// Full image path of `pid`, if the process can be queried.
+fn process_image_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and
+    // the returned handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(handle);
+        (ok && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn pid_is_screen_capture_exe(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -1608,25 +1654,7 @@ pub(crate) fn pid_is_screen_capture_exe(pid: u32) -> bool {
     }) {
         return cached;
     }
-    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and
-    // the returned handle is closed before returning.
-    let is_cap = unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            false
-        } else {
-            let mut buf = [0u16; 260];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
-            CloseHandle(handle);
-            if ok && len > 0 {
-                let path = String::from_utf16_lossy(&buf[..len as usize]);
-                is_screen_capture_exe(&path)
-            } else {
-                false
-            }
-        }
-    };
+    let is_cap = process_image_path(pid).is_some_and(|path| is_screen_capture_exe(&path));
     LAST_CAPTURE_PID.with(|cell| cell.set((pid, is_cap)));
     is_cap
 }
@@ -1716,13 +1744,10 @@ fn capture_overlay_active(hwnd_val: usize, monitor: &MonitorInfo) -> bool {
         if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
             return false;
         }
-        is_topmost_fullscreen_overlay(
-            style,
-            ex_style,
-            cloaked,
-            (rc.left, rc.top, rc.right, rc.bottom),
-            monitor,
-        )
+        let rect = (rc.left, rc.top, rc.right, rc.bottom);
+        is_topmost_fullscreen_overlay(style, ex_style, cloaked, rect, monitor)
+            || process_image_path(pid)
+                .is_some_and(|path| is_capture_app_overlay(&path, ex_style, cloaked, rect, monitor))
     }
 }
 
