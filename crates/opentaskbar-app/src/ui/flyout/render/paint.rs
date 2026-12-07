@@ -785,7 +785,6 @@ impl FlyoutState<'_> {
                         ratio,
                         muted,
                         mute_id,
-                        device_id,
                         slider_id,
                         icon,
                         compact,
@@ -1017,7 +1016,7 @@ impl FlyoutState<'_> {
                             );
 
                             // The chevron only appears when the header really opens a device picker.
-                            if audio_slider_picker_id(*mute_id, *device_id).is_some() {
+                            if audio_slider_has_picker(*mute_id) {
                                 d2d.draw_glyph(
                                     '\u{E70D}',
                                     d2d_rect(

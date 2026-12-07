@@ -1018,7 +1018,6 @@
     "StickyNotesFull": "Можна зберігати не більше {0} нотаток.",
     "StickyNoteLinesFull": "Нотатка може мати не більше {0} рядків.",
     "StickyNotesSaveFailed": "Не вдалося зберегти нотатки.",
-    "QuickThemeResetHint": "Натисніть вибрану тему ще раз, щоб повернути стандартний вигляд.",
     "AlertBannerDismissHint": "Натисніть, щоб закрити",
     "ScreenshotInstantTitle": "Миттєвий знімок",
     "ScreenshotInstantSubtitle": "Зберегти екран у буфер обміну та Зображення",

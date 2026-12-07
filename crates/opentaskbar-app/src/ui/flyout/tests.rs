@@ -43,7 +43,6 @@ fn keyboard_actions_respect_target_type_and_live_slider_values() {
                 ratio: 0.5,
                 muted: false,
                 mute_id: 5,
-                device_id: None,
                 slider_id: 3,
                 icon: None,
                 compact: false,
@@ -122,7 +121,6 @@ fn audio_slider_section_emits_draggable_slider_targets() {
         ratio: 0.5,
         muted: false,
         mute_id: slider_id - 1,
-        device_id: None,
         slider_id,
         icon: None,
         compact,
@@ -149,40 +147,6 @@ fn audio_slider_section_emits_draggable_slider_targets() {
             "compact={compact}: missing mute hit target"
         );
     }
-}
-
-#[test]
-fn device_headers_use_their_own_id_or_the_audio_flyout_picker_ids() {
-    // Regression: Quick Settings (mute id 4) had no device header target, so its
-    // output device could not be changed. A section without its own id keeps the
-    // audio flyout's fixed picker ids (mute 1 -> 6, mute 3 -> 7).
-    let block = |mute_id: u32, device_id: Option<u32>| FlyoutBlock::AudioSliderSection {
-        label: "Volume".to_owned(),
-        device_name: "Speakers".to_owned(),
-        value_text: "50%".to_owned(),
-        ratio: 0.5,
-        muted: false,
-        mute_id,
-        device_id,
-        slider_id: 10,
-        icon: None,
-        compact: false,
-    };
-    let targets_of = |section: FlyoutBlock| {
-        let spec = FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 320.0,
-            blocks: vec![section],
-        };
-        layout_flyout(&spec, 320, 1.0).2
-    };
-    let ids = |section| targets_of(section).iter().map(|t| t.id).collect::<Vec<_>>();
-    assert_eq!(ids(block(4, Some(11))), [11, 4, 10]);
-    assert_eq!(ids(block(1, None)), [6, 1, 10]);
-    assert_eq!(ids(block(3, None)), [7, 3, 10]);
-    assert_eq!(ids(block(5, None)), [5, 10]);
 }
 
 #[test]

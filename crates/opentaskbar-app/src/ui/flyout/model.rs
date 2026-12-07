@@ -570,9 +570,6 @@ pub enum FlyoutBlock {
         ratio: f32,
         muted: bool,
         mute_id: u32,
-        /// Click id of the device header, which opens a device picker. `None` falls back to
-        /// the fixed picker ids of the audio flyout (see `audio_slider_picker_id`).
-        device_id: Option<u32>,
         slider_id: u32,
         icon: Option<FlyoutIcon>,
         compact: bool,

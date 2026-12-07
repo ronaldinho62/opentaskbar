@@ -823,20 +823,6 @@ impl SettingsView {
                     ),
                 )
                 .into_any_element(),
-                setting_row_desc(
-                    t,
-                    Some("\u{E767}"),
-                    loc::t("QuickSettingsWheelVolume"),
-                    loc::t("QuickSettingsWheelVolumeDescription"),
-                    self.extra_bool_switch(
-                        "sw-quick-wheel-volume",
-                        t,
-                        widgets::QUICK_SETTINGS_WHEEL_VOLUME_SETTING,
-                        false,
-                        cx,
-                    ),
-                )
-                .into_any_element(),
             ],
             "audio" => vec![
                 setting_row_desc(

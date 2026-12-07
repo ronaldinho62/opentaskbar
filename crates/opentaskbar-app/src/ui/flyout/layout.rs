@@ -475,17 +475,6 @@ pub const fn audio_slider_has_picker(mute_id: u32) -> bool {
     matches!(mute_id, 1 | 3)
 }
 
-/// Click id of an audio section's device header: its own `device_id`, else the audio
-/// flyout's fixed picker id for `mute_id`; `None` when the header opens nothing.
-#[must_use]
-pub const fn audio_slider_picker_id(mute_id: u32, device_id: Option<u32>) -> Option<u32> {
-    match device_id {
-        Some(id) => Some(id),
-        None if audio_slider_has_picker(mute_id) => Some(if mute_id == 1 { 6 } else { 7 }),
-        None => None,
-    }
-}
-
 #[must_use]
 pub fn audio_slider_track_bounds(pad: i32, content_w: i32, mute_sz: i32, dpi: f32) -> (i32, i32) {
     let s = |v: f32| (v * dpi).round() as i32;
@@ -919,7 +908,6 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
             FlyoutBlock::AudioSliderSection {
                 mute_id,
-                device_id,
                 slider_id,
                 compact,
                 ..
@@ -942,9 +930,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     y += audio_slider_section_height_px(true, dpi);
                 } else {
                     let card_top = y + s(21.0);
-                    if let Some(picker_id) = audio_slider_picker_id(*mute_id, *device_id) {
+                    if audio_slider_has_picker(*mute_id) {
                         targets.push(HitTarget::click(
-                            picker_id,
+                            if *mute_id == 1 { 6 } else { 7 },
                             rect_i32(pad, card_top, pad + content_w, card_top + s(30.0)),
                         ));
                     }
@@ -1241,7 +1229,6 @@ mod height_parity_tests {
             ratio: 0.5,
             muted: false,
             mute_id: id_base,
-            device_id: None,
             slider_id: id_base + 1,
             icon: None,
             compact,

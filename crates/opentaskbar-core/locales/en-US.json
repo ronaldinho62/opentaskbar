@@ -1018,7 +1018,6 @@
     "StickyNotesFull": "You can keep up to {0} notes.",
     "StickyNoteLinesFull": "A note can have up to {0} lines.",
     "StickyNotesSaveFailed": "The notes could not be saved.",
-    "QuickThemeResetHint": "Click the selected theme again to return to the default look.",
     "AlertBannerDismissHint": "Click to dismiss",
     "ScreenshotInstantTitle": "Instant Screenshot",
     "ScreenshotInstantSubtitle": "Capture screen directly to clipboard & Pictures",

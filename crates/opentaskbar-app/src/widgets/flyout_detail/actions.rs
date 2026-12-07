@@ -49,20 +49,11 @@ fn releasing_a_volume_slider_beeps_unless_the_output_is_muted() {
     assert_eq!(volume_feedback_beep(true), None);
 }
 
-/// Flyout click ID of the first "Quick Theme" pill; pills run `BASE..BASE + 6`, one per
-/// `crate::design::shell_style::featured_shell_presets()` entry (3 compact 2-wide rows).
-const QUICK_THEME_TILE_BASE: u32 = 300;
-/// Slider id of the Quick Settings master volume (also the opt-in wheel target).
-const QUICK_SETTINGS_VOLUME_SLIDER_ID: u32 = 10;
-/// Click id of the Quick Settings output-device header, which toggles the device picker.
-const QUICK_SETTINGS_DEVICE_ID: u32 = 11;
-/// Flyout click ID of the first output-device row in the Quick Settings picker.
-const QUICK_OUTPUT_DEVICE_BASE: u32 = 500;
-/// Most output devices the Quick Settings picker lists.
-const QUICK_OUTPUT_DEVICE_ROWS: usize = 32;
 /// Flyout click ID of the first keyboard-layout row in Quick Settings (one per installed layout;
 /// `GetKeyboardLayoutList` is read into a 16-entry buffer, so ids stay below `BASE + 16`).
 const QUICK_KEYBOARD_ROW_BASE: u32 = 400;
+/// Fork: Quick Settings volume wheel step (1%; upstream steps 5%).
+const QUICK_SETTINGS_WHEEL_STEP: f32 = 0.01;
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
 /// How long a flyout row pick is shown as active before the live layout is read again; covers
@@ -429,12 +420,6 @@ impl WidgetRuntime {
         }
         let border = BorderStyle::from_widget_settings(is_dark, settings);
         let mut options = flyout::FlyoutOptions::default().with_edge(edge);
-        if id == "quicksettings" && quick_settings_wheel_volume_enabled(settings) {
-            options = options.with_wheel_slider(
-                QUICK_SETTINGS_VOLUME_SLIDER_ID,
-                QUICK_SETTINGS_WHEEL_STEP as f32 / 100.0,
-            );
-        }
         if id == "brightness" {
             options =
                 options.with_wheel_any_slider(settings.brightness_wheel_step() as f32 / 100.0);
@@ -3384,338 +3369,199 @@ impl WidgetRuntime {
                 return false;
             }
             "quicksettings" => {
-                let mut settings_changed = false;
-                let mut device_picker = false;
                 let build_qs_spec =
-                    |runtime: &Self, settings: &DockSettings, device_picker: bool| {
-                        let change_error = runtime.radio_failed.then(|| {
-                            loc::t(if runtime.radio_denied {
-                                "QuickPermissionDenied"
-                            } else {
-                                "QuickChangeFailed"
-                            })
-                        });
-                        let (vol, muted) = get_audio_state();
+                    |runtime: &Self, qs_settings: &DockSettings, output_picker_open: bool| {
+                        let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
+                        let (out_vol, out_muted) = get_audio_state();
                         let out_name = telemetry::default_audio_device_name(false)
                             .unwrap_or_else(|| loc::t("Speakers"));
-                        let theme_label = match settings.theme {
-                            AppTheme::System => loc::t("ThemeSystem"),
-                            AppTheme::Dark => loc::t("Dark"),
-                            AppTheme::Light => loc::t("Light"),
-                        };
-                        // One-click theme switcher: the six featured presets as three compact
-                        // 2-wide `ButtonBar` rows (34 DIP each) instead of three tall 52 DIP
-                        // toggle tiles, so all six favorites stay above the fold without
-                        // scrolling. The active preset renders in the primary accent style;
-                        // click IDs stay `300..=305` and applying is unchanged.
-                        let theme_rows: Vec<FlyoutBlock> =
-                            crate::design::shell_style::featured_shell_presets()
-                                .enumerate()
-                                .map(|(index, preset)| {
-                                    let active =
-                                        settings.active_shell_preset.as_deref() == Some(preset.id);
-                                    (
-                                        QUICK_THEME_TILE_BASE + index as u32,
-                                        loc::t(preset.label_key),
-                                        active,
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .chunks(2)
-                                .map(|row| FlyoutBlock::ButtonBar(row.to_vec()))
-                                .collect();
-                        // Control Center tiles in rows of four: the dock's own toggles
-                        // and the Windows shortcuts. Only stateful toggles highlight ON.
-                        let mut blocks = vec![FlyoutBlock::IconBar {
-                            buttons: vec![
-                                (5, loc::t("WiFi"), 0xE701, runtime.wifi_on),
-                                (6, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
-                                (7, loc::t("NightLight"), 0xE708, runtime.night_light_on),
-                                (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
-                                (105, loc::t("QuickBrightness"), 0xE7F3, false),
-                                (107, loc::t("Battery"), 0xE7EF, false),
-                                (113, loc::t("QuickProject"), 0xEC15, false),
-                                (110, loc::t("Focus"), 0xE7ED, false),
-                                (1, loc::t("FocusMode"), 0xE890, settings.focus_mode),
-                                (
-                                    2,
-                                    loc::t("AutoHide"),
-                                    0xE70D,
-                                    settings.auto_hide != AutoHideMode::Disabled,
-                                ),
-                                (3, theme_label, 0xE790, settings.theme != AppTheme::System),
-                            ],
-                            columns: 4,
-                        }];
-                        // The tiles carry no state line, so radio problems get one here.
-                        if runtime.radio_unavailable {
-                            blocks.push(FlyoutBlock::Note(loc::t("QuickUnavailable")));
-                        } else if let Some(error) = change_error {
-                            blocks.push(FlyoutBlock::Note(error));
-                        }
-                        // The auto-hide tile cycles three modes, so name the active one.
-                        if let Some(mode) = match settings.auto_hide {
-                            AutoHideMode::Disabled => None,
-                            AutoHideMode::Smart => Some("AutoHideSmart"),
-                            AutoHideMode::Always => Some("AutoHideAlways"),
-                        } {
-                            blocks.push(FlyoutBlock::StatRow {
-                                label: loc::t("AutoHide"),
-                                value: loc::t(mode),
-                            });
-                        }
-                        blocks.extend([
+                        let mut blocks = vec![
+                            FlyoutBlock::IconBar {
+                                // One compact 3x3 grid: each control appears exactly once.
+                                buttons: vec![
+                                    (100, loc::t("WiFi"), 0xE701, runtime.wifi_on),
+                                    (101, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
+                                    (102, loc::t("NightLight"), 0xE708, runtime.night_light_on),
+                                    (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
+                                    (110, loc::t("Focus"), 0xE7ED, false),
+                                    (114, loc::t("QuickMobileHotspot"), 0xE704, false),
+                                    (113, loc::t("QuickProject"), 0xEC15, false),
+                                    (115, loc::t("QuickAccessibility"), 0xE776, false),
+                                    (120, loc::t("Microphone"), 0xE720, mic_muted),
+                                ],
+                                columns: 3,
+                            },
                             FlyoutBlock::Separator,
                             FlyoutBlock::AudioSliderSection {
-                                label: loc::t("Volume"),
+                                label: loc::t("AudioOutput"),
                                 device_name: out_name.clone(),
-                                value_text: if muted {
-                                    loc::t("AudioMuted")
+                                value_text: if out_muted {
+                                    format_percent(0)
                                 } else {
-                                    format_percent(vol)
+                                    format_percent(out_vol)
                                 },
-                                ratio: vol as f32 / 100.0,
-                                muted,
-                                mute_id: 4,
-                                device_id: Some(QUICK_SETTINGS_DEVICE_ID),
-                                slider_id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
+                                ratio: out_vol.min(100) as f32 / 100.0,
+                                muted: out_muted,
+                                mute_id: 1,
+                                slider_id: 2,
                                 icon: None,
                                 compact: false,
                             },
-                        ]);
-                        if device_picker {
-                            blocks.extend(
-                                audio_output_devices()
-                                    .iter()
-                                    .take(QUICK_OUTPUT_DEVICE_ROWS)
-                                    .enumerate()
-                                    .map(|(i, (_, name))| FlyoutBlock::BadgeRow {
-                                        id: QUICK_OUTPUT_DEVICE_BASE + i as u32,
-                                        code: "\u{E7F5}".to_owned(),
-                                        title: name.clone(),
-                                        active: name.eq_ignore_ascii_case(&out_name),
-                                    }),
-                            );
-                        }
-                        blocks.extend([
-                            FlyoutBlock::Separator,
-                            FlyoutBlock::StatRow {
-                                label: loc::t("QuickThemeSwitcher"),
+                        ];
+                        let devices = audio_output_devices();
+                        if output_picker_open && devices.len() > 1 {
+                            blocks.push(FlyoutBlock::StatRow {
+                                label: loc::t("AudioOutputDevices"),
                                 value: String::new(),
-                            },
-                        ]);
-                        if quick_settings_keyboard_layout_enabled(settings) {
-                            let layouts = telemetry::installed_keyboard_layouts();
-                            // A single layout has nothing to switch to.
-                            if layouts.len() >= 2 {
-                                // Directly below the volume section, above the theme switcher title.
-                                let at = blocks.len() - 1;
-                                let mut section = vec![FlyoutBlock::StatRow {
-                                    label: loc::t("WidgetKeyboardLayout"),
-                                    value: String::new(),
-                                }];
-                                section.extend(
-                                    runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
-                                );
-                                section.push(FlyoutBlock::Separator);
-                                blocks.splice(at..at, section);
+                            });
+                            for (index, (_, name)) in devices.iter().take(6).enumerate() {
+                                blocks.push(FlyoutBlock::BadgeRow {
+                                    id: 200 + index as u32,
+                                    code: "\u{E7F5}".to_owned(),
+                                    title: name.clone(),
+                                    active: name.eq_ignore_ascii_case(&out_name),
+                                });
                             }
                         }
-                        blocks.extend(theme_rows);
-                        if settings.active_shell_preset.is_some() {
-                            blocks.push(FlyoutBlock::Note(loc::t("QuickThemeResetHint")));
+                        // Fork: the installed keyboard layouts, one click to switch (a single
+                        // layout has nothing to switch to).
+                        if quick_settings_keyboard_layout_enabled(qs_settings) {
+                            let layouts = telemetry::installed_keyboard_layouts();
+                            if layouts.len() >= 2 {
+                                blocks.push(FlyoutBlock::Separator);
+                                blocks.push(FlyoutBlock::StatRow {
+                                    label: loc::t("WidgetKeyboardLayout"),
+                                    value: String::new(),
+                                });
+                                blocks.extend(
+                                    runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
+                                );
+                            }
                         }
-                        blocks.push(FlyoutBlock::Separator);
-                        blocks.push(FlyoutBlock::ButtonBar(vec![
-                            (8, loc::t("Settings"), true),
-                            (9, loc::t("WidgetShowDesktop"), false),
-                        ]));
-                        let mut spec = FlyoutSpec {
-                            atmosphere: None,
-                            title: loc::t("WidgetQuickSettings"),
-                            subtitle: runtime.radio_loading.then(|| loc::t("QuickLoading")),
-                            width_dips: 312.0,
-                            blocks,
-                        };
-                        if settings.quick_power_actions_enabled() {
-                            spec.blocks.push(FlyoutBlock::Separator);
-                            spec.blocks.push(FlyoutBlock::ButtonBar(vec![
-                                (20, loc::t("QuickActionLock"), false),
-                                (21, loc::t("QuickActionSleep"), false),
-                            ]));
-                            spec.blocks.extend(runtime.shutdown_timer.blocks(
+                        if qs_settings.quick_power_actions_enabled() {
+                            blocks.push(FlyoutBlock::Separator);
+                            blocks.extend(runtime.shutdown_timer.blocks(
                                 telemetry::local_seconds_of_day(),
                                 Instant::now(),
-                                settings.clock_24_hour,
+                                qs_settings.clock_24_hour,
                                 is_dark,
                             ));
                         }
-                        spec
+                        FlyoutSpec {
+                            atmosphere: Some(
+                                crate::dock::dynamic_island::SurfaceAtmosphere::ControlCenter {
+                                    night_light: runtime.night_light_on,
+                                    focus: qs_settings.focus_mode,
+                                },
+                            ),
+                            title: loc::t("WidgetQuickSettings"),
+                            subtitle: runtime.radio_loading.then(|| loc::t("QuickLoading")),
+                            width_dips: 320.0,
+                            blocks,
+                        }
                     };
-                let init = build_qs_spec(self, settings, device_picker);
-                show_live!("quicksettings", init, |ev| match ev {
-                    LiveEvent::Click(1) => {
-                        settings.focus_mode = !settings.focus_mode;
-                        settings_changed = true;
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(2) => {
-                        settings.auto_hide = match settings.auto_hide {
-                            AutoHideMode::Disabled => AutoHideMode::Smart,
-                            AutoHideMode::Smart => AutoHideMode::Always,
-                            AutoHideMode::Always => AutoHideMode::Disabled,
-                        };
-                        settings_changed = true;
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(3) => {
-                        settings.theme = match settings.theme {
-                            AppTheme::System => AppTheme::Dark,
-                            AppTheme::Dark => AppTheme::Light,
-                            AppTheme::Light => AppTheme::System,
-                        };
-                        settings_changed = true;
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(QUICK_SETTINGS_DEVICE_ID) => {
-                        device_picker = !device_picker;
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(id)
-                        if (QUICK_OUTPUT_DEVICE_BASE
-                            ..QUICK_OUTPUT_DEVICE_BASE + QUICK_OUTPUT_DEVICE_ROWS as u32)
-                            .contains(&id) =>
-                    {
-                        let devices = audio_output_devices();
-                        if let Some((device_id, _)) =
-                            devices.get((id - QUICK_OUTPUT_DEVICE_BASE) as usize)
+                let mut output_picker_open = false;
+                let init = build_qs_spec(self, settings, output_picker_open);
+                // Fork: the wheel over the volume slider steps 1% at a time.
+                let qs_options = options.with_wheel_slider(2, QUICK_SETTINGS_WHEEL_STEP);
+                flyout::show_flyout_live_with_options(
+                    "quicksettings",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
+                    init,
+                    border,
+                    qs_options,
+                    |ev| match ev {
+                        LiveEvent::Click(1) => {
+                            toggle_audio_mute();
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(6) => {
+                            if audio_output_devices().len() > 1 {
+                                output_picker_open = !output_picker_open;
+                            }
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Slider { id: 2, ratio } => {
+                            set_audio_volume((ratio * 100.0).round() as u32);
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(id @ 200..=299) => {
+                            let devices = audio_output_devices();
+                            if let Some((device_id, _)) = devices.get((id - 200) as usize) {
+                                crate::platform::core_audio::set_default_device(device_id);
+                            }
+                            output_picker_open = false;
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::SliderEnd { id: 2 } => {
+                            play_volume_feedback();
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Wheel { id: 2, step, delta } => {
+                            let (volume, _) = get_audio_state();
+                            if let Some(next) = crate::ui::flyout::wheel_next_ratio(
+                                volume as f32 / 100.0,
+                                step,
+                                delta,
+                            ) {
+                                set_audio_volume((next * 100.0).round() as u32);
+                            }
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(102) => {
+                            if telemetry::toggle_night_light() {
+                                self.night_light_on =
+                                    telemetry::read_night_light().unwrap_or(!self.night_light_on);
+                                self.last_night_light_check = Some(Instant::now());
+                            } else {
+                                pins::launch("ms-settings:nightlight".to_owned());
+                            }
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(120) => {
+                            telemetry::toggle_mic_mute();
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(id @ 100..=116) => {
+                            pins::launch(shortcut_uri(id).to_owned());
+                            LiveOutcome::Close
+                        }
+                        LiveEvent::Click(id)
+                            if (QUICK_KEYBOARD_ROW_BASE..QUICK_KEYBOARD_ROW_BASE + 16)
+                                .contains(&id) =>
                         {
-                            crate::platform::core_audio::set_default_device(device_id);
+                            let layouts = telemetry::installed_keyboard_layouts();
+                            self.activate_keyboard_layout_choice(
+                                &layouts,
+                                (id - QUICK_KEYBOARD_ROW_BASE) as usize,
+                            );
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
                         }
-                        device_picker = false;
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(4) => {
-                        toggle_audio_mute();
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Slider {
-                        id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
-                        ratio,
-                    } => {
-                        set_audio_volume((ratio * 100.0).round() as u32);
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::SliderEnd {
-                        id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
-                    } => {
-                        play_volume_feedback();
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Wheel {
-                        id: QUICK_SETTINGS_VOLUME_SLIDER_ID,
-                        step,
-                        delta,
-                    } => {
-                        // Step from the live output volume, not the spec ratio:
-                        // Quick Settings is not ticked, so external volume
-                        // changes leave the spec stale while it is open.
-                        let (volume, _) = get_audio_state();
-                        if let Some(next) =
-                            crate::ui::flyout::wheel_next_ratio(volume as f32 / 100.0, step, delta)
+                        LiveEvent::TextCommit {
+                            id: super::shutdown_timer::SHUTDOWN_TIME_ID,
+                            text,
+                        } => {
+                            self.shutdown_timer.commit_time(&text);
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        }
+                        LiveEvent::Click(id)
+                            if super::shutdown_timer::SHUTDOWN_IDS.contains(&id) =>
                         {
-                            set_audio_volume((next * 100.0).round() as u32);
+                            self.shutdown_timer.click(
+                                id,
+                                telemetry::local_seconds_of_day(),
+                                Instant::now(),
+                                super::shutdown_timer::run_shutdown_exe,
+                            );
+                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
                         }
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(5) => {
-                        // C4 `platform::radio::set` — real WinRT Wi-Fi toggle.
-                        self.toggle_radio("wifi");
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(6) => {
-                        // C4 `platform::radio::set` — real WinRT Bluetooth toggle.
-                        self.toggle_radio("bluetooth");
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(7) => {
-                        if telemetry::toggle_night_light() {
-                            self.night_light_on =
-                                telemetry::read_night_light().unwrap_or(!self.night_light_on);
-                            self.last_night_light_check = Some(Instant::now());
-                        } else {
-                            pins::launch("ms-settings:nightlight".to_owned());
-                        }
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(id @ 100..=116) => {
-                        pins::launch(shortcut_uri(id).to_owned());
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(id)
-                        if (QUICK_KEYBOARD_ROW_BASE..QUICK_KEYBOARD_ROW_BASE + 16)
-                            .contains(&id) =>
-                    {
-                        let layouts = telemetry::installed_keyboard_layouts();
-                        self.activate_keyboard_layout_choice(
-                            &layouts,
-                            (id - QUICK_KEYBOARD_ROW_BASE) as usize,
-                        );
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    // "Quick Theme" tiles: apply the preset in one click; clicking the
-                    // active one again returns to the default look.
-                    LiveEvent::Click(id)
-                        if (QUICK_THEME_TILE_BASE..QUICK_THEME_TILE_BASE + 6).contains(&id) =>
-                    {
-                        let index = (id - QUICK_THEME_TILE_BASE) as usize;
-                        if let Some(preset) =
-                            crate::design::shell_style::featured_shell_presets().nth(index)
-                        {
-                            crate::design::shell_style::toggle_shell_preset(settings, preset);
-                            settings_changed = true;
-                        }
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(8) => {
-                        crate::ui::settings::spawn_settings_window();
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(9) => {
-                        opentaskbar_shell::taskbar::show_desktop();
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(20) => {
-                        let _ = crate::platform::privacy_dots::lock_workstation();
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(21) => {
-                        let _ = crate::platform::privacy_dots::sleep_system();
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::TextCommit {
-                        id: shutdown_timer::SHUTDOWN_TIME_ID,
-                        text,
-                    } => {
-                        self.shutdown_timer.commit_time(&text);
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    LiveEvent::Click(id) if shutdown_timer::SHUTDOWN_IDS.contains(&id) => {
-                        self.shutdown_timer.click(
-                            id,
-                            telemetry::local_seconds_of_day(),
-                            Instant::now(),
-                            shutdown_timer::run_shutdown_exe,
-                        );
-                        LiveOutcome::Update(build_qs_spec(self, settings, device_picker))
-                    }
-                    _ => LiveOutcome::Close,
-                });
-                return Self::flyout_settings_changed("quicksettings", settings_changed);
+                        _ => LiveOutcome::Close,
+                    },
+                );
+                return false;
             }
             "stacks" => {
                 let mut blocks: Vec<FlyoutBlock> = settings

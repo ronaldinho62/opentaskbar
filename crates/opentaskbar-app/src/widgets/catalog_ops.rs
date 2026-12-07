@@ -238,15 +238,6 @@ pub fn volume_wheel_step(settings: &DockSettings) -> u32 {
     u32::try_from(step).unwrap_or(VOLUME_WHEEL_STEP_DEFAULT)
 }
 
-pub const QUICK_SETTINGS_WHEEL_VOLUME_SETTING: &str = "QuickSettingsWheelVolume";
-/// Fine-grained step for the Quick Settings wheel, in volume percent per detent.
-pub const QUICK_SETTINGS_WHEEL_STEP: u32 = 1;
-
-/// Whether wheeling over the Quick Settings volume readout changes the volume (off by default).
-pub fn quick_settings_wheel_volume_enabled(settings: &DockSettings) -> bool {
-    setting_bool(settings, QUICK_SETTINGS_WHEEL_VOLUME_SETTING, false)
-}
-
 /// Settings key of the keyboard-layout section in the Quick Settings flyout.
 pub const QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING: &str = "QuickSettingsKeyboardLayout";
 
