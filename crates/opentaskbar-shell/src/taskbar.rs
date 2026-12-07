@@ -5,7 +5,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::log;
@@ -22,9 +22,10 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetShellWindow, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
-    RegisterWindowMessageW, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SendNotifyMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    RegisterWindowMessageW, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SendNotifyMessageW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SystemParametersInfoW,
 };
 
 use crate::{appbar, flyout_writer, journal, modifiers, native_tray, session, watchdog};
@@ -35,6 +36,11 @@ const SELF_BROADCAST_WPARAM: usize = 1;
 const RESTORE_BROADCAST_WPARAM: usize = 2;
 
 static REGISTERED_APPBAR: AtomicUsize = AtomicUsize::new(0);
+/// Thickness (physical px) of the bottom strip last committed with SETPOS, so
+/// the poll timer can tell when Windows silently dropped the reservation.
+static REGISTERED_STRIP_PX: AtomicI32 = AtomicI32::new(0);
+/// Last heal attempt and how many attempts in a row failed (backoff state).
+static RESERVATION_HEAL: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
 static BROADCAST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 /// Prevents duplicate restore/cleanup passes when both a UI exit handler and
 /// `main()` invoke `end_replacement()`. Reset by `begin_replacement()`.
@@ -252,7 +258,98 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
         unregister_appbar();
         return false;
     }
+    REGISTERED_STRIP_PX.store(strip_px, Ordering::SeqCst);
     true
+}
+
+/// Whether a committed bottom strip is missing from the primary work area.
+/// Windows can drop an AppBar reservation without telling a callback-less
+/// AppBar (display/resolution changes, Explorer recomputing its AppBar list),
+/// which leaves maximized windows extending under the dock.
+#[must_use]
+pub const fn bottom_reservation_lost(strip_px: i32, work_bottom: i32, screen_bottom: i32) -> bool {
+    strip_px > 0 && screen_bottom > 0 && work_bottom >= screen_bottom
+}
+
+fn primary_work_bottom() -> Option<i32> {
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: SPI_GETWORKAREA writes one RECT into the provided buffer.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) };
+    (ok != 0).then_some(work.bottom)
+}
+
+fn reservation_lost_now(strip_px: i32) -> bool {
+    // SAFETY: querying primary screen dimensions.
+    let screen_bottom = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    primary_work_bottom()
+        .is_some_and(|bottom| bottom_reservation_lost(strip_px, bottom, screen_bottom))
+}
+
+/// Cheap poll-timer check: when the dock's committed bottom strip vanished from
+/// the work area, commit it again (SETPOS first, then a fresh ABM_NEW if
+/// Explorer forgot the AppBar entirely). Returns whether a heal was attempted.
+pub fn heal_bottom_reservation() -> bool {
+    let hwnd = REGISTERED_APPBAR.load(Ordering::SeqCst);
+    let strip_px = REGISTERED_STRIP_PX.load(Ordering::SeqCst);
+    if hwnd == 0 || strip_px <= 0 || !session::replacement_active() {
+        return false;
+    }
+    if !reservation_lost_now(strip_px) {
+        return false;
+    }
+    {
+        let heal = RESERVATION_HEAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if heal
+            .0
+            .is_some_and(|at| at.elapsed() < reservation_heal_backoff(heal.1))
+        {
+            return false;
+        }
+    }
+    let mut healed = commit_bottom_appbar(hwnd, strip_px) && !reservation_lost_now(strip_px);
+    let mut fresh = false;
+    if !healed {
+        unregister_appbar();
+        fresh = true;
+        healed = commit_bottom_appbar(hwnd, strip_px) && !reservation_lost_now(strip_px);
+    }
+    let failures = {
+        let mut heal = RESERVATION_HEAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        heal.0 = Some(Instant::now());
+        heal.1 = if healed { 0 } else { heal.1.saturating_add(1) };
+        heal.1
+    };
+    log::event(
+        "ReservationHeal",
+        &[
+            ("strip_px", strip_px.to_string()),
+            ("fresh", fresh.to_string()),
+            ("ok", healed.to_string()),
+            ("failures", failures.to_string()),
+        ],
+    );
+    true
+}
+
+/// Wait before the next heal attempt. A broken Explorer AppBar manager (it
+/// answers every QUERYPOS with an empty rectangle after a display topology
+/// change) must not be hammered with REMOVE/NEW every few seconds: back off
+/// 3 s, 6 s, 12 s ... up to 5 minutes until a heal succeeds.
+#[must_use]
+pub fn reservation_heal_backoff(failures: u32) -> Duration {
+    const BASE_SECS: u64 = 3;
+    const MAX_SECS: u64 = 300;
+    let secs = BASE_SECS.saturating_mul(1u64 << failures.min(10));
+    Duration::from_secs(secs.min(MAX_SECS))
 }
 
 /// Reserves exactly the dock's height at the bottom of the primary monitor.
@@ -276,6 +373,7 @@ fn run_after_recovery_journal<E>(
 }
 
 fn unregister_appbar() {
+    REGISTERED_STRIP_PX.store(0, Ordering::SeqCst);
     let hwnd = REGISTERED_APPBAR.swap(0, Ordering::SeqCst);
     if hwnd == 0 {
         return;
@@ -442,6 +540,7 @@ pub fn handle_taskbar_created(dock_hwnd: usize, auto_hide: bool, desired_total_p
 /// Clears the stale work-area reservation registered against a taskbar that no
 /// longer exists. Called by `TaskbarCreated` before the fresh registration.
 pub fn clear_appbar_registration() {
+    REGISTERED_STRIP_PX.store(0, Ordering::SeqCst);
     let hwnd = REGISTERED_APPBAR.swap(0, Ordering::SeqCst);
     if hwnd == 0 {
         return;

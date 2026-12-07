@@ -1085,6 +1085,8 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             if !state.is_secondary {
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
+                // Windows can drop the dock's bottom reservation silently; put it back.
+                let _ = opentaskbar_shell::taskbar::heal_bottom_reservation();
             }
             // Track the user's real target app for the Keyboard Layout widget.
             state.note_external_foreground();
