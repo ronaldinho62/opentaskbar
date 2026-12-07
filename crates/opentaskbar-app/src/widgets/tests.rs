@@ -858,10 +858,12 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
     // Regression: the tooltip used the old four-zone order, so the Wi-Fi chevron
     // named Bluetooth, the Bluetooth toggle named Night light and Night light
     // fell through to the widget name.
-    let mut runtime = WidgetRuntime::default();
-    runtime.wifi_on = false;
-    runtime.bluetooth_on = true;
-    runtime.night_light_on = false;
+    let runtime = WidgetRuntime {
+        wifi_on: false,
+        bluetooth_on: true,
+        night_light_on: false,
+        ..WidgetRuntime::default()
+    };
     let settings = DockSettings::default();
     let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
     assert!(tip(0).starts_with(&loc::t_fmt("RadioWifiStatus", &[""])));
