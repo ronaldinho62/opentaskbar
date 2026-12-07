@@ -158,8 +158,9 @@ pub use registry::{
     hardware_available, netspeed_compact, netspeed_width_dips, prayer_width_dips,
     prayer_width_dips_for, privacy_compact, privacy_width_dips, stats_column_layout,
     stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
-    weather_compact, weather_show_range, weather_width_dips, widget_descriptor, widget_has_flyout,
-    widget_has_hover_flyout, widget_has_inline_settings, widget_layout, widget_name,
+    weather_compact, weather_icon_only, weather_show_range, weather_width_dips, widget_descriptor,
+    widget_has_flyout, widget_has_hover_flyout, widget_has_inline_settings, widget_layout,
+    widget_name,
 };
 pub use speedtest::{
     NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,

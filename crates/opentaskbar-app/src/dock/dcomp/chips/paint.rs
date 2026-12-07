@@ -10,7 +10,8 @@ use crate::dock::dynamic_island::{
 };
 use crate::widgets::{
     STOPWATCH_TEXT_GAP_DIPS, STOPWATCH_TEXT_LEFT_DIPS, TIMED_CHIP_BUTTON_INSET_DIPS,
-    TIMED_CHIP_BUTTON_MAX_DIPS, stats_column_layout, stats_row_layout, weather_show_range,
+    TIMED_CHIP_BUTTON_MAX_DIPS, stats_column_layout, stats_row_layout, weather_icon_only,
+    weather_show_range,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
@@ -1621,7 +1622,14 @@ impl DcompEngine {
                         );
                         let px = temp_l + temp_w + 5.0;
                         let show_range = today_range.is_some() && weather_show_range(width_dips);
-                        let label_w = measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l));
+                        // The compact chip keeps only the icon and temperature; the city and
+                        // condition stay in the tooltip and flyout.
+                        let show_labels = !weather_icon_only(width_dips);
+                        let label_w = if show_labels {
+                            measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l))
+                        } else {
+                            0.0
+                        };
                         let width_dips = reserve_motif(px + label_w + if show_range { 58.0 } else { 0.0 })?;
                         let pr = if show_range {
                             width_dips - 58.0
@@ -1629,7 +1637,7 @@ impl DcompEngine {
                             width_dips - 8.0
                         };
                         let mid = height_dips * 0.50;
-                        if pr > px + 18.0 {
+                        if show_labels && pr > px + 18.0 {
                             draw_text(
                                 place,
                                 &fmt_11_b_l,

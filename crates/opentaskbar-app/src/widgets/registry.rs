@@ -1158,18 +1158,25 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
     }
 }
 
-/// Dynamic Weather chip width (`196` full with Hi/Lo range, `152` compact).
+/// Dynamic Weather chip width (`196` full with Hi/Lo range, `84` compact: icon and
+/// temperature only).
 pub fn weather_width_dips(compact: bool) -> f32 {
-    if compact { 152.0 } else { 196.0 }
+    if compact { 84.0 } else { 196.0 }
 }
 
-/// Whether the Weather chip uses its compact 152 DIP layout. The per-widget switch
+/// Whether the Weather chip uses its compact 84 DIP layout. The per-widget switch
 /// and the shared density setting both feed this one decision, matching the dock.
 #[must_use]
 pub fn weather_compact(settings: &DockSettings) -> bool {
     setting_bool(settings, "WeatherCompactMode", false)
         || opentaskbar_core::settings::resolve_widget_density(settings, "weather")
             == opentaskbar_core::settings::WidgetDensityMode::Compact
+}
+
+/// Compact Weather chips (well under the full layout) show only the icon and temperature.
+#[must_use]
+pub fn weather_icon_only(width_dips: f32) -> bool {
+    width_dips < 120.0
 }
 
 /// Weather chips only have room for the Hi/Lo range at the full 196 DIP layout.

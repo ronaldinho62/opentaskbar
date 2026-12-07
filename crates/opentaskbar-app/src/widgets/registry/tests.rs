@@ -160,7 +160,7 @@ fn dynamic_width_helpers_adapt_to_settings_and_counts() {
     s.date_style = ClockDateStyle::Hidden;
     assert!(clock_width_dips(&s) <= 122.0);
     assert_eq!(weather_width_dips(false), 196.0);
-    assert_eq!(weather_width_dips(true), 152.0);
+    assert_eq!(weather_width_dips(true), 84.0);
     assert_eq!(prayer_width_dips(false), 152.0);
     assert_eq!(prayer_width_dips(true), 90.0);
     // The full chip keeps the sparkline lanes (painted from 110 DIPs up); compact drops them.
@@ -270,6 +270,9 @@ fn stats_row_rects_never_overlap_or_escape_the_chip() {
 #[test]
 fn weather_range_only_appears_in_the_full_layout() {
     assert!(!weather_show_range(weather_width_dips(true)));
+    assert!(weather_icon_only(weather_width_dips(true)));
+    assert!(!weather_icon_only(weather_width_dips(false)));
+    assert!(!weather_icon_only(weather_width_dips(false) * 0.82));
     assert!(weather_show_range(weather_width_dips(false)));
     assert!(!weather_show_range(weather_width_dips(false) * 0.82));
 }

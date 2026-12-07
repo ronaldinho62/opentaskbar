@@ -1259,7 +1259,7 @@ fn per_widget_density_drives_weather_and_storage_compact_widths() {
         .insert("storage".to_owned(), WidgetDensityMode::Compact);
     assert_eq!(
         runtime.widget_width_dips_with_settings("weather", &settings),
-        152.0
+        84.0
     );
     assert!(runtime.widget_width_dips_with_settings("storage", &settings) < full_storage);
     let WidgetChipSpec::Storage { drives } = runtime.chip_spec("storage", &settings, true) else {
@@ -1332,7 +1332,7 @@ fn semantic_compact_widgets_do_not_double_compact_under_compact_density() {
     };
 
     for (id, expected) in [
-        ("weather", 152.0_f32),
+        ("weather", 84.0_f32),
         ("prayer", 90.0_f32),
         ("netspeed", 96.0_f32),
     ] {
@@ -1654,12 +1654,16 @@ fn sky_motif_requires_space_after_measured_localized_content() {
             }
         }
     }
-    for compact in [false, true] {
-        let width = weather_width_dips(compact);
-        assert!(chip_motif_fits(width, width - 36.0, ChipChrome::Card));
-        assert!(!chip_motif_fits(width, width - 35.0, ChipChrome::Card));
-        assert!(!chip_motif_fits(width, 0.0, ChipChrome::Bare));
-    }
+    let width = weather_width_dips(false);
+    assert!(chip_motif_fits(width, width - 36.0, ChipChrome::Card));
+    assert!(!chip_motif_fits(width, width - 35.0, ChipChrome::Card));
+    assert!(!chip_motif_fits(width, 0.0, ChipChrome::Bare));
+    // The icon-only compact chip has no room for the sky motif.
+    assert!(!chip_motif_fits(
+        weather_width_dips(true),
+        0.0,
+        ChipChrome::Card
+    ));
 }
 
 #[test]
