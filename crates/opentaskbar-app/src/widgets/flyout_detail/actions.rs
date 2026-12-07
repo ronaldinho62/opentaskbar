@@ -62,6 +62,9 @@ const QUICK_OUTPUT_DEVICE_ROWS: usize = 32;
 const QUICK_KEYBOARD_ROW_BASE: u32 = 400;
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
+/// How long a flyout row pick is shown as active before the live layout is read again; covers
+/// the moment the target app needs to handle the posted `WM_INPUTLANGCHANGEREQUEST`.
+const KEYBOARD_PICK_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl WidgetRuntime {
     /// One selectable row per installed keyboard layout, the active one highlighted.
@@ -70,7 +73,11 @@ impl WidgetRuntime {
         layouts: &[(isize, String, String)],
         id_base: u32,
     ) -> Vec<FlyoutBlock> {
-        let active_hkl = active_keyboard_hkl(self.keyboard_target_hwnd);
+        let picked = self
+            .keyboard_pick
+            .filter(|(_, at)| at.elapsed() < KEYBOARD_PICK_HOLD)
+            .map(|(hkl, _)| hkl);
+        let active_hkl = picked.unwrap_or_else(|| active_keyboard_hkl(self.keyboard_target_hwnd));
         let active_code = active_keyboard_code();
         layouts
             .iter()
@@ -103,6 +110,7 @@ impl WidgetRuntime {
             telemetry::activate_keyboard_layout(*hkl);
         }
         self.keyboard_override = Some((code.clone(), Instant::now()));
+        self.keyboard_pick = Some((*hkl, Instant::now()));
     }
 
     pub fn open_widget_flyout(

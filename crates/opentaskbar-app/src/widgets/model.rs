@@ -235,6 +235,9 @@ pub struct WidgetRuntime {
     pub(crate) battery_anim_start: Instant,
     pub(crate) battery_charging: bool,
     pub(crate) keyboard_override: Option<(String, Instant)>,
+    /// Layout just picked in a flyout row. The request is posted, so the target app switches a
+    /// moment later; until then the rows mark this pick instead of the old layout.
+    pub(crate) keyboard_pick: Option<(isize, Instant)>,
     /// Sticky external foreground target: our own dock/flyout can take focus between scroll
     /// events, but the layout change must still go to the app the user was typing in.
     pub(crate) keyboard_target_hwnd: Option<usize>,
@@ -373,6 +376,7 @@ impl WidgetRuntime {
             battery_anim_start: Instant::now(),
             battery_charging: false,
             keyboard_override: None,
+            keyboard_pick: None,
             keyboard_target_hwnd: None,
             last_tick: Instant::now(),
             tick_debt_secs: 0.0,
