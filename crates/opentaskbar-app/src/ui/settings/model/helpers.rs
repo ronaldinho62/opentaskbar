@@ -13,15 +13,39 @@
 use crate::ui::settings::*;
 
 pub const SETTINGS_ARG: &str = "--settings";
+pub const GETTING_STARTED_ARG: &str = "--getting-started";
+pub const GETTING_STARTED_STEP_ARG: &str = "--getting-started-step";
 pub const RELOAD_MSG_NAME: &str = "OpenTaskBarReloadSettings";
 
 /// The settings window is a fixed-size dialog: both bounds and minimum size use these values,
 /// and `WindowOptions::is_resizable` is false, so no resize handle is rendered.
 pub const WIN_W: f32 = 1040.0;
 pub const WIN_H: f32 = 740.0;
-pub const SIDEBAR_BREAKPOINT: f32 = 680.0;
+pub const GETTING_STARTED_W: f32 = 1040.0;
+pub const GETTING_STARTED_H: f32 = 662.0;
+pub const SIDEBAR_BREAKPOINT: f32 = 900.0;
+pub const SETTINGS_COMPACT_CONTENT_BREAKPOINT: f32 = 720.0;
 pub const SIDEBAR_WIDTH: f32 = 244.0;
+pub const SIDEBAR_ICON_RAIL_WIDTH: f32 = 56.0;
 pub const WIDGET_COLUMNS_BREAKPOINT: f32 = 520.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsLayoutMode {
+    FullSidebar,
+    IconRail,
+    CompactIconRail,
+}
+
+pub(crate) fn settings_layout_mode(width: f32) -> SettingsLayoutMode {
+    if !width.is_finite() || width >= SIDEBAR_BREAKPOINT {
+        SettingsLayoutMode::FullSidebar
+    } else if width >= SETTINGS_COMPACT_CONTENT_BREAKPOINT {
+        SettingsLayoutMode::IconRail
+    } else {
+        SettingsLayoutMode::CompactIconRail
+    }
+}
+
 /// Focus timer bounds exposed for the Widgets page steppers and their regression tests.
 pub const FOCUS_MINUTES_MAX: i32 = 90;
 pub const FOCUS_BREAK_MINUTES_MAX: i32 = 30;
@@ -59,6 +83,13 @@ pub fn parse_hex_color(value: &str) -> Option<u32> {
 pub static SETTINGS_CHILDREN: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
 
 pub fn spawn_settings_window() {
+    spawn_settings_window_for_section(None);
+}
+
+/// Spawns (or focuses) the Settings window, optionally navigating straight to `section`.
+pub fn spawn_settings_window_for_section(
+    section: Option<opentaskbar_core::external_command::SettingsSection>,
+) {
     // Single-instance Settings: focus the live window instead of starting a second process.
     // (The `--settings` process also holds a named mutex, so a racing launch still dedups.)
     if window_chrome::focus_existing_settings_window() {
@@ -68,7 +99,13 @@ pub fn spawn_settings_window() {
         opentaskbar_core::log::error("Cannot open Settings: current_exe failed.");
         return;
     };
-    match std::process::Command::new(exe).arg(SETTINGS_ARG).spawn() {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(SETTINGS_ARG);
+    if let Some(section) = section {
+        cmd.arg(opentaskbar_core::external_command::CLI_SETTINGS_SECTION_ARG)
+            .arg(section.slug());
+    }
+    match cmd.spawn() {
         Ok(child) => {
             if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
                 // Drop exited children: a reused PID must never receive our WM_CLOSE.
@@ -77,6 +114,55 @@ pub fn spawn_settings_window() {
             }
         }
         Err(error) => opentaskbar_core::log::error(format!("Cannot open Settings: {error}")),
+    }
+}
+
+pub fn spawn_getting_started_window(step: u8) {
+    let Ok(exe) = std::env::current_exe() else {
+        opentaskbar_core::log::error("Cannot open Getting started: current_exe failed.");
+        return;
+    };
+    let step_arg = step
+        .min(opentaskbar_core::settings::GETTING_STARTED_STEP_COUNT - 1)
+        .to_string();
+    match std::process::Command::new(exe)
+        .args([
+            SETTINGS_ARG,
+            GETTING_STARTED_ARG,
+            GETTING_STARTED_STEP_ARG,
+            &step_arg,
+        ])
+        .spawn()
+    {
+        Ok(child) => {
+            if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
+                children.retain_mut(|existing| matches!(existing.try_wait(), Ok(None)));
+                children.push(child);
+            }
+        }
+        Err(error) => {
+            opentaskbar_core::log::error(format!("Cannot open Getting started: {error}"));
+        }
+    }
+}
+
+/// Maps a parsed external-command [`SettingsSection`] onto the matching Settings UI page.
+#[must_use]
+pub const fn settings_page_for_section(
+    section: opentaskbar_core::external_command::SettingsSection,
+) -> SettingsPage {
+    use opentaskbar_core::external_command::SettingsSection;
+    match section {
+        SettingsSection::Dock => SettingsPage::Dock,
+        SettingsSection::Animations => SettingsPage::Animations,
+        SettingsSection::Widgets => SettingsPage::Widgets,
+        SettingsSection::DynamicIsland => SettingsPage::DynamicIsland,
+        SettingsSection::Displays => SettingsPage::Displays,
+        SettingsSection::Themes => SettingsPage::Themes,
+        SettingsSection::AiAccounts => SettingsPage::AiAccounts,
+        SettingsSection::Shortcuts => SettingsPage::Shortcuts,
+        SettingsSection::Preferences => SettingsPage::Preferences,
+        SettingsSection::About => SettingsPage::About,
     }
 }
 
@@ -131,7 +217,7 @@ pub fn close_spawned_settings_windows() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
     Dock,
     Animations,
@@ -342,9 +428,10 @@ pub fn dock_top_gap_stepper_bounds(unit: DockGapUnit) -> (i32, i32, i32) {
 /// field, so the single UI-owned table is the authoritative mapping.
 pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("clock", "\u{E823}"),
+    ("worldclock", "\u{E774}"),
     ("prayer", "\u{E708}"),
     ("weather", "\u{E753}"),
-    ("dayprogress", "\u{E706}"),
+    ("dayprogress", "\u{E81C}"),
     ("stopwatch", "\u{E916}"),
     ("countdown", "\u{EA8F}"),
     ("stats", "\u{E9D9}"),
@@ -354,14 +441,37 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("storage", "\u{EDA2}"),
     ("media", "\u{E8D6}"),
     ("audio", "\u{E995}"),
+    ("brightness", "\u{E706}"),
+    ("privacy", "\u{E720}"),
     ("quicksettings", "\u{E9E9}"),
     ("keyboard", "\u{E765}"),
     ("focus", "\u{E7C8}"),
+    ("awake", crate::widgets::awake::AWAKE_GLYPH_STR),
     ("screenshot", "\u{E8FE}"),
-    ("stickynotes", "\u{E70B}"),
+    ("quicknotes", "\u{E70B}"),
+    ("todo", "\u{E8FB}"),
+    ("filedrop", "\u{E8B7}"),
+    ("clipboardhistory", "\u{E8C8}"),
+    ("currency", "\u{E8C7}"),
+    ("crypto", "\u{E945}"),
+    ("stockmarket", "\u{E825}"),
+    ("gitstatus", "\u{E756}"),
+    ("githubactivity", "\u{E716}"),
+    ("email", "\u{E7F4}"),
+    ("dev_plausible", "\u{E9D2}"),
+    ("dev_datafast", "\u{E9F9}"),
+    ("dev_dub", "\u{E71B}"),
+    ("social_youtube", "\u{E714}"),
+    ("stickynotes", "\u{E70F}"),
+    ("markets", "\u{EB05}"),
+    ("uptime", "\u{E95E}"),
+    ("colorpicker", "\u{EF3C}"),
+    ("calendar", "\u{E787}"),
+    ("kick", "\u{E93E}"),
 ];
 pub const AI_USAGE_GLYPH: &str = "\u{E99A}";
 pub const DEVELOPER_WIDGET_GLYPH: &str = "\u{E943}";
+pub const FINANCE_WIDGET_GLYPH: &str = "\u{E8C7}";
 pub const FALLBACK_WIDGET_GLYPH: &str = "\u{F246}";
 
 /// Maps every Settings `target_row` ID to its localized description key so no setting row
@@ -431,11 +541,17 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "DateStyleDayShort" => "SettingDescDateStyleDayShort",
         "ClockDateLayout" => "SettingDescClockDateLayout",
         "ClockDateFormat" => "SettingDescClockDateFormat",
+        "WorldClockWatchlist" => "WorldClockWatchlistDesc",
         "PrayerCountryLabel" => "SettingDescWeatherCountry",
         "PrayerCityLabel" => "SettingDescWeatherCity",
         "PrayerMethodLabel" => "WidgetPrayerDescription",
+        "PrivacyGuardCompactMode" => "PrivacyGuardCompactModeDescription",
         "PrayerReminders" => "PrayerRemindersDesc",
         "PrayerReminderAtTime" => "PrayerRemindersDesc",
+        "SocialYoutubeChannelLabel" => "SettingDescSocialYoutubeChannel",
+        "SocialYoutubeApiKeyLabel" => "SettingDescSocialYoutubeApiKey",
+        "MarketsPrimarySymbol" => "SettingDescMarketsPrimarySymbol",
+        "CalendarShowAllDay" => "CalendarShowAllDayDesc",
         "WeatherUnit" => "SettingDescWeatherUnit",
         "WeatherCompactMode" => "SettingDescWeatherCompactMode",
         "Cpu" => "SettingDescCpu",
@@ -458,6 +574,8 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "FocusMinutes" => "SettingDescFocusMinutes",
         "FocusBreakMinutes" => "SettingDescFocusBreakMinutes",
         "FocusSessions" => "SettingDescFocusSessions",
+        "AwakeKeepDisplay" => "AwakeKeepDisplayDesc",
+        "AwakeDefaultMinutes" => "AwakeDefaultDurationDesc",
         "CountdownDefaultMinutes" => "SettingDescCountdownDefaultMinutes",
         "WidgetDensityCompact" => "SettingDescWidgetDensityCompact",
         "DynamicIslandIdleMode" => "SettingDescDynamicIslandIdleMode",
@@ -501,6 +619,9 @@ pub fn widget_glyph(id: &str) -> &'static str {
     }
     if widgets::telemetry::DeveloperWidget::from_id(id).is_some() {
         return DEVELOPER_WIDGET_GLYPH;
+    }
+    if widgets::telemetry::FinanceWidget::from_id(id).is_some() {
+        return FINANCE_WIDGET_GLYPH;
     }
     WIDGET_GLYPHS
         .iter()
@@ -563,6 +684,26 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     let w = WIN_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
     let h = WIN_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
     size(px(w.floor()), px(h.floor()))
+}
+
+/// Fits the Getting started window to the monitor work area while keeping its fixed footer visible.
+pub fn fit_getting_started_size(
+    work: Option<gpui::Size<gpui::Pixels>>,
+) -> gpui::Size<gpui::Pixels> {
+    const MARGIN: f32 = 16.0;
+    const FLOOR_W: f32 = 360.0;
+    const FLOOR_H: f32 = 300.0;
+    let Some(work) = work else {
+        return size(px(GETTING_STARTED_W), px(GETTING_STARTED_H));
+    };
+    let work_w = f32::from(work.width);
+    let work_h = f32::from(work.height);
+    if !(work_w.is_finite() && work_h.is_finite()) || work_w <= 0.0 || work_h <= 0.0 {
+        return size(px(GETTING_STARTED_W), px(GETTING_STARTED_H));
+    }
+    let width = GETTING_STARTED_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
+    let height = GETTING_STARTED_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
+    size(px(width.floor()), px(height.floor()))
 }
 
 pub fn extra_number(settings: &DockSettings, key: &str, fallback: i32) -> i32 {
@@ -734,10 +875,13 @@ pub fn weather_country_for(city_label: &str) -> String {
 
 pub fn notify_docks_reload() {
     let wide: Vec<u16> = RELOAD_MSG_NAME.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `PostMessageW` is always asynchronous (unlike `SendNotifyMessageW`,
+    // which synchronously invokes same-thread windows and can re-enter GPUI's
+    // `AppCell` borrow while a Settings save callback is on the stack).
     unsafe {
         let msg = RegisterWindowMessageW(wide.as_ptr());
         if msg != 0 {
-            SendNotifyMessageW(HWND_BROADCAST, msg, 0, 0);
+            PostMessageW(HWND_BROADCAST, msg, 0, 0);
         }
     }
 }
@@ -747,6 +891,24 @@ pub enum ActiveTextField {
     Search,
     CustomThemeName,
     WidgetInput(&'static str),
+    StockMarketSecret,
+    GitHubActivitySecret,
+    Stepper(&'static str),
+    AnalyticsSecret(&'static str),
+    PlausibleSiteId,
+    SocialId(&'static str),
+    SocialSecret(&'static str),
+}
+
+pub(crate) struct StepperEdit {
+    pub(crate) id: &'static str,
+    pub(crate) value: String,
+    pub(crate) selection: Range<usize>,
+    pub(crate) min: i32,
+    pub(crate) max: i32,
+    pub(crate) suffix: String,
+    pub(crate) read: std::rc::Rc<super::state::StepperRead>,
+    pub(crate) write: std::rc::Rc<super::state::StepperWrite>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -829,24 +991,86 @@ pub struct SettingsView {
     pub(crate) widget_tree_open: bool,
     pub(crate) widget_category: &'static str,
     pub focus: FocusHandle,
+    pub(crate) getting_started: Option<GettingStartedSession>,
+    pub(crate) getting_started_preview: GettingStartedPreview,
+    pub(crate) getting_started_skip_confirmation: bool,
+    pub(crate) getting_started_drag_active: bool,
+    pub(crate) tutorial_target_focus: FocusHandle,
+    pub(crate) tutorial_practice_focus: FocusHandle,
+    pub(crate) tutorial_skip_focus: FocusHandle,
+    pub(crate) tutorial_back_focus: FocusHandle,
+    pub(crate) tutorial_continue_focus: FocusHandle,
+    pub(crate) tutorial_close_focus: FocusHandle,
+    pub(crate) tutorial_keep_focus: FocusHandle,
+    pub(crate) tutorial_confirm_skip_focus: FocusHandle,
+    pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
+    pub(crate) getting_started_window_size: gpui::Size<gpui::Pixels>,
+    pub(crate) disabled_hint_focus: HashMap<String, FocusHandle>,
+    pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.
     pub search_text: String,
     pub search_selection: Range<usize>,
     pub search_focus: FocusHandle,
+    pub(crate) stepper_edit: Option<StepperEdit>,
+    pub(crate) stepper_edit_focus: FocusHandle,
     /// Custom theme name input inside Theme Studio (routed through `EntityInputHandler`).
     pub custom_theme_name: String,
     pub custom_theme_name_selection: Range<usize>,
     pub custom_theme_name_focus: FocusHandle,
     /// Collapsible advanced token inspector in Theme Studio.
     pub advanced_tokens_open: bool,
-    /// Per-provider API key/token input buffers & focus handles (masked in UI, never persisted
-    /// to settings.json — written only to Windows DPAPI and immediately cleared).
+    /// Per-provider API key/token and widget input buffers & focus handles (secrets are masked
+    /// in UI and never persisted to settings.json — written only to Windows DPAPI and cleared).
     pub widget_input_buffers: HashMap<&'static str, String>,
     pub widget_input_selections: HashMap<&'static str, Range<usize>>,
     pub widget_input_focus: HashMap<&'static str, FocusHandle>,
+    /// Masked Market Data API key buffer; only the encrypted DPAPI value persists.
+    pub stock_market_secret_buffer: String,
+    pub stock_market_secret_selection: Range<usize>,
+    pub stock_market_secret_focus: FocusHandle,
+    pub stock_market_key_status: Option<String>,
+    /// Masked GitHub personal access token buffer. Only the encrypted DPAPI value persists.
+    pub github_activity_secret_buffer: String,
+    pub github_activity_secret_selection: Range<usize>,
+    pub github_activity_secret_focus: FocusHandle,
+    pub github_activity_key_status: Option<String>,
+    pub github_activity_repository_status: Option<String>,
+    pub email_accounts: Vec<widgets::telemetry::EmailConnectedAccount>,
+    pub email_credentials_present: bool,
+    pub email_client_id_changed: bool,
+    pub email_status: Option<String>,
+    pub email_connecting: bool,
+    pub email_consent_open: bool,
+    pub email_connect_focus: FocusHandle,
+    pub email_consent_cancel_focus: FocusHandle,
+    pub email_consent_continue_focus: FocusHandle,
+    pub email_consent_body_focus: FocusHandle,
+    pub email_consent_body_scroll: ScrollHandle,
+    pub stock_market_symbol_status: Option<String>,
     pub ai_test_status: HashMap<&'static str, (bool, String)>,
     pub ai_testing: HashSet<&'static str>,
+    /// Per-provider Developer analytics API key input buffers & focus handles (masked in UI,
+    /// written exclusively to Windows DPAPI and cleared immediately on save).
+    pub analytics_secret_buffers: HashMap<&'static str, String>,
+    pub analytics_secret_selections: HashMap<&'static str, Range<usize>>,
+    pub analytics_secret_focus: HashMap<&'static str, FocusHandle>,
+    pub analytics_test_status: HashMap<&'static str, (bool, String)>,
+    pub analytics_testing: HashSet<&'static str>,
+    /// Non-secret Plausible site domain (`plausible_site_id`) text input state.
+    pub plausible_site_id_buf: String,
+    pub plausible_site_id_selection: Range<usize>,
+    pub plausible_site_id_focus: FocusHandle,
+    /// Per-social-widget non-secret target IDs (`youtube_channel_id`)
+    /// and masked DPAPI credential buffers (never persisted to `settings.json`).
+    pub social_id_buffers: HashMap<&'static str, String>,
+    pub social_id_selections: HashMap<&'static str, Range<usize>>,
+    pub social_id_focus: HashMap<&'static str, FocusHandle>,
+    pub social_secret_buffers: HashMap<&'static str, String>,
+    pub social_secret_selections: HashMap<&'static str, Range<usize>>,
+    pub social_secret_focus: HashMap<&'static str, FocusHandle>,
+    pub social_test_status: HashMap<&'static str, (bool, String)>,
+    pub social_testing: HashSet<&'static str>,
     /// Providers whose locally stored account e-mail is currently revealed by the user.
     /// Display-only UI state; never persisted to settings.
     pub ai_revealed_emails: HashSet<&'static str>,
@@ -854,6 +1078,9 @@ pub struct SettingsView {
     /// provider id. It never contains credentials or tokens and is refreshed only on
     /// explicit UI events, not on every render.
     pub ai_identity_cache: HashMap<&'static str, widgets::telemetry::AiAccountIdentity>,
+    /// Local credential-source snapshot used by AI Settings rows. Probing may inspect
+    /// provider files and PATH, so render code must use this event-refreshed cache.
+    pub ai_auth_probe_cache: HashMap<&'static str, widgets::telemetry::AiAuthProbe>,
     /// Built-in provider ids whose cached identity must be reloaded on the next render.
     pub ai_identity_dirty: HashSet<&'static str>,
     /// True while the AI Accounts page is visible; entering it invalidates the cache once.
@@ -887,9 +1114,13 @@ pub struct SettingsView {
     pub startup_enabled: bool,
     /// Localized error key from the last startup write/read (empty when both succeeded).
     pub startup_status: String,
+    pub uri_protocol_registered: bool,
+    /// Localized status feedback from the last `opentaskbar://` protocol toggle.
+    pub uri_protocol_status: String,
     pub scroll_handle: ScrollHandle,
     pub sidebar_scroll_handle: ScrollHandle,
     pub(crate) scrollbar_drag: Option<(f32, f32)>,
+    pub(crate) sidebar_scrollbar_drag: Option<(f32, f32)>,
     /// Row targeted by the most recent Settings search result. Rendered with a transient
     /// highlight and used to select which row receives the scroll anchor.
     pub highlight_row: Option<String>,
@@ -965,6 +1196,10 @@ pub struct SettingsView {
     pub brush_picker_open: bool,
     pub brush_picker_target: BrushPickerTarget,
     pub brush_hex_focus: FocusHandle,
+    pub widget_panel_focus: FocusHandle,
+    pub brush_picker_focus: FocusHandle,
+    /// Focus handle captured before an overlay opens so Escape/Close returns keyboard focus.
+    pub overlay_return_focus: Option<FocusHandle>,
     pub brush_mode: BrushMode,
     pub brush_hsv: Hsv,
     pub brush_alpha: u8,
@@ -984,6 +1219,11 @@ pub struct SettingsView {
     pub selected_display: Option<String>,
     /// Grab offset inside the Dynamic Island preview capsule, preserved across rerenders during drag.
     pub island_drag_grab_offset: Option<(String, f32)>,
+}
+
+pub(crate) struct DisabledHintState<'a> {
+    pub(crate) focus_handles: &'a HashMap<String, FocusHandle>,
+    pub(crate) active_hint: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1068,6 +1308,57 @@ pub(crate) fn widget_placement_choices(
     choices
 }
 
+pub(crate) fn unavailable_widget_placement_label(current: &str) -> String {
+    let (scope, device) = if let Some((prefix, device)) = current.split_once(':')
+        && prefix.eq_ignore_ascii_case("dock")
+    {
+        (loc::t("DynamicIslandDock"), device)
+    } else if let Some((prefix, device)) = current.split_once(':')
+        && prefix.eq_ignore_ascii_case("both")
+    {
+        (
+            format!(
+                "{} + {}",
+                loc::t("DynamicIslandDock"),
+                loc::t("DynamicIslandTitle")
+            ),
+            device,
+        )
+    } else {
+        (loc::t("DynamicIslandTitle"), current)
+    };
+    format!(
+        "{scope} — {device} ({})",
+        loc::t("DynamicIslandDisplayDisconnected")
+    )
+}
+
+pub(crate) fn widget_placement_matches(current: &str, choice: &str) -> bool {
+    current.eq_ignore_ascii_case(choice)
+        || (current.eq_ignore_ascii_case("all")
+            && choice.eq_ignore_ascii_case(settings::DYNAMIC_ISLAND_ALL_DISPLAYS))
+}
+
+pub(crate) fn preserve_unavailable_widget_placement(
+    choices: &mut Vec<(Option<String>, String)>,
+    current: Option<&str>,
+) {
+    let Some(current) = current else {
+        return;
+    };
+    if choices.iter().any(|(target, _)| {
+        target
+            .as_deref()
+            .is_some_and(|target| widget_placement_matches(current, target))
+    }) {
+        return;
+    }
+    choices.push((
+        Some(current.to_owned()),
+        unavailable_widget_placement_label(current),
+    ));
+}
+
 /// Disambiguated monitor label for placement pickers so identical EDID monitor models
 /// stay distinguishable by display number and GDI device label without changing stored IDs.
 pub(crate) fn monitor_option_label(
@@ -1113,8 +1404,7 @@ pub(crate) fn apply_display_snapshot(
     changed
 }
 
-/// Shared single-source mutation for assigning (or clearing) a widget's Dynamic Island
-/// placement. Used by both the widget drawer and the Displays page so both stay in sync.
+/// Shared mutation for assigning or clearing a widget's placement from the Widgets page.
 pub(crate) fn apply_widget_island_placement(
     settings: &mut DockSettings,
     wid: &str,
@@ -1246,6 +1536,13 @@ mod deep_link_tests {
 }
 
 impl SettingsView {
+    pub(crate) fn disabled_hint_state(&self) -> DisabledHintState<'_> {
+        DisabledHintState {
+            focus_handles: &self.disabled_hint_focus,
+            active_hint: self.active_disabled_hint.as_deref(),
+        }
+    }
+
     /// App animations, Focus Mode and the OS reduced-motion preference in one gate.
     pub(crate) fn settings_motion_reduced(&self) -> bool {
         !crate::dock::layout::effective_decorative_motion_enabled(

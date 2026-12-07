@@ -29,6 +29,30 @@ pub unsafe fn draw_chip_icon(
             WidgetIcon::PathData(data) => {
                 design::brand_paths::draw_path_data_logo(factory, dc, data, dest, color, 0.96)
             }
+            WidgetIcon::Lucide { name, scale, style } => {
+                let path =
+                    design::icons::lucide(name).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+                match style {
+                    LucideStyle::Outline => design::brand_paths::draw_path_data_stroke(
+                        factory,
+                        dc,
+                        path,
+                        dest,
+                        color,
+                        &engine.round_stroke,
+                        scale.factor(),
+                    ),
+                    LucideStyle::Fill => design::brand_paths::draw_path_data_fill_scaled(
+                        factory,
+                        dc,
+                        path,
+                        dest,
+                        color,
+                        1.0,
+                        scale.factor(),
+                    ),
+                }
+            }
             WidgetIcon::Asset(path) => {
                 if let Some(decoded) = crate::widgets::widget_icons::load_bgra(path) {
                     let (w, h, pixels) = &*decoded;

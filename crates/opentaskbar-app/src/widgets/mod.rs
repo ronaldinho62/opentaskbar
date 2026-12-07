@@ -1,13 +1,15 @@
 //! Unified widget registry, runtime state, and reference parity `DockFlyout` builders.
 //!
 //! Built-in catalog categories:
-//! - `Time & Weather`    (5): `clock`, `weather`, `dayprogress`, `stopwatch`, `countdown`
-//! - `System & Hardware` (5): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`
+//! - `Time & Weather`    (6): `clock`, `prayer`, `weather`, `dayprogress`, `stopwatch`, `countdown`
+//! - `System & Hardware` (6): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`, `uptime`
 //! - `AI Quotas`         (9): `aiusage_claude`, `aiusage_codex`,
 //!   `aiusage_opencode`, `aiusage_copilot`, `aiusage_deepseek`,
 //!   `aiusage_ollama`, `aiusage_kimi`, `aiusage_openrouter`, `aiusage_cursor`
-//! - `Media & Controls`  (4): `media`, `audio`, `quicksettings`, `keyboard`
-//! - `Productivity`      (2): `focus`, `screenshot`
+//! - `Media & Controls`  (5): `media`, `audio`, `brightness`, `quicksettings`, `keyboard`
+//! - `Productivity`      (9): `focus`, `awake`, `screenshot`, `quicknotes`, `todo`, `filedrop`, `clipboardhistory`, `email`, `colorpicker`
+//! - `Finance`           (3): `currency`, `crypto`, `stockmarket`
+//! - `Developer`         (5): `gitstatus`, `githubactivity`, `dev_plausible`, `dev_datafast`, `dev_dub`
 //!
 //! Folder Stacks and App Groups are dock-only helpers; Show Desktop is a shell action.
 //! User-created widgets are loaded dynamically and are not part of these built-in counts.
@@ -24,10 +26,13 @@
 #![allow(unused_imports)]
 
 pub mod ai_flyout;
+pub mod awake;
 pub mod catalog_ops;
+pub mod colorpicker;
 pub mod custom_widgets;
 pub mod focus_break;
 mod local_store;
+pub(crate) mod local_widgets;
 mod media_flyout;
 pub mod registry;
 pub mod reminders;
@@ -36,11 +41,12 @@ pub mod speedtest;
 mod stats_meters;
 pub mod sticky_notes;
 mod system_info;
+pub mod uptime;
 pub mod widget_icons;
 pub mod widget_screenshot;
 
 pub use opentaskbar_widgets::{
-    diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
+    color_math, diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
 };
 
 pub mod media_ext {
@@ -73,6 +79,23 @@ pub mod telemetry {
             },
         );
     }
+
+    /// Spawns the single background Markets fetch (Binance + ER-API) and wakes `live_update`
+    /// when the refresh finishes.
+    pub fn request_markets_refresh(
+        state: &std::sync::Arc<std::sync::Mutex<MarketsCache>>,
+        manual: bool,
+        live_update: &std::sync::Arc<std::sync::Mutex<Option<crate::ui::flyout::LiveUpdateHandle>>>,
+    ) -> bool {
+        let live_update = std::sync::Arc::clone(live_update);
+        opentaskbar_widgets::telemetry::request_markets_refresh_with(state, manual, move || {
+            if let Ok(slot) = live_update.lock()
+                && let Some(handle) = slot.as_ref()
+            {
+                handle.notify();
+            }
+        })
+    }
 }
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -92,7 +115,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use crate::design::{self, Rgb};
 use crate::dock::dcomp::{SystemStatColumn, WidgetChipSpec, WidgetIcon};
 use crate::dock::layout::resolve_motion_policy;
-use crate::platform::{icon_cache, pins, toast, wireless_battery};
+use crate::platform::{brightness, icon_cache, pins, toast, wireless_battery};
 use crate::ui::flyout::{
     self, BarTone, FlyoutBlock, FlyoutIcon, FlyoutSpec, LiveEvent, LiveOutcome,
 };
@@ -100,15 +123,17 @@ use crate::ui::menu::BorderStyle;
 use telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
 
 #[allow(unused_imports)]
+pub use awake::CaffeineMood;
+#[allow(unused_imports)]
 pub use catalog_ops::{
-    AUDIO_WHEEL_VOLUME_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING, MEDIA_PLAYER_FLYOUT_SETTING,
-    QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, QUICK_SETTINGS_WHEEL_STEP,
+    AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
+    MEDIA_PLAYER_FLYOUT_SETTING, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, QUICK_SETTINGS_WHEEL_STEP,
     QUICK_SETTINGS_WHEEL_VOLUME_SETTING, VOLUME_WHEEL_STEP_MAX, VOLUME_WHEEL_STEP_SETTING,
     audio_wheel_volume_enabled, catalog, compact_id, installed_catalog_widget_ids,
-    is_widget_installed, media_hide_when_idle, media_player_flyout_enabled,
-    quick_settings_keyboard_layout_enabled, quick_settings_wheel_volume_enabled, set_setting,
-    setting_bool, setting_f64, setting_i64, setting_str, setting_string_list, setting_value,
-    setting_value_from, volume_wheel_step,
+    is_widget_installed, kick_channels, kick_chip_label, media_hide_when_idle,
+    media_player_flyout_enabled, quick_settings_keyboard_layout_enabled,
+    quick_settings_wheel_volume_enabled, set_setting, setting_bool, setting_f64, setting_i64,
+    setting_str, setting_string_list, setting_value, setting_value_from, volume_wheel_step,
 };
 #[allow(unused_imports)]
 pub use focus_break::{
@@ -129,12 +154,13 @@ pub use registry::{
     BLUETOOTH_MAX_TILES, STATS_MAX_COLUMNS, STATS_MIN_COLUMN_DIPS, StatsColumnLayout,
     StatsRowLayout, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDensity, WidgetDescriptor,
     WidgetLayout, WidgetOption, active_widgets, bluetooth_tile_at, bluetooth_tile_span,
-    bluetooth_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key,
-    clock_width_dips, descriptor_for, descriptor_has_settings, hardware_available,
-    netspeed_compact, netspeed_width_dips, prayer_width_dips, prayer_width_dips_for,
-    stats_column_layout, stats_row_layout, stats_width_dips, storage_width_dips,
-    storage_width_dips_for, weather_compact, weather_show_range, weather_width_dips,
-    widget_descriptor, widget_has_flyout, widget_has_inline_settings, widget_layout, widget_name,
+    bluetooth_width_dips, brightness_width_dips, calendar_width_dips, canonical_widget_id,
+    catalog_widgets, category_i18n_key, clock_width_dips, descriptor_for, descriptor_has_settings,
+    hardware_available, netspeed_compact, netspeed_width_dips, prayer_width_dips,
+    prayer_width_dips_for, privacy_compact, privacy_width_dips, stats_column_layout,
+    stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
+    weather_compact, weather_show_range, weather_width_dips, widget_descriptor, widget_has_flyout,
+    widget_has_hover_flyout, widget_has_inline_settings, widget_layout, widget_name,
 };
 pub use speedtest::{
     NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,
@@ -150,23 +176,37 @@ pub use telemetry::{
 #[allow(unused_imports)]
 pub use widget_snapshot::{POLL_TTL, WidgetPollSnapshot};
 
+pub(crate) mod calendar;
 mod chips;
+mod crypto;
+mod currency;
 pub(crate) mod developer;
+mod email;
+pub(crate) mod finance;
 mod flyout_detail;
 mod format;
+mod git_status;
+mod github_activity;
 mod island;
 mod model;
 mod net_monitor_client;
 mod runtime;
+mod stock_market;
 
 pub use self::chips::*;
+pub use self::crypto::*;
+pub use self::currency::*;
+pub use self::email::*;
 pub use self::flyout_detail::*;
 pub use self::format::*;
+pub use self::git_status::*;
+pub use self::github_activity::*;
 pub use self::island::*;
 pub use self::model::*;
 pub use self::net_monitor_client::*;
 pub use self::runtime::*;
 pub use self::stats_meters::*;
+pub use self::stock_market::*;
 pub use self::widget_screenshot::on_click_screenshot;
 
 #[cfg(test)]

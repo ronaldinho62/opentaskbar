@@ -28,11 +28,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER,
-    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows,
+    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_MINIMIZE,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -628,6 +629,34 @@ pub fn enumerate_windows() -> Vec<RunningWindow> {
 struct SnapshotRequest {
     reply: mpsc::Sender<Vec<RunningWindow>>,
     wake: Option<(usize, u32)>,
+    /// Oldest enumeration pass this request accepts. `None` always forces a fresh
+    /// pass (window creation/activation follow-ups); `Some` lets a periodic scan
+    /// reuse a pass another monitor's dock just triggered.
+    max_age: Option<Duration>,
+}
+
+/// Takes every request already queued behind `first`, so docks on several
+/// monitors that ask at the same moment share one enumeration pass.
+fn drain_snapshot_batch<T>(first: T, queue: &mpsc::Receiver<T>) -> Vec<T> {
+    let mut batch = vec![first];
+    while let Ok(next) = queue.try_recv() {
+        batch.push(next);
+    }
+    batch
+}
+
+/// Whether the previous pass (taken at `last_pass`) satisfies every request in
+/// the batch. A single request without a `max_age` forces a fresh pass.
+fn snapshot_pass_reusable(
+    last_pass: Option<Instant>,
+    now: Instant,
+    mut max_ages: impl Iterator<Item = Option<Duration>>,
+) -> bool {
+    let Some(taken) = last_pass else {
+        return false;
+    };
+    let age = now.saturating_duration_since(taken);
+    max_ages.all(|max_age| max_age.is_some_and(|limit| age <= limit))
 }
 
 /// One in-flight request per dock, plus headroom, so no caller ever blocks.
@@ -673,15 +702,32 @@ fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
         has_com: hr.is_ok() || hr == RPC_E_CHANGED_MODE,
         cache: SnapshotCache::new(),
     };
+    // The most recent pass, kept so periodic scans from several monitors' docks
+    // within `max_age` of each other share one `EnumWindows` + PropertyStore walk.
+    let mut last_pass: Option<(Instant, Vec<RunningWindow>)> = None;
     // Parked on `recv()` between requests: no CPU, no stack churn.
-    while let Ok(request) = queue.recv() {
-        let snapshot = run_enumeration_pass(&mut session);
-        if request.reply.send(snapshot).is_ok()
-            && let Some((hwnd, message)) = request.wake
-        {
-            // SAFETY: the message carries no pointers or owned data. If the
-            // dock was destroyed, posting fails harmlessly; polling is the fallback.
-            let _ = unsafe { PostMessageW(hwnd as HWND, message, 0, 0) };
+    while let Ok(first) = queue.recv() {
+        let batch = drain_snapshot_batch(first, &queue);
+        let reusable = snapshot_pass_reusable(
+            last_pass.as_ref().map(|(taken, _)| *taken),
+            Instant::now(),
+            batch.iter().map(|request| request.max_age),
+        );
+        if !reusable {
+            let snapshot = run_enumeration_pass(&mut session);
+            last_pass = Some((Instant::now(), snapshot));
+        }
+        let Some((_, snapshot)) = &last_pass else {
+            continue;
+        };
+        for request in batch {
+            if request.reply.send(snapshot.clone()).is_ok()
+                && let Some((hwnd, message)) = request.wake
+            {
+                // SAFETY: the message carries no pointers or owned data. If the
+                // dock was destroyed, posting fails harmlessly; polling is the fallback.
+                let _ = unsafe { PostMessageW(hwnd as HWND, message, 0, 0) };
+            }
         }
     }
 }
@@ -690,24 +736,30 @@ fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
 /// and delivers the result through `tx`. Callers (e.g. the dock's 800 ms
 /// refresh) must never block the UI thread on `OpenProcess`/DWM/COM calls.
 /// The synchronous [`enumerate_windows`] API is kept for callers that already
-/// run off the UI thread.
+/// run off the UI thread. Always answered by a fresh enumeration pass.
 pub fn enumerate_windows_async(tx: mpsc::Sender<Vec<RunningWindow>>) {
     queue_snapshot(SnapshotRequest {
         reply: tx,
         wake: None,
+        max_age: None,
     });
 }
 
 /// Like `enumerate_windows_async`, but wakes the dock after delivering the reply.
 /// The message is only a wake-up signal; the receiver owns the snapshot.
+///
+/// `max_age: None` forces a fresh pass; `Some(age)` accepts a pass taken at most
+/// `age` ago (for example by another monitor's dock on the same refresh tick).
 pub fn enumerate_windows_async_and_notify(
     tx: mpsc::Sender<Vec<RunningWindow>>,
     hwnd: usize,
     message: u32,
+    max_age: Option<Duration>,
 ) {
     queue_snapshot(SnapshotRequest {
         reply: tx,
         wake: Some((hwnd, message)),
+        max_age,
     });
 }
 
@@ -1050,10 +1102,29 @@ pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: us
     if live.is_empty() {
         return false;
     }
-    let fg = toggle_foreground(unsafe { GetForegroundWindow() as usize }, last_foreground);
+    let live_fg = unsafe { GetForegroundWindow() as usize };
+    let external_live_fg = if live_fg != 0 {
+        let mut fg_pid = 0u32;
+        // SAFETY: Win32 validates the handle and writes into a local PID.
+        let thread = unsafe { GetWindowThreadProcessId(live_fg as HWND, &raw mut fg_pid) };
+        if thread != 0 && fg_pid == std::process::id() {
+            0
+        } else {
+            live_fg
+        }
+    } else {
+        0
+    };
+    let fg = toggle_foreground(external_live_fg, last_foreground);
     if live.len() == 1 {
         let hwnd = live[0] as HWND;
-        if fg == live[0] && unsafe { IsIconic(hwnd) } == 0 {
+        let fg_root_owner = if fg != 0 {
+            // SAFETY: Win32 validates the handle and returns a window handle or null.
+            unsafe { GetAncestor(fg as HWND, GA_ROOTOWNER) as usize }
+        } else {
+            0
+        };
+        if (fg == live[0] || fg_root_owner == live[0]) && unsafe { IsIconic(hwnd) } == 0 {
             unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
         } else {
             activate_window(live[0]);

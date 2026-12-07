@@ -7,12 +7,13 @@ use super::{
     FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant, LiveEvent,
     LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, POINT, RECT,
     REOPEN_SUPPRESSION_WINDOW, WM_APP_MENU_CANDIDATE, WmCloseAction, anim_interval_for_fps,
-    app_row_targets, blend_rgb, calendar_leading_blanks, calendar_weekday_order, draw_gdi_text,
-    flyout_available_height, flyout_origin, format_clock, is_native_menu_class, layout_flyout,
-    live_tick_allowed, live_tick_tag, pack_point, post_menu_candidate,
-    preserve_calendar_navigation, pt_in_rect, record_closed, resolve_live_outcome,
-    should_suppress_reopen, stays_open_for_external_menu, suppression_window_hit, unpack_point,
-    weekday_short_label, wm_close_action,
+    app_row_targets, blend_rgb, block_height_px_for_width, calendar_leading_blanks,
+    calendar_weekday_order, draw_gdi_text, flyout_available_height, flyout_origin, format_clock,
+    is_native_menu_class, layout_flyout, live_tick_allowed, live_tick_tag, pack_point,
+    post_menu_candidate, preserve_calendar_navigation, pt_in_rect, record_closed,
+    resolve_live_outcome, should_suppress_reopen, stays_open_for_external_menu,
+    suppression_window_hit, text_area_height_px, unpack_point, weekday_short_label,
+    wm_close_action,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_KEYDOWN, WM_PAINT};
@@ -151,9 +152,10 @@ fn audio_slider_section_emits_draggable_slider_targets() {
 }
 
 #[test]
-fn only_sections_with_a_device_id_get_a_device_header_target() {
+fn device_headers_use_their_own_id_or_the_audio_flyout_picker_ids() {
     // Regression: Quick Settings (mute id 4) had no device header target, so its
-    // output device could not be changed; the target used to depend on mute ids.
+    // output device could not be changed. A section without its own id keeps the
+    // audio flyout's fixed picker ids (mute 1 -> 6, mute 3 -> 7).
     let block = |mute_id: u32, device_id: Option<u32>| FlyoutBlock::AudioSliderSection {
         label: "Volume".to_owned(),
         device_name: "Speakers".to_owned(),
@@ -178,7 +180,9 @@ fn only_sections_with_a_device_id_get_a_device_header_target() {
     };
     let ids = |section| targets_of(section).iter().map(|t| t.id).collect::<Vec<_>>();
     assert_eq!(ids(block(4, Some(11))), [11, 4, 10]);
-    assert_eq!(ids(block(1, None)), [1, 10]);
+    assert_eq!(ids(block(1, None)), [6, 1, 10]);
+    assert_eq!(ids(block(3, None)), [7, 3, 10]);
+    assert_eq!(ids(block(5, None)), [5, 10]);
 }
 
 #[test]
@@ -245,6 +249,13 @@ fn c2_blocks_have_the_agreed_field_signatures() {
             min: 1.0,
             max: 1440.0,
         },
+        FlyoutBlock::TextArea {
+            id: 14,
+            label: "Note body".to_owned(),
+            value: "First line\nSecond line".to_owned(),
+            max_chars: 10_000,
+        },
+        FlyoutBlock::Paragraph("A wrapped note preview.".to_owned()),
         FlyoutBlock::Chart {
             label: "Network".to_owned(),
             series: vec![("Down".to_owned(), vec![0.2, 0.7, 0.4])],
@@ -259,6 +270,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
         },
         FlyoutBlock::IconBar {
             buttons: vec![(13, "Reset".to_owned(), 0xE72C, false)],
+            columns: 4,
         },
     ];
     let spec = FlyoutSpec {
@@ -277,6 +289,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
             .any(|t| t.id == 11 && t.is_slider && t.is_seek)
     );
     assert!(targets.iter().any(|t| t.id == 12 && t.is_text));
+    assert!(targets.iter().any(|t| t.id == 14 && t.is_text));
     assert!(
         targets
             .iter()
@@ -296,6 +309,17 @@ fn c2_blocks_have_the_agreed_field_signatures() {
         _ => panic!("wrong event"),
     }
     assert_eq!(format_clock(125), "2:05");
+}
+
+#[test]
+fn multiline_blocks_reserve_wrapped_content_and_editor_targets() {
+    let short = FlyoutBlock::Paragraph("Short".to_owned());
+    let long =
+        FlyoutBlock::Paragraph("A longer note preview that wraps across several lines.".repeat(8));
+    assert!(
+        block_height_px_for_width(&long, 1.0, 250) > block_height_px_for_width(&short, 1.0, 250)
+    );
+    assert!(text_area_height_px("line one\nline two", 1.0, 250) >= 102);
 }
 
 #[test]
@@ -606,6 +630,7 @@ fn redesigned_flyout_blocks_layout_without_truncation() {
                 buttons: (100..108)
                     .map(|id| (id, format!("Btn {id}"), 0xE713, false))
                     .collect(),
+                columns: 4,
             },
         ],
     };
@@ -1046,6 +1071,131 @@ fn wheel_stepping_clamps_and_ignores_no_op_moves() {
         Some((10, 0.01))
     );
     assert_eq!(FlyoutOptions::default().wheel_slider, None);
+    assert_eq!(
+        FlyoutOptions::default()
+            .with_wheel_any_slider(0.05)
+            .wheel_any_slider_step,
+        Some(0.05)
+    );
+    assert_eq!(FlyoutOptions::default().wheel_any_slider_step, None);
+}
+
+#[test]
+fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
+    use super::{
+        KeyboardTargetAction, block_height_px_for_width, brightness_slider_height_px,
+        keyboard_target_action, layout_flyout, wheel_slider_dispatch,
+    };
+
+    let dpi = 1.25_f32;
+    let supported_block = FlyoutBlock::BrightnessSlider {
+        slider_id: 100,
+        name: "Built-in Display".to_owned(),
+        badge: Some("Primary".to_owned()),
+        value_text: "60%".to_owned(),
+        ratio: 0.6,
+        is_internal: true,
+        supported: true,
+        unavailable_hint: None,
+    };
+    let unsupported_block = FlyoutBlock::BrightnessSlider {
+        slider_id: 101,
+        name: "External HDMI".to_owned(),
+        badge: None,
+        value_text: "—".to_owned(),
+        ratio: 0.0,
+        is_internal: false,
+        supported: false,
+        unavailable_hint: Some("DDC/CI unavailable".to_owned()),
+    };
+
+    // Height parity between block_height_px_for_width and brightness_slider_height_px
+    assert_eq!(
+        block_height_px_for_width(&supported_block, dpi, 320),
+        brightness_slider_height_px(true, dpi)
+    );
+    assert_eq!(
+        block_height_px_for_width(&unsupported_block, dpi, 320),
+        brightness_slider_height_px(false, dpi)
+    );
+    assert!(brightness_slider_height_px(true, dpi) > brightness_slider_height_px(false, dpi));
+
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "Display brightness".to_owned(),
+        subtitle: None,
+        width_dips: 320.0,
+        blocks: vec![supported_block, unsupported_block],
+    };
+    let (_, _, targets) = layout_flyout(&spec, (320.0 * dpi).round() as i32, dpi);
+    // Only the supported card registers a slider HitTarget; unsupported is non-interactive
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].is_slider);
+    assert_eq!(targets[0].id, 100);
+
+    // Keyboard Right arrow steps supported BrightnessSlider ratio by +0.05
+    match keyboard_target_action(targets[0], super::VK_RIGHT, &spec, true) {
+        Some(KeyboardTargetAction::Adjust {
+            id: 100,
+            ratio,
+            seek: false,
+        }) => assert!((ratio - 0.65).abs() < 1e-6, "expected ~0.65, got {ratio}"),
+        other => panic!("unexpected keyboard action: {other:?}"),
+    }
+
+    // wheel_any_slider_step dispatches any hovered slider id
+    assert_eq!(
+        wheel_slider_dispatch(Some(targets[0]), None, Some(0.05)),
+        Some((100, 0.05))
+    );
+    assert_eq!(wheel_slider_dispatch(None, None, Some(0.05)), None);
+}
+
+#[test]
+fn flyout_width_keeps_requested_440_and_small_widths_within_work_area() {
+    use super::resolve_flyout_width_px;
+    // A 440 DIP request is honored when the work area is wide enough, at any DPI.
+    assert_eq!(resolve_flyout_width_px(440.0, 4000, 1.0), 440);
+    assert_eq!(resolve_flyout_width_px(440.0, 4000, 1.5), 660);
+    // Small flyouts are never enlarged.
+    assert_eq!(resolve_flyout_width_px(280.0, 4000, 1.0), 280);
+    // The monitor work area is the only reason to shrink below the request.
+    assert_eq!(resolve_flyout_width_px(440.0, 400, 1.0), 400);
+    // Invalid input degrades to the minimum instead of a zero or NaN width.
+    assert_eq!(resolve_flyout_width_px(f32::NAN, 4000, 1.0), 240);
+}
+
+#[test]
+fn app_row_targets_reserve_only_present_actions_and_stay_disjoint() {
+    use super::app_row_targets_for;
+    let full = app_row_targets_for(10, 410, 0, 1.0, true, true);
+    let pin_only = app_row_targets_for(10, 410, 0, 1.0, false, false);
+    // Without stop/close the main target grows by 70 DIP and the pin sits at the edge.
+    assert_eq!(pin_only[1].right, 410);
+    assert_eq!(pin_only[0].right - full[0].right, 70);
+    assert_eq!(pin_only[2].right - pin_only[2].left, 0);
+    for rects in [full, pin_only] {
+        assert!(rects[0].right <= rects[1].left);
+    }
+}
+
+#[test]
+fn shared_bar_widths_never_overflow_content_width() {
+    use super::{button_bar_item_width, icon_bar_item_width};
+    for content_w in [60, 120, 300] {
+        let bw = button_bar_item_width(content_w, 5, 6);
+        assert!(bw * 5 + 6 * 4 <= content_w);
+        let iw = icon_bar_item_width(content_w, 4, 6);
+        assert!(iw >= 1);
+        assert!(iw * 4 + 6 * 3 <= content_w);
+    }
+    assert_eq!(button_bar_item_width(306, 3, 6), 98);
+}
+
+#[test]
+fn single_series_chart_reclaims_the_legend_band() {
+    use super::chart_height_px;
+    assert!(chart_height_px(1, 1.0) < chart_height_px(2, 1.0));
 }
 
 #[test]

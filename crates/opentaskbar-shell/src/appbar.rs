@@ -17,8 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Shell::{APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_BOTTOM, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SendMessageTimeoutW, SetWindowPos,
+    PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
 };
 
 use opentaskbar_core::log;
@@ -43,6 +42,12 @@ pub const SUPPORTED_STATE_MASK: u32 = 0x03;
 
 const WM_NULL: u32 = 0;
 const EXPLORER_PROBE_TIMEOUT_MS: u32 = 250;
+/// Bounded timeout when asking the live-tray spy thread to drop behind Explorer.
+const SPY_YIELD_TIMEOUT_MS: u32 = 200;
+/// Private window message handled by the live-tray spy window on its owning
+/// thread (`WM_USER + 0x73`) to move between `HWND_BOTTOM` and `HWND_TOPMOST`
+/// without cross-thread synchronous `SetWindowPos` deadlocks.
+pub const WM_SHELL_TRAY_SPY_YIELD: u32 = 0x0400 + 0x73;
 
 /// Normalizes an edge value to the real `ABE_*` range. Callers that still pass
 /// 0x40/0x42 get ABE_LEFT/ABE_RIGHT instead of an invalid shell edge.
@@ -83,6 +88,14 @@ pub fn pin_rect_to_edge(mut rect: RECT, edge: u32, requested: RECT) -> RECT {
 
 static NOTIFICATION_GATE: AtomicU32 = AtomicU32::new(0);
 static SHELL_TRAY_SPY_HWND: AtomicUsize = AtomicUsize::new(0);
+static SPY_YIELD_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// True while at least one `SHAppBarMessage` call wants the live-tray spy
+/// window lowered behind Explorer's real `Shell_TrayWnd`.
+#[must_use]
+pub fn is_spy_yielded() -> bool {
+    SPY_YIELD_DEPTH.load(Ordering::Acquire) != 0
+}
 
 /// Registers (or clears with `0`) the community `live_tray` forwarding spy
 /// window so [`send`] can temporarily lower it behind Explorer's real
@@ -103,21 +116,23 @@ struct SpyYieldGuard {
 
 impl SpyYieldGuard {
     fn enter() -> Self {
+        let prev = SPY_YIELD_DEPTH.fetch_add(1, Ordering::AcqRel);
         let hwnd = SHELL_TRAY_SPY_HWND.load(Ordering::Acquire);
-        if hwnd != 0 {
+        if prev == 0 && hwnd != 0 {
             // SAFETY: `hwnd` is our own hidden live-tray spy window registered
-            // via `set_shell_tray_spy_hwnd`; moving it to `HWND_BOTTOM` ensures
-            // `FindWindowW("Shell_TrayWnd")` inside `SHAppBarMessage` reaches
-            // Explorer directly.
+            // via `set_shell_tray_spy_hwnd`. Asking its owning thread to move
+            // itself to `HWND_BOTTOM` via a bounded `SendMessageTimeoutW` avoids
+            // the unbounded cross-thread `SetWindowPos` deadlock when the spy
+            // thread is simultaneously forwarding `WM_COPYDATA` to Explorer.
             unsafe {
-                SetWindowPos(
+                SendMessageTimeoutW(
                     hwnd as HWND,
-                    HWND_BOTTOM,
+                    WM_SHELL_TRAY_SPY_YIELD,
+                    1,
                     0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    SPY_YIELD_TIMEOUT_MS,
+                    std::ptr::null_mut(),
                 );
             }
         }
@@ -127,19 +142,15 @@ impl SpyYieldGuard {
 
 impl Drop for SpyYieldGuard {
     fn drop(&mut self) {
-        if self.hwnd != 0 && SHELL_TRAY_SPY_HWND.load(Ordering::Acquire) == self.hwnd {
-            // SAFETY: restores our own hidden live-tray spy window above
-            // Explorer after `SHAppBarMessage` completes.
+        let prev = SPY_YIELD_DEPTH.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 && self.hwnd != 0 && SHELL_TRAY_SPY_HWND.load(Ordering::Acquire) == self.hwnd {
+            // SAFETY: asynchronously asks our hidden spy window to restore its
+            // Z-order once no `SHAppBarMessage` calls remain active. The spy
+            // handler checks `is_spy_yielded()` as ground truth, so even if a
+            // new `enter()` races ahead of this posted message, the window stays
+            // lowered until every active guard drops.
             unsafe {
-                SetWindowPos(
-                    self.hwnd as HWND,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                PostMessageW(self.hwnd as HWND, WM_SHELL_TRAY_SPY_YIELD, 0, 0);
             }
         }
     }

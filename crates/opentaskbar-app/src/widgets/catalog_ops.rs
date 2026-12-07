@@ -129,7 +129,6 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "todoicalurl"
             | "todoicalpollminutes"
             | "privacyindicatorsenabled"
-            | "quickpoweractionsenabled"
             | "wirelessmultibrandenabled"
             | "wirelessdisabledvendors"
             | "islandtogglehotkey"
@@ -139,10 +138,12 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "dockcontentedgepad"
             | "audiowheelvolume"
             | "volumewheelstep"
-            | "quicksettingswheelvolume"
-            | "quicksettingskeyboardlayout"
             | "mediaplayerflyout"
-            | "mediahidewhenidle" => return None,
+            | "mediahidewhenidle"
+            | "brightnessunison"
+            | "brightnessshowpercent"
+            | "brightnesswheelenabled"
+            | "brightnesswheelstep" => return None,
             // Hot typed fields accessed by widget chip/flyout/layout renderers.
             "weatherunit" => {
                 let name = match settings.weather_unit {
@@ -270,6 +271,41 @@ pub const MEDIA_HIDE_WHEN_IDLE_SETTING: &str = "MediaHideWhenIdle";
 /// Whether the dock hides the Media widget while no player has a playing or paused item.
 pub fn media_hide_when_idle(settings: &DockSettings) -> bool {
     setting_bool(settings, MEDIA_HIDE_WHEN_IDLE_SETTING, false)
+}
+
+/// Settings key of the comma-separated / JSON-array Kick channel slugs.
+pub const KICK_CHANNELS_SETTING: &str = "KickChannels";
+
+/// Normalized Kick channel slugs configured by the user (`[a-z0-9_-]{1,32}`, max 12).
+pub fn kick_channels(settings: &DockSettings) -> Vec<String> {
+    super::telemetry::kick_channels_from_value(
+        setting_value(settings, KICK_CHANNELS_SETTING).as_ref(),
+    )
+}
+
+/// Compact chip readout shared by the Direct2D dock chip and Settings card preview.
+pub fn kick_chip_label(
+    configured: bool,
+    live_count: u16,
+    channel_count: u16,
+    primary_viewers: u64,
+    primary_followers: Option<u64>,
+) -> String {
+    if !configured {
+        "—".to_owned()
+    } else if channel_count == 1 {
+        if live_count > 0 {
+            format!("● {}", super::telemetry::format_kick_count(primary_viewers))
+        } else if let Some(followers) = primary_followers {
+            super::telemetry::format_kick_count(followers)
+        } else {
+            "0".to_owned()
+        }
+    } else if live_count > 0 {
+        format!("● {live_count}")
+    } else {
+        "0".to_owned()
+    }
 }
 
 pub fn setting_f64(settings: &DockSettings, key: &str, default: f64) -> f64 {

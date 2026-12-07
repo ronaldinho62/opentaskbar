@@ -8,6 +8,7 @@ fn widget_card_radius_respects_surface_and_custom_geometry() {
 
     let mut style = ChipCardStyle {
         chrome: ChipChrome::Card,
+        orientation: ChipCardOrientation::Horizontal,
         themed: Some(ThemedChipCard {
             fill: None,
             hover: None,
@@ -24,6 +25,9 @@ fn widget_card_radius_respects_surface_and_custom_geometry() {
     assert_eq!(style.radius(40.0), 20.0);
     style.surface.background = SurfaceBackground::Solid;
     assert_eq!(style.radius(40.0), island_geo::CHIP_RADIUS_DIPS);
+
+    let vertical = ChipCardStyle::resolve_vertical(ChipChrome::Card);
+    assert_eq!(vertical.radius(60.0), 9.0);
 }
 
 #[test]

@@ -6,14 +6,33 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
+/// AppBar reason tag for the main dock's own work-area reservation while
+/// Explorer's native taskbar is still enabled.
+pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
+
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
             self.cancel_genie(!next.genie_effect || !next.animations_enabled || next.focus_mode);
         }
+        let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
         super::super::genie::update_renderer(&self.settings);
+        self.release_genie_snapshots_if_disabled();
+        if had_widgets && self.renders_no_widgets() {
+            self.release_widget_runtime_state();
+        }
+    }
+
+    /// A dock that stopped rendering widgets (secondary widgets turned off) no
+    /// longer polls telemetry, so drop everything its runtime retained instead of
+    /// keeping stale readings, histories and caches alive. The box keeps its
+    /// address; a fresh runtime starts polling again if widgets come back.
+    fn release_widget_runtime_state(&mut self) {
+        *self.widget_runtime = WidgetRuntime::with_settings(&self.settings);
+        self.ai_reset_watches = Vec::new();
+        self.ai_reset_alerts = Vec::new();
     }
 
     /// Writes this dock's settings change after merging it onto the current file,
@@ -75,6 +94,8 @@ impl DockState {
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
+        crate::widgets::finance::poll(&next, true);
+        crate::widgets::calendar::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
         }
@@ -110,11 +131,14 @@ impl DockState {
         // rebuild; the cached values feed every subsequent hot-path frame.
         self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
         self.replace_settings(next);
+        self.sync_clipboard_history_listener();
         // Settings reload is a full rebuild: styles/visibility may have changed
         // outside the per-frame sync, so force a fresh native-state read.
         self.invalidate_native_visibility();
+        self.manual_hidden_override = None;
         self.widget_runtime.sync_countdown_default(&self.settings);
         window_picker::set_picker_enabled(self.settings.previews_enabled);
+        crate::platform::launcher_compat::set_enabled(self.settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
         sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
@@ -353,8 +377,11 @@ impl DockState {
         }
         let desired_total_px = self.effective.reserved_strip_px(&self.settings, self.dpi);
         self.sync_monitor_appbar(desired_total_px);
+        let auto_hide = self.settings.auto_hide != AutoHideMode::Disabled;
         if !self.is_secondary {
-            let auto_hide = self.settings.auto_hide != AutoHideMode::Disabled;
+            // With replacement off, Windows still owns the native taskbar, so the
+            // dock has to reserve its own strip or maximized windows overlap it.
+            self.sync_standalone_appbar(desired_total_px);
             opentaskbar_shell::taskbar::update_replacement_settings(
                 self.hwnd,
                 auto_hide,
@@ -364,15 +391,77 @@ impl DockState {
                     0
                 },
             );
-        } else if self.appbar_registered && self.settings.auto_hide != AutoHideMode::Disabled {
+        } else if self.appbar_registered && auto_hide {
             opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
             self.appbar_registered = false;
+            self.last_monitor_appbar = None;
         }
+    }
+
+    /// Owns the work-area reservation of a main dock that runs alongside
+    /// Explorer's native taskbar (taskbar replacement disabled). Registers the
+    /// AppBar on first use, keeps its rectangle in sync with the dock edge and
+    /// thickness, and releases it when auto-hide or replacement makes the
+    /// reservation unnecessary.
+    pub(crate) fn sync_standalone_appbar(&mut self, strip_px: i32) {
+        if !self.monitor.is_primary {
+            // A main dock placed on another display already reserves there
+            // through the `main-target-display` AppBar.
+            return;
+        }
+        let keep = !crate::taskbar_consent::replacement_enabled()
+            && self.settings.auto_hide == AutoHideMode::Disabled;
+        if !keep {
+            if self.appbar_registered && self.appbar_reason == STANDALONE_APPBAR_REASON {
+                opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
+                self.appbar_registered = false;
+            }
+            return;
+        }
+        if self.appbar_registered && self.appbar_reason != STANDALONE_APPBAR_REASON {
+            // Another owner (mirror/target display) already reserved this edge.
+            return;
+        }
+        if !self.appbar_registered {
+            if opentaskbar_shell::appbar::register(self.hwnd, 0, STANDALONE_APPBAR_REASON) == 0 {
+                return;
+            }
+            self.appbar_registered = true;
+            self.appbar_reason = STANDALONE_APPBAR_REASON;
+        }
+        let edge = effective_edge(&self.settings);
+        let (_, _, width, _) = self.window_rect_for_layout();
+        let requested = match edge {
+            DockEdge::Left => RECT {
+                left: self.monitor.left,
+                top: self.monitor.top,
+                right: self.monitor.left + width,
+                bottom: self.monitor.bottom,
+            },
+            DockEdge::Right => RECT {
+                left: self.monitor.right - width,
+                top: self.monitor.top,
+                right: self.monitor.right,
+                bottom: self.monitor.bottom,
+            },
+            DockEdge::Bottom => RECT {
+                left: self.monitor.left,
+                top: (self.monitor.bottom - strip_px).max(self.monitor.top),
+                right: self.monitor.right,
+                bottom: self.monitor.bottom,
+            },
+        };
+        opentaskbar_shell::appbar::set_position_pinned(
+            self.hwnd,
+            layout::appbar_position_flags(edge),
+            requested,
+            self.appbar_reason,
+        );
     }
 
     /// Resizes the strip of a bottom dock that holds its own per-monitor
     /// `AppBar` (a mirror dock, or the main dock on a non-primary display).
-    fn sync_monitor_appbar(&self, strip_px: i32) {
+    fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
             || !matches!(
                 self.appbar_reason,
@@ -383,17 +472,74 @@ impl DockState {
         {
             return;
         }
+        let edge = layout::appbar_position_flags(DockEdge::Bottom);
         let requested = windows_sys::Win32::Foundation::RECT {
             left: self.monitor.left,
             top: (self.monitor.bottom - strip_px).max(self.monitor.top),
             right: self.monitor.right,
             bottom: self.monitor.bottom,
         };
-        opentaskbar_shell::appbar::set_position_pinned(
+        if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
+            return;
+        }
+        if opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
-            layout::appbar_position_flags(DockEdge::Bottom),
+            edge,
             requested,
             self.appbar_reason,
-        );
+        )
+        .is_some()
+        {
+            self.last_monitor_appbar = Some((edge, requested));
+        }
+    }
+}
+
+/// True when the per-monitor AppBar edge or requested work-area rectangle differs
+/// from the last committed registration, preventing redundant synchronous
+/// `SHAppBarMessage` (`ABM_QUERYPOS`/`ABM_SETPOS`) storms on unrelated reloads.
+#[must_use]
+pub(crate) fn monitor_appbar_needs_update(
+    previous: Option<(u32, windows_sys::Win32::Foundation::RECT)>,
+    edge: u32,
+    requested: windows_sys::Win32::Foundation::RECT,
+) -> bool {
+    match previous {
+        Some((prev_edge, prev_rc)) => {
+            prev_edge != edge
+                || prev_rc.left != requested.left
+                || prev_rc.top != requested.top
+                || prev_rc.right != requested.right
+                || prev_rc.bottom != requested.bottom
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod monitor_appbar_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_appbar_skips_unchanged_edge_and_rect() {
+        let rc = RECT {
+            left: 1920,
+            top: 1026,
+            right: 3840,
+            bottom: 1080,
+        };
+        let edge = layout::appbar_position_flags(DockEdge::Bottom);
+        assert!(monitor_appbar_needs_update(None, edge, rc));
+        assert!(!monitor_appbar_needs_update(Some((edge, rc)), edge, rc));
+        assert!(monitor_appbar_needs_update(
+            Some((edge, rc)),
+            edge,
+            RECT { top: 1020, ..rc }
+        ));
+        assert!(monitor_appbar_needs_update(
+            Some((edge, rc)),
+            layout::appbar_position_flags(DockEdge::Left),
+            rc
+        ));
     }
 }

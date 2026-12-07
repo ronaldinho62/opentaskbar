@@ -155,6 +155,9 @@ pub struct FlyoutOptions {
     /// Opt-in mouse-wheel stepping for one `AudioSliderSection`: `(slider_id, ratio per detent)`.
     /// Wheel detents over that slider emit `LiveEvent::Slider` instead of scrolling the popup.
     pub wheel_slider: Option<(u32, f32)>,
+    /// Opt-in mouse-wheel stepping for any slider in the flyout (`ratio per detent`),
+    /// emitting `LiveEvent::Wheel` for the hovered slider instead of scrolling the popup.
+    pub wheel_any_slider_step: Option<f32>,
 }
 
 /// Window class of every dock flyout.
@@ -171,6 +174,7 @@ impl Default for FlyoutOptions {
             edge: FlyoutEdge::Bottom,
             shadow_rings: 4,
             wheel_slider: None,
+            wheel_any_slider_step: None,
         }
     }
 }
@@ -210,6 +214,14 @@ impl FlyoutOptions {
     #[must_use]
     pub const fn with_wheel_slider(mut self, id: u32, step: f32) -> Self {
         self.wheel_slider = Some((id, step));
+        self
+    }
+
+    /// Fluent builder: wheel detents over any slider in the flyout step its ratio by `step`
+    /// (see [`FlyoutOptions::wheel_any_slider_step`]).
+    #[must_use]
+    pub const fn with_wheel_any_slider(mut self, step: f32) -> Self {
+        self.wheel_any_slider_step = Some(step);
         self
     }
 
@@ -290,10 +302,27 @@ pub fn wm_close_action(msg: u32, already_closing: bool) -> WmCloseAction {
 /// unknown events with `LiveOutcome::Close`; ticking them would dismiss them.
 #[must_use]
 pub fn live_tick_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "clock" | "stats" | "focus" | "stopwatch" | "countdown" | "netspeed" | "media"
-    )
+    tag.starts_with("aiusage_")
+        || matches!(
+            tag,
+            "clock"
+                | "stats"
+                | "focus"
+                | "stopwatch"
+                | "countdown"
+                | "netspeed"
+                | "media"
+                | "awake"
+                | "quicknotes"
+                | "stockmarket"
+                | "currency"
+                | "crypto"
+                | "gitstatus"
+                | "githubactivity"
+                | "uptime"
+                | "colorpicker"
+                | "privacy"
+        )
 }
 
 /// A live tick must not repaint (or re-layout) a flyout that is already closing,
@@ -332,24 +361,29 @@ fn spec_timer_is_running(spec: &FlyoutSpec) -> bool {
 }
 
 /// Delay until the next live tick. The 1 s cadence lands just after each
-/// wall-clock second (`subsec_ms` into the current one), so clocks drawn on it
-/// never show a second twice or skip one; faster cadences run as they are.
+/// wall-clock second (`subsec_ms` into the current one on `GetLocalTime`), so
+/// clocks drawn on it never show a second twice or skip one; faster cadences
+/// run as they are.
 #[must_use]
 pub const fn live_tick_delay_ms(interval: u32, subsec_ms: u32) -> u32 {
     if interval == LIVE_TICK_MS {
-        LIVE_TICK_MS - (subsec_ms % 1000) + 15
+        LIVE_TICK_MS - (subsec_ms % 1000) + 30
     } else {
         interval
     }
 }
 
-/// [`live_tick_delay_ms`] for the current moment.
+/// [`live_tick_delay_ms`] for the current `GetLocalTime` moment, matching the
+/// dock's seconds clock so flyout and dock tick on the same second boundary.
 #[must_use]
 pub fn live_tick_delay_now(interval: u32) -> u32 {
-    let subsec = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_millis());
-    live_tick_delay_ms(interval, subsec)
+    if interval != LIVE_TICK_MS {
+        return interval;
+    }
+    let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
+    live_tick_delay_ms(interval, u32::from(now.wMilliseconds))
 }
 
 /// Live tick interval for a live flyout showing `spec`: a running centisecond
@@ -434,6 +468,16 @@ pub enum LiveEvent {
     TextCommit {
         id: u32,
         text: String,
+    },
+    /// An in-place edit changed. Text areas use this for bounded draft recovery.
+    TextChange {
+        id: u32,
+        text: String,
+    },
+    /// Files dropped onto a widget's explicit drop target.
+    DropFiles {
+        id: u32,
+        paths: Vec<String>,
     },
 }
 
@@ -526,15 +570,42 @@ pub enum FlyoutBlock {
         ratio: f32,
         muted: bool,
         mute_id: u32,
-        /// Click id of the device header, which opens a device picker; `None` when the
-        /// section has no device to change.
+        /// Click id of the device header, which opens a device picker. `None` falls back to
+        /// the fixed picker ids of the audio flyout (see `audio_slider_picker_id`).
         device_id: Option<u32>,
         slider_id: u32,
         icon: Option<FlyoutIcon>,
         compact: bool,
     },
+    /// Monitorian-style multi-monitor brightness card: monitor friendly name, optional Primary
+    /// badge, internal/external glyph well, percentage readout, and interactive slider (or muted
+    /// `"DDC/CI unavailable"` hint when unsupported).
+    BrightnessSlider {
+        slider_id: u32,
+        name: String,
+        badge: Option<String>,
+        value_text: String,
+        ratio: f32,
+        is_internal: bool,
+        supported: bool,
+        unavailable_hint: Option<String>,
+    },
     /// `WeatherWidget` / `NetSpeedWidget` 2-column metric tiles (`SurfaceSelected`, `r=8`).
     MetricTiles(Vec<(String, String)>),
+    /// Three unboxed dashboard metrics with large values, as used by repository activity.
+    MetricColumns(Vec<(String, String)>),
+    /// 2-column stat cards with leading tinted Segoe Fluent Icon badge (`(glyph, tint, label, value)`).
+    IconMetricTiles(Vec<(u16, Rgb, String, String)>),
+    /// Contribution/submission heatmap grid (`rows` x `cols`, column-major oldest-left to newest-right).
+    HeatmapGrid {
+        label: String,
+        palette: crate::design::HeatmapPalette,
+        rows: u8,
+        cols: u8,
+        cells: Vec<u8>,
+        less_label: String,
+        more_label: String,
+    },
     /// `KeyboardLayoutWidget` selectable row: short-code badge pill + full display name.
     BadgeRow {
         id: u32,
@@ -583,6 +654,22 @@ pub enum FlyoutBlock {
         title: String,
         subtitle: Option<String>,
         badge: Option<String>,
+    },
+    /// Flat Windows 11 style Wi-Fi row: leading signal arcs, SSID, optional lock
+    /// and a trailing chevron. Rows share one list surface instead of cards.
+    WifiNetworkRow {
+        id: u32,
+        ssid: String,
+        signal_bars: u8,
+        secured: bool,
+        connected: bool,
+    },
+    /// Flat paired-Bluetooth row matching the Wi-Fi list.
+    BluetoothPeerRow {
+        id: u32,
+        name: String,
+        battery: Option<u8>,
+        glyph: u16,
     },
     StatRow {
         label: String,
@@ -639,11 +726,40 @@ pub enum FlyoutBlock {
         min: f64,
         max: f64,
     },
+    /// Multiline editor. Enter inserts a line break; Ctrl+Enter commits the value.
+    TextArea {
+        id: u32,
+        label: String,
+        value: String,
+        max_chars: usize,
+    },
+    /// Native file reference drop target. The handler stores paths, never file contents.
+    DropZone {
+        id: u32,
+        label: String,
+    },
+    /// File Drop entry with a separate remove target on the trailing edge.
+    FileReferenceRow {
+        id: u32,
+        remove_id: u32,
+        title: String,
+    },
     /// Multi-series sparkline/area chart: `(series_name, samples)` with an accent color.
     Chart {
         label: String,
         series: Vec<(String, Vec<f32>)>,
         accent: Rgb,
+    },
+    /// Single series with fixed-position gaps, used when dates without a publication must remain visible.
+    HistoryChart {
+        label: String,
+        points: Vec<Option<f32>>,
+        accent: Rgb,
+    },
+    /// OHLC candle chart. Each point is `(open, high, low, close)`.
+    CandlestickChart {
+        label: String,
+        candles: Vec<(f32, f32, f32, f32)>,
     },
     /// Cover art / country flag. `pixels` (premultiplied BGRA, e.g. SMTC artwork) wins over
     /// `path`; `glyph` is a Segoe Fluent Icons code point used when neither can be drawn.
@@ -658,17 +774,14 @@ pub enum FlyoutBlock {
     /// Compact toolbar: `(id, accessible label, Segoe Fluent Icons glyph, active)`.
     IconBar {
         buttons: Vec<(u32, String, u16, bool)>,
+        columns: u8,
     },
 
     Separator,
-    /// Muted note; long text wraps onto more lines.
+    /// Pure vertical breathing room, in DIP.
+    Spacer(f32),
     Note(String),
-    /// A small muted label above a value that wraps instead of being cut, for
-    /// long values such as hardware names.
-    InfoRow {
-        label: String,
-        value: String,
-    },
+    Paragraph(String),
     /// Empty space as tall as this many `GlyphStatRow`s, so a list whose
     /// row count changes keeps the blocks below it in place.
     BlankRows(usize),
@@ -718,9 +831,9 @@ mod live_tick_tests {
             LIVE_FAST_TICK_MS
         );
         assert_eq!(live_tick_ms_for_spec(&stopwatch_spec(false)), LIVE_TICK_MS);
-        // The 1 s cadence lands 15 ms past the next second; fast ticks are untouched.
-        assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 0), 1015);
-        assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 990), 25);
+        // The 1 s cadence lands 30 ms past the next second; fast ticks are untouched.
+        assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 0), 1030);
+        assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 990), 40);
         assert_eq!(
             live_tick_delay_ms(LIVE_FAST_TICK_MS, 500),
             LIVE_FAST_TICK_MS
@@ -764,5 +877,11 @@ mod live_tick_tests {
             ],
         };
         assert_eq!(live_tick_ms_for_spec(&countdown), LIVE_TICK_MS);
+    }
+
+    #[test]
+    fn only_quick_notes_uses_a_live_tick_for_draft_recovery() {
+        assert!(live_tick_tag("quicknotes"));
+        assert!(!live_tick_tag("todo"));
     }
 }

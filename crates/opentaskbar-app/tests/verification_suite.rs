@@ -1381,6 +1381,7 @@ fn every_search_entry_maps_to_real_target_row() {
     let settings_src = concat!(
         include_str!("../src/ui/settings.rs"),
         include_str!("../src/ui/settings/backup.rs"),
+        include_str!("../src/ui/settings/getting_started.rs"),
         include_str!("../src/ui/settings/model.rs"),
         include_str!("../src/ui/settings/model/actions.rs"),
         include_str!("../src/ui/settings/model/fields.rs"),
@@ -1390,11 +1391,18 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/theme_editor.rs"),
         include_str!("../src/ui/settings/widget_cards.rs"),
         include_str!("../src/ui/settings/widget_cards/ai_drawer.rs"),
+        include_str!("../src/ui/settings/widget_cards/analytics_drawer.rs"),
+        include_str!("../src/ui/settings/widget_cards/calendar_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/card.rs"),
         include_str!("../src/ui/settings/widget_cards/developer_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/drawer.rs"),
+        include_str!("../src/ui/settings/widget_cards/finance_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/helpers.rs"),
         include_str!("../src/ui/settings/widget_cards/preview.rs"),
+        include_str!("../src/ui/settings/widget_cards/git_status.rs"),
+        include_str!("../src/ui/settings/widget_cards/github_activity.rs"),
+        include_str!("../src/ui/settings/widget_cards/email.rs"),
+        include_str!("../src/ui/settings/widget_cards/stock_market.rs"),
         include_str!("../src/ui/settings/window_chrome.rs"),
         include_str!("../src/ui/settings/pages/mod.rs"),
         include_str!("../src/ui/settings/pages/about.rs"),
@@ -1466,6 +1474,16 @@ fn every_search_entry_maps_to_real_target_row() {
         "developer_drawer.rs must continue marking dynamic setting rows"
     );
     for id in testing::developer_setting_target_ids() {
+        rendered_targets.insert(id.to_owned());
+    }
+    // Finance widget drawers mark their secret and config rows dynamically with `mark_target`.
+    let finance_drawer_src = include_str!("../src/ui/settings/widget_cards/finance_drawer.rs");
+    assert!(
+        finance_drawer_src.contains("self.mark_target(\n            key,")
+            || finance_drawer_src.contains("self.mark_target(key,"),
+        "finance_drawer.rs must continue marking dynamic setting rows"
+    );
+    for id in testing::finance_setting_target_ids() {
         rendered_targets.insert(id.to_owned());
     }
 

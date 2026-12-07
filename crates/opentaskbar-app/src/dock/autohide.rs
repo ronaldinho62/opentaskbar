@@ -452,22 +452,29 @@ impl DockState {
 
     /// A dock's *visual* auto-hide input: a fullscreen app covering **only its own**
     /// monitor. Scans are throttled with the same 1 s budget as the overlap scan
-    /// and never run from the 200 ms revealed-guard tick.
+    /// and never run from the 200 ms revealed-guard tick. Every dock (and the
+    /// Dynamic Island) shares one single-pass walk of the z-order per second.
     pub(crate) fn refresh_fullscreen_state(&mut self, now: Instant) {
         if self
             .last_fullscreen_scan
             .is_none_or(|t| now.saturating_duration_since(t) >= layout::OVERLAP_SCAN_MIN_INTERVAL)
         {
-            self.refresh_fullscreen_state_now(now);
+            self.apply_fullscreen_scan(now, false);
         }
     }
 
     /// Unthrottled fullscreen refresh for explicit, debounced user gestures
-    /// (`WM_APP_WINKEY_REVEAL`) so monitor scoping never reads a stale flag.
+    /// (`WM_APP_WINKEY_REVEAL`) so monitor scoping never reads a stale flag. It
+    /// bypasses the shared walk cache and refreshes it for the other docks.
     pub(crate) fn refresh_fullscreen_state_now(&mut self, now: Instant) {
+        self.apply_fullscreen_scan(now, true);
+    }
+
+    fn apply_fullscreen_scan(&mut self, now: Instant, force_rescan: bool) {
         self.last_fullscreen_scan = Some(now);
         let was_hidden = self.fullscreen_on_own_monitor;
-        self.fullscreen_on_own_monitor = win32::is_any_fullscreen_on_monitor(&self.monitor);
+        self.fullscreen_on_own_monitor =
+            win32::is_any_fullscreen_on_monitor_cached(&self.monitor, force_rescan);
         self.sync_fullscreen_watch();
         if self.fullscreen_on_own_monitor && !was_hidden {
             // A modal picker covers the game while its window is alive.
@@ -538,7 +545,7 @@ impl DockState {
             || self
                 .all_monitors
                 .iter()
-                .any(win32::is_any_fullscreen_on_monitor);
+                .any(|monitor| win32::is_any_fullscreen_on_monitor_cached(monitor, false));
     }
 
     /// Arms the one Win-key grace window. Every producer (low-level hook, direct
@@ -572,8 +579,13 @@ impl DockState {
             self.settings.auto_hide,
         ) && self.win_key_reveal_until.is_some_and(|until| now < until);
         let edge = effective_edge(&self.settings);
+        let suppress_launcher_edge = crate::platform::launcher_compat::should_suppress_edge_reveal(
+            self.settings.command_palette_compat_enabled,
+            crate::platform::launcher_compat::is_launcher_foreground(),
+        );
         let mut pt = POINT { x: 0, y: 0 };
-        let at_edge = unsafe { GetCursorPos(&mut pt) != 0 }
+        let at_edge = !suppress_launcher_edge
+            && unsafe { GetCursorPos(&mut pt) != 0 }
             && cursor_at_monitor_edge(edge, self.monitor.clone(), pt.x, pt.y, self.dpi);
         let overlap = if self.settings.auto_hide == AutoHideMode::Smart {
             if allow_cross_process {
@@ -641,17 +653,33 @@ impl DockState {
             anchor_pending,
             self.settings.auto_hide,
         );
-        let should_hide = resolve_auto_hide_should_hide(
-            self.settings.auto_hide,
-            self.fullscreen_on_own_monitor,
-            start_fallback,
-            pointer_busy,
-            at_edge,
-            overlap,
-            start_menu_open_on_own_monitor,
-            interaction_locked,
-            win_key_hold,
-        );
+        let manual_hide_win_escape = self.manual_hidden_override == Some(true)
+            && (self.win_key_reveal_until.is_some_and(|until| now < until)
+                || start_menu_open_on_own_monitor);
+        let should_hide = if self.manual_hidden_override == Some(true)
+            && !win_key_hold
+            && !manual_hide_win_escape
+        {
+            true
+        } else if self.manual_hidden_override == Some(false) && !self.fullscreen_on_own_monitor {
+            false
+        } else {
+            if (win_key_hold || manual_hide_win_escape) && self.manual_hidden_override == Some(true)
+            {
+                self.manual_hidden_override = None;
+            }
+            resolve_auto_hide_should_hide(
+                self.settings.auto_hide,
+                self.fullscreen_on_own_monitor,
+                start_fallback,
+                pointer_busy,
+                at_edge,
+                overlap,
+                start_menu_open_on_own_monitor,
+                interaction_locked,
+                win_key_hold,
+            )
+        };
 
         // Keep `HIDDEN_DOCK_COUNT` synchronized even if a caller toggled
         // `target_hidden` directly before re-evaluating auto-hide. The single
@@ -660,6 +688,9 @@ impl DockState {
         // longer syncs on its own).
         self.set_target_hidden(should_hide);
         self.sync_window_input_and_visibility();
+        // Back on screen (revealed, or the fullscreen app left this monitor): give
+        // the first visible frame fresh widget content and resume their animation.
+        self.resume_widgets_if_unparked();
         // 200 ms revealed guard: catches missed WM_MOUSELEAVE and foreground shifts.
         // A dock revealed over a fullscreen app with auto-hide `Disabled` also
         // arms, so the guard re-hides it once Start closes and the grace expires.
@@ -864,6 +895,13 @@ impl DockState {
             SetWindowPos,
         };
         if self.hwnd == 0 || self.target_hidden {
+            return;
+        }
+        if crate::platform::launcher_compat::should_yield_topmost(
+            self.settings.command_palette_compat_enabled,
+            crate::platform::launcher_compat::is_launcher_foreground(),
+        ) {
+            crate::platform::launcher_compat::note_launcher_yielded();
             return;
         }
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;

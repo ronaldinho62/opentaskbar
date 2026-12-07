@@ -30,6 +30,7 @@ macro_rules! resource {
 pub(crate) use resource;
 
 pub mod app_identity;
+pub mod brightness;
 pub mod com;
 pub mod core_audio;
 pub mod country_city;
@@ -41,12 +42,15 @@ pub mod icon_cache;
 pub mod icon_pack;
 pub use opentaskbar_core::json as json_ext;
 pub mod jumplist;
+pub mod keep_awake;
 pub mod live_tray;
 pub mod logon_task;
 pub mod net_monitor;
 pub mod notification_listener;
+pub mod outlook_auth;
 pub mod pins;
 pub mod privacy_dots;
+pub mod quick_network;
 pub mod radio;
 pub mod render_mode;
 pub mod shell_files;

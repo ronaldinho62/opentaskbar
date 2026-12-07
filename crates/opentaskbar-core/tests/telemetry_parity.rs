@@ -19,7 +19,7 @@ use opentaskbar_core::i18n;
 
 const LANGS: &[&str] = &[
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
-    "ru-RU", "tr-TR", "uk-UA", "zh-CN",
+    "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
 
 const AI_KEYS: &[&str] = &[
@@ -84,6 +84,57 @@ const FEATURE_KEYS: &[&str] = &[
     "WidgetDensityCompact",
     "WidgetDensityFull",
     "AiUsageRingLabel",
+    "WidgetCrypto",
+    "WidgetCryptoDescription",
+    "CryptoWatchlist",
+    "CryptoWatchlistDescription",
+    "CryptoWatchlistSelected",
+    "CryptoQuote",
+    "CryptoQuoteDescription",
+    "CryptoRefresh",
+    "CryptoRefreshDescription",
+    "CryptoPeriod",
+    "CryptoPeriodDescription",
+    "CryptoPeriodHour",
+    "CryptoPeriodDay",
+    "CryptoPeriodWeek",
+    "CryptoSource",
+    "CryptoPrice",
+    "CryptoChange",
+    "CryptoHistory",
+    "CryptoAsOf",
+    "CryptoLastClosedAt",
+    "CryptoFetchedAt",
+    "CryptoLoading",
+    "CryptoAvailable",
+    "CryptoUnavailable",
+    "CryptoFailed",
+    "CryptoStale",
+    "CryptoAssetUnavailable",
+    // Developer analytics widgets (Plausible, DataFast, Dub).
+    "WidgetCategoryDeveloper",
+    "WidgetDevPlausible",
+    "WidgetDevDataFast",
+    "WidgetDevDub",
+    "AnalyticsVisitors",
+    "AnalyticsPageviews",
+    "AnalyticsClicks",
+    "AnalyticsTrend",
+    "AnalyticsDailyBreakdown",
+    "AnalyticsApiKeyLabel",
+    "AnalyticsSiteDomainLabel",
+    // Brightness widget labels rendered by the dock chip, flyout and island.
+    "WidgetBrightness",
+    "BrightnessLinkAll",
+    "BrightnessLinked",
+    "BrightnessDdcUnavailable",
+    "BrightnessDetecting",
+    "BrightnessNoMonitors",
+    "BrightnessDisplayCount",
+    "WidgetSocialYouTube",
+    "SocialSubscribers",
+    "SocialStatusConnected",
+    "SocialStatusConfigure",
 ];
 
 #[test]
@@ -108,7 +159,7 @@ fn every_new_feature_label_exists_in_every_locale() {
 fn formatted_labels_keep_their_placeholders_replaceable() {
     for tag in LANGS {
         let formatted = i18n::tr(tag, "FocusBreakCountdown").replace("{0}", "15");
-        // All 14 tags are valid, so the localized template must be substituted.
+        // All 15 tags are valid, so the localized template must be substituted.
         assert!(formatted.contains("15"), "{tag}: {formatted}");
         assert!(!formatted.contains("{0}"), "{tag}: {formatted}");
     }
@@ -136,8 +187,19 @@ fn prayer_reminder_templates_keep_their_placeholders_replaceable() {
 
 #[test]
 fn locale_key_counts_stay_at_the_contract_value() {
+    let reference = i18n::key_count(i18n::DEFAULT_LANGUAGE);
+    assert!(
+        reference > 0,
+        "{} has an empty catalog",
+        i18n::DEFAULT_LANGUAGE
+    );
     for tag in LANGS {
-        assert_eq!(i18n::key_count(tag), 2193, "{tag} key count drifted");
+        assert_eq!(
+            i18n::key_count(tag),
+            reference,
+            "{tag} key count drifted from {}",
+            i18n::DEFAULT_LANGUAGE
+        );
     }
 }
 

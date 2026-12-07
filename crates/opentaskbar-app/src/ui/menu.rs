@@ -21,7 +21,7 @@
 
 use crate::design::d2d::d2d_color_channels as rgba_f;
 use crate::platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -60,13 +60,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSystemMenu,
-    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, MF_BYPOSITION, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, KillTimer, LoadCursorW, MF_BYPOSITION,
+    PostMessageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+
+thread_local! {
+    static ACTIVE_MENU_HWND: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Ends the current modal context menu on the dock's UI thread.
+pub(crate) fn dismiss_active_menu() {
+    let hwnd = ACTIVE_MENU_HWND.replace(std::ptr::null_mut());
+    if !hwnd.is_null() {
+        // SAFETY: the modal menu owns this HWND until its loop unwinds.
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+}
 
 use opentaskbar_core::settings::{DockSettings, SurfaceBackground, clear_crystal_tint_alpha};
 
@@ -84,6 +97,12 @@ use opentaskbar_core::placement::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Re-checks a menu retained because a screen-capture overlay owns the
+/// foreground. The overlay never sends the menu a second focus message when it
+/// closes, so without this recheck the modal menu would stay open after the
+/// screenshot and make the dock look frozen.
+const TIMER_CAPTURE_RECHECK: usize = 0x4D43;
+const CAPTURE_RECHECK_MS: u32 = 250;
 /// Posted by background icon loaders to wake the open popup menu when new
 /// Jump List bitmaps are ready on `MenuSession::icon_rx`.
 pub(crate) const WM_MENU_ICONS_READY: u32 = 0x8001;

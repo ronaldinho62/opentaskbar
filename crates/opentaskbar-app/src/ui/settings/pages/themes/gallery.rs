@@ -13,7 +13,7 @@ use opentaskbar_core::settings::{
 };
 
 use crate::design::shell_style::{
-    SHELL_PRESETS, ShellPreset, apply_shell_preset, find_shell_preset,
+    SHELL_PRESETS, ShellPreset, find_shell_preset, toggle_shell_preset,
 };
 
 /// Mini app-icon palette: six vivid colors keep every preview recognizably "apps".
@@ -163,7 +163,7 @@ impl SettingsView {
             .active(|s| s.opacity(0.88))
             .on_click(cx.listener(move |this, _, win, cx| {
                 if let Some(preset) = find_shell_preset(preset_id) {
-                    apply_shell_preset(&mut this.settings, preset);
+                    toggle_shell_preset(&mut this.settings, preset);
                     this.apply_theme_change(Some(win), false, cx);
                 }
             }))

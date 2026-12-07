@@ -4,11 +4,26 @@ All notable changes to the Rust workspace are recorded here. Versions follow the
 `version` in the root `Cargo.toml`; the release tag and the MSIX identity are
 gated against it by `cargo xtask gate version`.
 
-## Unreleased
+## 0.3.5-stable
+
+### New widgets and integrations
+
+- Added Keep Awake (Caffeine), Shutdown Timer, Sticky Notes, and per-app Network Speed breakdown.
+- Added Finance category with 8 revenue widgets (Total Revenue, Stripe, Polar, Lemon Squeezy, Paddle, Gumroad, Dodo, Shopify) and Markets (Crypto/FX/Gold).
+- Added Site Uptime Monitor, Eyedropper Color Picker with crosshair loupe, Calendar & Next Meeting (ICS with ETag caching), Studio Mic Mute & Privacy Guard, and Zero-login Kick Live & Followers widgets.
+- Added instant Screenshot & Screen Record flyout actions, Developer widget redesign with `gh auth token` support and brand atmosphere headers, YouTube Data API v3 flyout refresh and 429 backoff, and World Clock UTC+13/+14 support.
+- Expanded the built-in catalog to **65 widgets** (67 supported widget IDs including hidden legacy aliases).
+
+### Localization and stability
+
+- Added Traditional Chinese (Taiwan, `zh-TW`) as the 15th bundled locale across all **2825 Rust catalog keys** and **1134 frozen reference keys**, including MSIX resource declaration.
+- Hardened taskbar AppBar deduplication, `SpyYieldGuard`, async shell broadcasts, log I/O, brightness worker shutdown, and Dynamic Island placement limits.
+
+### Core and platform
 
 - Added an optional Genie window transition for eligible single-window dock actions. The effect uses a short-lived window capture and respects the Windows animation preference.
 - Refined the Genie transition so the edge nearest the dock forms a curved neck before the rest of the window follows into the icon.
-- A fresh install now asks before hiding the Windows taskbar. Declining keeps the native taskbar and runs the dock next to it; existing settings files are treated as already answered, so upgrading users are not asked.
+- Fresh installs and existing settings without a saved consent answer now ask before hiding the Windows taskbar. Declining keeps the native taskbar and runs the dock next to it.
 - Packaged (MSIX / Store) builds no longer reposition the Windows Start, Search and Quick Settings flyouts unless `native_flyout_reposition` is set to `true`.
 - The low-level keyboard hooks are now scoped: the Escape hook runs only during a dock item drag, and the Win-key hook only while Win-key reveal, the Dynamic Island volume OSD or the `Win+1..9` dock shortcuts (taskbar replacement only) need it.
 - The crash watchdog restores a hidden Windows taskbar with default settings even when its recovery journal is missing, and no longer resets the user's own auto-hide preference when the taskbar is already visible.
@@ -29,7 +44,7 @@ gated against it by `cargo xtask gate version`.
 
 ### Removed features and stale code paths
 
-- Removed the bundled file manager, per-monitor top bar and Wi-Fi panel, including their launch modes, settings toggles, dock menu entries and 50 panel-only locale keys. The Rust catalog gate is now **1796 keys** in each of 14 languages; the frozen reference snapshots remain at 1046 keys.
+- Removed the bundled file manager, per-monitor top bar and Wi-Fi panel, including their launch modes, settings toggles, dock menu entries and 50 panel-only locale keys. The Rust catalog gate is now **2407 keys** in each of 14 languages; the frozen reference snapshots are at 1134 keys.
 - Removed the remaining outdated documentation, history and source-path references. Documentation now describes the root workspace first — `Cargo.toml`, `crates/`, `scripts/` — alongside `docs/`, `resources/`, `packaging/`, `tests/` and `tools/`, plus the shared `%LOCALAPPDATA%\OpenTaskbar` data folder.
 
 ### Repository and pipeline
@@ -48,6 +63,15 @@ gated against it by `cargo xtask gate version`.
 - Custom widgets show an unavailable state after a failed poll instead of presenting cached values as current; a later successful poll restores the latest data.
 - Improved bundled Solarized dark text contrast on Settings backgrounds and controls. Existing installed theme files are preserved and are not automatically replaced.
 - Added keyboard traversal and control-specific activation to widget flyouts, kept Dynamic Island selection through strip regrouping, and corrected low-battery fill and Focus Mode motion.
+- Added local Quick Notes and Todo widgets with atomically stored records, pinned and recent notes, recoverable drafts, task completion tracking and localized flyouts.
+- Added File Drop with bounded local path references, Dock and flyout drop targets, stale-reference feedback, and shelf clearing that leaves original files untouched.
+- Added Clipboard History with a bounded, locally stored list of copied text and an opt-in clipboard listener that is stopped when the widget is disabled.
+- Added Currency (ECB reference rates), Crypto (Kraken spot prices), Stock Market and Git Status widgets with localized settings, manual refresh and explicit unavailable states.
+- Added GitHub Activity and Outlook Email widgets. GitHub Activity reads the authenticated account's review requests; Email requests only account identifiers and the Inbox unread count through Microsoft Graph.
+- Added an eight-step interactive Getting Started guide with deterministic sample content, keyboard navigation and a replay entry in Preferences.
+- Added a vertical Dock layout for the left and right screen edges, sharing one axis-aware layout, hit-testing and DirectComposition chip implementation with the horizontal Dock.
+- Added keyboard focus traversal across Dock items and widget content, with focus revealed on screen while scrolling.
+- Made the Notch statistics details scrollable and applied the shared typography roles to flyouts and settings surfaces.
 - Network speed now distinguishes unavailable samples from zero traffic and uses a shared chart scale. If network counters reset, incomplete session totals are shown as unavailable until the next application session.
 - Kept Background Apps pins in a compact strip beside the Background Apps button with overflow in the flyout, and fixed opening a pin so it restores a window instead of launching helper executables.
 - Fixed launching Store/packaged apps and helper-process apps such as Steam from the dock; shortcuts can also be dropped onto the dock.
@@ -63,7 +87,7 @@ gated against it by `cargo xtask gate version`.
 
 ### Documentation
 
-- Refreshed `README.md`, `PRIVACY.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/**` and `.github/*.md` against the current Rust implementation: CLI modes, 22 catalog widgets, 14 languages / 1687 keys, theme packs, and journal/watchdog recovery.
+- Refreshed `README.md`, `PRIVACY.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/**` and `.github/*.md` against the current Rust implementation: CLI modes, 34 catalog widgets, 14 languages / 2407 keys, theme packs, and journal/watchdog recovery.
 
 ## 0.3.5 - 2026-11-27
 

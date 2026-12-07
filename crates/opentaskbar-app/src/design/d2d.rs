@@ -92,7 +92,7 @@ pub fn d2d_color_channels(
 #[cfg(windows)]
 pub use dc_renderer::{
     D2dIconBitmapCache, DcD2d, DibBuffer, TextAlign, d2d_rect, paint_buffered_d2d, paint_dib_d2d,
-    release_thread_resources, release_transient_covers, wrapped_line_count,
+    release_thread_resources, release_transient_covers,
 };
 
 #[cfg(windows)]
@@ -116,13 +116,13 @@ mod dc_renderer {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-        DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
-        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -191,80 +191,6 @@ mod dc_renderer {
 
     thread_local! {
         static DC_D2D: RefCell<Option<DcD2d>> = const { RefCell::new(None) };
-        /// DirectWrite factory and formats for [`wrapped_line_count`], apart
-        /// from `DC_D2D` because layout also runs while a paint borrows that.
-        static LINE_MEASURE: RefCell<Option<LineMeasure>> = const { RefCell::new(None) };
-    }
-
-    struct LineMeasure {
-        dwrite: IDWriteFactory,
-        /// Keyed by half-pixel size and weight; a flyout uses a few of each.
-        formats: HashMap<(u16, u16), IDWriteTextFormat>,
-    }
-
-    /// Formats cached at most; the cache starts over past this.
-    const LINE_MEASURE_FORMATS: usize = 16;
-
-    /// Lines `text` takes when `draw_wrapped_text` wraps it to `width_px` at
-    /// `size_px` (scaled like every UI text); `None` when DirectWrite fails.
-    pub fn wrapped_line_count(
-        text: &str,
-        size_px: f32,
-        weight: DWRITE_FONT_WEIGHT,
-        width_px: f32,
-    ) -> Option<u32> {
-        if text.is_empty() {
-            return Some(1);
-        }
-        LINE_MEASURE.with(|slot| {
-            let mut slot = slot.try_borrow_mut().ok()?;
-            if slot.is_none() {
-                // SAFETY: plain factory creation; the interface is released on drop.
-                let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
-                *slot = Some(LineMeasure {
-                    dwrite,
-                    formats: HashMap::new(),
-                });
-            }
-            let measure = slot.as_mut()?;
-            let size = fonts::scaled_size(size_px).max(9.0);
-            let key = ((size * 2.0).round() as u16, weight.0 as u16);
-            let fmt = if let Some(fmt) = measure.formats.get(&key) {
-                fmt.clone()
-            } else {
-                // SAFETY: the family and locale are valid strings for the call.
-                let fmt = unsafe {
-                    measure.dwrite.CreateTextFormat(
-                        &HSTRING::from(fonts::dwrite_ui_family().as_str()),
-                        None,
-                        weight,
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size,
-                        &HSTRING::from(fonts::ui_locale().as_str()),
-                    )
-                }
-                .ok()?;
-                if measure.formats.len() >= LINE_MEASURE_FORMATS {
-                    measure.formats.clear();
-                }
-                measure.formats.insert(key, fmt.clone());
-                fmt
-            };
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            // SAFETY: `fmt` is live; the layout only reads `wide` during the call
-            // and `metrics` is a local it fills.
-            unsafe {
-                let layout = measure
-                    .dwrite
-                    .CreateTextLayout(&wide, &fmt, width_px.max(1.0), f32::MAX)
-                    .ok()?;
-                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
-                layout.GetMetrics(&mut metrics).ok()?;
-            }
-            Some(metrics.lineCount.max(1))
-        })
     }
 
     impl DcD2d {
@@ -544,44 +470,6 @@ mod dc_renderer {
             color: D2D1_COLOR_F,
             tabular: bool,
         ) {
-            self.draw_text_layout(text, rect, size_px, weight, align, color, tabular, None);
-        }
-
-        /// Like `draw_text`, but the text wraps at word boundaries within
-        /// `rect`, `line_px` apart, so the caller can size `rect` to its lines.
-        pub fn draw_wrapped_text(
-            &mut self,
-            text: &str,
-            rect: D2D_RECT_F,
-            size_px: f32,
-            line_px: f32,
-            weight: DWRITE_FONT_WEIGHT,
-            color: D2D1_COLOR_F,
-        ) {
-            self.draw_text_layout(
-                text,
-                rect,
-                size_px,
-                weight,
-                TextAlign::Left,
-                color,
-                false,
-                Some(line_px),
-            );
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn draw_text_layout(
-            &mut self,
-            text: &str,
-            rect: D2D_RECT_F,
-            size_px: f32,
-            weight: DWRITE_FONT_WEIGHT,
-            align: TextAlign,
-            color: D2D1_COLOR_F,
-            tabular: bool,
-            wrap_line_px: Option<f32>,
-        ) {
             if text.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
                 return;
             }
@@ -591,23 +479,23 @@ mod dc_renderer {
             let Some(brush) = self.brush(color) else {
                 return;
             };
-            let width = (rect.right - rect.left).max(1.0);
-            let height = (rect.bottom - rect.top).max(1.0);
-            if let Some(layout) = self.text_layout(text, &fmt, width, height, tabular) {
-                if let Some(line_px) = wrap_line_px {
-                    // SAFETY: `layout` is a live text layout created above.
-                    unsafe {
-                        let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                        // Lines start at the top; any room left stays below them.
-                        let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                        let _ = layout.SetLineSpacing(
-                            DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                            line_px,
-                            line_px * 0.8,
+            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                if let Ok(layout) = self.dwrite.CreateTextLayout(
+                    &wtxt,
+                    &fmt,
+                    (rect.right - rect.left).max(1.0),
+                    (rect.bottom - rect.top).max(1.0),
+                ) {
+                    if tabular && let Some(typo) = &self.tabular {
+                        let _ = layout.SetTypography(
+                            typo,
+                            DWRITE_TEXT_RANGE {
+                                startPosition: 0,
+                                length: wtxt.len() as u32,
+                            },
                         );
                     }
-                }
-                unsafe {
                     self.target.DrawTextLayout(
                         Vector2 {
                             X: rect.left,
@@ -621,50 +509,87 @@ mod dc_renderer {
             }
         }
 
-        /// Width in pixels `text` takes on one line, drawn as `draw_text` would.
+        /// Draws multi-line wrapped text top-aligned inside `rect`, matching
+        /// `note_height_px` and `paragraph_height_px` so wrapped notes never
+        /// collapse into a single vertically centered ellipsized line.
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_wrapped_text(
+            &mut self,
+            text: &str,
+            rect: D2D_RECT_F,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            align: TextAlign,
+            color: D2D1_COLOR_F,
+        ) {
+            if text.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
+                return;
+            }
+            let Some(fmt) = self.text_format(false, size_px, weight, align) else {
+                return;
+            };
+            let Some(brush) = self.brush(color) else {
+                return;
+            };
+            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            // SAFETY: `dwrite`, `fmt`, `target` and `brush` are valid COM objects owned by `self`.
+            unsafe {
+                if let Ok(layout) = self.dwrite.CreateTextLayout(
+                    &wtxt,
+                    &fmt,
+                    (rect.right - rect.left).max(1.0),
+                    (rect.bottom - rect.top).max(1.0),
+                ) {
+                    let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    self.target.DrawTextLayout(
+                        Vector2 {
+                            X: rect.left,
+                            Y: rect.top,
+                        },
+                        &layout,
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
+            }
+        }
+
+        /// Measures single-line advance width in physical pixels using DirectWrite
+        /// font metrics rather than character-count heuristics.
         pub fn measure_text_width(
             &mut self,
             text: &str,
             size_px: f32,
             weight: DWRITE_FONT_WEIGHT,
             tabular: bool,
-        ) -> Option<f32> {
+        ) -> f32 {
             if text.is_empty() {
-                return Some(0.0);
+                return 0.0;
             }
-            let fmt = self.text_format(false, size_px, weight, TextAlign::Left)?;
-            // Wide enough that the text never trims, so the metrics hold all of it.
-            let layout = self.text_layout(text, &fmt, 100_000.0, size_px * 4.0, tabular)?;
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
-            Some(metrics.widthIncludingTrailingWhitespace)
-        }
-
-        fn text_layout(
-            &self,
-            text: &str,
-            fmt: &IDWriteTextFormat,
-            width: f32,
-            height: f32,
-            tabular: bool,
-        ) -> Option<IDWriteTextLayout> {
+            let Some(fmt) = self.text_format(false, size_px, weight, TextAlign::Left) else {
+                return 0.0;
+            };
             let wtxt: Vec<u16> = text.encode_utf16().collect();
+            // SAFETY: `dwrite` and `fmt` are valid COM interfaces owned by `self`.
             unsafe {
-                let layout = self
-                    .dwrite
-                    .CreateTextLayout(&wtxt, fmt, width, height)
-                    .ok()?;
-                if tabular && let Some(typo) = &self.tabular {
-                    let _ = layout.SetTypography(
-                        typo,
-                        DWRITE_TEXT_RANGE {
-                            startPosition: 0,
-                            length: wtxt.len() as u32,
-                        },
-                    );
+                if let Ok(layout) = self.dwrite.CreateTextLayout(&wtxt, &fmt, 4096.0, 256.0) {
+                    if tabular && let Some(typo) = &self.tabular {
+                        let _ = layout.SetTypography(
+                            typo,
+                            DWRITE_TEXT_RANGE {
+                                startPosition: 0,
+                                length: wtxt.len() as u32,
+                            },
+                        );
+                    }
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    if layout.GetMetrics(&mut metrics).is_ok() {
+                        return metrics.widthIncludingTrailingWhitespace.max(metrics.width);
+                    }
                 }
-                Some(layout)
             }
+            0.0
         }
 
         pub fn draw_glyph(

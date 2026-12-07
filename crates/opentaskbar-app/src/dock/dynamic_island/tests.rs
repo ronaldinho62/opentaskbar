@@ -369,6 +369,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("geometry.rs"),
         include_str!("render.rs"),
         include_str!("input/pointer.rs"),
+        include_str!("builtin_atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     let body = code
@@ -403,6 +404,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("render.rs"),
         include_str!("strip.rs"),
         include_str!("../dynamic_island.rs"),
+        include_str!("builtin_atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));
@@ -463,22 +465,18 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "SystemStats",
         "QuickSettings",
         "KeyboardLayout",
+        "screenshot",
+        "aiusage_claude",
+        "AiUsageClaude",
         "custom:demo",
         "Custom:Other",
     ] {
         assert!(has_real_widget_flyout(id), "{id} must open its flyout");
     }
-    for id in [
-        "aiusage_claude",
-        "AiUsageClaude",
-        "media",
-        "Media",
-        "bluetoothbattery",
-        "btbattery",
-    ] {
+    for id in ["media", "Media", "bluetoothbattery", "btbattery"] {
         assert!(
             !has_real_widget_flyout(id),
-            "{id} must not open a flyout after inline-only update"
+            "{id} must not expose a full flyout"
         );
     }
     assert!(!has_real_widget_flyout(""));
@@ -616,6 +614,26 @@ fn strip_regrouping_retains_selected_widget_position() {
     assert_eq!(group_position(&after, 2), Some((1, 1)));
     assert_eq!(group_position(&after, 3), None);
     assert_eq!(group_position(&[], 0), None);
+}
+
+#[test]
+fn expanded_focus_anchor_restores_the_same_widget_after_page_regrouping() {
+    let page_ids = ["clock", "stats", "weather", "audio"]
+        .map(str::to_owned)
+        .to_vec();
+    let regrouped = vec![vec![0], vec![1, 2], vec![3]];
+    assert_eq!(
+        widget_focus_position(&page_ids, &regrouped, "stats"),
+        Some((1, 0))
+    );
+    assert_eq!(
+        widget_focus_position(&page_ids, &regrouped, "audio"),
+        Some((2, 0))
+    );
+    assert_eq!(
+        widget_focus_position(&page_ids, &regrouped, "removed"),
+        None
+    );
 }
 
 #[test]
@@ -777,6 +795,43 @@ fn detail_layout_fits_the_expanded_island() {
     );
     let narrow = island_detail_layout(f32::NAN, COMPACT_HEIGHT_DIPS, EXPANDED_HEIGHT_DIPS, 1, 0);
     assert!(narrow.panel.2.is_finite() && narrow.rows.len() == 1);
+}
+
+#[test]
+fn notch_stats_layout_pins_header_and_clamps_the_scrolled_body() {
+    let initial = island_notch_stats_detail_layout(328.0, 226.0, 4, 5, false, 0.0);
+    let stats = initial.notch_stats.as_ref().unwrap();
+    assert_eq!(stats.viewport, (0.0, 44.0, 328.0, 226.0));
+    assert_eq!(stats.metrics.len(), 4);
+    assert_eq!(stats.metrics[0].tile, (18.0, 56.0, 152.0, 120.0));
+    assert_eq!(stats.metrics[1].tile, (164.0, 56.0, 298.0, 120.0));
+    assert!(stats.max_scroll > 0.0);
+    assert!(stats.scroll_thumb.is_some());
+
+    let scrolled =
+        island_notch_stats_detail_layout(328.0, 226.0, 4, 5, false, stats.max_scroll + 40.0);
+    let scrolled_stats = scrolled.notch_stats.as_ref().unwrap();
+    assert_eq!(scrolled_stats.scroll_offset, stats.max_scroll);
+    assert_eq!(scrolled_stats.viewport, stats.viewport);
+    assert!(scrolled_stats.metrics[0].tile.1 < stats.metrics[0].tile.1);
+    assert_eq!(island_detail_scroll_offset(50.0, 100.0, f32::NAN), 50.0);
+    assert_eq!(island_detail_scroll_offset(50.0, 100.0, 80.0), 100.0);
+    assert_eq!(island_detail_scroll_offset(50.0, 100.0, -80.0), 0.0);
+}
+
+#[test]
+fn notch_stats_layout_handles_short_screens_and_invalid_scroll_offsets() {
+    let layout = island_notch_stats_detail_layout(150.0, 150.0, 4, 8, false, f32::NAN);
+    let stats = layout.notch_stats.as_ref().unwrap();
+    assert_eq!(stats.metrics.len(), 4);
+    assert!(stats.max_scroll > 0.0);
+    assert_eq!(stats.scroll_offset, 0.0);
+    assert!(stats.metrics.iter().all(|metric| {
+        [metric.tile, metric.label, metric.value]
+            .into_iter()
+            .flat_map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .all(f32::is_finite)
+    }));
 }
 
 #[test]
@@ -1030,6 +1085,14 @@ fn screen_capture_overlay_detection_matches_snipping_and_topmost_overlays_only()
         r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS\ScreenClippingHost.exe"
     ));
     assert!(!win32::is_screen_capture_exe(r"C:\Windows\notepad.exe"));
+    // The Snipping Tool editor is not a capture overlay: after a screenshot it
+    // owns the foreground and must not keep menus/flyouts in capture mode.
+    assert!(!win32::is_screen_capture_exe(
+        r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool.exe"
+    ));
+    assert!(!win32::is_screen_capture_exe(
+        r"C:\Windows\System32\ScreenSketch.exe"
+    ));
 
     // Topmost borderless fullscreen capture overlay (even with WS_EX_TOOLWINDOW) matches.
     assert!(win32::is_topmost_fullscreen_overlay(
@@ -1275,6 +1338,94 @@ fn prayer_surface_preserves_all_six_reviewed_palettes() {
 }
 
 #[test]
+fn market_atmosphere_palettes_match_spec_and_meet_aa_contrast() {
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+
+    assert_eq!(
+        market_ambient_palette(MarketTrend::Bullish).colors,
+        [(0x06, 0x3b, 0x2a), (0x05, 0x96, 0x69), (0x34, 0xd3, 0x99)]
+    );
+    assert_eq!(
+        market_ambient_palette(MarketTrend::Bearish).colors,
+        [(0x4c, 0x0d, 0x1c), (0xbe, 0x12, 0x3c), (0xfb, 0x71, 0x85)]
+    );
+    assert_eq!(
+        market_ambient_palette(MarketTrend::Flat).colors,
+        [(0x1e, 0x29, 0x3b), (0x47, 0x55, 0x69), (0xea, 0xb3, 0x08)]
+    );
+
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let ch =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (ch(r, br), ch(g, bg), ch(b, bb))
+    };
+    for trend in [
+        MarketTrend::Bullish,
+        MarketTrend::Bearish,
+        MarketTrend::Flat,
+    ] {
+        let scene = SurfaceAtmosphere::Market(trend);
+        for dark in [false, true] {
+            let ink = SurfaceAtmosphere::ink(dark);
+            let base = SurfaceAtmosphere::glass_base(dark);
+            let pal = scene.palette(dark);
+            for stop in pal.colors {
+                assert!(
+                    wcag_contrast_ratio(ink, stop) >= 4.5,
+                    "Market({trend:?}) dark={dark} direct stop={stop:?}"
+                );
+                for wallpaper in [(0, 0, 0), (255, 255, 255)] {
+                    let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
+                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
+                        let painted = over(stop, surface, alpha);
+                        assert!(
+                            wcag_contrast_ratio(ink, painted) >= 4.5,
+                            "Market({trend:?}) dark={dark} alpha={alpha} painted={painted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_surface_atmosphere_meets_wcag_aa_and_never_animates() {
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+    use crate::widgets::telemetry::CalendarMood;
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let channel =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (channel(r, br), channel(g, bg), channel(b, bb))
+    };
+    for mood in CalendarMood::ALL {
+        assert!(!AtmosphereScene::Calendar { mood }.is_animated());
+        let scene = SurfaceAtmosphere::Calendar(mood);
+        for dark in [false, true] {
+            let ink = SurfaceAtmosphere::ink(dark);
+            let base = SurfaceAtmosphere::glass_base(dark);
+            let pal = scene.palette(dark);
+            for stop in pal.colors {
+                assert!(
+                    wcag_contrast_ratio(ink, stop) >= 4.5,
+                    "Calendar {mood:?} dark={dark} raw stop={stop:?} failed WCAG AA"
+                );
+                for wallpaper in [(0, 0, 0), (255, 255, 255)] {
+                    let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
+                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
+                        let painted = over(stop, surface, alpha);
+                        assert!(
+                            wcag_contrast_ratio(ink, painted) >= 4.5,
+                            "Calendar {mood:?} dark={dark} glass={painted:?} failed WCAG AA"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn glass_keeps_clock_and_weather_ink_legible_over_black_and_white_wallpapers() {
     use crate::widgets::WeatherKind;
     use crate::widgets::media_ambient::wcag_contrast_ratio;
@@ -1388,4 +1539,425 @@ fn disconnected_dock_display_falls_back_without_rewriting_the_placement() {
         &reconnected,
         "DISPLAY3"
     ));
+}
+
+#[test]
+fn worldclock_and_notes_surface_atmospheres_meet_wcag_aa_contrast_and_are_distinct() {
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+
+    // Distinct raw palettes for daytime vs nighttime World Clock and active vs empty Notes.
+    let wc_day = world_clock_ambient_palette(false, 13);
+    let wc_night = world_clock_ambient_palette(true, 23);
+    assert_ne!(wc_day.colors, wc_night.colors);
+    assert_ne!(wc_day.accent, wc_night.accent);
+    assert_ne!(wc_day.colors, clock_sky_palette(13 * 60).colors);
+
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let channel =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (channel(r, br), channel(g, bg), channel(b, bb))
+    };
+
+    for (dark, ink) in [(true, (255, 255, 255)), (false, (18, 18, 18))] {
+        let base = SurfaceAtmosphere::glass_base(dark);
+        let scenes: Vec<SurfaceAtmosphere> = (0..24u8)
+            .map(|h| SurfaceAtmosphere::WorldClock {
+                active_is_night: !(6..19).contains(&h),
+                hour_bucket: h,
+            })
+            .collect();
+
+        for scene in scenes {
+            let sky = scene.palette(dark);
+            for stop in sky.colors {
+                assert!(
+                    wcag_contrast_ratio(ink, stop) >= 4.5,
+                    "{scene:?}, dark={dark}, stop={stop:?}"
+                );
+                for wallpaper in [(0, 0, 0), (255, 255, 255)] {
+                    let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
+                    for alpha in [0.0, 0.24, 0.38, 0.42, 0.48] {
+                        let painted = over(stop, surface, alpha);
+                        assert!(
+                            wcag_contrast_ratio(ink, painted) >= 4.5,
+                            "{scene:?} dark={dark} painted={painted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn caffeine_atmosphere_meets_wcag_aa_on_every_stop_and_glass_blend() {
+    use crate::widgets::CaffeineMood;
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+
+    const MOODS: [CaffeineMood; 3] = [
+        CaffeineMood::Off,
+        CaffeineMood::ActiveTimed,
+        CaffeineMood::ActiveIndefinite,
+    ];
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let channel =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (channel(r, br), channel(g, bg), channel(b, bb))
+    };
+    for dark in [false, true] {
+        let ink = SurfaceAtmosphere::ink(dark);
+        let base = SurfaceAtmosphere::glass_base(dark);
+        for mood in MOODS {
+            let scene = SurfaceAtmosphere::Caffeine(mood);
+            let sky = scene.palette(dark);
+            // The surface palette is the reviewed palette, untouched by the generic sky lerp.
+            assert_eq!(sky.colors, caffeine_ambient_palette(mood, dark).colors);
+            for stop in sky.colors {
+                assert!(
+                    wcag_contrast_ratio(ink, stop) >= 4.5,
+                    "{scene:?} dark={dark} stop={stop:?}"
+                );
+                for wallpaper in [(0, 0, 0), (255, 255, 255)] {
+                    let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
+                    for alpha in [0.0, 0.24, 0.38, 0.42, 0.48, 1.0] {
+                        let painted = over(stop, surface, alpha);
+                        assert!(
+                            wcag_contrast_ratio(ink, painted) >= 4.5,
+                            "{scene:?} dark={dark} painted={painted:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Moods stay visually distinct, and Off never reuses the warm crema accent.
+        let accents: Vec<_> = MOODS
+            .iter()
+            .map(|&mood| caffeine_ambient_palette(mood, dark).accent)
+            .collect();
+        assert_ne!(accents[0], accents[1]);
+        assert_ne!(accents[1], accents[2]);
+        assert_ne!(
+            caffeine_ambient_palette(CaffeineMood::ActiveTimed, dark).colors,
+            caffeine_ambient_palette(CaffeineMood::ActiveIndefinite, dark).colors
+        );
+    }
+}
+
+#[test]
+fn cloud_resources_are_built_once_per_key() {
+    let mut entries: Vec<(u32, u32)> = Vec::new();
+    let mut builds = 0;
+    for key in [1, 2, 1, 1, 2] {
+        let value = atmosphere::cached_or_insert(&mut entries, key, || {
+            builds += 1;
+            Ok(key * 10)
+        })
+        .expect("cached value");
+        assert_eq!(value, key * 10);
+    }
+    assert_eq!(builds, 2);
+    assert_eq!(entries.len(), 2);
+}
+
+#[test]
+fn a_failed_build_is_not_cached() {
+    let mut entries: Vec<(u32, u32)> = Vec::new();
+    let failed =
+        atmosphere::cached_or_insert(&mut entries, 1, || Err(windows::core::Error::empty()));
+    assert!(failed.is_err());
+    assert_eq!(entries, Vec::new());
+    assert_eq!(
+        atmosphere::cached_or_insert(&mut entries, 1, || Ok(5)).ok(),
+        Some(5)
+    );
+}
+
+#[test]
+fn caffeine_island_sky_is_a_static_cached_scene() {
+    use crate::widgets::CaffeineMood;
+    for mood in [
+        CaffeineMood::Off,
+        CaffeineMood::ActiveTimed,
+        CaffeineMood::ActiveIndefinite,
+    ] {
+        assert!(!AtmosphereScene::Caffeine { mood }.is_animated());
+    }
+}
+
+#[test]
+fn developer_atmospheres_keep_bespoke_hues_and_legible_ink_in_both_themes() {
+    use crate::dock::dynamic_island::{DevAtmosphereKind, developer_ambient_palette};
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+    let kinds = [
+        DevAtmosphereKind::GitHubActivity { active_today: true },
+        DevAtmosphereKind::GitHubActivity {
+            active_today: false,
+        },
+        DevAtmosphereKind::GitHubStars { rising: true },
+        DevAtmosphereKind::GitHubStars { rising: false },
+        DevAtmosphereKind::GitHubPrIssues { has_open: true },
+        DevAtmosphereKind::GitHubPrIssues { has_open: false },
+        DevAtmosphereKind::LeetCode { active_today: true },
+        DevAtmosphereKind::LeetCode {
+            active_today: false,
+        },
+        DevAtmosphereKind::Linear,
+        DevAtmosphereKind::Resend,
+        DevAtmosphereKind::Supabase,
+    ];
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let channel =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (channel(r, br), channel(g, bg), channel(b, bb))
+    };
+    let mut signatures = Vec::new();
+    for kind in kinds {
+        let scene = SurfaceAtmosphere::Developer(kind);
+        for dark in [false, true] {
+            let sky = scene.palette(dark);
+            // The scene must use its reviewed palette verbatim, not the generic theme nudge.
+            let expected = developer_ambient_palette(kind, dark);
+            assert_eq!(sky.colors, expected.colors);
+            assert_eq!(sky.accent, expected.accent);
+            // The header wash composites over the glass base at these alphas; every stop must
+            // keep the theme ink at AA even on the brightest stop.
+            let alpha = if dark { 0.42 } else { 0.26 };
+            let base = SurfaceAtmosphere::glass_base(dark);
+            let ink = SurfaceAtmosphere::ink(dark);
+            for stop in sky.colors {
+                let painted = over(stop, base, alpha);
+                assert!(
+                    wcag_contrast_ratio(ink, painted) >= 4.5,
+                    "{kind:?}, dark={dark}, painted={painted:?}"
+                );
+            }
+            if dark {
+                signatures.push(sky.colors[0]);
+            }
+        }
+        // The light family lifts the same hue toward paper instead of inverting it.
+        let dark_stop = scene.palette(true).colors[0];
+        let light_stop = scene.palette(false).colors[0];
+        assert!(light_stop.0 >= dark_stop.0);
+        assert!(light_stop.1 >= dark_stop.1);
+        assert!(light_stop.2 >= dark_stop.2);
+    }
+    // Every scene owns a distinct brand wash; a copy-paste palette would collapse these.
+    for (index, signature) in signatures.iter().enumerate() {
+        assert!(
+            !signatures[..index].contains(signature),
+            "duplicate developer wash {signature:?}"
+        );
+    }
+}
+
+#[test]
+fn developer_atmosphere_activity_state_controls_strength() {
+    use crate::dock::dynamic_island::DevAtmosphereKind;
+    let active = [
+        DevAtmosphereKind::GitHubActivity { active_today: true },
+        DevAtmosphereKind::GitHubStars { rising: true },
+        DevAtmosphereKind::GitHubPrIssues { has_open: true },
+        DevAtmosphereKind::LeetCode { active_today: true },
+        DevAtmosphereKind::Linear,
+        DevAtmosphereKind::Resend,
+        DevAtmosphereKind::Supabase,
+    ];
+    let idle = [
+        DevAtmosphereKind::GitHubActivity {
+            active_today: false,
+        },
+        DevAtmosphereKind::GitHubStars { rising: false },
+        DevAtmosphereKind::GitHubPrIssues { has_open: false },
+        DevAtmosphereKind::LeetCode {
+            active_today: false,
+        },
+    ];
+    for kind in active {
+        assert!(kind.is_active(), "{kind:?}");
+    }
+    for kind in idle {
+        assert!(!kind.is_active(), "{kind:?}");
+    }
+}
+
+#[test]
+fn finance_widgets_participate_in_dynamic_island_order_and_details() {
+    let mut settings = DockSettings::default();
+    let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
+    for id in [
+        "fin_total_revenue",
+        "fin_stripe",
+        "fin_polar",
+        "fin_lemon_squeezy",
+        "fin_paddle",
+        "fin_gumroad",
+        "fin_dodo",
+        "fin_shopify",
+    ] {
+        assert!(
+            DEFAULT_WIDGET_ORDER.contains(&id),
+            "{id} missing from Dynamic Island default order"
+        );
+        assert!(width_for_page(id, false) >= 120.0);
+        assert!(width_for_page(id, true) >= 540.0);
+        let detail = runtime.island_detail_spec(id, &settings);
+        assert_eq!(detail.widget_id, id);
+        assert!(detail.has_full_flyout, "{id} should expose full flyout");
+        assert!(
+            !detail.actions.is_empty(),
+            "{id} should expose island actions"
+        );
+        settings.set_widget_enabled(id, true);
+    }
+}
+
+mod finance_tests {
+    use super::*;
+    use crate::design::tokens::Rgba;
+    use crate::widgets::telemetry::FinanceWidget;
+
+    fn color((r, g, b): Rgb) -> Rgba {
+        Rgba::from_rgb(r, g, b)
+    }
+
+    #[test]
+    fn finance_palettes_distinguish_brands_and_momentum_with_aa_ink() {
+        let moods = [
+            FinanceMomentum::Growing,
+            FinanceMomentum::Steady,
+            FinanceMomentum::Declining,
+            FinanceMomentum::Setup,
+        ];
+        for dark in [false, true] {
+            let ink = color(SurfaceAtmosphere::ink(dark));
+            let mut palettes = Vec::new();
+            for brand in FinanceWidget::ALL {
+                for mood in moods {
+                    let scene = SurfaceAtmosphere::Finance { brand, mood };
+                    let palette = scene.palette(dark);
+                    assert!(
+                        !palettes.contains(&palette),
+                        "{scene:?} has a duplicate palette"
+                    );
+                    assert_ne!(palette, scene.palette(!dark));
+                    palettes.push(palette);
+                    for stop in palette.colors {
+                        let stop = color(stop);
+                        assert!(
+                            ink.contrast_ratio(stop) >= 4.5,
+                            "{scene:?}, dark={dark}, stop={stop:?}"
+                        );
+                        for backdrop in [(0, 0, 0), (255, 255, 255)] {
+                            let base = color(SurfaceAtmosphere::glass_base(dark))
+                                .with_alpha(
+                                    (SurfaceAtmosphere::GLASS_BASE_ALPHA * 255.0).round() as u8
+                                )
+                                .composite_over(color(backdrop));
+                            for alpha in [0, 64, 128, 192, 255] {
+                                let header = stop.with_alpha(alpha).composite_over(base);
+                                let badge =
+                                    color(palette.accent).with_alpha(26).composite_over(header);
+                                assert!(
+                                    ink.contrast_ratio(badge) >= 4.5,
+                                    "{scene:?}, dark={dark}, badge={badge:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn privacy_atmosphere_is_static_and_meets_wcag_aa_in_both_themes() {
+    use crate::widgets::{media_ambient::wcag_contrast_ratio, telemetry::PrivacyMood};
+    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
+        let channel =
+            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
+        (channel(r, br), channel(g, bg), channel(b, bb))
+    };
+    for mood in [
+        PrivacyMood::Muted,
+        PrivacyMood::LiveActive,
+        PrivacyMood::ReadyStandby,
+    ] {
+        // Zero idle timer burn: Privacy scenes are static single-draw cached surfaces.
+        assert!(!AtmosphereScene::Privacy { mood }.is_animated());
+
+        for dark in [false, true] {
+            let ink = SurfaceAtmosphere::ink(dark);
+            let sky = SurfaceAtmosphere::Privacy(mood).palette(dark);
+            // Every raw gradient stop meets WCAG AA >= 4.5 against surface ink.
+            for stop in sky.colors {
+                assert!(
+                    wcag_contrast_ratio(ink, stop) >= 4.5,
+                    "raw Privacy({mood:?}) dark={dark} stop={stop:?} failed AA"
+                );
+            }
+            // Every composited glass wash over black/white wallpapers meets WCAG AA >= 4.5.
+            let base = SurfaceAtmosphere::glass_base(dark);
+            for wallpaper in [(0, 0, 0), (255, 255, 255)] {
+                let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
+                for stop in sky.colors {
+                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
+                        let painted = over(stop, surface, alpha);
+                        assert!(
+                            wcag_contrast_ratio(ink, painted) >= 4.5,
+                            "composited Privacy({mood:?}) dark={dark} alpha={alpha} painted={painted:?} failed AA"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn kick_ambient_palette_reflects_live_state_and_theme_contrast() {
+    use crate::widgets::media_ambient::wcag_contrast_ratio;
+
+    let dark_live = kick_ambient_palette(2, true);
+    assert_eq!(
+        dark_live.colors,
+        [(0x07, 0x1c, 0x10), (0x0f, 0x45, 0x1c), (0x1e, 0x7a, 0x2a)]
+    );
+    assert_eq!(dark_live.accent, (0x53, 0xfc, 0x18));
+
+    let dark_offline = kick_ambient_palette(0, true);
+    assert_eq!(
+        dark_offline.colors,
+        [(0x13, 0x17, 0x1d), (0x20, 0x27, 0x31), (0x33, 0x3e, 0x4c)]
+    );
+    assert_eq!(dark_offline.accent, (0x94, 0xa3, 0xb8));
+
+    let light_live = kick_ambient_palette(1, false);
+    assert_eq!(
+        light_live.colors,
+        [(0xec, 0xfd, 0xf5), (0xd1, 0xfa, 0xe5), (0xbb, 0xf7, 0xd0)]
+    );
+    assert_eq!(light_live.accent, (0x15, 0x80, 0x3d));
+
+    let light_offline = kick_ambient_palette(0, false);
+    assert_eq!(
+        light_offline.colors,
+        [(0xf1, 0xf5, 0xf9), (0xe2, 0xe8, 0xf0), (0xcb, 0xd5, 0xe1)]
+    );
+    assert_eq!(light_offline.accent, (0x47, 0x55, 0x69));
+
+    for dark in [false, true] {
+        let ink = SurfaceAtmosphere::ink(dark);
+        let idle = SurfaceAtmosphere::KickLive { live_count: 0 }.palette(dark);
+        let live = SurfaceAtmosphere::KickLive { live_count: 2 }.palette(dark);
+        assert_ne!(idle.colors, live.colors);
+        assert_ne!(idle.accent, live.accent);
+        for stop in idle.colors.into_iter().chain(live.colors) {
+            assert!(
+                wcag_contrast_ratio(ink, stop) >= 4.5,
+                "KickLive stop {stop:?} lacks AA contrast against ink {ink:?} (dark={dark})"
+            );
+        }
+    }
 }

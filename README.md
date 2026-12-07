@@ -81,7 +81,7 @@ Prefer not to install anything? Download `OpenTaskbar-v0.3.5-stable-win-x64.exe`
 
 You need Windows 10 (version 2004 or newer) or Windows 11. See [Installing](docs/guides/installing.md) for language transforms, silent deployment and package-manager notes.
 
-To change the language or the look, open **Settings → Appearance**. There are 14 languages; see [Languages](docs/guides/localization.md).
+To change the language or the look, open **Settings → Appearance**. There are 15 languages, including Traditional Chinese (Taiwan); see [Languages](docs/guides/localization.md).
 
 ## Privacy and license
 
@@ -168,6 +168,7 @@ Everything lives in `%LOCALAPPDATA%\OpenTaskbar\`:
 | Path | Contents |
 | :--- | :--- |
 | `settings.json` | Preferences, dock geometry, pins, widget IDs, profiles |
+| `widget-data.json` | Quick Notes, recoverable note drafts, Todo tasks and File Drop path references |
 | `log.txt` | Diagnostics; rotated to `log.old.txt` |
 | `Themes\` | Installed theme packs |
 | `secrets\` | DPAPI-protected provider credentials |
@@ -179,13 +180,13 @@ Unknown settings keys are preserved on save, invalid JSON is backed up before de
 
 ### Widget catalog
 
-The built-in catalog is generated from `crates/opentaskbar-app/src/widgets/registry.rs` and contains 25 cards: Time & Weather (Clock & Date, Weather, Day Progress, Stopwatch, Countdown), System & Hardware (System Stats, Net Speed, Battery, Bluetooth Battery, Storage), AI Quotas (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Media & Controls (Media, Audio, Quick Settings, Keyboard Layout) and Productivity (Focus, Screenshot). Folder Stacks and App Groups are dock-only helpers, not catalog cards; Show Desktop is a shell action with no dock chip. Custom widgets run as separate local processes and are added to the catalog dynamically.
+The built-in catalog is generated from `crates/opentaskbar-app/src/widgets/registry.rs` and contains 43 cards: Time & Weather (Clock & Date, Prayer, Weather, Day Progress, Stopwatch, Countdown), System & Hardware (System Stats, Net Speed, Battery, Bluetooth Battery, Storage), AI Quotas (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Media & Controls (Media, Audio, Quick Settings, Keyboard Layout), Productivity (Focus, Screenshot, Quick Notes, Todo, File Drop, Clipboard History, Email), Finance (Currency, Crypto, Stock Market) and Developer (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks and App Groups are dock-only helpers, not catalog cards; Show Desktop is a shell action with no dock chip. Custom widgets run as separate local processes and are added to the catalog dynamically.
 
 ### Code layout
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `opentaskbar-core` | Settings schema, i18n (14 catalogs), paths, logging, deterministic logic |
+| `opentaskbar-core` | Settings schema, i18n (15 catalogs), paths, logging, deterministic logic |
 | `opentaskbar-shell` | Taskbar journal, AppBar reservation, flyout repositioning, watchdog |
 | `opentaskbar-app` | DirectComposition dock and GPUI Settings UI, widget catalog, Win32 platform layer |
 

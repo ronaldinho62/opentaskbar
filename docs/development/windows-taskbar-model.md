@@ -93,8 +93,8 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 | Shell oturumu / `TaskbarCreated` | `crates/opentaskbar-shell/src/session.rs` | Kayıtlı mesaj, `wParam` kaynak etiketi (self/restore), idempotent yeniden kurulum |
 | Pencere takibi ve kuralları | `crates/opentaskbar-shell/src/tracker.rs`, `window_rules.rs` | Taskbar düğmesi olan gerçek uygulama pencereleri, cloak/hidden/sahip filtreleri |
 | Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `platform/win32.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
-| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `widgets/` | Fisheye, sürükle-bırak, 22 katalog widget'ı, on-demand GPUI Settings penceresi |
-| Paylaşılan veri | `crates/opentaskbar-core/src/paths.rs` | `%LOCALAPPDATA%\OpenTaskbar`: `settings.json`, `log.txt`, `Themes\`, `secrets\`, journal'lar |
+| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `widgets/` | Fisheye, sürükle-bırak, 26 katalog widget'ı, on-demand GPUI Settings penceresi |
+| Paylaşılan veri | `crates/opentaskbar-core/src/paths.rs` | `%LOCALAPPDATA%\OpenTaskbar`: `settings.json`, `widget-data.json`, `log.txt`, `Themes\`, `secrets\`, journal'lar |
 | Deterministik kontroller | `crates/opentaskbar-core/tests/` | `shell_recovery.rs`, `production_seams.rs`, `i18n_parity.rs`, `dock_layout_extra.rs`, diğer sözleşme testleri |
 
 **Genelleştirilmiş iyi uygulamalar:** HWND'yi kullanmadan hemen önce doğrula (PID + generation),
@@ -219,10 +219,10 @@ cargo xtask gate version --tag v0.3.5-dev
 | :--- | :--- |
 | `crates/opentaskbar-core/tests/shell_recovery.rs` | Journal satır ayrıştırma, retry/backoff, watchdog argümanları, `finally` modifier semantiği, 3 denemeli restore doğrulaması |
 | `crates/opentaskbar-core/tests/dock_layout_extra.rs` | Yay fiziği, raised-cosine falloff, overlap guard, gap/height çözümü, sabitlenmiş grup sırası |
-| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 14 × 1948 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
+| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 14 × 2407 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
 | `crates/opentaskbar-shell/src/journal.rs` (unit) | Bozuk/eski journal, `*.tmp` atomic yazım, desteklenen bit maskesi |
 | `crates/opentaskbar-shell/src/watchdog.rs` (unit) | `--watchdog` argümanı, heartbeat token'ı, clean-exit sinyali |
-| `cargo xtask gate locale` | 14 × 1046 donmuş referans + 14 × 1948 Rust anahtarı, gerekli sözleşme anahtarları |
+| `cargo xtask gate locale` | 14 × 1134 donmuş referans + 14 × 2407 Rust anahtarı, gerekli sözleşme anahtarları |
 | `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.5` ↔ MSIX `0.3.5.0` |
 
 ### Canlı smoke kontrol listesi

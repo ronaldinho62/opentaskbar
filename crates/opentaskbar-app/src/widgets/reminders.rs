@@ -1,10 +1,10 @@
 //! Calendar day reminders: a short text due at a local date and time, shown as a
-//! Windows toast. Reminders persist in `%LOCALAPPDATA%\OpenTaskbar\reminders.json`.
+//! native Windows toast. Reminders persist in `%LOCALAPPDATA%\OpenTaskbar\reminders.json`.
 //!
-//! Only the next due reminder is scheduled: the dock's widget tick compares the
-//! wall clock with that one moment and does nothing else until it passes.
-//! Reminders that came due while OpenTaskbar was not running are shown once on
-//! the first tick after start.
+//! Only the next due reminder is scheduled, with the sleep capped at 60 seconds so
+//! DST transitions or manual system-clock changes are picked up promptly without
+//! polling on every tick. Reminders that came due while OpenTaskbar was not running
+//! are shown once on the first tick after start.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 
 use super::format::time_of_day_text;
 use super::local_store::{self, JsonDocument, JsonFile};
-use super::shutdown_timer::{default_target, parse_time};
 use super::telemetry;
 use crate::design;
 use crate::ui::flyout::FlyoutBlock;
@@ -25,6 +24,9 @@ const MINUTES_PER_DAY: i64 = 24 * 60;
 /// A reminder shown more than this many minutes late was missed, e.g. while
 /// OpenTaskbar was not running or the PC slept.
 const LATE_MINUTES: i64 = 1;
+/// Upper bound on how long the scheduler sleeps before re-checking local wall time,
+/// ensuring DST transitions or manual clock adjustments cannot delay a reminder by hours.
+const MAX_POLL_SLEEP: Duration = Duration::from_mins(1);
 /// The first time offered for a day other than today.
 const DEFAULT_MINUTE: u32 = 9 * 60;
 const LAST_MINUTE: u32 = 24 * 60 - 1;
@@ -43,6 +45,54 @@ const MAX_ROWS: u32 = 50;
 /// `true` for a click id owned by [`ReminderPanel`].
 pub fn owns(id: u32) -> bool {
     (CREATE_ID..=DELETE_ID).contains(&id) || (ROW_BASE..ROW_BASE + MAX_ROWS).contains(&id)
+}
+
+/// Parses a local time-of-day string (`HH:MM`, `H:MM`, or `h:MM AM/PM`) into minute-of-day (`0..1440`).
+pub fn parse_time(input: &str) -> Option<u32> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let (time_part, meridiem) = if let Some(rest) = upper.strip_suffix("AM") {
+        (rest.trim(), Some(false))
+    } else if let Some(rest) = upper.strip_suffix("PM") {
+        (rest.trim(), Some(true))
+    } else {
+        (upper.as_str(), None)
+    };
+    let (hour_str, minute_str) = time_part.split_once(':')?;
+    if hour_str.is_empty() || minute_str.len() != 2 {
+        return None;
+    }
+    let raw_hour: u32 = hour_str.parse().ok()?;
+    let minute: u32 = minute_str.parse().ok()?;
+    if minute > 59 {
+        return None;
+    }
+    let hour = if let Some(is_pm) = meridiem {
+        if !(1..=12).contains(&raw_hour) {
+            return None;
+        }
+        match (raw_hour, is_pm) {
+            (12, false) => 0,
+            (12, true) => 12,
+            (h, false) => h,
+            (h, true) => h + 12,
+        }
+    } else {
+        if raw_hour > 23 {
+            return None;
+        }
+        raw_hour
+    };
+    Some(hour * 60 + minute)
+}
+
+/// Suggests the next half-hour boundary strictly after `now_minute`, capped at `23:59`.
+pub fn default_target(now_minute: u32) -> u32 {
+    let next_half_hour = ((now_minute / 30) + 1) * 30;
+    next_half_hour.min(LAST_MINUTE)
 }
 
 /// A local calendar date as `(year, month, day)`.
@@ -302,12 +352,29 @@ impl ReminderService {
         }
     }
 
-    /// Returns the reminders due now and schedules the next one. Cheap until
-    /// the scheduled moment: `local_now` is read only once it has passed.
+    /// Returns the reminders due now and schedules the next one (persisting synchronously).
     pub fn poll(
         &mut self,
         now: SystemTime,
         local_now: impl FnOnce() -> (LocalMoment, u32),
+    ) -> Vec<DueReminder> {
+        self.poll_inner(now, local_now, false)
+    }
+
+    /// Non-blocking variant for UI ticks: persists marked-as-shown state on a background thread.
+    pub fn poll_background(
+        &mut self,
+        now: SystemTime,
+        local_now: impl FnOnce() -> (LocalMoment, u32),
+    ) -> Vec<DueReminder> {
+        self.poll_inner(now, local_now, true)
+    }
+
+    fn poll_inner(
+        &mut self,
+        now: SystemTime,
+        local_now: impl FnOnce() -> (LocalMoment, u32),
+        persist_async: bool,
     ) -> Vec<DueReminder> {
         match self.wake {
             Wake::Never => return Vec::new(),
@@ -319,10 +386,15 @@ impl ReminderService {
         let due = book.take_due(local);
         let next = book.next_due();
         if !due.is_empty() {
-            let _ = self.save();
+            if persist_async {
+                self.file.save_background();
+            } else {
+                let _ = self.save();
+            }
         }
         self.wake = next.map_or(Wake::Never, |next| {
-            Wake::At(now + wait_until(local, second, next))
+            // Cap sleep at 60 s so DST changes or manual clock edits never delay a due reminder.
+            Wake::At(now + wait_until(local, second, next).min(MAX_POLL_SLEEP))
         });
         due
     }
@@ -381,7 +453,7 @@ impl ReminderPanel {
         *self = Self::default();
     }
 
-    /// Handles a click on one of [`PANEL_IDS`] while `day` is selected.
+    /// Handles a click on one of the panel's owned IDs while `day` is selected.
     pub fn click(
         &mut self,
         id: u32,
@@ -392,7 +464,6 @@ impl ReminderPanel {
         match id {
             CREATE_ID => {
                 let minute = if day == now.date {
-                    // Late in the evening the default wraps past midnight; keep it ahead.
                     let ahead = (now.minute + 1).min(LAST_MINUTE);
                     default_target(now.minute).max(ahead)
                 } else {
@@ -533,7 +604,7 @@ impl ReminderPanel {
         }
         let notice = match self.notice {
             Notice::None => None,
-            Notice::InvalidTime => Some("ShutdownTimeInvalid"),
+            Notice::InvalidTime => Some("ReminderTimeInvalid"),
             Notice::EmptyText => Some("ReminderTextEmpty"),
             Notice::InThePast => Some("ReminderInThePast"),
             Notice::SaveFailed => Some("ReminderSaveFailed"),

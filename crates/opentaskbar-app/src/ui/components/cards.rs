@@ -118,79 +118,149 @@ pub fn dim_when(disabled: bool, element: impl IntoElement) -> Div {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisabledReasons(Vec<SharedString>);
+
+impl DisabledReasons {
+    pub fn from_iter<R>(reasons: impl IntoIterator<Item = R>) -> Self
+    where
+        R: Into<SharedString>,
+    {
+        let mut unique = Vec::new();
+        for reason in reasons.into_iter().map(Into::into) {
+            if !reason.is_empty() && !unique.contains(&reason) {
+                unique.push(reason);
+            }
+        }
+        Self(unique)
+    }
+}
+
+impl From<SharedString> for DisabledReasons {
+    fn from(reason: SharedString) -> Self {
+        Self::from_iter([reason])
+    }
+}
+
+impl From<String> for DisabledReasons {
+    fn from(reason: String) -> Self {
+        Self::from(SharedString::from(reason))
+    }
+}
+
 /// Dimmed dependent setting with a focusable `?` affordance to its right.
 ///
 /// `reason` must come from the actual controlling state (for example "Turn on
 /// Dynamic Island above to change this"), never from a guessed cause. The native
-/// tooltip shows on hover; the badge is keyboard focusable with a visible focus ring
-/// so keyboard users can discover it and read the tooltip text with assistive tools.
+/// tooltip shows on hover; keyboard focus renders the reasons inline, and Escape
+/// returns focus to the settings view.
 pub fn disabled_hint(
-    id: impl Into<gpui::ElementId>,
+    id: SharedString,
     theme: &UiTheme,
     disabled: bool,
-    reason: impl Into<SharedString>,
+    reasons: impl Into<DisabledReasons>,
     element: impl IntoElement,
+    hint_state: crate::ui::settings::DisabledHintState<'_>,
+    cx: &mut Context<crate::ui::settings::SettingsView>,
 ) -> Div {
     if !disabled {
         return div().w_full().child(element);
     }
-    let reason: SharedString = reason.into();
-    let tooltip_text = reason.clone();
+    let reasons = reasons.into();
+    let dimmed = div().flex_1().min_w_0().opacity(0.46).child(element);
+    if reasons.0.is_empty() {
+        return div().w_full().min_w_0().child(dimmed);
+    }
+    let Some(focus) = hint_state.focus_handles.get(id.as_ref()) else {
+        return div().w_full().min_w_0().child(dimmed);
+    };
+    let badge_id = id.clone();
+    let tooltip_reasons = reasons.clone();
     let tooltip_theme = *theme;
-    let hover = theme.surface_hover;
-    let badge = div()
-        .id(id.into())
-        .tab_index(0)
-        .flex_shrink_0()
-        .size(px(18.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .border_1()
-        .border_color(rgba(theme.border))
-        .bg(rgba(theme.surface_muted))
-        .text_size(px(fonts::scaled_size(11.0)))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgba(theme.text_secondary))
-        .cursor_pointer()
-        .hover(move |style| style.bg(rgba(hover)))
-        .tooltip(move |_, cx| {
-            cx.new(|_| DisabledHintTooltip {
-                text: tooltip_text.clone(),
-                theme: tooltip_theme,
+    let toggle_id = id.clone();
+    let badge_element = apply_focus_ring(
+        div()
+            .id(id.clone())
+            .track_focus(focus)
+            .tab_index(0)
+            .size(px(18.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(rgba(theme.border))
+            .bg(rgba(theme.surface_muted))
+            .text_size(px(fonts::scaled_size(11.0)))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgba(theme.text_secondary))
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgba(theme.surface_hover)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if this.active_disabled_hint.as_deref() == Some(toggle_id.as_ref()) {
+                        this.active_disabled_hint = None;
+                        this.focus.focus(window);
+                    } else {
+                        this.active_disabled_hint = Some(toggle_id.to_string());
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(hint_state.active_hint != Some(id.as_ref()), |badge| {
+                badge.tooltip(move |_, cx| {
+                    cx.new(|_| DisabledHintTooltip {
+                        reasons: tooltip_reasons.clone(),
+                        theme: tooltip_theme,
+                    })
+                    .into()
+                })
             })
-            .into()
-        })
-        .child("?");
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                        this.active_disabled_hint = None;
+                        this.focus.focus(window);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .child("?"),
+        theme,
+        FocusPolicy::Always,
+    );
+    let mut badge = div().relative().flex_shrink_0().child(badge_element);
+    if hint_state.active_hint == Some(id.as_ref()) {
+        badge = badge.child(dropdown_popover(
+            div()
+                .id(SharedString::from(format!("{badge_id}-tooltip")))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .w(px(260.0))
+                .max_w(px(280.0))
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgba(theme.popover_bg))
+                .border_1()
+                .border_color(rgba(theme.border))
+                .shadow_lg()
+                .text_size(px(fonts::scaled_size(11.5)))
+                .text_color(rgba(theme.text_primary))
+                .children(reasons.0.into_iter().map(|reason| div().child(reason))),
+            18.0,
+        ));
+    }
     div()
         .w_full()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(spacing::MD))
-        .child(div().flex_1().min_w_0().opacity(0.46).child(element))
-        .child(badge)
-}
-
-struct DisabledHintTooltip {
-    text: SharedString,
-    theme: UiTheme,
-}
-
-impl Render for DisabledHintTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(280.0))
-            .p(px(8.0))
-            .rounded(px(6.0))
-            .bg(rgba(self.theme.popover_bg))
-            .border_1()
-            .border_color(rgba(self.theme.border))
-            .text_size(px(fonts::scaled_size(11.5)))
-            .text_color(rgba(self.theme.text_primary))
-            .child(self.text.clone())
-    }
+        .child(dimmed)
+        .child(div().flex_shrink_0().pr(px(ROW_INSET)).child(badge))
 }
 
 pub fn setting_row_inner(
@@ -284,6 +354,36 @@ pub fn setting_row_inner(
             .justify_end()
             .child(control),
     )
+}
+
+struct DisabledHintTooltip {
+    reasons: DisabledReasons,
+    theme: UiTheme,
+}
+
+impl Render for DisabledHintTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .max_w(px(280.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgba(self.theme.border))
+            .bg(rgba(self.theme.popover_bg))
+            .shadow_lg()
+            .text_size(px(fonts::scaled_size(11.5)))
+            .text_color(rgba(self.theme.text_primary))
+            .children(
+                self.reasons
+                    .0
+                    .iter()
+                    .cloned()
+                    .map(|reason| div().child(reason)),
+            )
+    }
 }
 
 /// Setting row whose control sits in its own full-width sub-row **below** the title and
@@ -385,4 +485,21 @@ pub fn badge(theme: &UiTheme, text: impl Into<SharedString>, accent: bool) -> Di
         .text_color(rgba(fg))
         .flex_shrink_0()
         .child(text.into())
+}
+
+#[cfg(test)]
+mod disabled_hint_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_reasons_drop_empty_and_duplicate_entries() {
+        let reasons = DisabledReasons::from_iter([
+            SharedString::from("first"),
+            SharedString::from(""),
+            SharedString::from("first"),
+            SharedString::from("second"),
+        ]);
+
+        assert_eq!(reasons.0, ["first", "second"]);
+    }
 }

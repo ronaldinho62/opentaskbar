@@ -11,6 +11,116 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 }
 
 #[test]
+fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
+    let pins = Vec::new();
+    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, &pins);
+    assert!(loading.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::Note(text) if text == &loc::t("QuickLoading")
+    )));
+
+    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed, &pins);
+    assert!(unavailable.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::Note(text) if text == &loc::t("SystemDataUnavailable")
+    )));
+
+    let empty = TrayFlyoutSnapshot {
+        apps: Vec::new(),
+        rows: Vec::new(),
+        icons: HashMap::new(),
+    };
+    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading, &pins);
+    assert!(ready.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::Note(text) if text == &loc::t("TrayEmpty")
+    )));
+}
+
+#[test]
+fn async_tray_rows_keep_pins_at_the_front_without_reordering_other_apps() {
+    let apps = ["Alpha", "Beta", "Gamma"].map(|name| BackgroundApp {
+        name: name.to_owned(),
+        exe_path: format!(r"C:\Apps\{name}.exe"),
+        ..Default::default()
+    });
+    let rows = build_tray_flyout_rows(&apps, &[r"C:\Apps\Beta.exe".to_owned()], true);
+    assert_eq!(
+        rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+        [
+            r"C:\Apps\Beta.exe",
+            r"C:\Apps\Alpha.exe",
+            r"C:\Apps\Gamma.exe"
+        ]
+    );
+}
+
+#[test]
+fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
+    let worker = TraySnapshotWorker {
+        state: Mutex::new(TraySnapshotWorkerState {
+            running: false,
+            pending: None,
+        }),
+        ready: Condvar::new(),
+    };
+    let request = |pin: &str| TraySnapshotRequest {
+        pinned_paths: vec![pin.to_owned()],
+        pins_in_flyout_only: false,
+        state: Arc::new(Mutex::new(TrayDiscoveryState::Loading)),
+        update: flyout::LiveUpdateHandle::new(),
+    };
+
+    let first = request("first");
+    let first_state = first.state.clone();
+    let (spawn, superseded) = worker.enqueue(first);
+    assert!(spawn, "the first request must start the worker");
+    assert!(superseded.is_none());
+
+    let second = request("second");
+    let (spawn, superseded) = worker.enqueue(second);
+    assert!(!spawn, "the running worker must not be spawned twice");
+    assert_eq!(
+        superseded
+            .expect("second request supersedes the first")
+            .pinned_paths,
+        ["first"]
+    );
+    assert!(matches!(
+        *first_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        TrayDiscoveryState::Loading
+    ));
+
+    let third = request("third");
+    let (spawn, superseded) = worker.enqueue(third);
+    assert!(!spawn);
+    assert_eq!(
+        superseded
+            .expect("third request supersedes the second")
+            .pinned_paths,
+        ["second"]
+    );
+
+    let state = worker
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pending_count = state.pending.iter().count();
+    let pending_pins = state
+        .pending
+        .as_ref()
+        .map(|request| request.pinned_paths.clone());
+    drop(state);
+    assert_eq!(pending_count, 1, "only one request may wait for the worker");
+    assert_eq!(
+        pending_pins.as_deref(),
+        Some(["third".to_owned()].as_slice())
+    );
+}
+
+#[test]
 fn version_name_prefers_description_then_product() {
     assert_eq!(
         select_version_name(|k| Some(k.to_owned())).as_deref(),
@@ -602,6 +712,84 @@ fn merge_live_and_registry_apps_preserves_unobserved_apps_without_duplicating_li
 }
 
 #[cfg(not(feature = "store"))]
+#[test]
+fn merge_background_apps_keeps_unpromoted_registry_apps() {
+    let registry = vec![TrayIconInfo {
+        key: r"path:c:\program files\chatgpt\chatgpt.exe".into(),
+        name: "ChatGPT".into(),
+        executable_path: r"C:\Program Files\ChatGPT\ChatGPT.exe".into(),
+        guid: None,
+        uid: Some(7),
+        is_promoted: false,
+    }];
+
+    let windows = vec![RunningWindow {
+        hwnd: 0x1001,
+        pid: 5320,
+        title: "ChatGPT".into(),
+        exe_path: r"C:\Program Files\ChatGPT\ChatGPT.exe".into(),
+        aumid: String::new(),
+        is_foreground: false,
+    }];
+    let apps = merge_background_apps(registry, windows);
+
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].name, "ChatGPT");
+    assert_eq!(apps[0].pid, 5320);
+}
+
+#[test]
+fn external_menu_placement_accepts_only_a_new_popup_from_the_requested_process() {
+    let existing_popup_hwnds = [0x1001, 0x1002];
+
+    assert!(should_place_external_popup(
+        0x1003,
+        5320,
+        5320,
+        &existing_popup_hwnds
+    ));
+    assert!(!should_place_external_popup(
+        0x1001,
+        5320,
+        5320,
+        &existing_popup_hwnds
+    ));
+    assert!(!should_place_external_popup(
+        0x1003,
+        7777,
+        5320,
+        &existing_popup_hwnds
+    ));
+}
+
+#[test]
+fn external_menu_placement_coalesces_pending_requests_to_the_latest_click() {
+    let mut state = ExternalMenuPlacementState::default();
+
+    assert!(queue_external_menu_placement(
+        &mut state,
+        ExternalMenuPlacementRequest {
+            pid: 5320,
+            point: POINT { x: 10, y: 20 },
+            existing_popup_hwnds: vec![0x1001],
+        }
+    ));
+    assert!(!queue_external_menu_placement(
+        &mut state,
+        ExternalMenuPlacementRequest {
+            pid: 7777,
+            point: POINT { x: 30, y: 40 },
+            existing_popup_hwnds: vec![0x2001],
+        }
+    ));
+
+    let latest = state.pending.expect("the latest placement remains queued");
+    assert!(state.worker_running);
+    assert_eq!(latest.pid, 7777);
+    assert_eq!((latest.point.x, latest.point.y), (30, 40));
+    assert_eq!(latest.existing_popup_hwnds, [0x2001]);
+}
+
 #[test]
 #[ignore = "live interactive Windows desktop diagnostic"]
 fn live_background_apps_and_resource_benchmark() {

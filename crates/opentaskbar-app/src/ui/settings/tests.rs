@@ -1,11 +1,13 @@
 use super::{
-    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, SettingsPage, WIN_H, WIN_W,
-    ai_cli_sign_in_command, brush_to_json, build_backup, build_brush, city_list, civil_from_days,
-    close_spawned_settings_windows, field_cell_hsv, fit_settings_size, gradient_stop_at,
-    import_backup_into, inspect_backup, persist_theme_tokens, read_density_override,
-    reorder_gradient_stop, resolve_startup_toggle, safe_backup_path, settings_corner_radius,
-    settings_root_draws_border, settings_search, settings_window_options, weather_country_for,
-    widget_glyph, write_density_override, zip_store, zip_unstore,
+    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, GETTING_STARTED_H, GETTING_STARTED_W,
+    SettingsLayoutMode, SettingsPage, WIN_H, WIN_W, ai_cli_sign_in_command, brush_to_json,
+    build_backup, build_brush, city_list, civil_from_days, close_spawned_settings_windows,
+    field_cell_hsv, fit_getting_started_size, fit_settings_size, getting_started_window_options,
+    gradient_stop_at, import_backup_into, inspect_backup, persist_theme_tokens,
+    read_density_override, reorder_gradient_stop, resolve_startup_toggle, safe_backup_path,
+    settings_corner_radius, settings_layout_mode, settings_root_draws_border, settings_search,
+    settings_window_options, weather_country_for, widget_glyph, write_density_override, zip_store,
+    zip_unstore,
 };
 use crate::design::brush::Hsv;
 use crate::design::theme::{apply_token_overrides, theme_test_guard, token_overrides_from_json};
@@ -275,6 +277,32 @@ fn settings_window_is_transparent_and_fits_small_work_areas() {
 }
 
 #[test]
+fn getting_started_window_fits_reference_size_and_small_work_areas() {
+    assert_eq!(
+        fit_getting_started_size(None),
+        size(px(GETTING_STARTED_W), px(GETTING_STARTED_H))
+    );
+    assert_eq!(
+        fit_getting_started_size(Some(size(px(2560.0), px(1400.0)))),
+        size(px(GETTING_STARTED_W), px(GETTING_STARTED_H))
+    );
+
+    let compact = fit_getting_started_size(Some(size(px(360.0), px(300.0))));
+    assert_eq!(compact, size(px(360.0), px(300.0)));
+    let bounds = gpui::Bounds {
+        origin: gpui::point(px(0.0), px(0.0)),
+        size: compact,
+    };
+    let options = getting_started_window_options(Some(WindowBounds::Windowed(bounds)));
+    assert_eq!(options.window_min_size, Some(compact));
+    assert!(!options.is_resizable);
+
+    let tiny = fit_getting_started_size(Some(size(px(300.0), px(220.0))));
+    assert!(tiny.width <= px(300.0) && tiny.height <= px(220.0));
+    assert!(tiny.width > px(0.0) && tiny.height > px(0.0));
+}
+
+#[test]
 fn settings_chrome_draws_exactly_one_rounded_border() {
     assert_eq!(settings_corner_radius(true), 8.0);
     assert_eq!(settings_corner_radius(false), 0.0);
@@ -532,12 +560,29 @@ fn settings_window_uses_the_fixed_dialog_size_and_disables_resize() {
 }
 
 #[test]
+fn settings_navigation_switches_to_an_icon_rail_at_the_design_breakpoints() {
+    assert_eq!(settings_layout_mode(900.0), SettingsLayoutMode::FullSidebar);
+    assert_eq!(settings_layout_mode(899.0), SettingsLayoutMode::IconRail);
+    assert_eq!(settings_layout_mode(720.0), SettingsLayoutMode::IconRail);
+    assert_eq!(
+        settings_layout_mode(719.0),
+        SettingsLayoutMode::CompactIconRail
+    );
+    assert_eq!(
+        settings_layout_mode(f32::NAN),
+        SettingsLayoutMode::FullSidebar
+    );
+    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 10);
+}
+
+#[test]
 fn dock_hide_toggle_target_rows_match_search_row_ids() {
     // Search results jump to a rendered row by `row_id`; a mismatch silently lands nowhere.
     // The Settings module tree is scanned as one combined source string.
     let source = concat!(
         include_str!("../settings.rs"),
         include_str!("backup.rs"),
+        include_str!("getting_started.rs"),
         include_str!("model.rs"),
         include_str!("model/actions.rs"),
         include_str!("model/fields.rs"),
@@ -547,11 +592,18 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
         include_str!("theme_editor.rs"),
         include_str!("widget_cards.rs"),
         include_str!("widget_cards/ai_drawer.rs"),
+        include_str!("widget_cards/analytics_drawer.rs"),
+        include_str!("widget_cards/calendar_drawer.rs"),
         include_str!("widget_cards/card.rs"),
         include_str!("widget_cards/developer_drawer.rs"),
         include_str!("widget_cards/drawer.rs"),
+        include_str!("widget_cards/finance_drawer.rs"),
         include_str!("widget_cards/helpers.rs"),
         include_str!("widget_cards/preview.rs"),
+        include_str!("widget_cards/git_status.rs"),
+        include_str!("widget_cards/github_activity.rs"),
+        include_str!("widget_cards/email.rs"),
+        include_str!("widget_cards/stock_market.rs"),
         include_str!("window_chrome.rs"),
         include_str!("pages/mod.rs"),
         include_str!("pages/about.rs"),
@@ -681,6 +733,8 @@ fn runtime_settings_round_trip_through_the_persisted_schema() {
         "FocusMinutes",
         "FocusBreakMinutes",
         "FocusSessions",
+        "AwakeKeepDisplay",
+        "AwakeDefaultMinutes",
         "WidgetDensityOverrides",
         "AiUsageRing",
         "ShowMedia",
@@ -695,6 +749,8 @@ fn runtime_settings_round_trip_through_the_persisted_schema() {
         focus_minutes: 42,
         focus_break_minutes: 9,
         focus_sessions: 6,
+        awake_keep_display: false,
+        awake_default_minutes: 180,
         dynamic_island_background_color: Some("#010203".to_owned()),
         ..Default::default()
     };
@@ -702,6 +758,8 @@ fn runtime_settings_round_trip_through_the_persisted_schema() {
     assert_eq!(value["FocusMinutes"], 42);
     assert_eq!(value["FocusBreakMinutes"], 9);
     assert_eq!(value["FocusSessions"], 6);
+    assert_eq!(value["AwakeKeepDisplay"], false);
+    assert_eq!(value["AwakeDefaultMinutes"], 180);
     assert_eq!(value["DynamicIslandBackgroundColor"], "#010203");
     assert_eq!(settings.dynamic_island_background_hex(), Some("#010203"));
 
@@ -849,6 +907,18 @@ fn widget_has_card_drawer_covers_all_catalog_entries_and_ai_providers() {
             provider.id
         );
     }
+    assert_eq!(crate::widgets::telemetry::ANALYTICS_PROVIDERS.len(), 3);
+    for provider in crate::widgets::telemetry::ANALYTICS_PROVIDERS {
+        assert!(
+            super::widget_has_card_drawer(provider.id),
+            "missing card drawer for analytics provider {}",
+            provider.id
+        );
+    }
+    assert_ne!(
+        super::category_label("Developer"),
+        "WidgetCategoryDeveloper"
+    );
     for widget in crate::widgets::catalog_widgets() {
         assert!(
             super::widget_has_card_drawer(widget.id),
@@ -1421,6 +1491,91 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
 }
 
 #[test]
+fn widget_placement_targets_persist_with_canonical_widget_ids() {
+    use std::collections::HashMap;
+
+    let targets = [
+        None,
+        Some("dock:\\\\.\\DISPLAY2"),
+        Some(opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS),
+        Some("\\\\.\\DISPLAY2"),
+        Some("both"),
+        Some("both:\\\\.\\DISPLAY2"),
+    ];
+    for target in targets {
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("clock", true);
+        assert!(super::apply_widget_island_placement(
+            &mut settings,
+            "clock",
+            target,
+        ));
+        let canonical = opentaskbar_core::settings::canonical_widget_setting_id("clock");
+        let saved: DockSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved
+                .dynamic_island_placements
+                .get(&canonical)
+                .map(String::as_str),
+            target
+        );
+    }
+
+    let unavailable = super::unavailable_widget_placement_label("both:\\\\.\\DISPLAY2");
+    assert!(unavailable.contains("DISPLAY2"));
+    assert!(unavailable.contains(&loc::t("DynamicIslandDisplayDisconnected")));
+    let uppercase_prefix = super::unavailable_widget_placement_label("BOTH:\\\\.\\DISPLAY2");
+    assert_eq!(uppercase_prefix, unavailable);
+    assert!(super::widget_placement_matches("all", "*"));
+
+    let monitor1 = crate::platform::win32::MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let monitors = vec![monitor1.clone()];
+    let mut choices = super::widget_placement_choices(&monitors, &HashMap::new());
+    super::preserve_unavailable_widget_placement(&mut choices, Some("all"));
+    assert!(!choices.iter().any(|(value, label)| {
+        value.as_deref() == Some("all")
+            && label.contains(&loc::t("DynamicIslandDisplayDisconnected"))
+    }));
+    super::preserve_unavailable_widget_placement(&mut choices, Some(r"both:\\.\DISPLAY2"));
+    assert!(choices.iter().any(|(value, label)| {
+        value.as_deref() == Some(r"both:\\.\DISPLAY2") && label == &unavailable
+    }));
+
+    let reconnected = vec![
+        monitor1,
+        crate::platform::win32::MonitorInfo {
+            handle: 2,
+            device_name: r"\\.\DISPLAY2".to_owned(),
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+            dpi_scale: 1.0,
+            is_primary: false,
+        },
+    ];
+    let mut choices = super::widget_placement_choices(&reconnected, &HashMap::new());
+    super::preserve_unavailable_widget_placement(&mut choices, Some(r"both:\\.\DISPLAY2"));
+    assert_eq!(
+        choices
+            .iter()
+            .filter(|(value, _)| value.as_deref() == Some(r"both:\\.\DISPLAY2"))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn display_snapshot_updates_independently_and_prefers_friendly_names() {
     use std::collections::HashMap;
 
@@ -1549,6 +1704,15 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     same_edid.insert(r"\\.\display1".to_owned(), "DELL U2723QE".to_owned());
     same_edid.insert(r"\\.\display2".to_owned(), "DELL U2723QE".to_owned());
     let choices = super::widget_placement_choices(&monitors, &same_edid);
+    assert!(choices.iter().any(|(value, _)| value.is_none()));
+    assert!(choices.iter().any(|(value, _)| {
+        value.as_deref() == Some(opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS)
+    }));
+    assert!(
+        choices
+            .iter()
+            .any(|(value, _)| value.as_deref() == Some("both"))
+    );
     let m1_label = choices
         .iter()
         .find(|(val, _)| val.as_deref() == Some(r"\\.\DISPLAY1"))
@@ -1575,6 +1739,13 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
             .map(|(_, lbl)| lbl.clone())
             .expect("per-dock placement choice must exist");
         assert!(dock_choice.contains(&monitor.display_label()));
+
+        let both_id = format!("both:{}", monitor.device_name);
+        assert!(
+            choices
+                .iter()
+                .any(|(value, _)| value.as_deref() == Some(both_id.as_str()))
+        );
     }
 
     // (4) Dock preview bar reflects DockShellStyle::FullWidthBar and shared effective_width.
@@ -1717,4 +1888,76 @@ fn widget_row_planner_preserves_two_column_slots_for_lone_and_expanded_cards() {
             },
         ]
     );
+}
+
+#[test]
+fn social_youtube_widget_exposes_glyph_search_entries_and_descriptions() {
+    assert_ne!(widget_glyph("social_youtube"), FALLBACK_WIDGET_GLYPH);
+    for key in ["SocialYoutubeChannelLabel", "SocialYoutubeApiKeyLabel"] {
+        assert!(
+            super::setting_description_key(key).is_some(),
+            "missing description key for {key}"
+        );
+    }
+    let entries = settings_search::catalog();
+    let yt_hits = settings_search::search(&entries, "youtube");
+    assert!(
+        yt_hits
+            .iter()
+            .any(|e| e.expand_widget == Some("social_youtube")
+                || e.row_id == "widget-social_youtube"),
+        "expected youtube search hit"
+    );
+}
+
+#[test]
+fn settings_section_deep_link_maps_every_section_to_its_page() {
+    use opentaskbar_core::external_command::SettingsSection;
+
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::Dock),
+        SettingsPage::Dock
+    );
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::Widgets),
+        SettingsPage::Widgets
+    );
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::DynamicIsland),
+        SettingsPage::DynamicIsland
+    );
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::Preferences),
+        SettingsPage::Preferences
+    );
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::About),
+        SettingsPage::About
+    );
+}
+
+#[test]
+fn finance_widgets_expose_category_glyph_and_drawer_targets() {
+    let targets = crate::ui::settings::finance_setting_target_ids();
+    assert_eq!(targets.len(), 9);
+    for expected in [
+        "finance_monthly_goal_usd",
+        "shopify_store_domain",
+        "fin_stripe_api_key",
+        "fin_polar_api_key",
+        "fin_lemon_squeezy_api_key",
+        "fin_paddle_api_key",
+        "fin_gumroad_api_key",
+        "fin_dodo_api_key",
+        "fin_shopify_token",
+    ] {
+        assert!(targets.contains(&expected), "missing target {expected}");
+    }
+    for widget in crate::widgets::telemetry::FinanceWidget::ALL {
+        assert_eq!(
+            widget_glyph(widget.id()),
+            crate::ui::settings::FINANCE_WIDGET_GLYPH
+        );
+        assert!(crate::ui::settings::widget_has_card_drawer(widget.id()));
+    }
 }

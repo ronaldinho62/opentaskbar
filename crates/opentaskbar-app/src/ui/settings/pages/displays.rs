@@ -11,7 +11,7 @@ use crate::dock::dynamic_island::{
 use crate::dock::layout::effective_edge;
 use crate::dock::{main_dock_monitor_index, monitor_matches_target, resolve_dock_monitors};
 use crate::platform::win32::MonitorInfo;
-use crate::ui::components::{CONTROL_RADIUS, ROW_INSET};
+use crate::ui::components::{CONTROL_RADIUS, DisabledReasons, ROW_INSET};
 use crate::ui::settings::*;
 
 const PREVIEW_MIN_CANVAS_H: f32 = 156.0;
@@ -993,6 +993,8 @@ impl SettingsView {
                         loc::t("DisplayDockScaleDesc"),
                         scale_controls,
                     ),
+                    self.disabled_hint_state(),
+                    cx,
                 )
                 .into_any_element(),
             );
@@ -1043,17 +1045,24 @@ impl SettingsView {
                     SharedString::from("hint-displays-1"),
                     t,
                     !island_toggle_enabled,
-                    if di_disabled {
-                        loc::t_fmt(
-                            "DisabledReasonEnableAbove",
-                            &[&loc::t("DynamicIslandEnable")],
-                        )
-                    } else {
-                        loc::t_fmt(
-                            "DisabledReasonTurnOffAbove",
-                            &[&loc::t("DynamicIslandFollowMouse")],
-                        )
-                    },
+                    DisabledReasons::from_iter(
+                        [
+                            di_disabled.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonEnableAbove",
+                                    &[&loc::t("DynamicIslandEnable")],
+                                )
+                            }),
+                            follow_mouse.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonTurnOffAbove",
+                                    &[&loc::t("DynamicIslandFollowMouse")],
+                                )
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
                     setting_row_desc(
                         t,
                         Some("\u{E8A1}"),
@@ -1061,6 +1070,8 @@ impl SettingsView {
                         loc::t("DisplayIslandEnabledDesc"),
                         island_toggle_controls,
                     ),
+                    self.disabled_hint_state(),
+                    cx,
                 )
                 .into_any_element(),
             );
@@ -1155,19 +1166,26 @@ impl SettingsView {
                     SharedString::from("hint-displays-2"),
                     t,
                     !pos_enabled,
-                    if follow_mouse {
-                        loc::t_fmt(
-                            "DisabledReasonTurnOffAbove",
-                            &[&loc::t("DynamicIslandFollowMouse")],
-                        )
-                    } else if !sel_island_active {
-                        loc::t("DisabledReasonIslandNotOnDisplay")
-                    } else {
-                        loc::t_fmt(
-                            "DisabledReasonEnableAbove",
-                            &[&loc::t("DynamicIslandEnable")],
-                        )
-                    },
+                    DisabledReasons::from_iter(
+                        [
+                            follow_mouse.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonTurnOffAbove",
+                                    &[&loc::t("DynamicIslandFollowMouse")],
+                                )
+                            }),
+                            (!sel_island_active)
+                                .then(|| loc::t("DisabledReasonIslandNotOnDisplay")),
+                            di_disabled.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonEnableAbove",
+                                    &[&loc::t("DynamicIslandEnable")],
+                                )
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
                     self.target_row_desc(
                         "DynamicIslandHorizontalPosition",
                         t,
@@ -1180,87 +1198,11 @@ impl SettingsView {
                         },
                         pos_controls,
                     ),
+                    self.disabled_hint_state(),
+                    cx,
                 )
                 .into_any_element(),
             );
-
-            // Shared Dynamic Island widget placement list (reuses drawer dropdown builder).
-            let active_widgets = widgets::active_widgets(&self.settings);
-            if !active_widgets.is_empty() {
-                let mut widget_rows = div()
-                    .w_full()
-                    .px(px(ROW_INSET))
-                    .py(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(13.0)))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgba(t.text_primary))
-                                    .child(loc::t("DisplayIslandWidgets")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(11.5)))
-                                    .text_color(rgba(t.text_secondary))
-                                    .child(loc::t("DisplayIslandWidgetsDesc")),
-                            ),
-                    );
-
-                for widget in active_widgets {
-                    let wid = widget.id;
-                    widget_rows = widget_rows.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .min_w_0()
-                                    .child(icon_glyph(widget_glyph(wid), 14.0, t.text_secondary))
-                                    .child(
-                                        div()
-                                            .text_size(px(fonts::scaled_size(12.5)))
-                                            .text_color(rgba(t.text_primary))
-                                            .truncate()
-                                            .child(widgets::widget_name(wid)),
-                                    ),
-                            )
-                            .child(self.render_widget_placement_dropdown(
-                                format!("display-widget-place-{wid}"),
-                                wid,
-                                t,
-                                cx,
-                            )),
-                    );
-                }
-
-                selected_rows.push(
-                    disabled_hint(
-                        SharedString::from("hint-displays-3"),
-                        t,
-                        di_disabled,
-                        loc::t_fmt(
-                            "DisabledReasonEnableAbove",
-                            &[&loc::t("DynamicIslandEnable")],
-                        ),
-                        widget_rows,
-                    )
-                    .into_any_element(),
-                );
-            }
 
             cards.push(
                 section_card(t, loc::t("DisplaySelectedHeading"), selected_rows).into_any_element(),
@@ -1297,7 +1239,7 @@ impl SettingsView {
                 loc::t("DisplayDockBehaviorHeading"),
                 vec![
                     disabled_hint(
-                        SharedString::from("hint-displays-4"),
+                        SharedString::from("hint-displays-3"),
                         t,
                         single_monitor,
                         loc::t("DisabledReasonSingleDisplay"),
@@ -1321,10 +1263,12 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
-                        SharedString::from("hint-displays-5"),
+                        SharedString::from("hint-displays-4"),
                         t,
                         !multi_dock_enabled,
                         loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")]),
@@ -1348,17 +1292,32 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
-                        SharedString::from("hint-displays-6"),
+                        SharedString::from("hint-displays-5"),
                         t,
                         !secondary_controls_enabled,
-                        if !multi_dock_enabled {
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")])
-                        } else {
-                            loc::t_fmt("DisabledReasonTurnOffAbove", &[&loc::t("MirrorMainDock")])
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                (!multi_dock_enabled).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("AllMonitors")],
+                                    )
+                                }),
+                                self.settings.mirror_main_dock.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonTurnOffAbove",
+                                        &[&loc::t("MirrorMainDock")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row_desc(
                             "SecondaryApps",
                             t,
@@ -1367,17 +1326,32 @@ impl SettingsView {
                             loc::t("SecondaryAppsDescription"),
                             secondary_apps_dd,
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
-                        SharedString::from("hint-displays-7"),
+                        SharedString::from("hint-displays-6"),
                         t,
                         !secondary_controls_enabled,
-                        if !multi_dock_enabled {
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")])
-                        } else {
-                            loc::t_fmt("DisabledReasonTurnOffAbove", &[&loc::t("MirrorMainDock")])
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                (!multi_dock_enabled).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("AllMonitors")],
+                                    )
+                                }),
+                                self.settings.mirror_main_dock.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonTurnOffAbove",
+                                        &[&loc::t("MirrorMainDock")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row_desc(
                             "SecondaryWidgets",
                             t,
@@ -1398,6 +1372,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                 ],
@@ -1413,17 +1389,22 @@ impl SettingsView {
                 loc::t("DisplayIslandBehaviorHeading"),
                 vec![
                     disabled_hint(
-                        SharedString::from("hint-displays-8"),
+                        SharedString::from("hint-displays-7"),
                         t,
                         !follow_mouse_enabled,
-                        if di_disabled {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("DynamicIslandEnable")],
-                            )
-                        } else {
-                            loc::t("DisabledReasonSingleDisplay")
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                di_disabled.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("DynamicIslandEnable")],
+                                    )
+                                }),
+                                single_monitor.then(|| loc::t("DisabledReasonSingleDisplay")),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row(
                             "DynamicIslandFollowMouse",
                             t,
@@ -1443,6 +1424,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                 ],

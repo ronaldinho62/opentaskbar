@@ -94,12 +94,12 @@ fn mdl2_fallback_list_is_the_nine_win10_codepoints() {
 }
 
 #[test]
-fn all_ninety_three_lucide_paths_parse_cleanly() {
+fn all_ninety_four_lucide_paths_parse_cleanly() {
     let names: Vec<_> = lucide_names().collect();
-    assert_eq!(names.len(), 93, "expected 93 ported Lucide paths");
+    assert_eq!(names.len(), 94, "expected 94 ported Lucide paths");
     assert_eq!(
         names.iter().filter(|name| name.starts_with("Icon")).count(),
-        91
+        92
     );
     for name in names {
         let path = lucide(name).unwrap_or_else(|| panic!("missing Lucide path {name}"));
@@ -111,5 +111,12 @@ fn all_ninety_three_lucide_paths_parse_cleanly() {
     assert!(lucide("IconWifi").unwrap().contains("14.08"));
     assert!(lucide("IconPlayFill").unwrap().starts_with('M'));
     assert!(lucide("IconNavDock").unwrap().contains("M5 3H19"));
+    assert_eq!(
+        lucide("IconStockCandles"),
+        Some(
+            "M3 2V6M3 12V16M10 0V3M10 9V13M17 4V8M17 14V18M1 6H5V12H1V6ZM8 3H12V9H8V3ZM15 8H19V14H15V8Z"
+        )
+    );
+    assert_eq!(lucide("IconTerminal"), Some("M4 17l6-5-6-5 M12 19h8"));
     assert_eq!(lucide("NoSuchIcon"), None);
 }

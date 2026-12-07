@@ -78,6 +78,14 @@ pub(crate) fn run() {
             "Uninstall cleanup: startup registration not removed ({error})."
         ));
     }
+    #[cfg(not(feature = "store"))]
+    if crate::platform::uri_protocol::is_registered()
+        && let Err(error) = crate::platform::uri_protocol::unregister()
+    {
+        opentaskbar_core::log::warn(format!(
+            "Uninstall cleanup: URI protocol registration not removed ({error})."
+        ));
+    }
     opentaskbar_core::log::info("Uninstall cleanup finished.");
     drop(lock);
 }

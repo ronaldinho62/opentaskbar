@@ -573,14 +573,28 @@ pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
         .is_ok();
     if !saved {
         let _ = std::fs::remove_file(&tmp);
+    } else {
+        invalidate_dpapi_exists_cache(secret_key);
     }
     saved
+}
+
+fn dpapi_exists_cache() -> &'static Mutex<HashMap<String, (Instant, bool)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalidate_dpapi_exists_cache(secret_key: &str) {
+    if let Ok(mut guard) = dpapi_exists_cache().lock() {
+        guard.remove(secret_key);
+    }
 }
 
 pub fn clear_dpapi_secret(secret_key: &str) -> bool {
     let Some(path) = secret_file_path(secret_key) else {
         return false;
     };
+    invalidate_dpapi_exists_cache(secret_key);
     match std::fs::remove_file(path) {
         Ok(()) => true,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
@@ -588,8 +602,23 @@ pub fn clear_dpapi_secret(secret_key: &str) -> bool {
 }
 
 pub fn has_dpapi_secret(secret_key: &str) -> bool {
-    secret_file_path(secret_key)
-        .is_some_and(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0))
+    const TTL: Duration = Duration::from_secs(5);
+    let now = Instant::now();
+    if let Ok(guard) = dpapi_exists_cache().lock()
+        && let Some(&(at, present)) = guard.get(secret_key)
+        && now.saturating_duration_since(at) < TTL
+    {
+        return present;
+    }
+    let present = secret_file_path(secret_key)
+        .is_some_and(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0));
+    if let Ok(mut guard) = dpapi_exists_cache().lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(secret_key.to_owned(), (now, present));
+    }
+    present
 }
 
 /// DPAPI-backed API keys are supported by these providers (`AiSecretStore.cs` parity).
@@ -952,17 +981,41 @@ pub fn env_token(names: &[&str]) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Reads a GitHub token from the `gh` CLI keyring when no stored Copilot credential is present.
+/// Reads a GitHub token from the `gh` CLI keyring when no stored credential is present,
+/// bounded by a 4-second timeout so a wedged `gh` shim can never hang the worker thread.
 pub fn gh_cli_token() -> Option<String> {
-    let output = Command::new("gh")
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let mut child = Command::new("gh")
         .args(["auth", "token"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .ok()?;
-    if !output.status.success() {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
         return None;
     }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let mut stdout = child.stdout.take()?;
+    let mut raw = Vec::new();
+    let _ = stdout.by_ref().take(1024).read_to_end(&mut raw);
+    let token = String::from_utf8_lossy(&raw).trim().to_owned();
     (!token.is_empty()).then_some(token)
 }
 

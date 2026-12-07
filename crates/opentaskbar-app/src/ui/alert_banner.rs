@@ -281,7 +281,6 @@ fn draw_banner(
     let glyph_w = sf(24.0);
     let text_w = d2d
         .measure_text_width(text, text_size, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)
-        .unwrap_or(0.0)
         .min(w - glyph_w - sf(32.0));
     let left = ((w - text_w - glyph_w) / 2.0).max(sf(16.0));
     d2d.draw_glyph(

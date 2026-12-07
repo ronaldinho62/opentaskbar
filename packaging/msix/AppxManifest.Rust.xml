@@ -24,7 +24,7 @@
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
-  <!-- All 14 catalogs shipped by crates/opentaskbar-core/locales. -->
+  <!-- All 15 catalogs shipped by crates/opentaskbar-core/locales. -->
   <Resources>
     <Resource Language="de-de" />
     <Resource Language="en-us" />
@@ -40,6 +40,7 @@
     <Resource Language="tr-tr" />
     <Resource Language="uk-ua" />
     <Resource Language="zh-cn" />
+    <Resource Language="zh-tw" />
   </Resources>
 
   <Applications>

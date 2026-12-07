@@ -314,8 +314,15 @@ pub fn sleep_system() -> bool {
     suspended
 }
 
-/// Returns `true` when `hwnd` belongs to a Windows screen-capture overlay
-/// (`ScreenClippingHost.exe`, `SnippingTool.exe`, `ScreenSketch.exe`).
+/// Returns `true` when `hwnd` belongs to the Windows screen-capture **overlay**
+/// host (`ScreenClippingHost.exe`).
+///
+/// The Snipping Tool / ScreenSketch application processes are deliberately not
+/// matched here: after a capture they keep their editor window in the
+/// foreground, and treating that ordinary window as an active capture overlay
+/// leaves Dock menus, flyouts and island input stuck in capture mode. Their
+/// overlays are still recognised by the topmost borderless fullscreen geometry
+/// check in `opentaskbar_app::platform::win32::is_screen_capture_overlay_active`.
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // `HWND` is an opaque Win32 handle, not a Rust pointer.
 pub fn is_screen_capture_window(hwnd: HWND) -> bool {
     if hwnd.is_null() {
@@ -340,15 +347,7 @@ pub fn is_screen_capture_window(hwnd: HWND) -> bool {
         ok && std::path::Path::new(&String::from_utf16_lossy(&path[..len as usize]))
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                [
-                    "ScreenClippingHost.exe",
-                    "SnippingTool.exe",
-                    "ScreenSketch.exe",
-                ]
-                .iter()
-                .any(|known| name.eq_ignore_ascii_case(known))
-            })
+            .is_some_and(|name| name.eq_ignore_ascii_case("ScreenClippingHost.exe"))
     }
 }
 

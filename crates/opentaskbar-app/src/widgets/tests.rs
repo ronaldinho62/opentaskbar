@@ -2,6 +2,7 @@ use super::*;
 
 const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("clock", "Time & Weather"),
+    ("worldclock", "Time & Weather"),
     ("prayer", "Time & Weather"),
     ("weather", "Time & Weather"),
     ("dayprogress", "Time & Weather"),
@@ -12,6 +13,7 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("battery", "System & Hardware"),
     ("bluetoothbattery", "System & Hardware"),
     ("storage", "System & Hardware"),
+    ("uptime", "System & Hardware"),
     ("aiusage_claude", "AI Quotas"),
     ("aiusage_codex", "AI Quotas"),
     ("aiusage_opencode", "AI Quotas"),
@@ -28,13 +30,42 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("dev_github_activity", "Developer"),
     ("dev_github_overview", "Developer"),
     ("dev_leetcode", "Developer"),
+    ("fin_total_revenue", "Finance"),
+    ("fin_stripe", "Finance"),
+    ("fin_polar", "Finance"),
+    ("fin_lemon_squeezy", "Finance"),
+    ("fin_paddle", "Finance"),
+    ("fin_gumroad", "Finance"),
+    ("fin_dodo", "Finance"),
+    ("fin_shopify", "Finance"),
     ("media", "Media & Controls"),
     ("audio", "Media & Controls"),
+    ("brightness", "Media & Controls"),
+    ("privacy", "Media & Controls"),
     ("quicksettings", "Media & Controls"),
     ("keyboard", "Media & Controls"),
     ("focus", "Productivity"),
+    ("awake", "Productivity"),
     ("stickynotes", "Productivity"),
     ("screenshot", "Productivity"),
+    ("quicknotes", "Productivity"),
+    ("todo", "Productivity"),
+    ("filedrop", "Productivity"),
+    ("clipboardhistory", "Productivity"),
+    ("currency", "Finance"),
+    ("crypto", "Finance"),
+    ("stockmarket", "Finance"),
+    ("gitstatus", "Developer"),
+    ("githubactivity", "Developer"),
+    ("email", "Productivity"),
+    ("dev_plausible", "Developer"),
+    ("dev_datafast", "Developer"),
+    ("dev_dub", "Developer"),
+    ("social_youtube", "Productivity"),
+    ("markets", "Finance"),
+    ("colorpicker", "Productivity"),
+    ("calendar", "Productivity"),
+    ("kick", "Productivity"),
 ];
 
 #[test]
@@ -104,11 +135,17 @@ fn flyout_gate_covers_every_flyout_widget() {
         assert_eq!(widget_has_flyout(&w.id.to_uppercase()), expected);
     }
     assert!(!widget_has_flyout("media"));
+    assert!(widget_has_flyout("screenshot"));
     assert!(widget_has_flyout("keyboard"));
     for ai in telemetry::AI_PROVIDERS {
         assert!(
-            !widget_has_flyout(ai.id),
-            "{} should not have a flyout",
+            widget_has_flyout(ai.id),
+            "{} should expose a direct-click / island flyout",
+            ai.id
+        );
+        assert!(
+            !widget_has_hover_flyout(ai.id),
+            "{} must not auto-open on hover",
             ai.id
         );
     }
@@ -190,6 +227,10 @@ fn hover_does_not_request_settings_reload() {
         false
     ));
     assert!(!WidgetRuntime::flyout_settings_changed("stats", false));
+    assert!(!WidgetRuntime::flyout_settings_changed(
+        "clipboardhistory",
+        false
+    ));
     // Real click/commit paths keep the previous save + live-reload behaviour.
     assert!(WidgetRuntime::flyout_settings_changed(
         "bluetoothbattery",
@@ -197,6 +238,10 @@ fn hover_does_not_request_settings_reload() {
     ));
     assert!(WidgetRuntime::flyout_settings_changed(
         "quicksettings",
+        true
+    ));
+    assert!(WidgetRuntime::flyout_settings_changed(
+        "clipboardhistory",
         true
     ));
     // Widgets without a click-driven settings mutation never request a reload.
@@ -747,6 +792,22 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         "keyboard",
         "aiusage_claude",
         "aiusage_cursor",
+        "dev_github_activity",
+        "dev_github_notifications",
+        "dev_github_overview",
+        "dev_linear",
+        "dev_supabase",
+        "dev_resend",
+        "dev_leetcode",
+        "fin_total_revenue",
+        "fin_stripe",
+        "fin_polar",
+        "fin_lemon_squeezy",
+        "fin_paddle",
+        "fin_gumroad",
+        "fin_dodo",
+        "fin_shopify",
+        "calendar",
     ] {
         assert_eq!(
             runtime.handle_direct_click(id, 20.0, 140.0, &mut settings),
@@ -774,8 +835,20 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         DirectClickOutcome::Handled,
         "media body click must not open a flyout"
     );
+    // Only the picker and flyout zones are exercised here: the Wi-Fi, Bluetooth
+    // and Night light zones reach real OS radio/registry state, and unit tests
+    // must never mutate the machine they run on. Their hit-testing is covered by
+    // `quick_settings_zone` in the layout tests.
     assert_eq!(
-        runtime.handle_direct_click("quicksettings", 120.0, 138.0, &mut settings),
+        runtime.handle_direct_click("quicksettings", 54.0, 216.0, &mut settings),
+        DirectClickOutcome::OpenNetworkFlyout(crate::widgets::NetworkPickerFocus::Wifi)
+    );
+    assert_eq!(
+        runtime.handle_direct_click("quicksettings", 112.0, 216.0, &mut settings),
+        DirectClickOutcome::OpenNetworkFlyout(crate::widgets::NetworkPickerFocus::Bluetooth)
+    );
+    assert_eq!(
+        runtime.handle_direct_click("quicksettings", 185.0, 216.0, &mut settings),
         DirectClickOutcome::OpenFlyout
     );
 }
@@ -1232,6 +1305,35 @@ fn widget_width_applies_density_without_preview_floor() {
 }
 
 #[test]
+fn semantic_compact_widgets_do_not_double_compact_under_compact_density() {
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings {
+        global_widget_density: WidgetDensityMode::Compact,
+        ..Default::default()
+    };
+
+    for (id, expected) in [
+        ("weather", 152.0_f32),
+        ("prayer", 90.0_f32),
+        ("netspeed", 96.0_f32),
+    ] {
+        let density = opentaskbar_core::settings::widget_density_for(&settings, id);
+        let width = runtime.widget_width_dips_for_density(id, &settings, density);
+        assert!(
+            (width - expected).abs() < 0.001,
+            "{id} should keep semantic compact width {expected}, got {width}"
+        );
+    }
+
+    // Storage returns its semantic compact width without multiplying by 0.82 again.
+    let storage_base = runtime.widget_width_dips_with_settings("storage", &settings);
+    let storage_density = opentaskbar_core::settings::widget_density_for(&settings, "storage");
+    let storage_width =
+        runtime.widget_width_dips_for_density("storage", &settings, storage_density);
+    assert!((storage_width - storage_base).abs() < 0.001);
+}
+
+#[test]
 fn island_detail_spec_covers_builtin_catalog_widgets_with_localized_titles() {
     let mut runtime = WidgetRuntime::default();
     let settings = DockSettings::default();
@@ -1278,6 +1380,8 @@ fn island_detail_spec_covers_builtin_catalog_widgets_with_localized_titles() {
     assert!(runtime.handle_island_detail_action("stopwatch", "reset", &settings));
     assert!(!runtime.stopwatch_running);
     assert_eq!(runtime.stopwatch_laps, [] as [(u64, u32); 0]);
+    assert!(runtime.handle_island_detail_action("githubactivity", "refresh", &settings));
+    assert!(runtime.handle_island_detail_action("email", "refresh", &settings));
 
     let prev_cd = runtime.countdown_remaining_secs;
     assert!(runtime.handle_island_detail_action("countdown", "add_1m", &settings));
@@ -1420,7 +1524,7 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
             12,
             None,
             &reminders::ReminderBook::default(),
-            None
+            None,
         )
         .atmosphere,
         Some(SurfaceAtmosphere::Clock(_))
@@ -1460,6 +1564,55 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
 }
 
 #[test]
+fn calendar_chip_and_flyout_reflect_mood_atmosphere_and_meeting_join_action() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+    use telemetry::{CalendarEvent, CalendarMood, MeetingLink, MeetingProvider};
+
+    let now = opentaskbar_core::days_from_civil(2026, 12, 7) * 86_400 + 14 * 3600;
+    let meeting = CalendarEvent {
+        uid: "standup".to_owned(),
+        summary: "Design Standup".to_owned(),
+        start_unix: now + 8 * 60,
+        end_unix: now + 38 * 60,
+        all_day: false,
+        location: None,
+        meeting: Some(MeetingLink {
+            provider: MeetingProvider::GoogleMeet,
+            url: "https://meet.google.com/abc-defg-hij".to_owned(),
+        }),
+    };
+    let view = telemetry::evaluate_calendar_view(&[meeting], now, 0, true);
+    assert_eq!(view.mood, CalendarMood::UpcomingSoon);
+
+    let chip = super::calendar::chip_from_view(&view, 0, true);
+    assert_eq!(
+        chip.atmosphere(),
+        Some(SurfaceAtmosphere::Calendar(CalendarMood::UpcomingSoon))
+    );
+
+    let (spec, primary_url, row_urls) =
+        super::calendar::build_flyout_from_view(Some(&view), None, true, now, 0, true, true);
+    assert_eq!(
+        spec.atmosphere,
+        Some(SurfaceAtmosphere::Calendar(CalendarMood::UpcomingSoon))
+    );
+    assert_eq!(
+        primary_url.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+    assert_eq!(row_urls.len(), 1);
+    assert_eq!(
+        row_urls[0].as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+    assert!(spec.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::ButtonBar(buttons)
+            if buttons.iter().any(|(id, label, primary)| *id == super::calendar::ACTION_JOIN_PRIMARY && *primary && label.contains("Google Meet"))
+    )));
+}
+
+#[test]
 fn sky_motif_requires_space_after_measured_localized_content() {
     use crate::dock::dcomp::{ChipChrome, chip_motif_fits};
     use opentaskbar_core::settings::{ClockDateLayout, ClockDateStyle};
@@ -1488,6 +1641,181 @@ fn sky_motif_requires_space_after_measured_localized_content() {
         assert!(!chip_motif_fits(width, width - 35.0, ChipChrome::Card));
         assert!(!chip_motif_fits(width, 0.0, ChipChrome::Bare));
     }
+}
+
+#[test]
+fn currency_snapshot_is_shared_by_chip_island_and_flyout_without_filling_history_gaps() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let mut cache = telemetry::CurrencyCache::default();
+    cache.base = "USD".to_owned();
+    cache.quote = "TRY".to_owned();
+    cache.status = telemetry::CurrencyStatus::Available;
+    cache.snapshot = Some(telemetry::CurrencyQuoteSnapshot {
+        base: "USD".to_owned(),
+        quote: "TRY".to_owned(),
+        published_on: "2026-06-03".to_owned(),
+        latest_reference_date: "2026-06-03".to_owned(),
+        retrieved_at_unix_ms: 0,
+        rate: 43.0,
+        change_percent: Some(7.5),
+        history: vec![
+            telemetry::CurrencyRatePoint {
+                date: "2026-06-01".to_owned(),
+                value: Some(40.0),
+            },
+            telemetry::CurrencyRatePoint {
+                date: "2026-06-02".to_owned(),
+                value: None,
+            },
+            telemetry::CurrencyRatePoint {
+                date: "2026-06-03".to_owned(),
+                value: Some(43.0),
+            },
+        ],
+        eur_to_quote: Some(51.6),
+        gbp_to_quote: Some(34.4),
+    });
+    *runtime.currency.lock().expect("currency cache fixture") = cache.clone();
+
+    let display = currency_display(&cache, &settings);
+    assert_eq!(display.pair, "USD/TRY");
+    assert!(display.rate.is_some());
+    assert!(display.change.is_some());
+    assert!(display.eur_to_quote.is_some());
+    assert!(display.gbp_to_quote.is_some());
+    let flyout_display = currency_flyout_display(&cache, &settings);
+    assert_eq!(flyout_display.history.len(), 3);
+    assert!(flyout_display.history[1].is_none());
+
+    assert!(matches!(
+        runtime.chip_spec("currency", &settings, false),
+        WidgetChipSpec::Currency {
+            rate: Some(_),
+            change: Some(_),
+            ..
+        }
+    ));
+    let island = runtime.island_detail_spec("currency", &settings);
+    assert_eq!(
+        island.headline.as_str(),
+        display.rate.as_deref().unwrap_or("")
+    );
+    assert_eq!(island.rows.len(), 4);
+
+    let flyout = WidgetRuntime::currency_spec(&flyout_display, false);
+    assert!(flyout.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::HistoryChart { points, .. }
+            if points.len() == 3 && points[1].is_none()
+    )));
+    for rate in [display.eur_to_quote.as_ref(), display.gbp_to_quote.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        assert!(flyout.blocks.iter().any(|block| matches!(
+            block,
+            FlyoutBlock::StatRow { value, .. } if value == rate
+        )));
+    }
+
+    cache.status = telemetry::CurrencyStatus::Stale;
+    *runtime
+        .currency
+        .lock()
+        .expect("stale currency cache fixture") = cache.clone();
+    let stale_display = currency_display(&cache, &settings);
+    assert!(stale_display.stale);
+    assert!(matches!(
+        runtime.chip_spec("currency", &settings, false),
+        WidgetChipSpec::Currency { stale: true, .. }
+    ));
+    let stale_flyout = WidgetRuntime::currency_spec(&stale_display, false);
+    assert!(stale_flyout.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::StatRow { label, value }
+            if label == &opentaskbar_core::i18n::t("WidgetDetailStatus")
+                && value == &opentaskbar_core::i18n::t("CurrencyStale")
+    )));
+}
+
+#[test]
+fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time should follow the Unix epoch")
+        .as_secs();
+    let assets = [("BTC", 92_480.0, -1.24), ("ETH", 3_210.0, 2.31)]
+        .map(|(symbol, price, change)| telemetry::CryptoAssetSnapshot {
+            symbol: symbol.to_owned(),
+            pair: format!("{symbol}/USD"),
+            status: telemetry::CryptoAssetStatus::Available,
+            close_price: Some(price),
+            change_percent: Some(change),
+            history: (0..24).map(|index| price - f64::from(index)).collect(),
+            last_closed_at_unix: Some(now),
+        })
+        .to_vec();
+    let mut cache = telemetry::CryptoCache::default();
+    cache.watchlist = settings.crypto_watchlist();
+    cache.quote = settings.crypto_quote();
+    cache.period_hours = settings.crypto_period_hours();
+    cache.status = telemetry::CryptoStatus::Available;
+    cache.snapshot = Some(telemetry::CryptoMarketSnapshot {
+        watchlist: cache.watchlist.clone(),
+        quote: cache.quote.clone(),
+        period_hours: cache.period_hours,
+        retrieved_at_unix_ms: now * 1000,
+        assets,
+    });
+    *runtime.crypto.lock().expect("crypto cache fixture") = cache.clone();
+
+    let display = crypto_display(&cache, &settings);
+    assert_eq!(display.pair, "BTC/USD");
+    assert_eq!(display.price.as_deref(), Some("$92,480"));
+    assert_eq!(display.change.as_deref(), Some("−1.24%"));
+    assert!(!display.change_positive);
+    assert!(!display.stale);
+    let flyout_display = crypto_flyout_display(&cache, &settings);
+    assert_eq!(flyout_display.history.len(), 24);
+    assert_eq!(flyout_display.watchlist.len(), 2);
+    assert_eq!(flyout_display.watchlist[1].pair, "ETH/USD");
+
+    assert!(matches!(
+        runtime.chip_spec("crypto", &settings, false),
+        WidgetChipSpec::Crypto {
+            symbol,
+            pair,
+            price: Some(price),
+            change: Some(_),
+            ..
+        } if symbol == "BTC" && pair == "BTC/USD" && price == "$92,480"
+    ));
+    let island = runtime.island_detail_spec("crypto", &settings);
+    assert_eq!(island.headline, "$92,480");
+    assert_eq!(island.rows.len(), 4);
+
+    let flyout = WidgetRuntime::crypto_spec(&flyout_display, false);
+    assert!(flyout.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::HistoryChart { points, .. } if points.len() == 24
+    )));
+    assert!(flyout.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::StatRow { label, value }
+            if label == "ETH/USD" && value == "$3,210"
+    )));
+
+    cache.status = telemetry::CryptoStatus::Stale;
+    *runtime.crypto.lock().expect("stale crypto cache fixture") = cache.clone();
+    let stale_display = crypto_display(&cache, &settings);
+    assert!(stale_display.stale);
+    assert!(matches!(
+        runtime.chip_spec("crypto", &settings, false),
+        WidgetChipSpec::Crypto { stale: true, .. }
+    ));
 }
 
 #[test]
@@ -1525,6 +1853,124 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
         runtime.chip_spec("prayer", &settings, true).atmosphere(),
         expected
     );
+}
+
+#[test]
+fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+    use telemetry::{
+        FxRates, MarketSymbol, MarketTrend, MarketsCache, apply_markets_payload,
+        parse_binance_tickers,
+    };
+
+    let opt = WidgetOption::for_id("markets").expect("markets catalog descriptor");
+    assert_eq!(opt.descriptor.category, "Finance");
+    assert_eq!(opt.descriptor.width_dips, 148.0);
+    assert!(opt.has_settings);
+    assert!(widget_has_flyout("markets"));
+    assert!(widget_has_inline_settings("markets"));
+    assert!(opt.matches_search("crypto"));
+    assert!(opt.matches_search("btc"));
+    assert!(opt.matches_search("gold"));
+
+    let mut settings = DockSettings::default();
+    settings.set_widget_enabled("markets", true);
+    let mut runtime = WidgetRuntime::with_settings(&settings);
+
+    // Middle-click cycles through all 5 symbols: BTC -> ETH -> USD/TRY -> EUR/TRY -> GOLD -> BTC.
+    assert_eq!(runtime.active_market_symbol(&settings), MarketSymbol::Btc);
+    for expected in [
+        MarketSymbol::Eth,
+        MarketSymbol::UsdTry,
+        MarketSymbol::EurTry,
+        MarketSymbol::Gold,
+        MarketSymbol::Btc,
+    ] {
+        assert!(runtime.handle_middle_click("markets", &settings));
+        assert_eq!(runtime.active_market_symbol(&settings), expected);
+    }
+
+    // Seed live quotes with distinct Bullish (BTC), Bearish (ETH), and Flat (GOLD) trends.
+    let mut cache = MarketsCache::default();
+    let tickers = parse_binance_tickers(
+        r#"[
+            {"symbol":"BTCUSDT","lastPrice":"96420","priceChangePercent":"2.4","openPrice":"94000","highPrice":"97000","lowPrice":"93800"},
+            {"symbol":"ETHUSDT","lastPrice":"2684.50","priceChangePercent":"-2.1","openPrice":"2740","highPrice":"2760","lowPrice":"2650"},
+            {"symbol":"PAXGUSDT","lastPrice":"2650.00","priceChangePercent":"0.1"},
+            {"symbol":"USDTTRY","lastPrice":"34.85","priceChangePercent":"0.2"}
+        ]"#,
+    )
+    .unwrap();
+    apply_markets_payload(
+        &mut cache,
+        Some(&tickers),
+        Some(FxRates {
+            usd_try: 34.85,
+            eur_try: 36.92,
+        }),
+        false,
+        None,
+        Instant::now(),
+    );
+
+    // Flyout spec shifts atmosphere & chart accent dynamically per selected ticker.
+    let btc_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Btc, true);
+    assert_eq!(
+        btc_spec.atmosphere,
+        Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
+    );
+    assert!(matches!(
+        &btc_spec.blocks[0],
+        FlyoutBlock::HeroHeader { title, right_value: Some(price), subtitle: Some(sub), .. }
+            if title.contains("BTC") && price == "$96,420" && sub.contains("+2.4%")
+    ));
+    assert!(matches!(
+        &btc_spec.blocks[1],
+        FlyoutBlock::ButtonBar(btns) if btns.len() == 5 && btns[0].2 && !btns[1].2
+    ));
+    assert!(matches!(
+        &btc_spec.blocks[2],
+        FlyoutBlock::Chart { accent, .. } if *accent == (0x34, 0xd3, 0x99)
+    ));
+    let watchlist_rows = btc_spec
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, FlyoutBlock::GlyphStatRow { .. }))
+        .count();
+    assert_eq!(watchlist_rows, 5);
+
+    let eth_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Eth, true);
+    assert_eq!(
+        eth_spec.atmosphere,
+        Some(SurfaceAtmosphere::Market(MarketTrend::Bearish))
+    );
+    assert!(matches!(
+        &eth_spec.blocks[2],
+        FlyoutBlock::Chart { accent, .. } if *accent == (0xfb, 0x71, 0x85)
+    ));
+
+    let gold_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Gold, true);
+    assert_eq!(
+        gold_spec.atmosphere,
+        Some(SurfaceAtmosphere::Market(MarketTrend::Flat))
+    );
+    assert!(matches!(
+        &gold_spec.blocks[2],
+        FlyoutBlock::Chart { accent, .. } if *accent == (0xea, 0xb3, 0x08)
+    ));
+
+    // Chip spec carries the matching Market atmosphere when seeded.
+    *runtime.markets.lock().unwrap() = cache;
+    assert_eq!(
+        runtime.chip_spec("markets", &settings, true).atmosphere(),
+        Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
+    );
+
+    // Disabling the widget releases its cached quotes immediately.
+    runtime.release_disabled_widget_state(&settings);
+    settings.set_widget_enabled("markets", false);
+    runtime.release_disabled_widget_state(&settings);
+    assert!(!runtime.markets_snapshot().has_any_quote());
 }
 
 #[test]
@@ -1580,4 +2026,929 @@ fn disconnected_wireless_devices_are_not_shown() {
     assert_eq!(rows.len(), 0);
     assert!(!none_found);
     assert!(connected_wireless_rows(Vec::new()).1);
+}
+
+#[test]
+fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings {
+        plausible_site_id: "example.com".to_owned(),
+        ..Default::default()
+    };
+
+    // Seed deterministic snapshots into the runtime cache (zero network traffic).
+    {
+        let mut cache = runtime.analytics.lock().unwrap();
+        cache.providers.insert(
+            "dev_plausible",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(8240),
+                secondary_count: Some(19420),
+                trend_pct: Some(16.0),
+                secondary_trend_pct: Some(12.0),
+                ..Default::default()
+            },
+        );
+        cache.providers.insert(
+            "dev_datafast",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(4012),
+                trend_pct: Some(32.0),
+                daily: vec![
+                    telemetry::AnalyticsDailyPoint {
+                        date: "12-05".to_owned(),
+                        count: 290,
+                    },
+                    telemetry::AnalyticsDailyPoint {
+                        date: "12-06".to_owned(),
+                        count: 410,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        cache.providers.insert(
+            "dev_dub",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(3910),
+                trend_pct: Some(9.0),
+                daily: vec![
+                    telemetry::AnalyticsDailyPoint {
+                        date: "12-05".to_owned(),
+                        count: 540,
+                    },
+                    telemetry::AnalyticsDailyPoint {
+                        date: "12-06".to_owned(),
+                        count: 610,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+
+    for (id, expected_val, expected_trend) in [
+        ("dev_plausible", "8.2K", "+16%"),
+        ("dev_datafast", "4.0K", "+32%"),
+        ("dev_dub", "3.9K", "+9%"),
+    ] {
+        assert!(widget_has_flyout(id), "{id} must expose a flyout");
+        assert_eq!(
+            runtime.handle_direct_click(id, 20.0, 148.0, &mut settings),
+            DirectClickOutcome::OpenFlyout
+        );
+
+        let WidgetChipSpec::Analytics {
+            provider_id,
+            value_text,
+            trend_text,
+            trend_positive,
+            ..
+        } = runtime.chip_spec(id, &settings, true)
+        else {
+            panic!("expected Analytics chip spec for {id}");
+        };
+        assert_eq!(provider_id, id);
+        assert_eq!(value_text, expected_val);
+        assert_eq!(trend_text.as_deref(), Some(expected_trend));
+        assert_eq!(trend_positive, Some(true));
+
+        let island = runtime.island_detail_spec(id, &settings);
+        assert!(island.headline.contains(expected_val));
+        assert!(island.headline.contains(expected_trend));
+        assert!(island.has_full_flyout);
+        assert_ne!(island.rows, Vec::new());
+
+        let flyout = runtime.build_analytics_spec(id, &settings, true);
+        assert!(flyout.blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::Hero { right_meta: Some(meta), .. } if meta == expected_trend
+        )));
+    }
+
+    // DataFast and Dub flyouts include daily breakdown chart when daily points are cached.
+    let df_flyout = runtime.build_analytics_spec("dev_datafast", &settings, true);
+    assert!(
+        df_flyout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::Chart { .. }))
+    );
+    let dub_flyout = runtime.build_analytics_spec("dev_dub", &settings, true);
+    assert!(
+        dub_flyout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::Chart { .. }))
+    );
+}
+
+#[test]
+fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings {
+        worldclock_cities: vec![
+            "istanbul".to_owned(),
+            "new_york".to_owned(),
+            "tokyo".to_owned(),
+        ],
+        ..Default::default()
+    };
+
+    // Registry metadata, category, flyout, inline settings, and search aliases.
+    let wc_opt = WidgetOption::for_id("worldclock").expect("worldclock descriptor");
+    assert_eq!(wc_opt.descriptor.category, "Time & Weather");
+    assert!(widget_has_flyout("worldclock"));
+    assert!(widget_has_inline_settings("worldclock"));
+    assert!(wc_opt.matches_search("timezone"));
+    assert_eq!(canonical_widget_id("WorldClock"), "worldclock");
+
+    // Chip spec starts on first tracked city and exposes SurfaceAtmosphere::WorldClock.
+    let spec = runtime.chip_spec("worldclock", &settings, true);
+    let WidgetChipSpec::WorldClock { code, .. } = &spec else {
+        panic!("expected WorldClock chip spec, got {spec:?}");
+    };
+    assert_eq!(code, "IST");
+    assert!(matches!(
+        spec.atmosphere(),
+        Some(SurfaceAtmosphere::WorldClock { .. })
+    ));
+
+    // Middle-click cycles through pinned cities and wraps around.
+    assert!(runtime.handle_middle_click("worldclock", &settings));
+    assert_eq!(runtime.worldclock_active_city(&settings).id, "new_york");
+    assert!(runtime.handle_middle_click("worldclock", &settings));
+    assert_eq!(runtime.worldclock_active_city(&settings).id, "tokyo");
+    assert!(runtime.handle_middle_click("worldclock", &settings));
+    assert_eq!(runtime.worldclock_active_city(&settings).id, "istanbul");
+
+    // Deterministic flyout spec shifts SurfaceAtmosphere::WorldClock when promoting a night city.
+    let utc = telemetry::unix_days_from_civil(2026, 6, 15) * 86_400 + 12 * 3600;
+    let times = vec![
+        telemetry::city_time_at_utc(
+            telemetry::find_world_city("london").unwrap(),
+            utc,
+            0,
+            0, // 12:00 day
+        ),
+        telemetry::city_time_at_utc(
+            telemetry::find_world_city("tokyo").unwrap(),
+            utc,
+            0,
+            540, // 21:00 night
+        ),
+    ];
+    let day_flyout = WidgetRuntime::worldclock_flyout_spec(&times, "london", true, true);
+    assert_eq!(
+        day_flyout.atmosphere,
+        Some(SurfaceAtmosphere::WorldClock {
+            active_is_night: false,
+            hour_bucket: 12,
+        })
+    );
+    assert!(day_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::HeroHeader { title, right_value: Some(rv), .. }
+            if title == "London" && rv == "12:00"
+    )));
+    assert_eq!(
+        day_flyout
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, FlyoutBlock::GlyphActionRow { .. }))
+            .count(),
+        2
+    );
+
+    let night_flyout = WidgetRuntime::worldclock_flyout_spec(&times, "tokyo", true, true);
+    assert_eq!(
+        night_flyout.atmosphere,
+        Some(SurfaceAtmosphere::WorldClock {
+            active_is_night: true,
+            hour_bucket: 21,
+        })
+    );
+}
+
+#[test]
+fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
+    use crate::platform::brightness::{
+        BrightnessController, BrightnessSource, MockBrightnessBackend, MonitorBrightness,
+    };
+
+    let monitors = vec![
+        MonitorBrightness {
+            id: r"\\.\display1".to_owned(),
+            name: "Built-in Display".to_owned(),
+            device_name: r"\\.\DISPLAY1".to_owned(),
+            is_primary: true,
+            is_internal: true,
+            level: 60,
+            min_raw: 0,
+            max_raw: 100,
+            source: BrightnessSource::InternalWmi,
+        },
+        MonitorBrightness {
+            id: r"\\.\display2".to_owned(),
+            name: "Dell U2723QE".to_owned(),
+            device_name: r"\\.\DISPLAY2".to_owned(),
+            is_primary: false,
+            is_internal: false,
+            level: 80,
+            min_raw: 0,
+            max_raw: 100,
+            source: BrightnessSource::ExternalDdcCi,
+        },
+        MonitorBrightness {
+            id: r"\\.\display3".to_owned(),
+            name: "HDMI Capture".to_owned(),
+            device_name: r"\\.\DISPLAY3".to_owned(),
+            is_primary: false,
+            is_internal: false,
+            level: 0,
+            min_raw: 0,
+            max_raw: 0,
+            source: BrightnessSource::Unsupported,
+        },
+    ];
+    let backend = Arc::new(MockBrightnessBackend::new(monitors));
+    let mut settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::with_settings(&settings);
+    runtime.brightness = Arc::new(BrightnessController::with_backend(backend, Duration::ZERO));
+
+    // Aliases and metadata
+    assert_eq!(canonical_widget_id("screenbrightness"), "brightness");
+    assert_eq!(canonical_widget_id("monitorbrightness"), "brightness");
+    assert!(widget_has_flyout("brightness"));
+    assert!(descriptor_has_settings("brightness"));
+    assert!(
+        WidgetOption::for_id("brightness")
+            .unwrap()
+            .matches_search("monitorian")
+    );
+
+    // Width modes: 84 DIP with %, 48 DIP icon-only (clamped min 48 DIP in Compact density)
+    assert_eq!(
+        runtime.widget_width_dips_with_settings("brightness", &settings),
+        84.0
+    );
+    assert_eq!(
+        runtime.widget_width_dips_for_density("brightness", &settings, 0.82),
+        84.0 * 0.82
+    );
+    settings.set_brightness_show_percent(false);
+    assert_eq!(
+        runtime.widget_width_dips_with_settings("brightness", &settings),
+        48.0
+    );
+    assert_eq!(
+        runtime.widget_width_dips_for_density("brightness", &settings, 0.82),
+        48.0
+    );
+    settings.set_brightness_show_percent(true);
+
+    // Direct click opens flyout
+    assert_eq!(
+        runtime.handle_direct_click("brightness", 20.0, 84.0, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    );
+
+    // Populate snapshot synchronously via mock refresh
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_cb = Arc::clone(&done);
+    runtime.brightness.refresh_async(
+        true,
+        Some(Arc::new(move || done_cb.store(true, Ordering::Release))),
+    );
+    let start = Instant::now();
+    while !done.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        done.load(Ordering::Acquire),
+        "mock brightness scan finished"
+    );
+
+    // Chip spec reflects primary level, monitor count, linked and show_percent
+    let WidgetChipSpec::Brightness {
+        percent,
+        monitor_count,
+        linked,
+        show_percent,
+    } = runtime.chip_spec("brightness", &settings, true)
+    else {
+        panic!("expected Brightness chip spec");
+    };
+    assert_eq!(percent, Some(60));
+    assert_eq!(monitor_count, 3);
+    assert!(!linked);
+    assert!(show_percent);
+
+    // Hover tooltip reflects display count and linked suffix
+    let tip_unlinked = runtime.build_hover_tooltip("brightness", None, &settings);
+    assert!(tip_unlinked.contains("60%"));
+    assert!(!tip_unlinked.contains(&loc::t("BrightnessLinked")));
+    settings.set_brightness_unison(true);
+    let tip_linked = runtime.build_hover_tooltip("brightness", None, &settings);
+    assert!(tip_linked.contains(&loc::t("BrightnessLinked")));
+
+    // Wheel step on Monitor 2 in unison moves both supported monitors together (+5%)
+    let pct = runtime.adjust_brightness_wheel(120, Some(r"\\.\DISPLAY2"), &settings);
+    assert_eq!(pct, Some(85));
+    let snap = runtime.brightness_snapshot();
+    assert_eq!(snap.monitors[0].level, 65);
+    assert_eq!(snap.monitors[1].level, 85);
+    assert_eq!(snap.monitors[2].level, 0);
+
+    // Unlinked wheel step on Monitor 2 moves only Monitor 2 (-5%)
+    settings.set_brightness_unison(false);
+    let pct = runtime.adjust_brightness_wheel(-120, Some(r"\\.\DISPLAY2"), &settings);
+    assert_eq!(pct, Some(80));
+    let snap = runtime.brightness_snapshot();
+    assert_eq!(snap.monitors[0].level, 65);
+    assert_eq!(snap.monitors[1].level, 80);
+
+    // Flyout spec has 320 DIP width, Link all + Refresh header, 3 monitor cards, and Settings footer
+    let (flyout_spec, ids) = runtime.build_brightness_spec(&settings, true);
+    assert_eq!(flyout_spec.width_dips, 320.0);
+    assert_eq!(ids.len(), 3);
+    let sliders: Vec<_> = flyout_spec
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, FlyoutBlock::BrightnessSlider { .. }))
+        .collect();
+    assert_eq!(sliders.len(), 3);
+    assert!(WidgetRuntime::flyout_settings_changed("brightness", true));
+    assert!(!WidgetRuntime::flyout_settings_changed("brightness", false));
+
+    // Island detail spec includes all 3 monitors and 3 quick actions
+    let island = runtime.island_detail_spec("brightness", &settings);
+    assert_eq!(island.headline, "65%");
+    assert_eq!(island.rows.len(), 3);
+    assert_eq!(island.actions.len(), 3);
+    assert_eq!(island.actions[2].id, "toggle_link");
+    assert!(runtime.handle_island_detail_action("brightness", "bright_up", &settings));
+    assert_eq!(runtime.brightness_snapshot().monitors[0].level, 70);
+}
+
+#[test]
+fn social_youtube_widget_builds_chip_island_detail_and_flyout_from_cached_stats() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings {
+        youtube_channel_id: "@OpenTaskbar".to_owned(),
+        ..DockSettings::default()
+    };
+    {
+        let mut cache = runtime.social.lock().unwrap();
+        cache.youtube.data = Some(telemetry::YouTubeStats {
+            title: "OpenTaskbar Channel".to_owned(),
+            subscriber_count: 12_400,
+            view_count: 1_200_000,
+            video_count: 88,
+            hidden_subscriber_count: false,
+        });
+    }
+
+    let yt_chip = runtime.chip_spec("social_youtube", &settings, true);
+    assert!(matches!(
+        yt_chip,
+        WidgetChipSpec::Social {
+            widget_id: "social_youtube",
+            ref label,
+            ref value_text,
+            ..
+        } if label == "OpenTaskbar Channel" && value_text == "12.4K"
+    ));
+
+    let yt_flyout = runtime.social_youtube_flyout(&settings);
+    assert_eq!(yt_flyout.title, "OpenTaskbar Channel");
+    assert!(yt_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::Hero { value, .. } if value == "12.4K"
+    )));
+
+    let yt_island = runtime.island_detail_spec("social_youtube", &settings);
+    assert_eq!(yt_island.subtitle, "OpenTaskbar Channel");
+    assert_eq!(yt_island.rows.len(), 3);
+
+    assert_eq!(
+        runtime.handle_direct_click("social_youtube", 20.0, 112.0, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    );
+}
+
+#[test]
+fn battery_wave_timer_wakes_once_per_phase_step() {
+    let settings = {
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("battery", true);
+        settings
+    };
+    let phase = |ms: u64| {
+        battery_wave_phase_with_os(&settings, true, true, Duration::from_millis(ms), true)
+    };
+    // Just past a boundary: one full step plus the 2 ms guard.
+    assert_eq!(battery_wave_next_tick_ms(Duration::from_millis(0)), 69);
+    assert_eq!(battery_wave_next_tick_ms(Duration::from_millis(67)), 69);
+    // Mid-step: only the remainder of the step.
+    assert_eq!(battery_wave_next_tick_ms(Duration::from_millis(100)), 36);
+    // The last step is shortened by the 1600 ms cycle wrap.
+    assert_eq!(battery_wave_next_tick_ms(Duration::from_millis(1590)), 12);
+    assert_eq!(battery_wave_next_tick_ms(Duration::from_millis(1600)), 69);
+    // Every wake lands on a new phase, and no phase change is ever skipped.
+    let mut elapsed = 0_u64;
+    while elapsed < 5_000 {
+        let delay = u64::from(battery_wave_next_tick_ms(Duration::from_millis(elapsed)));
+        assert!((3..=69).contains(&delay), "delay {delay} at {elapsed}");
+        let next = elapsed + delay;
+        assert_ne!(
+            phase(elapsed),
+            phase(next),
+            "wake at {next} repeats a phase"
+        );
+        // The phase is constant between the wake-ups (the 2 ms guard aside).
+        assert_eq!(phase(elapsed), phase(next - 3));
+        elapsed = next;
+    }
+}
+
+#[test]
+fn awake_chip_middle_click_toggles_and_reports_the_caffeine_atmosphere() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+
+    // The execution state is thread-affine; a private thread scopes it to this test.
+    std::thread::spawn(|| {
+        let mut runtime = WidgetRuntime::default();
+        let mut settings = DockSettings {
+            awake_default_minutes: 30,
+            ..DockSettings::default()
+        };
+
+        let off = runtime.chip_spec("awake", &settings, true);
+        assert_eq!(
+            off.atmosphere(),
+            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::Off))
+        );
+        assert!(matches!(
+            &off,
+            WidgetChipSpec::Awake {
+                remaining: None,
+                ..
+            }
+        ));
+
+        assert!(runtime.handle_middle_click("Awake", &settings));
+        assert!(runtime.awake.holds_request());
+        let on = runtime.chip_spec("awake", &settings, true);
+        assert_eq!(
+            on.atmosphere(),
+            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::ActiveTimed))
+        );
+        let WidgetChipSpec::Awake { remaining, .. } = &on else {
+            panic!("awake chip spec expected");
+        };
+        assert_eq!(
+            remaining.as_deref(),
+            Some(awake::duration_label(30).as_str())
+        );
+        // Two builds within the same minute share one cache key: no per-second redraws.
+        let (mut first, mut second) = (String::new(), String::new());
+        on.write_cache_key(&mut first);
+        runtime
+            .chip_spec("awake", &settings, true)
+            .write_cache_key(&mut second);
+        assert_eq!(first, second);
+
+        assert!(runtime.handle_middle_click("awake", &settings));
+        assert!(!runtime.awake.is_active());
+        assert!(!runtime.awake.holds_request());
+
+        // Indefinite default shows the infinity label and the overdrive mood.
+        settings.awake_default_minutes = 0;
+        assert!(runtime.handle_middle_click("awake", &settings));
+        let forever = runtime.chip_spec("awake", &settings, false);
+        assert_eq!(
+            forever.atmosphere(),
+            Some(SurfaceAtmosphere::Caffeine(CaffeineMood::ActiveIndefinite))
+        );
+        assert!(
+            matches!(&forever, WidgetChipSpec::Awake { remaining: Some(r), .. } if r == "\u{221E}")
+        );
+
+        // Removing the widget releases a running session instead of leaving it hidden.
+        settings.enabled_widgets.clear();
+        settings.installed_widgets.clear();
+        runtime.release_disabled_widget_state(&settings);
+        assert!(!runtime.awake.is_active());
+        assert!(!runtime.awake.holds_request());
+    })
+    .join()
+    .expect("awake chip test thread");
+}
+
+#[test]
+fn awake_widget_is_a_flyout_catalog_widget_with_inline_settings() {
+    assert!(widget_has_flyout("awake"));
+    assert!(widget_has_flyout("Awake"));
+    assert!(widget_has_inline_settings("awake"));
+    assert_eq!(canonical_widget_id("Awake"), "awake");
+    assert!(WidgetRuntime::flyout_settings_changed("awake", true));
+    assert!(!WidgetRuntime::flyout_settings_changed("awake", false));
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    assert_eq!(
+        runtime.handle_direct_click_with_launcher("awake", 10.0, 96.0, &mut settings, |_| {}),
+        DirectClickOutcome::OpenFlyout
+    );
+}
+
+#[test]
+fn analytics_flyouts_attach_brand_headers_and_structured_blocks() {
+    use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
+
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings {
+        plausible_site_id: "example.com".to_owned(),
+        ..Default::default()
+    };
+    let daily = |base: u64| {
+        vec![
+            telemetry::AnalyticsDailyPoint {
+                date: "12-05".to_owned(),
+                count: base,
+            },
+            telemetry::AnalyticsDailyPoint {
+                date: "12-06".to_owned(),
+                count: base + 120,
+            },
+        ]
+    };
+    {
+        let mut cache = runtime.analytics.lock().unwrap();
+        cache.providers.insert(
+            "dev_plausible",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(8240),
+                secondary_count: Some(19420),
+                trend_pct: Some(16.0),
+                secondary_trend_pct: Some(12.0),
+                daily: daily(290),
+                ..Default::default()
+            },
+        );
+        cache.providers.insert(
+            "dev_datafast",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(4012),
+                trend_pct: Some(32.0),
+                daily: daily(410),
+                ..Default::default()
+            },
+        );
+        cache.providers.insert(
+            "dev_dub",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(3910),
+                trend_pct: Some(9.0),
+                daily: daily(540),
+                ..Default::default()
+            },
+        );
+    }
+
+    for (id, kind, title) in [
+        (
+            "dev_plausible",
+            AnalyticsAtmosphereKind::Plausible { live_active: true },
+            "example.com".to_owned(),
+        ),
+        (
+            "dev_datafast",
+            AnalyticsAtmosphereKind::DataFast { live_active: true },
+            widget_name("dev_datafast"),
+        ),
+        (
+            "dev_dub",
+            AnalyticsAtmosphereKind::Dub { has_clicks: true },
+            widget_name("dev_dub"),
+        ),
+    ] {
+        let spec = runtime.build_analytics_spec(id, &settings, true);
+        assert_eq!(
+            spec.atmosphere,
+            Some(SurfaceAtmosphere::Analytics(kind)),
+            "{id} must carry its brand header wash"
+        );
+        // The branded HeroHeader row owns the identity, like the Weather flyout.
+        assert!(
+            spec.title.is_empty(),
+            "{id} header title comes from the block"
+        );
+
+        let header = spec
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                FlyoutBlock::HeroHeader {
+                    glyph,
+                    glyph_color,
+                    title,
+                    subtitle,
+                    right_value,
+                } => Some((*glyph, *glyph_color, title, subtitle, right_value)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{id} must open with a HeroHeader row"));
+        assert_eq!(header.0, kind.glyph());
+        assert_eq!(header.1, kind.accent(true));
+        assert_eq!(header.2, &title);
+        assert!(header.4.is_none());
+        let status = header.3.as_deref().expect("live status caption");
+        assert!(
+            status.contains(&loc::t("MediaLive")),
+            "{id} live header shows `{status}`"
+        );
+
+        // Hero primary metric keeps the period trend in its status pill.
+        assert!(spec.blocks.iter().any(|block| matches!(
+            block,
+            FlyoutBlock::Hero { right_meta: Some(meta), large: true, .. } if meta.starts_with('+')
+        )));
+        // Structured tiles stay balanced: two to four cells, never an empty grid.
+        let tiles = spec
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                FlyoutBlock::MetricTiles(tiles) => Some(tiles),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{id} must expose metric tiles"));
+        assert!(
+            (2..=4).contains(&tiles.len()),
+            "{id} tile count {}",
+            tiles.len()
+        );
+        assert!(spec.blocks.iter().any(|block| matches!(
+            block,
+            FlyoutBlock::Chart { accent, .. } if *accent == kind.accent(true)
+        )));
+        // Clean action footer: refresh leads once an API key is saved, and Settings leads
+        // until then; the dashboard sits beside the leading action in both states.
+        let footer = spec
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                FlyoutBlock::ButtonBar(buttons) => Some(buttons),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{id} must end with an action bar"));
+        assert!(footer.iter().any(|(action, _, _)| *action == 2));
+        let primary = if telemetry::analytics_has_api_key(id) {
+            (1, loc::t("AiUsageRefresh"), true)
+        } else {
+            (3, loc::t("Settings"), true)
+        };
+        assert_eq!(footer.first(), Some(&primary));
+    }
+
+    // Without cached traffic the calm wash stays attached and the status reads Idle.
+    runtime.analytics.lock().unwrap().providers.clear();
+    let calm = runtime.build_analytics_spec("dev_plausible", &settings, false);
+    assert_eq!(
+        calm.atmosphere,
+        Some(SurfaceAtmosphere::Analytics(
+            AnalyticsAtmosphereKind::Plausible { live_active: false }
+        ))
+    );
+    assert!(calm.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::HeroHeader { subtitle: Some(subtitle), .. }
+            if subtitle.contains(&loc::t("Idle"))
+    )));
+    assert!(!calm.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::Hero { .. } | FlyoutBlock::MetricTiles(_) | FlyoutBlock::Chart { .. }
+    )));
+}
+
+#[test]
+fn privacy_chip_flyout_and_island_reflect_all_three_studio_moods_and_no_mic() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    settings.set_widget_enabled("privacy", true);
+    assert!(widget_has_flyout("privacy"));
+    assert_eq!(canonical_widget_id("Privacy"), "privacy");
+    assert_eq!(canonical_widget_id("micguard"), "privacy");
+    assert_eq!(
+        runtime.handle_direct_click("privacy", 24.0, 132.0, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    );
+
+    // 1. Muted (Emerald Acoustic Lock)
+    runtime.privacy = telemetry::PrivacySnapshot {
+        mic_present: true,
+        mic_muted: true,
+        mic_volume: 85,
+        mic_device_name: Some("Shure MV7".to_owned()),
+        active_apps: Vec::new(),
+        mic_active_count: 0,
+        cam_active_count: 0,
+        mood: telemetry::PrivacyMood::Muted,
+    };
+    let muted_chip = runtime.chip_spec("privacy", &settings, true);
+    assert_eq!(
+        muted_chip.atmosphere(),
+        Some(SurfaceAtmosphere::Privacy(telemetry::PrivacyMood::Muted))
+    );
+    let muted_flyout = runtime.privacy_flyout(true);
+    assert_eq!(
+        muted_flyout.atmosphere,
+        Some(SurfaceAtmosphere::Privacy(telemetry::PrivacyMood::Muted))
+    );
+    assert!(muted_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|(id, _, primary)| *id == 1 && *primary)
+    )));
+    assert!(muted_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::Note(text) if text == &loc::t("PrivacyGuardNoActiveApps")
+    )));
+
+    // 2. LiveActive (ON-AIR Crimson) with deduplicated MIC + CAM app
+    runtime.privacy = telemetry::PrivacySnapshot {
+        mic_present: true,
+        mic_muted: false,
+        mic_volume: 92,
+        mic_device_name: Some("Shure MV7".to_owned()),
+        active_apps: vec![telemetry::PrivacyAppAccess {
+            name: "Discord".to_owned(),
+            key: "discord".to_owned(),
+            uses_mic: true,
+            uses_cam: true,
+            last_used_start: 1000,
+        }],
+        mic_active_count: 1,
+        cam_active_count: 1,
+        mood: telemetry::PrivacyMood::LiveActive,
+    };
+    let live_chip = runtime.chip_spec("privacy", &settings, true);
+    assert_eq!(
+        live_chip.atmosphere(),
+        Some(SurfaceAtmosphere::Privacy(
+            telemetry::PrivacyMood::LiveActive
+        ))
+    );
+    let live_flyout = runtime.privacy_flyout(true);
+    assert!(live_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::GlyphStatRow { label, value, .. }
+            if label == "Discord" && value == &loc::t("PrivacyGuardBadgeMicCam")
+    )));
+    let island = runtime.island_detail_spec("privacy", &settings);
+    assert_eq!(island.widget_id, "privacy");
+    assert!(island.actions.iter().any(|a| a.id == "toggle_mic"));
+
+    // 3. NoMic graceful state (no crash, no mute button, Privacy Settings CTA remains)
+    runtime.privacy = telemetry::PrivacySnapshot::default();
+    let no_mic_flyout = runtime.privacy_flyout(false);
+    assert_eq!(
+        no_mic_flyout.atmosphere,
+        Some(SurfaceAtmosphere::Privacy(
+            telemetry::PrivacyMood::ReadyStandby
+        ))
+    );
+    assert!(!no_mic_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|(id, _, _)| *id == 1)
+    )));
+
+    // 4. Disabling the widget releases cached privacy state cleanly
+    runtime.privacy.mic_present = true;
+    runtime.privacy.mic_muted = true;
+    runtime.release_disabled_widget_state(&settings);
+    settings.set_widget_enabled("privacy", false);
+    runtime.release_disabled_widget_state(&settings);
+    assert!(!runtime.privacy.mic_present);
+    assert_eq!(runtime.privacy.active_apps.len(), 0);
+}
+
+#[test]
+fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+    use crate::ui::flyout::FlyoutBlock;
+
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.extra.insert(
+        KICK_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["xqc", "elraenn"]),
+    );
+    let runtime = WidgetRuntime::with_settings(&settings);
+    {
+        let mut cache = runtime.kick.lock().unwrap();
+        cache.channels = vec![
+            telemetry::KickChannelStatus {
+                slug: "xqc".to_owned(),
+                display_name: "xQc".to_owned(),
+                is_live: true,
+                title: "BIG STREAM".to_owned(),
+                category_name: "Just Chatting".to_owned(),
+                viewers: 7_669,
+                followers: Some(1_942_619),
+            },
+            telemetry::KickChannelStatus {
+                slug: "elraenn".to_owned(),
+                display_name: "Elraenn".to_owned(),
+                is_live: false,
+                title: String::new(),
+                category_name: String::new(),
+                viewers: 0,
+                followers: Some(1_546_197),
+            },
+        ];
+    }
+    let (spec, slugs) = runtime.kick_flyout_with_logins(&settings, true);
+    assert_eq!(
+        spec.atmosphere,
+        Some(SurfaceAtmosphere::KickLive { live_count: 1 })
+    );
+    assert_eq!(slugs, vec!["xqc".to_owned(), "elraenn".to_owned()]);
+    let rows: Vec<(u32, String, Option<String>, Option<String>)> = spec
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::GlyphActionRow {
+                id,
+                title,
+                subtitle,
+                badge,
+                ..
+            } => Some((*id, title.clone(), subtitle.clone(), badge.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, 100);
+    assert_eq!(rows[0].1, "xQc");
+    assert!(
+        rows[0]
+            .2
+            .as_deref()
+            .is_some_and(|s| s.contains("Just Chatting")
+                && s.contains("1.9M")
+                && s.contains("BIG STREAM"))
+    );
+    assert_eq!(rows[0].3.as_deref(), Some("7.7K"));
+
+    assert_eq!(rows[1].0, 101);
+    assert_eq!(rows[1].1, "Elraenn");
+    assert_eq!(rows[1].3.as_deref(), Some("1.5M"));
+}
+
+#[test]
+fn kick_chip_and_single_channel_hero_show_viewers_or_followers() {
+    use crate::ui::flyout::FlyoutBlock;
+
+    assert_eq!(kick_chip_label(false, 0, 0, 0, None), "—");
+    assert_eq!(
+        kick_chip_label(true, 1, 1, 7_669, Some(1_942_619)),
+        "● 7.7K"
+    );
+    assert_eq!(kick_chip_label(true, 0, 1, 0, Some(1_546_197)), "1.5M");
+    assert_eq!(kick_chip_label(true, 0, 1, 0, None), "0");
+    assert_eq!(kick_chip_label(true, 2, 3, 7_669, Some(1_942_619)), "● 2");
+    assert_eq!(kick_chip_label(true, 0, 3, 0, Some(1_546_197)), "0");
+
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.extra.insert(
+        KICK_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["elraenn"]),
+    );
+    let mut runtime = WidgetRuntime::with_settings(&settings);
+    {
+        let mut cache = runtime.kick.lock().unwrap();
+        cache.channels = vec![telemetry::KickChannelStatus {
+            slug: "elraenn".to_owned(),
+            display_name: "Elraenn".to_owned(),
+            is_live: false,
+            followers: Some(1_546_197),
+            ..Default::default()
+        }];
+    }
+    let spec = runtime.kick_flyout(&settings, true);
+    let hero_right = spec.blocks.iter().find_map(|b| match b {
+        FlyoutBlock::HeroHeader { right_value, .. } => right_value.clone(),
+        _ => None,
+    });
+    assert_eq!(hero_right.as_deref(), Some("1.5M"));
+
+    let island = runtime.island_detail_spec("kick", &settings);
+    assert_eq!(island.headline, "1.5M");
+    assert_eq!(island.rows.len(), 1);
+    assert_eq!(island.rows[0].label, "Elraenn");
+    assert!(island.rows[0].value.contains("1.5M"));
+    assert_eq!(island.actions.len(), 2);
 }

@@ -1,5 +1,6 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+use crate::ui::components::DisabledReasons;
 use crate::ui::settings::*;
 
 impl SettingsView {
@@ -83,20 +84,28 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-island-1"),
                         t,
                         di_disabled || closed_display_dim,
-                        if di_disabled {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("DynamicIslandEnable")],
-                            )
-                        } else {
-                            loc::t("DisabledReasonClosedDisplayFull")
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                di_disabled.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("DynamicIslandEnable")],
+                                    )
+                                }),
+                                closed_display_dim
+                                    .then(|| loc::t("DisabledReasonClosedDisplayFull")),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row(
                             "DynamicIslandClosedDisplay",
                             t,
@@ -123,6 +132,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -149,6 +160,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -204,6 +217,8 @@ impl SettingsView {
                                 end_repeat,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -226,6 +241,7 @@ impl SettingsView {
                                 ButtonVariant::Secondary,
                                 cx.listener(|this, _, _, cx| {
                                     this.open_dropdown = None;
+                                    this.finish_stepper_edit(cx);
                                     this.page = SettingsPage::Displays;
                                     this.refresh_display_monitors(cx);
                                     this.highlight_row = None;
@@ -235,6 +251,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -272,6 +290,8 @@ impl SettingsView {
                                 },
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -298,6 +318,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -331,6 +353,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -367,6 +391,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -393,6 +419,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -430,6 +458,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -454,6 +484,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -478,6 +510,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                 ],
@@ -511,6 +545,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     // Windows draws its own square volume OSD; with this ON the island's smooth
@@ -519,14 +555,24 @@ impl SettingsView {
                         SharedString::from("hint-island-14"),
                         t,
                         di_disabled || !self.settings.hud_volume_enabled(),
-                        if di_disabled {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("DynamicIslandEnable")],
-                            )
-                        } else {
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("HudVolumeEnabled")])
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                di_disabled.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("DynamicIslandEnable")],
+                                    )
+                                }),
+                                (!self.settings.hud_volume_enabled()).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("HudVolumeEnabled")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row_desc(
                             "DynamicIslandReplaceVolumeOsd",
                             t,
@@ -541,6 +587,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -567,6 +615,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -593,6 +643,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -619,6 +671,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -645,6 +699,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -671,6 +727,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -697,6 +755,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -725,6 +785,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -752,23 +814,32 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-island-23"),
                         t,
                         di_disabled || !self.settings.island_notifications_enabled(),
-                        if di_disabled {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("DynamicIslandEnable")],
-                            )
-                        } else {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("IslandNotificationsEnabled")],
-                            )
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                di_disabled.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("DynamicIslandEnable")],
+                                    )
+                                }),
+                                (!self.settings.island_notifications_enabled()).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("IslandNotificationsEnabled")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row(
                             "IslandNotificationsDuration",
                             t,
@@ -791,23 +862,32 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-island-24"),
                         t,
                         di_disabled || !self.settings.island_notifications_enabled(),
-                        if di_disabled {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("DynamicIslandEnable")],
-                            )
-                        } else {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("IslandNotificationsEnabled")],
-                            )
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                di_disabled.then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("DynamicIslandEnable")],
+                                    )
+                                }),
+                                (!self.settings.island_notifications_enabled()).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("IslandNotificationsEnabled")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row(
                             "IslandNotificationsRespectFocus",
                             t,
@@ -824,6 +904,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                 ],

@@ -118,6 +118,13 @@ pub fn widget_has_flyout_ci(id: &str) -> bool {
         || widgets::widget_has_flyout(&id.to_ascii_lowercase())
 }
 
+/// Case-insensitive hover-flyout capability check for dock hover intent.
+pub fn widget_has_hover_flyout_ci(id: &str) -> bool {
+    let canonical = registry::canonical_widget_id(id);
+    widgets::widget_has_hover_flyout(canonical)
+        || widgets::widget_has_hover_flyout(&id.to_ascii_lowercase())
+}
+
 pub fn first_valid_anchor(anchors: &[AnchorEntry], kind: FlyoutKind) -> (i32, i32, i32, i32) {
     anchors
         .iter()

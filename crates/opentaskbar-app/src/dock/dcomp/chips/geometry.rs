@@ -158,6 +158,7 @@ pub struct IslandDetailRender<'a> {
     pub prayer: Option<&'a IslandPrayerDetail>,
     pub clock: Option<&'a IslandClockDetail>,
     pub weather: Option<&'a IslandWeatherDetail>,
+    pub stats: Option<&'a crate::widgets::IslandStatsDetail>,
 }
 
 /// Reserve 28 DIPs for the 22 DIP halo and retain eight DIPs of text padding.

@@ -860,3 +860,147 @@ fn stale_echo_after_release_cannot_rewind_the_confirmed_drag_position() {
         "stale echo moved the slider to {shown} (committed {released})"
     );
 }
+
+#[test]
+fn friendly_source_app_name_recognizes_all_supported_players_pwas_and_browsers() {
+    let cases = [
+        ("Spotify.exe", "Spotify"),
+        ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify"),
+        ("ytmdesktop.exe", "YouTube Music"),
+        ("com.github.th-ch.youtube-music", "YouTube Music"),
+        ("PearDesktop.exe", "YouTube Music"),
+        (
+            "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod",
+            "YouTube Music",
+        ),
+        (
+            "MSEdge._crx_cinhimbnkkaeohfgghhklpknlkffjgod",
+            "YouTube Music",
+        ),
+        ("Deezer.exe", "Deezer"),
+        ("Deezer.62021768415AF_q7m17pa7q8xn0!App", "Deezer"),
+        ("com.squirrel.TIDAL.TIDAL", "TIDAL"),
+        ("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Apple Music"),
+        ("Cider.exe", "Cider"),
+        ("sh.cider.genten", "Cider"),
+        ("SoundCloud.exe", "SoundCloud"),
+        ("MusicBee.exe", "MusicBee"),
+        ("foobar2000.exe", "foobar2000"),
+        ("vlc.exe", "VLC"),
+        ("mpv.exe", "mpv"),
+        ("mpv.net.exe", "mpv"),
+        ("firefox.exe", "Firefox"),
+        ("LibreWolf.exe", "LibreWolf"),
+        ("floorp.exe", "Floorp"),
+        ("zen.exe", "Zen"),
+        ("app.zen_browser.zen", "Zen"),
+        ("chrome.exe", "Chrome"),
+        ("msedge.exe", "Edge"),
+        ("brave.exe", "Brave"),
+        ("opera.exe", "Opera"),
+        ("vivaldi.exe", "Vivaldi"),
+        ("Arc.exe", "Arc"),
+        ("TheBrowserCompany.Arc_12345!App", "Arc"),
+    ];
+    for (raw, expected) in cases {
+        assert_eq!(
+            friendly_source_app_name(raw),
+            expected,
+            "unexpected friendly name for {raw}"
+        );
+    }
+    // Unrelated words containing short substrings ("arc", "zen", "mpv") must not false-match.
+    assert_ne!(friendly_source_app_name("SearchApp.exe"), "Arc");
+    assert_ne!(friendly_source_app_name("CitizenPlayer.exe"), "Zen");
+}
+
+#[test]
+fn timeline_clamps_rate_guards_pause_resume_jump_and_resets_seek_hold_on_track_change() {
+    // Rate clamping inside MediaTimeline::update.
+    let mut tl = MediaTimeline::default();
+    tl.update(
+        sample("track-a", 0.0, 200.0, 10.0, Some(0.0)),
+        12.0,
+        0.0,
+        0.0,
+    );
+    assert_eq!(tl.rate(), 4.0);
+    tl.update(
+        sample("track-a", 0.0, 200.0, 10.0, Some(0.0)),
+        0.05,
+        1.0,
+        1.0,
+    );
+    assert_eq!(tl.rate(), 0.25);
+
+    // Pause -> Resume with stale pre-pause LastUpdatedTime must NOT jump forward by paused time.
+    let mut pause_tl = MediaTimeline::default();
+    pause_tl.update(
+        sample("track-p", 0.0, 200.0, 30.0, Some(20.0)),
+        0.0,
+        20.0,
+        20.0,
+    );
+    // Resumed 60 seconds later with slightly updated position but stale pre-pause timestamp (20.0).
+    pause_tl.update(
+        sample("track-p", 0.0, 200.0, 30.2, Some(20.0)),
+        1.0,
+        80.0,
+        80.0,
+    );
+    assert!(
+        (pause_tl.position_at(80.0) - 30.2).abs() < 1e-6,
+        "stale pre-pause timestamp jumped on resume: {}",
+        pause_tl.position_at(80.0)
+    );
+    assert!((pause_tl.position_at(83.0) - 33.2).abs() < 1e-6);
+
+    // Track A seek-hold must be cleared on Track B switch so Track B's subsequent update is NOT
+    // rejected as a stale echo from Track A!
+    let mut switch_tl = MediaTimeline::default();
+    switch_tl.update(
+        sample("track-a", 0.0, 200.0, 10.0, Some(0.0)),
+        1.0,
+        0.0,
+        0.0,
+    );
+    switch_tl.confirm_seek(120.0, 10.0);
+    // Track B starts at t=10.2 (inside Track A's 1.5s hold window).
+    switch_tl.update(
+        sample("track-b", 0.0, 180.0, 0.0, Some(10.2)),
+        1.0,
+        10.2,
+        10.2,
+    );
+    assert!((switch_tl.position_at(10.2) - 0.0).abs() < 1e-6);
+    // Track B seeks to 50s at t=10.5 (still < 11.5s from Track A's seek hold!): must be accepted!
+    switch_tl.update(
+        sample("track-b", 0.0, 180.0, 50.0, Some(10.5)),
+        1.0,
+        10.5,
+        10.5,
+    );
+    assert!((switch_tl.position_at(10.5) - 50.0).abs() < 1e-6);
+
+    // Track change mid-drag must re-anchor to Track B's position instead of retaining Track A's drag.
+    let mut drag_tl = MediaTimeline::default();
+    drag_tl.update(
+        sample("track-a", 0.0, 200.0, 10.0, Some(0.0)),
+        1.0,
+        0.0,
+        0.0,
+    );
+    drag_tl.begin_drag_hold(175.0, 1.0);
+    drag_tl.update(sample("track-b", 0.0, 180.0, 3.0, Some(1.5)), 1.0, 1.5, 1.5);
+    assert!(!drag_tl.drag_hold());
+    assert!((drag_tl.position_at(1.5) - 3.0).abs() < 1e-6);
+
+    // SeekCoalescer::reset drops queued target cleanly on track switch.
+    let start = Instant::now();
+    let mut coalescer = crate::telemetry::SeekCoalescer::default();
+    assert_eq!(coalescer.request(40.0, start), Some(40.0));
+    assert_eq!(coalescer.request(85.0, start), None);
+    coalescer.reset();
+    assert!(!coalescer.in_flight());
+    assert_eq!(coalescer.complete(start), None);
+}

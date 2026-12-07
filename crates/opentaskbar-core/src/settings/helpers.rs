@@ -4,6 +4,38 @@ use crate::settings::*;
 pub const DISPLAY_DOCK_SCALE_KEY: &str = "DisplayDockScale";
 /// Smallest and largest per-display dock size multiplier.
 pub const DISPLAY_DOCK_SCALE_RANGE: (f64, f64) = (0.5, 1.5);
+/// Markets available through Kraken's unauthenticated Spot OHLC endpoint.
+pub const CRYPTO_ASSET_SYMBOLS: &[&str] = &["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE"];
+pub const CRYPTO_QUOTE_SYMBOLS: &[&str] = &["USD", "EUR", "GBP", "USDT"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StockMarketPeriod {
+    #[default]
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl StockMarketPeriod {
+    fn setting_value(self) -> &'static str {
+        match self {
+            Self::Day => "1D",
+            Self::Week => "7D",
+            Self::Month => "1M",
+            Self::Year => "1Y",
+        }
+    }
+
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "7D" => Self::Week,
+            "1M" => Self::Month,
+            "1Y" => Self::Year,
+            _ => Self::Day,
+        }
+    }
+}
 
 pub fn null_as_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
 where
@@ -731,6 +763,299 @@ impl DockSettings {
         self.set_extra_usize_clamped("ShelfMaxItems", max_items, 4, 32);
     }
 
+    pub fn shelf_confirm_clear(&self) -> bool {
+        self.extra_bool("ShelfConfirmClear", true)
+    }
+
+    pub fn set_shelf_confirm_clear(&mut self, enabled: bool) {
+        self.set_extra_bool("ShelfConfirmClear", enabled);
+    }
+
+    // ---- Currency reference widget ----
+
+    pub fn currency_base(&self) -> String {
+        self.currency_code("CurrencyBase", "USD")
+    }
+
+    pub fn set_currency_base(&mut self, code: String) {
+        self.set_currency_code("CurrencyBase", &code);
+    }
+
+    pub fn currency_quote(&self) -> String {
+        self.currency_code("CurrencyQuote", "TRY")
+    }
+
+    pub fn set_currency_quote(&mut self, code: String) {
+        self.set_currency_code("CurrencyQuote", &code);
+    }
+
+    pub fn currency_refresh_minutes(&self) -> u32 {
+        self.extra_u32_clamped("CurrencyRefreshMinutes", 30, 15, 120)
+    }
+
+    pub fn set_currency_refresh_minutes(&mut self, minutes: u32) {
+        self.set_extra_u32_clamped("CurrencyRefreshMinutes", minutes, 15, 120);
+    }
+
+    pub fn currency_show_change(&self) -> bool {
+        self.extra_bool("CurrencyShowChange", true)
+    }
+
+    pub fn set_currency_show_change(&mut self, enabled: bool) {
+        self.set_extra_bool("CurrencyShowChange", enabled);
+    }
+
+    fn currency_code(&self, key: &str, default: &str) -> String {
+        self.extra_str(key).map_or_else(
+            || default.to_owned(),
+            |value| normalized_currency_code(value).unwrap_or_default(),
+        )
+    }
+
+    fn set_currency_code(&mut self, key: &str, value: &str) {
+        self.set_extra_string(key, normalized_currency_code(value).unwrap_or_default());
+    }
+
+    // ---- Kraken Spot crypto widget ----
+
+    pub fn crypto_watchlist(&self) -> Vec<String> {
+        let symbols = self.extra_string_list("CryptoWatchlist");
+        if symbols.is_empty() {
+            return ["BTC", "ETH"].map(str::to_owned).to_vec();
+        }
+        symbols
+            .into_iter()
+            .filter_map(|symbol| normalized_crypto_symbol(&symbol))
+            .collect()
+    }
+
+    pub fn set_crypto_watchlist(&mut self, symbols: Vec<String>) {
+        self.set_extra_string_list(
+            "CryptoWatchlist",
+            symbols
+                .into_iter()
+                .filter_map(|symbol| normalized_crypto_symbol(&symbol))
+                .collect(),
+        );
+    }
+
+    pub fn crypto_quote(&self) -> String {
+        let quote = self.extra_str("CryptoQuote").unwrap_or("USD");
+        normalized_crypto_quote(quote).unwrap_or_else(|| "USD".to_owned())
+    }
+
+    pub fn set_crypto_quote(&mut self, quote: String) {
+        self.set_extra_string(
+            "CryptoQuote",
+            normalized_crypto_quote(&quote).unwrap_or_else(|| "USD".to_owned()),
+        );
+    }
+
+    pub fn crypto_refresh_minutes(&self) -> u32 {
+        self.extra_u32_clamped("CryptoRefreshMinutes", 5, 5, 60)
+    }
+
+    pub fn set_crypto_refresh_minutes(&mut self, minutes: u32) {
+        self.set_extra_u32_clamped("CryptoRefreshMinutes", minutes, 5, 60);
+    }
+
+    pub fn crypto_period_hours(&self) -> u32 {
+        let period = self.extra_u32_clamped("CryptoPeriodHours", 24, 1, 168);
+        match period {
+            1 | 24 | 168 => period,
+            _ => 24,
+        }
+    }
+
+    pub fn set_crypto_period_hours(&mut self, hours: u32) {
+        self.set_extra_u32_clamped(
+            "CryptoPeriodHours",
+            if matches!(hours, 1 | 24 | 168) {
+                hours
+            } else {
+                24
+            },
+            1,
+            168,
+        );
+    }
+
+    // ---- Stock Market widget ----
+
+    pub fn stock_market_symbol(&self) -> String {
+        self.extra_str("StockMarketSymbol").map_or_else(
+            || "MSFT".to_owned(),
+            |value| normalized_stock_symbol(value).unwrap_or_default(),
+        )
+    }
+
+    pub fn set_stock_market_symbol(&mut self, symbol: String) {
+        if let Some(symbol) = normalized_stock_symbol(&symbol) {
+            self.set_extra_string("StockMarketSymbol", symbol);
+        }
+    }
+
+    pub fn stock_market_exchange(&self) -> String {
+        self.extra_str("StockMarketExchange").map_or_else(
+            || "NASDAQ".to_owned(),
+            |value| normalized_stock_exchange(value).unwrap_or_else(|| "NASDAQ".to_owned()),
+        )
+    }
+
+    pub fn set_stock_market_exchange(&mut self, exchange: String) {
+        self.set_extra_string(
+            "StockMarketExchange",
+            normalized_stock_exchange(&exchange).unwrap_or_else(|| "NASDAQ".to_owned()),
+        );
+    }
+
+    pub fn stock_market_refresh_minutes(&self) -> u32 {
+        self.extra_u32_clamped("StockMarketRefreshMinutes", 15, 15, 60)
+    }
+
+    pub fn set_stock_market_refresh_minutes(&mut self, minutes: u32) {
+        self.set_extra_u32_clamped("StockMarketRefreshMinutes", minutes, 15, 60);
+    }
+
+    pub fn stock_market_period(&self) -> StockMarketPeriod {
+        self.extra_str("StockMarketPeriod")
+            .map(StockMarketPeriod::from_setting)
+            .unwrap_or_default()
+    }
+
+    pub fn set_stock_market_period(&mut self, period: StockMarketPeriod) {
+        self.set_extra_string("StockMarketPeriod", period.setting_value().to_owned());
+    }
+
+    pub fn stock_market_credential_revision(&self) -> u32 {
+        self.extra_u32_clamped("StockMarketCredentialRevision", 0, 0, u32::MAX)
+    }
+
+    pub fn mark_stock_market_credentials_changed(&mut self) {
+        self.set_extra_u32_clamped(
+            "StockMarketCredentialRevision",
+            self.stock_market_credential_revision().wrapping_add(1),
+            0,
+            u32::MAX,
+        );
+    }
+
+    // ---- Git Status widget ----
+
+    pub fn git_status_repo_path(&self) -> String {
+        self.extra_string("GitStatusRepoPath")
+    }
+
+    pub fn set_git_status_repo_path(&mut self, path: String) {
+        self.set_extra_string("GitStatusRepoPath", path);
+    }
+
+    pub fn git_status_refresh_seconds(&self) -> u32 {
+        self.extra_u32_clamped("GitStatusRefreshSeconds", 30, 15, 300)
+    }
+
+    pub fn set_git_status_refresh_seconds(&mut self, seconds: u32) {
+        self.set_extra_u32_clamped("GitStatusRefreshSeconds", seconds, 15, 300);
+    }
+
+    pub fn git_status_show_branch(&self) -> bool {
+        self.extra_bool("GitStatusShowBranch", true)
+    }
+
+    pub fn set_git_status_show_branch(&mut self, show: bool) {
+        self.set_extra_bool("GitStatusShowBranch", show);
+    }
+
+    pub fn git_status_show_changes(&self) -> bool {
+        self.extra_bool("GitStatusShowChanges", true)
+    }
+
+    pub fn set_git_status_show_changes(&mut self, show: bool) {
+        self.set_extra_bool("GitStatusShowChanges", show);
+    }
+
+    // ---- GitHub Activity widget ----
+
+    pub fn github_activity_repository(&self) -> String {
+        self.extra_str("GitHubActivityRepository")
+            .and_then(normalized_github_repository)
+            .unwrap_or_default()
+    }
+
+    pub fn set_github_activity_repository(&mut self, repository: String) {
+        if let Some(repository) = normalized_github_repository(&repository) {
+            self.set_extra_string("GitHubActivityRepository", repository);
+        }
+    }
+
+    pub fn github_activity_refresh_minutes(&self) -> u32 {
+        self.extra_u32_clamped("GitHubActivityRefreshMinutes", 5, 5, 60)
+    }
+
+    pub fn set_github_activity_refresh_minutes(&mut self, minutes: u32) {
+        self.set_extra_u32_clamped("GitHubActivityRefreshMinutes", minutes, 5, 60);
+    }
+
+    pub fn github_activity_review_alerts(&self) -> bool {
+        self.extra_bool("GitHubActivityReviewAlerts", true)
+    }
+
+    pub fn set_github_activity_review_alerts(&mut self, enabled: bool) {
+        self.set_extra_bool("GitHubActivityReviewAlerts", enabled);
+    }
+
+    pub fn github_activity_credential_revision(&self) -> u32 {
+        self.extra_u32_clamped("GitHubActivityCredentialRevision", 0, 0, u32::MAX)
+    }
+
+    pub fn mark_github_activity_credentials_changed(&mut self) {
+        self.set_extra_u32_clamped(
+            "GitHubActivityCredentialRevision",
+            self.github_activity_credential_revision().wrapping_add(1),
+            0,
+            u32::MAX,
+        );
+    }
+
+    // ---- Email widget ----
+
+    pub fn email_client_id(&self) -> String {
+        self.extra_str("EmailClientId")
+            .and_then(normalized_microsoft_client_id)
+            .unwrap_or_default()
+    }
+
+    pub fn set_email_client_id(&mut self, client_id: String) {
+        if let Some(client_id) = normalized_microsoft_client_id(&client_id) {
+            self.set_extra_string("EmailClientId", client_id);
+        }
+    }
+
+    pub fn clear_email_client_id(&mut self) {
+        self.extra.remove("EmailClientId");
+    }
+
+    pub fn email_refresh_minutes(&self) -> u32 {
+        self.extra_u32_clamped("EmailRefreshMinutes", 5, 5, 60)
+    }
+
+    pub fn set_email_refresh_minutes(&mut self, minutes: u32) {
+        self.set_extra_u32_clamped("EmailRefreshMinutes", minutes, 5, 60);
+    }
+
+    pub fn email_credential_revision(&self) -> u32 {
+        self.extra_u32_clamped("EmailCredentialRevision", 0, 0, u32::MAX)
+    }
+
+    pub fn mark_email_credentials_changed(&mut self) {
+        self.set_extra_u32_clamped(
+            "EmailCredentialRevision",
+            self.email_credential_revision().wrapping_add(1),
+            0,
+            u32::MAX,
+        );
+    }
+
     // ---- N3 Clipboard History ----
 
     pub fn clipboard_history_enabled(&self) -> bool {
@@ -742,7 +1067,7 @@ impl DockSettings {
     }
 
     pub fn clipboard_max_items(&self) -> usize {
-        self.extra_usize_clamped("ClipboardMaxItems", 15, 5, 50)
+        self.extra_usize_clamped("ClipboardMaxItems", 50, 5, 50)
     }
 
     pub fn set_clipboard_max_items(&mut self, max_items: usize) {
@@ -755,6 +1080,32 @@ impl DockSettings {
 
     pub fn set_clipboard_ignore_sensitive(&mut self, enabled: bool) {
         self.set_extra_bool("ClipboardIgnoreSensitive", enabled);
+    }
+
+    pub fn clipboard_retention_days(&self) -> u32 {
+        self.extra_u32_clamped("ClipboardRetentionDays", 7, 1, 30)
+    }
+
+    pub fn set_clipboard_retention_days(&mut self, days: u32) {
+        self.set_extra_u32_clamped("ClipboardRetentionDays", days, 1, 30);
+    }
+
+    pub fn clipboard_excluded_apps(&self) -> Vec<String> {
+        self.extra_string_list("ClipboardExcludedApps")
+            .into_iter()
+            .filter(|name| valid_clipboard_executable_name(name))
+            .take(64)
+            .collect()
+    }
+
+    pub fn set_clipboard_excluded_apps(&mut self, apps: Vec<String>) {
+        self.set_extra_string_list(
+            "ClipboardExcludedApps",
+            apps.into_iter()
+                .filter(|name| valid_clipboard_executable_name(name))
+                .take(64)
+                .collect(),
+        );
     }
 
     // ---- N5 Smart OCR & Screenshot ----
@@ -999,6 +1350,20 @@ impl DockSettings {
         self.set_extra_bool("QuickPowerActionsEnabled", enabled);
     }
 
+    /// Whether each widget keeps its own density instead of inheriting the global mode.
+    /// Existing settings with per-widget overrides default to per-widget so upgrades keep
+    /// their configured layout.
+    pub fn widget_density_per_widget(&self) -> bool {
+        self.extra_bool(
+            "WidgetDensityPerWidget",
+            !self.widget_density_overrides.is_empty(),
+        )
+    }
+
+    pub fn set_widget_density_per_widget(&mut self, enabled: bool) {
+        self.set_extra_bool("WidgetDensityPerWidget", enabled);
+    }
+
     pub fn island_toggle_hotkey(&self) -> String {
         self.extra_string("IslandToggleHotkey")
     }
@@ -1086,6 +1451,62 @@ impl DockSettings {
         self.set_extra_string_list("WirelessDisabledVendors", v);
     }
 
+    // ---- Brightness Widget (Monitorian-style multi-monitor brightness) ----
+
+    pub const BRIGHTNESS_UNISON_SETTING: &str = "BrightnessUnison";
+    pub const BRIGHTNESS_SHOW_PERCENT_SETTING: &str = "BrightnessShowPercent";
+    pub const BRIGHTNESS_WHEEL_ENABLED_SETTING: &str = "BrightnessWheelEnabled";
+    pub const BRIGHTNESS_WHEEL_STEP_SETTING: &str = "BrightnessWheelStep";
+    pub const BRIGHTNESS_WHEEL_STEP_MIN: u32 = 1;
+    pub const BRIGHTNESS_WHEEL_STEP_MAX: u32 = 10;
+    pub const BRIGHTNESS_WHEEL_STEP_DEFAULT: u32 = 5;
+
+    /// True when every supported monitor moves together (slider drags and wheel steps).
+    pub fn brightness_unison(&self) -> bool {
+        self.extra_bool(Self::BRIGHTNESS_UNISON_SETTING, false)
+    }
+
+    pub fn set_brightness_unison(&mut self, unison: bool) {
+        self.set_extra_bool(Self::BRIGHTNESS_UNISON_SETTING, unison);
+    }
+
+    /// Mirrors `BrightnessShowPercent`: the dock chip shows `75%` next to the sun icon,
+    /// or a centered icon-only pill when disabled.
+    pub fn brightness_show_percent(&self) -> bool {
+        self.extra_bool(Self::BRIGHTNESS_SHOW_PERCENT_SETTING, true)
+    }
+
+    pub fn set_brightness_show_percent(&mut self, show_percent: bool) {
+        self.set_extra_bool(Self::BRIGHTNESS_SHOW_PERCENT_SETTING, show_percent);
+    }
+
+    pub fn brightness_wheel_enabled(&self) -> bool {
+        self.extra_bool(Self::BRIGHTNESS_WHEEL_ENABLED_SETTING, true)
+    }
+
+    pub fn set_brightness_wheel_enabled(&mut self, enabled: bool) {
+        self.set_extra_bool(Self::BRIGHTNESS_WHEEL_ENABLED_SETTING, enabled);
+    }
+
+    /// Wheel step in percent, clamped to `1..=10` with a default of `5`.
+    pub fn brightness_wheel_step(&self) -> u32 {
+        self.extra_u32_clamped(
+            Self::BRIGHTNESS_WHEEL_STEP_SETTING,
+            Self::BRIGHTNESS_WHEEL_STEP_DEFAULT,
+            Self::BRIGHTNESS_WHEEL_STEP_MIN,
+            Self::BRIGHTNESS_WHEEL_STEP_MAX,
+        )
+    }
+
+    pub fn set_brightness_wheel_step(&mut self, step: u32) {
+        self.set_extra_u32_clamped(
+            Self::BRIGHTNESS_WHEEL_STEP_SETTING,
+            step,
+            Self::BRIGHTNESS_WHEEL_STEP_MIN,
+            Self::BRIGHTNESS_WHEEL_STEP_MAX,
+        );
+    }
+
     pub fn is_widget_enabled(&self, id: &str) -> bool {
         let id = canonical_widget_setting_id(id);
         // `WidgetCoordinator.Apply` deactivates every widget while Focus Mode is on. Clock and
@@ -1130,6 +1551,87 @@ impl DockSettings {
             self.enabled_widgets.retain(|w| !is_same(w));
         }
     }
+}
+
+fn normalized_currency_code(value: &str) -> Option<String> {
+    let code = value.trim();
+    (code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .then(|| code.to_ascii_uppercase())
+}
+
+fn normalized_crypto_symbol(value: &str) -> Option<String> {
+    let symbol = value.trim().to_ascii_uppercase();
+    CRYPTO_ASSET_SYMBOLS
+        .contains(&symbol.as_str())
+        .then_some(symbol)
+}
+
+fn normalized_crypto_quote(value: &str) -> Option<String> {
+    let quote = value.trim().to_ascii_uppercase();
+    CRYPTO_QUOTE_SYMBOLS
+        .contains(&quote.as_str())
+        .then_some(quote)
+}
+
+pub fn normalized_stock_symbol(value: &str) -> Option<String> {
+    let symbol = value.trim().to_ascii_uppercase();
+    (!symbol.is_empty()
+        && symbol.len() <= 10
+        && symbol
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
+    .then_some(symbol)
+}
+
+pub fn normalized_github_repository(value: &str) -> Option<String> {
+    let repository = value.trim();
+    let (owner, name) = repository.split_once('/')?;
+    let valid_segment = |segment: &str, max_len: usize| {
+        !segment.is_empty()
+            && segment.len() <= max_len
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    };
+    (repository.len() <= 140
+        && !name.contains('/')
+        && valid_segment(owner, 39)
+        && valid_segment(name, 100))
+    .then(|| repository.to_owned())
+}
+
+pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {
+    let id = value.trim();
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+    {
+        return None;
+    }
+    Some(id.to_ascii_lowercase())
+}
+
+fn normalized_stock_exchange(value: &str) -> Option<String> {
+    let exchange = value.trim().to_ascii_uppercase();
+    ["NASDAQ", "NYSE", "NYSE ARCA", "NYSE AMERICAN"]
+        .contains(&exchange.as_str())
+        .then_some(exchange)
+}
+
+fn valid_clipboard_executable_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 260
+        && !name.chars().any(char::is_control)
+        && !name.contains('/')
+        && !name.contains('\\')
 }
 
 impl DockSettings {
@@ -1287,7 +1789,12 @@ pub fn effective_bottom_gap_for(settings: &DockSettings, extent: f32) -> i32 {
 }
 
 /// `WidgetCoordinator.ResolveWidgetDensity`: override first, global mode otherwise.
+/// In global-scope mode every widget follows the single global density, while per-widget
+/// overrides remain stored for when the user switches back.
 pub fn resolve_widget_density(settings: &DockSettings, id: &str) -> WidgetDensityMode {
+    if !settings.widget_density_per_widget() {
+        return settings.global_widget_density;
+    }
     let canonical = canonical_widget_setting_id(id);
     settings
         .widget_density_overrides
@@ -1324,6 +1831,7 @@ pub fn widget_shrink_priority(id: &str) -> u8 {
             "Clipboard" => 42,
             "Todo" => 46,
             "Focus" => 50,
+            "Awake" => 52,
             "DayProgress" => 60,
             "KeyboardLayout" => 75,
             "Clock" => 80,

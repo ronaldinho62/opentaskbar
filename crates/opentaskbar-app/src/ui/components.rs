@@ -88,7 +88,7 @@ pub(crate) mod widget_card {
 }
 /// Base font size for standard GPUI controls (buttons, dropdown triggers/options,
 /// segmented items, slider readouts) authored for the 13 px reference scale.
-const CONTROL_FONT_SIZE: f32 = 12.0;
+const CONTROL_FONT_SIZE: f32 = design::tokens::TypeRole::Control.spec().size_dip;
 /// Shared press-state opacity for non-primary buttons, card pills, and segmented items.
 const BUTTON_ACTIVE_OPACITY: f32 = 0.84;
 /// Shared width of right-column controls (dropdown triggers, steppers) so a card's
@@ -399,6 +399,7 @@ pub(crate) enum ButtonSize {
     Default,
     Card,
     Compact,
+    Dialog,
 }
 
 /// Geometry and typography metrics for one [`ButtonSize`] tier.
@@ -438,6 +439,14 @@ impl ButtonSize {
                 font_size: 10.5,
                 min_height_base: Some(24.0),
                 min_height_inset: 3.0,
+            },
+            Self::Dialog => ButtonMetrics {
+                px: 12.0,
+                py: 14.0,
+                radius: 10.0,
+                font_size: 12.0,
+                min_height_base: Some(48.0),
+                min_height_inset: 15.0,
             },
         }
     }

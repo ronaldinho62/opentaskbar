@@ -579,7 +579,10 @@ impl DockState {
         let visible = cells.iter().map(|cell| cell.token.clone()).collect();
         let spans = cells
             .iter()
-            .map(|cell| (cell.rect.0, (cell.rect.2 - cell.rect.0).max(1.0)))
+            .map(|cell| {
+                let (start, end) = cell.axis.main_span(cell.rect);
+                (start, (end - start).max(1.0))
+            })
             .collect();
         self.scroll_target = self.scroll_offset;
         self.content_order_drag = Some(ContentOrderDrag {
@@ -598,7 +601,8 @@ impl DockState {
     pub(crate) fn live_content_cells(&self) -> Vec<layout::ContentCell> {
         let now = Instant::now();
         let (left, top, width, height) = self.live_pill_geometry_at(now);
-        let sm = self.scroll_metrics_for_pill_at(left, width, now);
+        let sm =
+            self.scroll_metrics_for_pill_at((left, top, left + width, top + height), now, false);
         self.content_cells(&sm, top, height, now, false)
     }
 
@@ -611,6 +615,23 @@ impl DockState {
                 _ => true,
             })
             .collect()
+    }
+
+    pub(crate) fn content_item_slide_x(&self, item: layout::ContentItem) -> f32 {
+        match item {
+            layout::ContentItem::App(index) => {
+                self.slots.get(index).map_or(0.0, |slot| slot.slide_x)
+            }
+            layout::ContentItem::Stack(index) => self
+                .stack_visuals
+                .get(index)
+                .map_or(0.0, |stack| stack.slide_x),
+            layout::ContentItem::Widget(index) => self
+                .widget_visuals
+                .get(index)
+                .map_or(0.0, |widget| widget.slide_x),
+            layout::ContentItem::Start | layout::ContentItem::Tray => 0.0,
+        }
     }
 
     fn content_slide_mut(&mut self, item: layout::ContentItem) -> Option<(&mut f32, &mut f32)> {
@@ -756,9 +777,10 @@ impl DockState {
             let mut spans = vec![(0.0, 0.0); self.slots.len()];
             for cell in self.live_content_cells() {
                 if let layout::ContentItem::App(index) = cell.item {
+                    let (main_start, main_end) = cell.axis.main_span(cell.rect);
                     spans[index] = (
-                        cell.rect.0 + self.slots[index].slide_x,
-                        cell.rect.2 - cell.rect.0,
+                        main_start + self.slots[index].slide_x,
+                        main_end - main_start,
                     );
                 }
             }

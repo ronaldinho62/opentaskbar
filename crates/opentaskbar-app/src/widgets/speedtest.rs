@@ -177,6 +177,9 @@ impl SpeedTestServer {
             base.to_owned()
         };
         let (host, port, secure, base_path) = http::parse_url(&base)?;
+        if !secure || !is_public_speedtest_host(&host) {
+            return None;
+        }
         let join = |path: &str| {
             format!(
                 "{}/{}",
@@ -340,34 +343,93 @@ pub struct RankedServer {
     pub ping_ms: Option<u32>,
 }
 
-/// Measures every server in parallel and sorts them closest first;
+/// Measures every server using a bounded worker pool and sorts them closest first;
 /// unreachable ones go last. Each probe is a few TCP connects that are closed
 /// right away, so ranking the whole list costs a few kilobytes.
 pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
+    const MAX_PING_WORKERS: usize = 6;
+    if servers.is_empty() {
+        return Vec::new();
+    }
     let cancel = AtomicBool::new(false);
-    let mut ranked: Vec<RankedServer> = thread::scope(|scope| {
-        let probes: Vec<_> = servers
-            .iter()
-            .enumerate()
-            .map(|(index, server)| {
-                let cancel = &cancel;
-                scope.spawn(move || {
-                    thread::sleep(RANKING_STAGGER * index as u32);
-                    ranking_ping(server, cancel)
-                })
-            })
-            .collect();
-        servers
-            .iter()
-            .zip(probes)
-            .map(|(server, probe)| RankedServer {
-                server: server.clone(),
-                ping_ms: probe.join().ok().flatten(),
-            })
-            .collect()
+    let next_index = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<u32>>> = (0..servers.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    let worker_count = servers.len().min(MAX_PING_WORKERS);
+    thread::scope(|scope| {
+        for worker_idx in 0..worker_count {
+            let cancel = &cancel;
+            let next_index = &next_index;
+            let servers = &servers;
+            let results = &results;
+            scope.spawn(move || {
+                thread::sleep(RANKING_STAGGER * worker_idx as u32);
+                loop {
+                    let idx = next_index.fetch_add(1, Ordering::AcqRel);
+                    if idx >= servers.len() {
+                        break;
+                    }
+                    let ping = ranking_ping(&servers[idx], cancel);
+                    if let Ok(mut slot) = results[idx].lock() {
+                        *slot = ping;
+                    }
+                }
+            });
+        }
     });
+    let mut ranked: Vec<RankedServer> = servers
+        .into_iter()
+        .zip(results)
+        .map(|(server, slot)| RankedServer {
+            server,
+            ping_ms: slot.into_inner().ok().flatten(),
+        })
+        .collect();
     ranked.sort_by_key(|entry| entry.ping_ms.unwrap_or(u32::MAX));
     ranked
+}
+
+/// Rejects loopback, private, link-local, multicast, unspecified, and local-domain
+/// hosts so an untrusted LibreSpeed list or tampered setting cannot trigger SSRF.
+fn is_public_speedtest_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.strip_suffix(".local").is_some()
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !v4.is_private()
+                    && !v4.is_loopback()
+                    && !v4.is_link_local()
+                    && !v4.is_broadcast()
+                    && !v4.is_documentation()
+                    && !v4.is_unspecified()
+                    && !v4.is_multicast()
+                    // Reject Carrier-Grade NAT (100.64.0.0/10) as well.
+                    && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+            }
+            std::net::IpAddr::V6(v6) => {
+                !v6.is_loopback()
+                    && !v6.is_unspecified()
+                    && !v6.is_multicast()
+                    // Reject Unique Local (fc00::/7) and Link-Local (fe80::/10).
+                    && (v6.segments()[0] & 0xfe00) != 0xfc00
+                    && (v6.segments()[0] & 0xffc0) != 0xfe80
+            }
+        };
+    }
+    lower.contains('.')
 }
 
 /// Fetches the LibreSpeed list and ranks it together with Cloudflare, so every

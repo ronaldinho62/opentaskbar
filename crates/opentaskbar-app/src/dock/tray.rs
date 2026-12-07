@@ -16,6 +16,7 @@ use opentaskbar_core::settings::DockSettings;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -25,11 +26,12 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWLP_USERDATA,
+    AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
     GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
+    SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER,
+    WS_EX_TOOLWINDOW,
 };
 
 use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
@@ -55,6 +57,87 @@ const APP_ROW_PIN_OFFSET: u32 = 1;
 const APP_ROW_STOP_OFFSET: u32 = 2;
 /// Offset of the graceful-close action within a row's id group.
 const APP_ROW_CLOSE_OFFSET: u32 = 3;
+
+struct ExternalMenuPlacementRequest {
+    pid: u32,
+    point: POINT,
+    existing_popup_hwnds: Vec<usize>,
+}
+
+#[derive(Default)]
+struct ExternalMenuPlacementState {
+    worker_running: bool,
+    pending: Option<ExternalMenuPlacementRequest>,
+}
+
+static EXTERNAL_MENU_PLACEMENT: Mutex<ExternalMenuPlacementState> =
+    Mutex::new(ExternalMenuPlacementState {
+        worker_running: false,
+        pending: None,
+    });
+
+#[must_use]
+fn should_place_external_popup(
+    candidate_hwnd: usize,
+    owner_pid: u32,
+    request_pid: u32,
+    existing_popup_hwnds: &[usize],
+) -> bool {
+    candidate_hwnd != 0
+        && owner_pid == request_pid
+        && !existing_popup_hwnds.contains(&candidate_hwnd)
+}
+
+fn queue_external_menu_placement(
+    state: &mut ExternalMenuPlacementState,
+    request: ExternalMenuPlacementRequest,
+) -> bool {
+    // Coalesce rapid requests to the latest clicked row; the pending slot stays bounded.
+    state.pending = Some(request);
+    if state.worker_running {
+        false
+    } else {
+        state.worker_running = true;
+        true
+    }
+}
+
+fn external_menu_placement_worker() {
+    loop {
+        let mut request = {
+            let mut state = EXTERNAL_MENU_PLACEMENT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(request) = state.pending.take() {
+                request
+            } else {
+                state.worker_running = false;
+                drop(state);
+                return;
+            }
+        };
+
+        let mut attempts = 0;
+        while attempts < 40 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let next_request = EXTERNAL_MENU_PLACEMENT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending
+                .take();
+            if let Some(next_request) = next_request {
+                request = next_request;
+                attempts = 0;
+                continue;
+            }
+
+            if try_place_external_menu_at(&request) {
+                break;
+            }
+            attempts += 1;
+        }
+    }
+}
 
 /// Pure id → `(row index, action offset)` decode for background-app rows.
 /// `None` for ids outside the row id space (footer buttons, native menu ids).
@@ -156,6 +239,175 @@ pub struct BackgroundApp {
     pub callback_message: u32,
     /// Notification icon protocol version (`0`, `3`, or `NOTIFYICON_VERSION_4`).
     pub tray_version: u32,
+}
+
+#[derive(Clone)]
+struct TrayFlyoutRow {
+    path: String,
+    app: Option<BackgroundApp>,
+    key: Option<String>,
+}
+
+struct TrayFlyoutSnapshot {
+    apps: Vec<BackgroundApp>,
+    rows: Vec<TrayFlyoutRow>,
+    icons: HashMap<String, FlyoutIcon>,
+}
+
+enum TrayDiscoveryState {
+    Loading,
+    Ready(TrayFlyoutSnapshot),
+    Failed,
+}
+
+struct TraySnapshotRequest {
+    pinned_paths: Vec<String>,
+    pins_in_flyout_only: bool,
+    state: Arc<Mutex<TrayDiscoveryState>>,
+    update: flyout::LiveUpdateHandle,
+}
+
+struct TraySnapshotWorkerState {
+    running: bool,
+    pending: Option<TraySnapshotRequest>,
+}
+
+struct TraySnapshotWorker {
+    state: Mutex<TraySnapshotWorkerState>,
+    ready: Condvar,
+}
+
+impl TraySnapshotWorker {
+    /// Stores `request` as the single pending item, replacing any request that
+    /// has not started yet. Returns whether this call is responsible for
+    /// spawning the worker and the request it superseded (if any).
+    fn enqueue(&self, request: TraySnapshotRequest) -> (bool, Option<TraySnapshotRequest>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let spawn = !state.running;
+        state.running = true;
+        (spawn, state.pending.replace(request))
+    }
+}
+
+static TRAY_SNAPSHOT_WORKER: OnceLock<TraySnapshotWorker> = OnceLock::new();
+
+fn tray_snapshot_worker() -> &'static TraySnapshotWorker {
+    TRAY_SNAPSHOT_WORKER.get_or_init(|| TraySnapshotWorker {
+        state: Mutex::new(TraySnapshotWorkerState {
+            running: false,
+            pending: None,
+        }),
+        ready: Condvar::new(),
+    })
+}
+
+fn mark_tray_request_failed(request: TraySnapshotRequest) {
+    *request
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = TrayDiscoveryState::Failed;
+    request.update.notify();
+}
+
+fn process_tray_snapshot_request(request: TraySnapshotRequest) {
+    if request.update.is_closed() {
+        return;
+    }
+    let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let apps = enumerate_background_apps();
+        let rows =
+            build_tray_flyout_rows(&apps, &request.pinned_paths, request.pins_in_flyout_only);
+        let paths: Vec<String> = rows.iter().map(|row| row.path.clone()).collect();
+        let icons = icon_cache::resolve_batch_raw(&paths)
+            .into_iter()
+            .filter_map(|(path, raw)| {
+                raw.map(|raw| {
+                    (
+                        path,
+                        FlyoutIcon {
+                            width: raw.width,
+                            height: raw.height,
+                            bgra: raw.pixels.to_vec(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        TrayFlyoutSnapshot { apps, rows, icons }
+    }));
+    let mut state = request
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *state = if let Ok(snapshot) = snapshot {
+        TrayDiscoveryState::Ready(snapshot)
+    } else {
+        opentaskbar_core::log::warn("Tray discovery worker panicked");
+        TrayDiscoveryState::Failed
+    };
+    drop(state);
+    request.update.notify();
+}
+
+fn tray_snapshot_worker_main(worker: &'static TraySnapshotWorker) {
+    loop {
+        let request = {
+            let mut state = worker
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while state.pending.is_none() {
+                state = worker
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            state.pending.take()
+        };
+        if let Some(request) = request {
+            process_tray_snapshot_request(request);
+        }
+    }
+}
+
+fn request_tray_snapshot(request: TraySnapshotRequest) -> bool {
+    let worker = tray_snapshot_worker();
+    let (spawn, superseded) = worker.enqueue(request);
+    if let Some(superseded) = superseded {
+        mark_tray_request_failed(superseded);
+    }
+    if !spawn {
+        worker.ready.notify_one();
+        return true;
+    }
+
+    let started = std::thread::Builder::new()
+        .name("opentaskbar-tray-snapshot".into())
+        .spawn(move || tray_snapshot_worker_main(worker));
+    match started {
+        Ok(_) => {
+            worker.ready.notify_one();
+            true
+        }
+        Err(error) => {
+            let failed = {
+                let mut state = worker
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.running = false;
+                state.pending.take()
+            };
+            opentaskbar_core::log::warn(format!("Tray discovery worker failed to start: {error}"));
+            if let Some(request) = failed {
+                mark_tray_request_failed(request);
+            }
+            false
+        }
+    }
 }
 
 fn process_image_path(pid: u32) -> Option<String> {
@@ -494,9 +746,6 @@ fn is_own_process_entry(
     is_own_process_name(exe_path)
 }
 
-/// Returns `true` for critical Windows system processes, Session 0 services,
-/// or OpenTaskbar itself so the Terminate button and `terminate_pid` never
-/// target them.
 #[must_use]
 fn is_protected_system_process(pid: u32, exe_path: &str) -> bool {
     if pid == 0 || pid == 4 || pid == std::process::id() || is_own_process(exe_path) {
@@ -1093,17 +1342,14 @@ fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Ve
     // icons, it is the authoritative source of currently registered tray icons
     // (preventing historical `NotifyIconSettings` entries for browsers, shells,
     // or non-tray background processes from appearing as phantom tray icons).
-    // We still merge promoted (`IsPromoted == 1`) interactive-session registry
-    // icons so elevated apps whose `TaskbarCreated` was blocked by UIPI stay visible.
+    // Merge the full interactive-session registry snapshot so running apps that
+    // missed `TaskbarCreated` remain visible even when Windows has not promoted them.
     if !live_apps.is_empty() {
-        let promoted_registry: Vec<TrayIconInfo> = tray_host::enumerate_tray_icons()
-            .into_iter()
-            .filter(|icon| icon.is_promoted)
-            .collect();
-        if promoted_registry.is_empty() {
+        let registry_icons = tray_host::enumerate_tray_icons();
+        if registry_icons.is_empty() {
             return live_apps;
         }
-        let mut reg_apps = merge_background_apps(promoted_registry, app_windows);
+        let mut reg_apps = merge_background_apps(registry_icons, app_windows);
         attach_hwnd_fallbacks_with_snapshot(&mut reg_apps, &windows, processes);
         let mut reg_apps =
             filter_and_deduplicate_live_apps(reg_apps, |path| Path::new(path).exists());
@@ -1482,7 +1728,7 @@ pub(super) fn show_pinned_app_menu(
             return false;
         }
         if forward_explorer_tray_menu(live_app) {
-            place_external_menu_at(placement.point);
+            place_external_menu_at(live_app.pid, placement.point, Vec::new());
             return false;
         }
     }
@@ -1535,8 +1781,8 @@ pub(super) fn show_pinned_app_menu(
     }
 
     // 3) External framework tray menus (Walk/Tailscale, Qt/OBS, Electron/Chromium).
-    if pid != 0 && post_walk_tray_context_menu(pid) {
-        place_external_menu_at(placement.point);
+    if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(pid) {
+        place_external_menu_at(pid, placement.point, existing_popup_hwnds);
         return false;
     }
     if pid != 0 && post_qt_tray_context_menu(pid, placement.point) {
@@ -1712,13 +1958,14 @@ const WALK_SINK_TRAY_MESSAGE: u32 = WM_USER + 3;
 /// older form that stores its `*NotifyIcon` in `GWLP_USERDATA` (ordinary walk
 /// windows leave it zero, so only the real owner is messaged — sending the
 /// message elsewhere would dereference a null NotifyIcon).
-fn post_walk_tray_context_menu(pid: u32) -> bool {
+fn post_walk_tray_context_menu(pid: u32) -> Option<Vec<usize>> {
     if pid == 0 {
-        return false;
+        return None;
     }
     struct Search {
         pid: u32,
-        posted: bool,
+        targets: Vec<(HWND, u32)>,
+        existing_popup_hwnds: Vec<usize>,
     }
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
         // SAFETY: EnumWindows invokes this synchronously while Search is alive;
@@ -1736,6 +1983,10 @@ fn post_walk_tray_context_menu(pid: u32) -> bool {
                 return 1;
             }
             let class = String::from_utf16_lossy(&class[..len as usize]);
+            if class == "#32768" {
+                search.existing_popup_hwnds.push(hwnd as usize);
+                return 1;
+            }
             let message = if class.contains("WalkNotifyIconSink") {
                 WALK_SINK_TRAY_MESSAGE
             } else if (class.contains("Walk_MainWindow_Class")
@@ -1746,47 +1997,115 @@ fn post_walk_tray_context_menu(pid: u32) -> bool {
             } else {
                 return 1;
             };
-            // Walk shows its menu with `SetForegroundWindow` first; grant the
-            // target the right to raise it before posting.
-            AllowSetForegroundWindow(search.pid);
-            if PostMessageW(hwnd, message, 0, WM_CONTEXTMENU as isize) != 0 {
-                search.posted = true;
-                return 0;
-            }
+            search.targets.push((hwnd, message));
             1
         }
     }
-    let mut search = Search { pid, posted: false };
+    let mut search = Search {
+        pid,
+        targets: Vec::new(),
+        existing_popup_hwnds: Vec::new(),
+    };
     // SAFETY: the callback only reads window data and writes to `search`.
     unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
-    search.posted
+    for (target, message) in search.targets {
+        let mut current_pid = 0;
+        unsafe { GetWindowThreadProcessId(target, &mut current_pid) };
+        if current_pid != pid {
+            continue;
+        }
+        // Walk shows its menu with `SetForegroundWindow` first; grant the target
+        // the right to raise it before posting.
+        unsafe { AllowSetForegroundWindow(pid) };
+        if unsafe { PostMessageW(target, message, 0, WM_CONTEXTMENU as isize) } != 0 {
+            return Some(search.existing_popup_hwnds);
+        }
+    }
+    None
 }
 
 /// Best-effort reposition of a just-opened external tray menu. Tailscale-style
 /// tray apps anchor their menu to the real tray icon, which OpenTaskBar has
 /// replaced and hidden, so it would otherwise pop up at the hidden tray corner.
 /// Move the shell popup so its bottom-left sits at the row that was clicked.
-fn place_external_menu_at(point: POINT) {
+fn place_external_menu_at(pid: u32, point: POINT, existing_popup_hwnds: Vec<usize>) {
+    let should_spawn = {
+        let mut state = EXTERNAL_MENU_PLACEMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue_external_menu_placement(
+            &mut state,
+            ExternalMenuPlacementRequest {
+                pid,
+                point,
+                existing_popup_hwnds,
+            },
+        )
+    };
+    if !should_spawn {
+        return;
+    }
+    if let Err(error) = std::thread::Builder::new()
+        .name("opentaskbar-tray-menu-placement".to_owned())
+        .spawn(external_menu_placement_worker)
+    {
+        {
+            let mut state = EXTERNAL_MENU_PLACEMENT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.worker_running = false;
+            state.pending = None;
+        }
+        opentaskbar_core::log::warn(format!(
+            "Could not start external tray menu placement: {error}"
+        ));
+    }
+}
+
+fn try_place_external_menu_at(request: &ExternalMenuPlacementRequest) -> bool {
     let class: Vec<u16> = "#32768".encode_utf16().chain(Some(0)).collect();
-    for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        // SAFETY: read-only lookup of the shell popup-menu class.
-        let menu = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    let mut after = std::ptr::null_mut();
+    loop {
+        // SAFETY: enumerate top-level shell popup-menu windows by class.
+        let menu = unsafe {
+            FindWindowExW(
+                std::ptr::null_mut(),
+                after,
+                class.as_ptr(),
+                std::ptr::null(),
+            )
+        };
         if menu.is_null() {
+            return false;
+        }
+        after = menu;
+        let mut owner_pid = 0;
+        // SAFETY: the HWND came from FindWindowExW and PID is a valid out parameter.
+        unsafe { GetWindowThreadProcessId(menu, &mut owner_pid) };
+        // SAFETY: `menu` is a live top-level HWND returned by FindWindowExW.
+        if unsafe { IsWindowVisible(menu) } == 0
+            || !should_place_external_popup(
+                menu as usize,
+                owner_pid,
+                request.pid,
+                &request.existing_popup_hwnds,
+            )
+        {
             continue;
         }
         let mut rc = RECT::default();
         // SAFETY: `rc` is a valid out parameter for the menu's live window.
         if unsafe { GetWindowRect(menu, &mut rc) } == 0 {
-            return;
+            return false;
         }
         let width = rc.right - rc.left;
         let height = rc.bottom - rc.top;
-        let monitor = crate::platform::win32::monitor_for_point_px(point.x, point.y);
-        let x = point.x.min(monitor.right - width).max(monitor.left);
-        let y = (point.y - height).max(monitor.top);
-        // SAFETY: moving the target's popup menu keeps its size and z-order.
-        unsafe {
+        let monitor =
+            crate::platform::win32::monitor_for_point_px(request.point.x, request.point.y);
+        let x = request.point.x.min(monitor.right - width).max(monitor.left);
+        let y = (request.point.y - height).max(monitor.top);
+        // SAFETY: moving the newly created target process popup keeps its size and z-order.
+        return unsafe {
             SetWindowPos(
                 menu,
                 std::ptr::null_mut(),
@@ -1794,10 +2113,9 @@ fn place_external_menu_at(point: POINT) {
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-        return;
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            ) != 0
+        };
     }
 }
 
@@ -1904,18 +2222,122 @@ fn stop_background_app(owner_hwnd: usize, app: &BackgroundApp) {
 
 /// Moves pinned rows to the front of the background-app menu. The sort is
 /// stable, so pinned and unpinned rows each keep their relative order.
-fn sort_pinned_rows_to_front(
-    rows: &mut [(String, Option<BackgroundApp>, Option<String>)],
-    pinned_paths: &[String],
-) {
-    rows.sort_by_key(|(path, _, key)| {
+fn sort_pinned_tray_rows_to_front(rows: &mut [TrayFlyoutRow], pinned_paths: &[String]) {
+    rows.sort_by_key(|row| {
         !pinned_paths.iter().any(|pin| {
-            tray_host::pin_key_matches_path(pin, path)
-                || key
+            tray_host::pin_key_matches_path(pin, &row.path)
+                || row
+                    .key
                     .as_deref()
                     .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
         })
     });
+}
+
+fn build_tray_flyout_rows(
+    apps: &[BackgroundApp],
+    pinned_paths: &[String],
+    pins_in_flyout_only: bool,
+) -> Vec<TrayFlyoutRow> {
+    let mut rows: Vec<TrayFlyoutRow> = apps
+        .iter()
+        .map(|app| TrayFlyoutRow {
+            path: app.exe_path.clone(),
+            app: Some(app.clone()),
+            key: app.key.clone(),
+        })
+        .collect();
+    for pin in pinned_paths {
+        let already_listed = rows.iter().any(|row| {
+            tray_host::pin_key_matches_path(pin, &row.path)
+                || row
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
+        });
+        if !already_listed && !pin.trim().is_empty() {
+            let path = tray_host::resolve_pin_path(pin).unwrap_or_else(|| pin.trim().to_owned());
+            if is_own_process(&path) {
+                continue;
+            }
+            rows.push(TrayFlyoutRow {
+                path,
+                app: None,
+                key: Some(pin.clone()),
+            });
+        }
+    }
+    if pins_in_flyout_only {
+        sort_pinned_tray_rows_to_front(&mut rows, pinned_paths);
+    }
+    rows
+}
+
+fn build_tray_flyout_spec(
+    snapshot: Option<&TrayFlyoutSnapshot>,
+    state: &TrayDiscoveryState,
+    pinned_paths: &[String],
+) -> FlyoutSpec {
+    let mut blocks = Vec::new();
+    let apps = snapshot.map_or(&[][..], |snapshot| snapshot.apps.as_slice());
+    if let Some(snapshot) = snapshot {
+        for (index, row) in snapshot.rows.iter().enumerate() {
+            let id = APP_ROW_ID_BASE + index as u32 * APP_ROW_ID_STRIDE;
+            let (open_id, pin_id, stop_id, _) = app_row_ids(id);
+            let has_process = row
+                .app
+                .as_ref()
+                .is_some_and(|app| !is_protected_system_process(app.pid, &app.exe_path));
+            let pinned = pinned_paths.iter().any(|pin| {
+                tray_host::pin_key_matches_path(pin, &row.path)
+                    || row
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
+            });
+            blocks.push(FlyoutBlock::AppRow {
+                id: open_id,
+                title: row
+                    .app
+                    .as_ref()
+                    .map_or_else(|| friendly_name(&row.path), |app| app.name.clone()),
+                icon: snapshot.icons.get(&row.path).cloned(),
+                pin_id,
+                pinned,
+                stop_id: has_process.then_some(stop_id),
+                close_id: None,
+            });
+        }
+    } else {
+        let note = match state {
+            TrayDiscoveryState::Loading => loc::t("QuickLoading"),
+            TrayDiscoveryState::Failed => loc::t("SystemDataUnavailable"),
+            TrayDiscoveryState::Ready(_) => loc::t("TrayEmpty"),
+        };
+        blocks.push(FlyoutBlock::Note(note));
+    }
+    if snapshot.is_some_and(|snapshot| snapshot.rows.is_empty()) {
+        blocks.push(FlyoutBlock::Note(loc::t("TrayEmpty")));
+    }
+    blocks.push(FlyoutBlock::Separator);
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        (1, loc::t("TaskManager"), false),
+        (2, loc::t("WindowsTray"), false),
+    ]));
+    let subtitle = snapshot.map(|_| {
+        if apps.len() == 1 {
+            loc::t("TrayAppsRunningOne")
+        } else {
+            loc::t_fmt("TrayAppsRunningMany", &[&apps.len().to_string()])
+        }
+    });
+    FlyoutSpec {
+        atmosphere: None,
+        title: loc::t("TrayApps"),
+        subtitle,
+        width_dips: 336.0,
+        blocks,
+    }
 }
 
 /// Opens our shared `DockFlyout` for Background Apps with icons, scroll overflow, and right-click menu.
@@ -1928,102 +2350,34 @@ pub(super) fn open_background_apps_flyout(
     edge: flyout::FlyoutEdge,
     pinned_paths: &[String],
 ) -> Option<(String, bool)> {
-    let apps = enumerate_background_apps();
-    // (displayed launch path, live app data, registry key) — pinned rows that
-    // are not in the registry snapshot are kept with their original pin key so
-    // unpinning still works after canonicalization.
-    let mut rows: Vec<(String, Option<BackgroundApp>, Option<String>)> = apps
-        .iter()
-        .map(|app| (app.exe_path.clone(), Some(app.clone()), app.key.clone()))
-        .collect();
-    for pin in pinned_paths {
-        let already_listed = rows.iter().any(|(path, _, key)| {
-            tray_host::pin_key_matches_path(pin, path)
-                || key
-                    .as_deref()
-                    .is_some_and(|key| tray_host::pin_keys_equal(pin, key))
-        });
-        if !already_listed && !pin.trim().is_empty() {
-            let path = tray_host::resolve_pin_path(pin).unwrap_or_else(|| pin.trim().to_owned());
-            if is_own_process(&path) {
-                continue;
-            }
-            rows.push((path, None, Some(pin.clone())));
-        }
+    let live_rows = Arc::new(Mutex::new(Vec::<TrayFlyoutRow>::new()));
+    let state = Arc::new(Mutex::new(TrayDiscoveryState::Loading));
+    let update = flyout::LiveUpdateHandle::new();
+    let pinned_paths = pinned_paths.to_vec();
+    let pins_in_flyout_only = tray_pins_in_flyout_only(settings);
+    flyout::set_next_live_update_handle(Some(update.clone()));
+    if !request_tray_snapshot(TraySnapshotRequest {
+        pinned_paths: pinned_paths.clone(),
+        pins_in_flyout_only,
+        state: state.clone(),
+        update: update.clone(),
+    }) {
+        *state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = TrayDiscoveryState::Failed;
+        update.notify();
     }
-    if tray_pins_in_flyout_only(settings) {
-        // Pinned rows lead the list (stable, so each group keeps its order).
-        sort_pinned_rows_to_front(&mut rows, pinned_paths);
-    }
-    let pinned_spec_for = |index: usize, path: &str| -> Option<&str> {
-        let key = rows.get(index).and_then(|(_, _, key)| key.as_deref());
+    let pinned_spec_for = |rows: &[TrayFlyoutRow], index: usize, path: &str| -> Option<String> {
+        let key = rows.get(index).and_then(|row| row.key.as_deref());
         pinned_paths
             .iter()
             .find(|pin| {
                 tray_host::pin_key_matches_path(pin, path)
                     || key.is_some_and(|key| tray_host::pin_keys_equal(pin, key))
             })
-            .map(String::as_str)
+            .cloned()
     };
-    let paths: Vec<String> = rows.iter().map(|(path, _, _)| path.clone()).collect();
-    let icon_map: HashMap<String, FlyoutIcon> = icon_cache::resolve_batch_raw(&paths)
-        .into_iter()
-        .filter_map(|(path, raw)| {
-            raw.map(|r| {
-                (
-                    path,
-                    FlyoutIcon {
-                        width: r.width,
-                        height: r.height,
-                        bgra: r.pixels.to_vec(),
-                    },
-                )
-            })
-        })
-        .collect();
-
-    let mut blocks = Vec::new();
-    if rows.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("TrayEmpty")));
-    } else {
-        for (i, (path, app, _)) in rows.iter().enumerate() {
-            let id = APP_ROW_ID_BASE + i as u32 * APP_ROW_ID_STRIDE;
-            let (open_id, pin_id, stop_id, _) = app_row_ids(id);
-            let has_process = app
-                .as_ref()
-                .is_some_and(|app| !is_protected_system_process(app.pid, &app.exe_path));
-            blocks.push(FlyoutBlock::AppRow {
-                id: open_id,
-                title: app
-                    .as_ref()
-                    .map_or_else(|| friendly_name(path), |app| app.name.clone()),
-                icon: icon_map.get(path).cloned(),
-                pin_id,
-                pinned: pinned_spec_for(i, path).is_some(),
-                // A background process need not own a window to be terminated.
-                stop_id: has_process.then_some(stop_id),
-                close_id: None,
-            });
-        }
-    }
-    blocks.push(FlyoutBlock::Separator);
-    blocks.push(FlyoutBlock::ButtonBar(vec![
-        (1, loc::t("TaskManager"), false),
-        (2, loc::t("WindowsTray"), false),
-    ]));
-
-    let subtitle = if apps.len() == 1 {
-        loc::t("TrayAppsRunningOne")
-    } else {
-        loc::t_fmt("TrayAppsRunningMany", &[&apps.len().to_string()])
-    };
-    let spec = FlyoutSpec {
-        atmosphere: None,
-        title: loc::t("TrayApps"),
-        subtitle: Some(subtitle),
-        width_dips: 336.0,
-        blocks,
-    };
+    let initial_spec = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, &pinned_paths);
 
     // A Pin/Unpin chosen from the native right-click menu is reported back to
     // the dock exactly like the row's pin button (same `(spec, add)` shape).
@@ -2032,7 +2386,11 @@ pub(super) fn open_background_apps_flyout(
         let Some((index, _)) = decode_app_row_id(id) else {
             return false;
         };
-        let Some((row_path, live_app, _)) = rows.get(index) else {
+        let rows = live_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(row) = rows.get(index) else {
             return false;
         };
         // A row inside the flyout is not on the dock pill: the native menu is
@@ -2043,11 +2401,13 @@ pub(super) fn open_background_apps_flyout(
         // SAFETY: `click_point` is a valid out parameter for the system cursor API.
         unsafe { GetCursorPos(&mut click_point) };
 
-        let exe_path = live_app
+        let exe_path = row
+            .app
             .as_ref()
-            .map_or(row_path.as_str(), |app| app.exe_path.as_str());
-        let live_hwnd = live_app.as_ref().map_or(0, |app| app.hwnd);
-        let pinned = pinned_spec_for(index, exe_path).is_some();
+            .map_or(row.path.as_str(), |app| app.exe_path.as_str());
+        let live_app = row.app.as_ref();
+        let live_hwnd = live_app.map_or(0, |app| app.hwnd);
+        let pinned = pinned_spec_for(&rows, index, exe_path).is_some();
 
         // 1) Real Windows notification-icon right-click protocol (exact owner
         // HWND, uID, uCallbackMessage, and version). Works natively for Steam,
@@ -2065,15 +2425,15 @@ pub(super) fn open_background_apps_flyout(
             // Store route; a community fallback when `live_tray` missed the icon).
             if forward_explorer_tray_menu(app) {
                 flyout::hold_external_context_menu();
-                place_external_menu_at(click_point);
+                place_external_menu_at(app.pid, click_point, Vec::new());
                 return false;
             }
 
             // 3) Framework fallbacks for apps whose `NIM_ADD` pre-dated the spy
             // and that ignored the startup `TaskbarCreated` broadcast.
-            if app.pid != 0 && post_walk_tray_context_menu(app.pid) {
+            if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(app.pid) {
                 flyout::hold_external_context_menu();
-                place_external_menu_at(click_point);
+                place_external_menu_at(app.pid, click_point, existing_popup_hwnds);
                 return false;
             }
             let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
@@ -2119,12 +2479,11 @@ pub(super) fn open_background_apps_flyout(
                 );
             }
             if outcome.toggle_pin {
-                let existing = pinned_spec_for(index, exe_path);
-                let pin_spec = existing.map_or_else(
-                    || canonical_row_pin_spec(live_app.as_ref(), exe_path),
-                    str::to_owned,
-                );
-                right_click_pin = Some((pin_spec, existing.is_none()));
+                let existing = pinned_spec_for(&rows, index, exe_path);
+                let was_pinned = existing.is_some();
+                let pin_spec =
+                    existing.unwrap_or_else(|| canonical_row_pin_spec(live_app, exe_path));
+                right_click_pin = Some((pin_spec, !was_pinned));
             }
             return false;
         }
@@ -2152,12 +2511,11 @@ pub(super) fn open_background_apps_flyout(
                 }
             }
             Some(2) => {
-                let existing = pinned_spec_for(index, exe_path);
-                let pin_spec = existing.map_or_else(
-                    || canonical_row_pin_spec(live_app.as_ref(), exe_path),
-                    str::to_owned,
-                );
-                right_click_pin = Some((pin_spec, existing.is_none()));
+                let existing = pinned_spec_for(&rows, index, exe_path);
+                let was_pinned = existing.is_some();
+                let pin_spec =
+                    existing.unwrap_or_else(|| canonical_row_pin_spec(live_app, exe_path));
+                right_click_pin = Some((pin_spec, !was_pinned));
                 return true;
             }
             Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, pid, exe_path) => {
@@ -2180,16 +2538,38 @@ pub(super) fn open_background_apps_flyout(
 
     // `FlyoutOptions::tray()` arms the #32768 retention hook so the target
     // application's native context menu can stay open over this flyout.
-    let action = flyout::show_flyout_interactive_with_options(
+    let live_state = state.clone();
+    let live_rows_for_update = live_rows.clone();
+    let live_pinned_paths = pinned_paths.clone();
+    let mut handle_live_update = move |_| {
+        let state = live_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let TrayDiscoveryState::Ready(snapshot) = &*state {
+            live_rows_for_update
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone_from(&snapshot.rows);
+            flyout::LiveOutcome::Update(build_tray_flyout_spec(
+                Some(snapshot),
+                &state,
+                &live_pinned_paths,
+            ))
+        } else {
+            flyout::LiveOutcome::Update(build_tray_flyout_spec(None, &state, &live_pinned_paths))
+        }
+    };
+    let action = flyout::show_flyout_interactive_live_with_options(
         "tray",
         owner_hwnd,
         is_dark,
         anchor_center_x_px,
         anchor_bottom_y_px,
-        spec,
+        initial_spec,
         Some(&mut handle_right_click),
         BorderStyle::from_menu_settings(is_dark, settings),
         FlyoutOptions::tray().with_edge(edge),
+        &mut handle_live_update,
     );
     // A Pin/Unpin from the row's native right-click menu takes precedence over
     // the primary (left-click) action, matching the row pin button's outcome.
@@ -2201,7 +2581,13 @@ pub(super) fn open_background_apps_flyout(
         Some(FlyoutAction::Primary(2)) => opentaskbar_shell::taskbar::open_tray_overflow(),
         Some(FlyoutAction::Primary(id)) if id >= APP_ROW_ID_BASE => {
             let (index, action) = decode_app_row_id(id)?;
-            if let Some((path, app, _)) = rows.get(index) {
+            let rows = live_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(row) = rows.get(index) {
+                let path = row.path.as_str();
+                let app = row.app.as_ref();
                 match action {
                     APP_ROW_OPEN_OFFSET => {
                         if let Some(app) = app {
@@ -2211,12 +2597,11 @@ pub(super) fn open_background_apps_flyout(
                         }
                     }
                     APP_ROW_PIN_OFFSET => {
-                        let existing = pinned_spec_for(index, path);
-                        let pin_spec = existing.map_or_else(
-                            || canonical_row_pin_spec(app.as_ref(), path),
-                            str::to_owned,
-                        );
-                        return Some((pin_spec, existing.is_none()));
+                        let existing = pinned_spec_for(&rows, index, path);
+                        let was_pinned = existing.is_some();
+                        let pin_spec =
+                            existing.unwrap_or_else(|| canonical_row_pin_spec(app, path));
+                        return Some((pin_spec, !was_pinned));
                     }
                     APP_ROW_STOP_OFFSET => {
                         // Force-terminate: the restored "stop" pill on each row
@@ -2240,9 +2625,9 @@ mod tests;
 #[cfg(test)]
 mod tray_fix_tests {
     use super::{
-        AppRowMenu, BackgroundApp, TrayIconInfo, app_row_menu, apply_promoted_tray_import,
-        collect_promoted_pins, filter_and_deduplicate_live_apps, sort_pinned_rows_to_front,
-        tray_pins_in_flyout_only,
+        AppRowMenu, BackgroundApp, TrayFlyoutRow, TrayIconInfo, app_row_menu,
+        apply_promoted_tray_import, collect_promoted_pins, filter_and_deduplicate_live_apps,
+        sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
 
@@ -2345,21 +2730,29 @@ mod tray_fix_tests {
             "guid:6d809377-6af0-444b-8957-a3773f02200e".to_owned(),
         ];
         let mut rows = vec![
-            (r"C:\Apps\Alpha.exe".to_owned(), None, None),
-            (
-                r"C:\Apps\Beta.exe".to_owned(),
-                None,
-                Some(pinned[0].clone()),
-            ),
-            (r"C:\Apps\Gamma.exe".to_owned(), None, None),
-            (
-                r"C:\Apps\Delta.exe".to_owned(),
-                None,
-                Some(pinned[1].clone()),
-            ),
+            TrayFlyoutRow {
+                path: r"C:\Apps\Alpha.exe".to_owned(),
+                app: None,
+                key: None,
+            },
+            TrayFlyoutRow {
+                path: r"C:\Apps\Beta.exe".to_owned(),
+                app: None,
+                key: Some(pinned[0].clone()),
+            },
+            TrayFlyoutRow {
+                path: r"C:\Apps\Gamma.exe".to_owned(),
+                app: None,
+                key: None,
+            },
+            TrayFlyoutRow {
+                path: r"C:\Apps\Delta.exe".to_owned(),
+                app: None,
+                key: Some(pinned[1].clone()),
+            },
         ];
-        sort_pinned_rows_to_front(&mut rows, &pinned);
-        let paths: Vec<&str> = rows.iter().map(|(path, _, _)| path.as_str()).collect();
+        sort_pinned_tray_rows_to_front(&mut rows, &pinned);
+        let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
         // Stable sort: Beta (path pin) and Delta (key pin) lead in their
         // original relative order; Alpha and Gamma follow unchanged.
         assert_eq!(

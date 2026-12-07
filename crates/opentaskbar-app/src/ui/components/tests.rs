@@ -509,9 +509,12 @@ fn slider_step_mapping_is_monotonic_and_bounded() {
 
 #[test]
 fn button_size_metrics_preserve_exact_tiers_and_monotonic_scale() {
+    let _font_lock = crate::design::fonts::lock_font_size();
+    crate::design::fonts::set_font_size(13.0);
     let default = super::ButtonSize::Default.metrics();
     let card = super::ButtonSize::Card.metrics();
     let compact = super::ButtonSize::Compact.metrics();
+    let dialog = super::ButtonSize::Dialog.metrics();
 
     assert_eq!(default.px, 12.0);
     assert_eq!(default.py, 7.0);
@@ -536,6 +539,12 @@ fn button_size_metrics_preserve_exact_tiers_and_monotonic_scale() {
         compact.min_height(),
         Some(crate::design::fonts::control_min_height(24.0, 10.5, 3.0))
     );
+
+    assert_eq!(dialog.px, 12.0);
+    assert_eq!(dialog.py, 14.0);
+    assert_eq!(dialog.radius, 10.0);
+    assert_eq!(dialog.font_size, 12.0);
+    assert_eq!(dialog.min_height(), Some(48.0));
 
     assert!(default.radius > card.radius && card.radius > compact.radius);
     assert!(default.font_size > card.font_size && card.font_size > compact.font_size);

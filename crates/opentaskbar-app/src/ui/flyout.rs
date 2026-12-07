@@ -1,6 +1,6 @@
 //! Shared reference parity `DockFlyout` window rendered with Slate Neutral + Aurora design tokens.
 //!
-//! Used across Background Apps (System Tray), Folder Stacks, App Groups, and all 23 Dock Widgets.
+//! Used across Background Apps (System Tray), Folder Stacks, App Groups, and the catalog widgets.
 //! Supports:
 //! - Exact `DockFlyout.cs` visuals (`#252B37` dark / `#FFFFFF` light, `14px` padding, 190ms ease-out)
 //! - In-place live interactive updates (`show_flyout_live`) for Calendar month/year navigation,
@@ -49,6 +49,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LEFT,
     VK_MBUTTON, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
+use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
@@ -57,10 +58,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
     SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW,
     ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WindowFromPoint,
+    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WindowFromPoint,
 };
 
 use super::menu::BorderStyle;
@@ -89,6 +90,12 @@ thread_local! {
     static ACTIVE_FLYOUT_HWND: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
 }
 
+/// Returns `true` while a modal flyout is active on the dock's UI thread.
+#[must_use]
+pub(crate) fn is_active_flyout_open() -> bool {
+    !ACTIVE_FLYOUT_HWND.get().is_null()
+}
+
 /// Ends the current modal flyout on the dock's UI thread.
 pub(crate) fn dismiss_active_flyout() {
     let hwnd = ACTIVE_FLYOUT_HWND.replace(std::ptr::null_mut());
@@ -106,6 +113,7 @@ mod spec;
 
 pub use self::input::*;
 pub use self::layout::*;
+pub(crate) use self::layout::{paragraph_height_px, text_area_height_px};
 pub use self::model::*;
 pub use self::render::*;
 pub use self::spec::*;

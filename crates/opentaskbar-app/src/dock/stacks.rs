@@ -282,8 +282,15 @@ impl StackRowIds {
 }
 
 pub enum StackHydrationMsg {
-    Snapshot(Vec<layout::StackEntry>),
+    Snapshot(Option<Vec<layout::StackEntry>>),
     Icons(HashMap<String, (u32, u32, Vec<u8>)>),
+}
+
+#[derive(Clone, Copy)]
+pub enum StackEntriesState<'a> {
+    Loading,
+    Ready(&'a [layout::StackEntry]),
+    Unreadable,
 }
 
 pub fn flyout_icon_from_tuple((width, height, bgra): (u32, u32, Vec<u8>)) -> FlyoutIcon {
@@ -297,19 +304,25 @@ pub fn flyout_icon_from_tuple((width, height, bgra): (u32, u32, Vec<u8>)) -> Fly
 pub fn build_stack_flyout_spec(
     label: &str,
     path: &str,
-    entries: Option<&[layout::StackEntry]>,
+    state: StackEntriesState<'_>,
     resolved_icons: &HashMap<String, FlyoutIcon>,
     row_ids: &mut StackRowIds,
 ) -> FlyoutSpec {
-    let mut blocks = Vec::with_capacity(entries.map_or(3, |list| list.len() + 3));
-    match entries {
-        None => {
-            blocks.push(FlyoutBlock::Note(loc::t("AiUsageStatusLoading")));
+    let mut blocks = Vec::with_capacity(match state {
+        StackEntriesState::Ready(list) => list.len() + 3,
+        StackEntriesState::Loading | StackEntriesState::Unreadable => 3,
+    });
+    match state {
+        StackEntriesState::Loading => {
+            blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
         }
-        Some([]) => {
+        StackEntriesState::Unreadable => {
+            blocks.push(FlyoutBlock::Note(loc::t("SystemDataUnavailable")));
+        }
+        StackEntriesState::Ready([]) => {
             blocks.push(FlyoutBlock::Note(loc::t("StackEmpty")));
         }
-        Some(shown) => {
+        StackEntriesState::Ready(shown) => {
             for entry in shown {
                 let icon = resolved_icons
                     .get(&entry.path)

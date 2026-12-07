@@ -156,11 +156,50 @@ fn spawn_command_checked(program: &str, path: &Path) -> std::io::Result<()> {
 impl SettingsView {
     pub(crate) fn widget_summary(&self, id: &str) -> Option<String> {
         match id {
+            "worldclock" => {
+                let codes: Vec<&str> = widgets::telemetry::tracked_world_cities(&self.settings)
+                    .into_iter()
+                    .take(5)
+                    .map(|c| c.code)
+                    .collect();
+                Some(codes.join(" · "))
+            }
+            "awake" => Some(format!(
+                "{} · {}",
+                widgets::awake::duration_label(u64::from(self.settings.awake_default_minutes)),
+                loc::t(if self.settings.awake_keep_display {
+                    "AwakeKeepDisplay"
+                } else {
+                    "AwakeSystemOnly"
+                })
+            )),
+            "calendar" => Some(
+                if widgets::telemetry::has_dpapi_secret(
+                    widgets::telemetry::CALENDAR_ICS_URL_SECRET_KEY,
+                ) {
+                    loc::t("CalendarUrlSaved")
+                } else if !self.settings.calendar_ics_path.trim().is_empty() {
+                    std::path::Path::new(self.settings.calendar_ics_path.trim())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map_or_else(
+                            || self.settings.calendar_ics_path.trim().to_owned(),
+                            str::to_owned,
+                        )
+                } else {
+                    loc::t("CalendarConfigure")
+                },
+            ),
             "prayer" => Some(if self.settings.prayer_city.is_empty() {
                 loc::t("PrayerChooseCity")
             } else {
                 self.settings.prayer_city.clone()
             }),
+            "markets" => {
+                let sym =
+                    widgets::telemetry::MarketSymbol::parse(&self.settings.markets_primary_symbol);
+                Some(sym.display_ticker().to_owned())
+            }
             "clock" => Some(format!(
                 "{} · {}",
                 short_clock_format_label(&loc::t(if self.settings.clock_24_hour {
@@ -222,14 +261,47 @@ impl SettingsView {
             } else {
                 format!("≤ {}%", self.settings.wireless_battery_low_threshold)
             }),
+            "brightness" => self
+                .settings
+                .brightness_unison()
+                .then(|| loc::t("BrightnessLinked")),
             id if id.starts_with("aiusage_") => {
-                let probe = widgets::telemetry::ai_auth_probe(id);
+                let probe = self.cached_ai_auth_probe(id);
                 Some(if probe.env_override {
                     loc::t("AiUsageEnvActive")
                 } else if probe.has_token {
                     loc::t("AiUsageAccountConnected")
                 } else {
                     loc::t("AiUsageAccountSignInRequired")
+                })
+            }
+            id if widgets::telemetry::analytics_provider_meta(id).is_some() => {
+                let has_key = widgets::telemetry::analytics_has_api_key(id);
+                if id == "dev_plausible" {
+                    let site = widgets::telemetry::plausible_site_id(&self.settings);
+                    Some(match (has_key, site.is_empty()) {
+                        (true, false) => format!("{site} · {}", loc::t("AnalyticsStatusConnected")),
+                        (true, true) => loc::t("AnalyticsSiteMissing"),
+                        (false, false) => format!("{site} · {}", loc::t("AnalyticsApiKeyMissing")),
+                        (false, true) => loc::t("AnalyticsApiKeyMissing"),
+                    })
+                } else {
+                    Some(if has_key {
+                        loc::t("AnalyticsStatusConnected")
+                    } else {
+                        loc::t("AnalyticsApiKeyMissing")
+                    })
+                }
+            }
+            "social_youtube" => {
+                let channel = self.settings.youtube_channel_id.trim();
+                let has_key = widgets::telemetry::has_dpapi_secret(
+                    widgets::telemetry::SOCIAL_YOUTUBE_SECRET_KEY,
+                );
+                Some(if !channel.is_empty() && has_key {
+                    channel.to_owned()
+                } else {
+                    loc::t("SocialStatusConfigure")
                 })
             }
             _ => None,

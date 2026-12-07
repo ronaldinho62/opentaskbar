@@ -12,7 +12,7 @@ These rules apply to all automated contributors and all changes in this reposito
 
 - Fetch the latest upstream state before starting. Read relevant code, tests, repository instructions and overlapping PRs before editing.
 - Use a dedicated branch, worktree and isolated Cargo target directory for each independent task. Never modify another agent's worktree, stash, branch or build outputs.
-- For one-shot agent builds, tests, checks and clippy runs, set `CARGO_INCREMENTAL=0`. Those runs never reuse incremental state, and the per-worktree `incremental/` caches otherwise grow without bound.
+- Incremental compilation is disabled in `.cargo/config.toml` (`build.incremental = false`) so one-shot agent builds, tests, checks and clippy runs never grow per-worktree `incremental/` caches. Do not override it with `CARGO_INCREMENTAL=1`.
 - Before removing your worktree, run `cargo xtask target gc --yes` (or `cargo clean`) while no Cargo build is running. Do not delete another agent's target or incremental cache.
 - Never create temporary files in the repository root. Use ignored directories such as `tmp/`, `.tmp/`, `build/`, `dist/`, `.cache/` or `logs/` as appropriate; follow existing repository conventions.
 - Never discard unrelated changes, force-push shared branches, or use destructive cleanup commands. Remove only your own clean worktree after verifying its changes are integrated and cleanup is authorized.

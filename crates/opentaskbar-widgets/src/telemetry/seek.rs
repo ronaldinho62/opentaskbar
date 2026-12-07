@@ -81,6 +81,15 @@ impl SeekCoalescer {
                 .is_some_and(|at| now.saturating_duration_since(at) >= SEEK_INTERVAL)
     }
 
+    /// Clears pending and in-flight coalescing state on track or player switches so a leftover
+    /// scrub target from Track A can never be dispatched onto Track B.
+    pub fn reset(&mut self) {
+        self.in_flight = false;
+        self.pending = None;
+        self.dispatched_at = None;
+        self.last_target = None;
+    }
+
     fn start(&mut self, target: f64, now: Instant) -> Option<f64> {
         self.in_flight = true;
         self.dispatched_at = Some(now);

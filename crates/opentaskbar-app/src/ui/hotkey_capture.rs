@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, RegisterWindowMessageW, SendNotifyMessageW, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    HWND_BROADCAST, PostMessageW, RegisterWindowMessageW, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
     WM_NCDESTROY, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
@@ -92,9 +92,10 @@ fn capture_message_id() -> u32 {
 pub fn notify_dock(suspend: bool) {
     let msg = capture_message_id();
     if msg != 0 {
-        // SAFETY: asynchronous broadcast of a registered window message; never blocks the UI thread.
+        // SAFETY: `PostMessageW` is always asynchronous, even to same-thread
+        // windows, so it never re-enters GPUI's `AppCell` borrow during capture.
         unsafe {
-            SendNotifyMessageW(HWND_BROADCAST, msg, usize::from(suspend), 0);
+            PostMessageW(HWND_BROADCAST, msg, usize::from(suspend), 0);
         }
     }
 }

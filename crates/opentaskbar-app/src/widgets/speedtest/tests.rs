@@ -295,8 +295,26 @@ fn ranking_puts_unreachable_servers_last() {
     // listener accepts the connect from its backlog.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
     let port = listener.local_addr().expect("local address").port();
-    let unreachable = ranked("Nowhere", "192.0.2.1:9", None).server;
-    let reachable = ranked("Here", &format!("127.0.0.1:{port}"), None).server;
+    let unreachable = SpeedTestServer {
+        name: "Nowhere".to_owned(),
+        kind: ServerKind::LibreSpeed,
+        host: "192.0.2.1".to_owned(),
+        port: 9,
+        secure: true,
+        download_path: "/garbage.php".to_owned(),
+        upload_path: "/empty.php".to_owned(),
+        entry: None,
+    };
+    let reachable = SpeedTestServer {
+        name: "Here".to_owned(),
+        kind: ServerKind::LibreSpeed,
+        host: "127.0.0.1".to_owned(),
+        port,
+        secure: true,
+        download_path: "/garbage.php".to_owned(),
+        upload_path: "/empty.php".to_owned(),
+        entry: None,
+    };
     let ranked = rank_by_ping(vec![unreachable.clone(), reachable.clone()]);
     let order: Vec<_> = ranked
         .iter()
@@ -328,7 +346,12 @@ fn librespeed_entries_build_request_paths() {
     let servers = parse_librespeed_servers(
         r#"[
             {"name":"Frankfurt","server":"//fra.example.net/","dlURL":"garbage.php","ulURL":"empty.php"},
-            {"name":"Nested","server":"http://speed.example.org:8080/ls/","dlURL":"backend/garbage.php","ulURL":"backend/empty.php"},
+            {"name":"Nested","server":"https://speed.example.org:8443/ls/","dlURL":"backend/garbage.php","ulURL":"backend/empty.php"},
+            {"name":"Insecure","server":"http://speed.example.org:8080/ls/","dlURL":"backend/garbage.php","ulURL":"backend/empty.php"},
+            {"name":"Loopback","server":"https://127.0.0.1/","dlURL":"garbage.php","ulURL":"empty.php"},
+            {"name":"Metadata","server":"https://169.254.169.254/","dlURL":"garbage.php","ulURL":"empty.php"},
+            {"name":"Private","server":"https://192.168.1.1/","dlURL":"garbage.php","ulURL":"empty.php"},
+            {"name":"Localhost","server":"https://localhost/","dlURL":"garbage.php","ulURL":"empty.php"},
             {"name":"","server":"https://broken.example/","dlURL":"garbage.php","ulURL":"empty.php"},
             {"name":"No url"}
         ]"#,
@@ -340,7 +363,7 @@ fn librespeed_entries_build_request_paths() {
     assert_eq!(fra.download_request(), "/garbage.php?ckSize=25");
     assert_eq!(fra.upload_path, "/empty.php");
     let nested = &servers[1];
-    assert_eq!((nested.port, nested.secure), (8080, false));
+    assert_eq!((nested.port, nested.secure), (8443, true));
     assert_eq!(
         nested.download_request(),
         "/ls/backend/garbage.php?ckSize=25"

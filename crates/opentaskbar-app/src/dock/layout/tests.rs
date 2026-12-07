@@ -71,6 +71,59 @@ fn side_edges_swap_along_and_cross_axes() {
 }
 
 #[test]
+fn dock_axis_maps_main_and_cross_geometry_to_client_rectangles() {
+    let horizontal = axis_for_edge(DockEdge::Bottom);
+    assert_eq!(horizontal.main_coordinate(12.0, 34.0), 12.0);
+    assert_eq!(
+        horizontal.rect(10.0, 20.0, 30.0, 40.0),
+        (10.0, 20.0, 30.0, 40.0)
+    );
+    assert_eq!(horizontal.main_span((10.0, 20.0, 30.0, 40.0)), (10.0, 30.0));
+    assert_eq!(
+        horizontal.cross_span((10.0, 20.0, 30.0, 40.0)),
+        (20.0, 40.0)
+    );
+
+    for edge in [DockEdge::Left, DockEdge::Right] {
+        let vertical = axis_for_edge(edge);
+        assert_eq!(vertical.main_coordinate(12.0, 34.0), 34.0);
+        assert_eq!(
+            vertical.rect(10.0, 20.0, 30.0, 40.0),
+            (20.0, 10.0, 40.0, 30.0)
+        );
+        assert_eq!(vertical.main_span((20.0, 10.0, 40.0, 30.0)), (10.0, 30.0));
+        assert_eq!(vertical.cross_span((20.0, 10.0, 40.0, 30.0)), (20.0, 40.0));
+    }
+}
+
+#[test]
+fn vertical_widget_cells_keep_the_reference_38_by_60_dip_geometry() {
+    let left = widget_chip_rects_for_axis(
+        DockAxis::Vertical,
+        (24.0, 0.0, 64.0),
+        38.0,
+        6.0,
+        None,
+        1.0,
+        [60.0, 60.0].into_iter(),
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(left, [(13.0, 24.0, 51.0, 84.0), (13.0, 90.0, 51.0, 150.0)]);
+
+    let right = widget_chip_rects_for_axis(
+        DockAxis::Vertical,
+        (24.0, 100.0, 64.0),
+        38.0,
+        6.0,
+        None,
+        1.0,
+        [60.0].into_iter(),
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(right, [(113.0, 24.0, 151.0, 84.0)]);
+}
+
+#[test]
 fn bottom_edge_stays_bottom_and_honours_position() {
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
@@ -1107,6 +1160,45 @@ fn keyboard_navigation_and_hover_panel_policy() {
 }
 
 #[test]
+fn keyboard_content_focus_follows_mixed_order_and_skips_shell_controls() {
+    let make = |item, token: &str| ContentCell {
+        item,
+        token: token.to_owned(),
+        rect: (0.0, 0.0, 40.0, 40.0),
+        axis: DockAxis::Horizontal,
+    };
+    let cells = [
+        make(ContentItem::Start, "start"),
+        make(ContentItem::App(0), "app:one"),
+        make(ContentItem::Widget(0), "widget:clock"),
+        make(ContentItem::Stack(0), "stack:documents"),
+        make(ContentItem::Tray, "tray-group"),
+    ];
+
+    assert_eq!(next_keyboard_focus_cell_index(&cells, None, false), Some(1));
+    assert_eq!(
+        next_keyboard_focus_cell_index(&cells, Some("app:one"), false),
+        Some(2)
+    );
+    assert_eq!(
+        next_keyboard_focus_cell_index(&cells, Some("widget:clock"), false),
+        Some(3)
+    );
+    assert_eq!(
+        next_keyboard_focus_cell_index(&cells, Some("stack:documents"), true),
+        Some(2)
+    );
+    assert_eq!(
+        next_keyboard_focus_cell_index(&cells, Some("stack:documents"), false),
+        None
+    );
+    assert_eq!(
+        next_keyboard_focus_cell_index(&cells, Some("app:removed"), false),
+        Some(1)
+    );
+}
+
+#[test]
 fn overlap_scan_throttle_decision_table() {
     let now = Instant::now();
     // With no prior scan the first request (dirty or the initial periodic
@@ -1590,6 +1682,61 @@ fn wheel_direction_and_step_match_reference() {
 }
 
 #[test]
+fn keyboard_scroll_reveals_the_focused_rect_and_clamps_to_the_range() {
+    assert_eq!(
+        scroll_offset_for_visible_rect(30.0, 100.0, 40.0, 60.0, 30.0, 70.0),
+        30.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(30.0, 100.0, 20.0, 40.0, 30.0, 70.0),
+        20.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(30.0, 100.0, 60.0, 90.0, 30.0, 70.0),
+        50.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(5.0, 100.0, 20.0, 40.0, 30.0, 70.0),
+        0.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(95.0, 100.0, 160.0, 180.0, 30.0, 70.0),
+        100.0
+    );
+}
+
+#[test]
+fn keyboard_focus_uses_the_shared_scroll_range_at_reference_dock_widths() {
+    assert_eq!(
+        scroll_offset_for_visible_rect(0.0, 0.0, 430.0, 490.0, 0.0, 497.0),
+        0.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(0.0, 0.0, 315.0, 355.0, 0.0, 355.0),
+        0.0
+    );
+    let offset = scroll_offset_for_visible_rect(0.0, 260.0, 450.0, 496.0, 0.0, 236.0);
+    assert_eq!(offset, 260.0);
+    assert_eq!((450.0 - offset, 496.0 - offset), (190.0, 236.0));
+}
+
+#[test]
+fn keyboard_scroll_keeps_the_current_offset_for_invalid_or_empty_geometry() {
+    assert_eq!(
+        scroll_offset_for_visible_rect(35.0, 100.0, f32::NAN, 50.0, 0.0, 80.0),
+        35.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(35.0, 100.0, 20.0, 50.0, 80.0, 80.0),
+        35.0
+    );
+    assert_eq!(
+        scroll_offset_for_visible_rect(35.0, 0.0, 20.0, 50.0, 0.0, 80.0),
+        0.0
+    );
+}
+
+#[test]
 fn content_alignment_and_gesture_toggles_are_decided_by_policy() {
     assert_eq!(
         content_alignment_offset(500.0, 300.0, DockContentAlignment::Left),
@@ -1849,6 +1996,7 @@ fn mixed_content_order_preserves_width_and_reserved_start() {
         item,
         token: token.to_owned(),
         rect: (left, 0.0, left + width, 40.0),
+        axis: DockAxis::Horizontal,
     };
     let cells = vec![
         make(ContentItem::App(0), "app:a", 0.0, 40.0),
@@ -1877,6 +2025,7 @@ fn partial_order_places_new_apps_and_folders_before_widgets() {
         item,
         token: token.to_owned(),
         rect: (left, 0.0, left + 40.0, 40.0),
+        axis: DockAxis::Horizontal,
     };
     let cells = vec![
         make(ContentItem::App(0), "exe:a.exe", 0.0),
@@ -1904,6 +2053,7 @@ fn custom_mixed_order_survives_new_items_and_legacy_app_tokens() {
         item,
         token: token.to_owned(),
         rect: (left, 0.0, left + 40.0, 40.0),
+        axis: DockAxis::Horizontal,
     };
     let cells = vec![
         make(ContentItem::App(0), "exe:a.exe", 0.0),
@@ -2083,12 +2233,15 @@ fn widget_order_is_canonical_and_case_insensitive() {
 
 #[test]
 fn quick_settings_has_four_equal_zones_with_the_chevron_last() {
-    assert_eq!(quick_settings_zone(0.0, 120.0), 0);
-    assert_eq!(quick_settings_zone(31.0, 120.0), 1);
-    assert_eq!(quick_settings_zone(61.0, 120.0), 2);
-    assert_eq!(quick_settings_zone(91.0, 120.0), 3);
-    assert_eq!(quick_settings_zone(500.0, 120.0), 3);
-    assert_eq!(quick_settings_zone(-5.0, 120.0), 0);
+    assert_eq!(quick_settings_zone(0.0, 216.0), 0);
+    assert_eq!(quick_settings_zone(20.0, 216.0), 0);
+    assert_eq!(quick_settings_zone(54.0, 216.0), 1);
+    assert_eq!(quick_settings_zone(85.0, 216.0), 2);
+    assert_eq!(quick_settings_zone(112.0, 216.0), 3);
+    assert_eq!(quick_settings_zone(145.0, 216.0), 4);
+    assert_eq!(quick_settings_zone(185.0, 216.0), 5);
+    assert_eq!(quick_settings_zone(500.0, 216.0), 5);
+    assert_eq!(quick_settings_zone(-5.0, 216.0), 0);
 }
 
 #[test]
@@ -2415,6 +2568,7 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
         item,
         token: token.to_owned(),
         rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
     };
     let ordered = |cells, saved: &[&str]| {
         let saved: Vec<String> = saved.iter().map(|token| (*token).to_owned()).collect();
@@ -2435,13 +2589,25 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
         ["widget:Clock", "tray-group", "widget:Audio"]
     );
 
-    // Without the token the group joins the end of the resolved order.
+    // Without a saved group position, an unlisted widget joins before the tray.
     let cells = vec![
         cell(ContentItem::Widget(0), "widget:Clock", 0.0),
         cell(ContentItem::Tray, TRAY_GROUP_TOKEN, 10.0),
+        cell(ContentItem::Widget(1), "widget:Audio", 20.0),
     ];
     assert_eq!(
         ordered(cells, &["widget:Clock"]),
-        ["widget:Clock", "tray-group"]
+        ["widget:Clock", "widget:Audio", "tray-group"]
     );
+}
+
+#[test]
+fn urgent_window_snapshots_force_a_fresh_pass() {
+    assert_eq!(window_snapshot_max_age(true), None);
+    assert_eq!(
+        window_snapshot_max_age(false),
+        Some(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE)
+    );
+    // A shared pass must stay well inside one poll interval.
+    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < WINDOW_SNAPSHOT_MIN_INTERVAL);
 }

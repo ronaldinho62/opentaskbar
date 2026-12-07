@@ -318,8 +318,22 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
     };
     let phase_glyph = if is_break { 0xE708 } else { 0xE7C8 };
 
+    let focus_mood = if session.running {
+        if is_break {
+            crate::dock::dynamic_island::FocusMood::Break
+        } else {
+            crate::dock::dynamic_island::FocusMood::Focusing
+        }
+    } else if session.remaining_secs < phase_mins * 60 {
+        crate::dock::dynamic_island::FocusMood::Paused
+    } else {
+        crate::dock::dynamic_island::FocusMood::Idle
+    };
+
     FlyoutSpec {
-        atmosphere: None,
+        atmosphere: Some(crate::dock::dynamic_island::SurfaceAtmosphere::Focus(
+            focus_mood,
+        )),
         title: String::new(),
         subtitle: None,
         width_dips: 316.0,

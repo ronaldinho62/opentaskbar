@@ -55,7 +55,7 @@ env:
 
 jobs:
   locale-parity:
-    name: Locale key parity (14 languages)
+    name: Locale key parity (15 languages)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

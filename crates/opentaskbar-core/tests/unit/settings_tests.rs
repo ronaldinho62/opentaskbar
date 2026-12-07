@@ -110,7 +110,24 @@ fn defaults_match_reference() {
     assert!(!s.oled_auto_on_night_light);
     assert!(!s.ambient_mode_enabled);
     assert_eq!(s.animation_fps_cap, 0);
+    assert!(s.command_palette_compat_enabled);
     assert!(s.validate().is_empty(), "{:?}", s.validate());
+}
+
+#[test]
+fn command_palette_compat_defaults_true_and_round_trips() {
+    let legacy: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(legacy.command_palette_compat_enabled);
+
+    let disabled: DockSettings =
+        serde_json::from_str(r#"{"CommandPaletteCompatEnabled": false}"#).unwrap();
+    assert!(!disabled.command_palette_compat_enabled);
+
+    let serialized = serde_json::to_value(&disabled).unwrap();
+    assert_eq!(
+        serialized["CommandPaletteCompatEnabled"],
+        serde_json::Value::Bool(false)
+    );
 }
 
 #[test]
@@ -828,6 +845,36 @@ fn save_writes_reference_aliases_next_to_canonical_keys() {
 }
 
 #[test]
+fn density_scope_global_ignores_overrides_and_per_widget_uses_them() {
+    let mut settings = DockSettings {
+        global_widget_density: WidgetDensityMode::Full,
+        widget_density_overrides: BTreeMap::from([(
+            "Clock".to_owned(),
+            WidgetDensityMode::Compact,
+        )]),
+        ..DockSettings::default()
+    };
+    assert!(settings.widget_density_per_widget());
+    assert_eq!(
+        settings.resolve_widget_density("Clock"),
+        WidgetDensityMode::Compact
+    );
+
+    settings.set_widget_density_per_widget(false);
+    assert_eq!(
+        settings.resolve_widget_density("Clock"),
+        WidgetDensityMode::Full
+    );
+
+    settings.set_widget_density_per_widget(true);
+    assert_eq!(
+        settings.resolve_widget_density("Clock"),
+        WidgetDensityMode::Compact
+    );
+    assert!(!DockSettings::default().widget_density_per_widget());
+}
+
+#[test]
 fn save_canonicalizes_repairable_settings_before_validating() {
     let dir = temp_dir("cfg-canonicalize-before-validate");
     let path = dir.join("settings.json");
@@ -1345,13 +1392,305 @@ fn canonicalize_placements_preserves_recent_alias_updates() {
 }
 
 #[test]
-fn retired_agent_monitor_id_is_not_a_supported_widget() {
-    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 36);
-    assert_eq!(CATALOG_WIDGET_COUNT, 34);
+fn local_productivity_widgets_are_supported_and_retired_ids_stay_rejected() {
+    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 67);
+    assert_eq!(CATALOG_WIDGET_COUNT, 65);
+    assert!(is_supported_widget_id("Calendar"));
+    assert!(is_supported_widget_id("calendar"));
+    assert!(is_supported_widget_id("Privacy"));
+    assert!(is_supported_widget_id("privacy"));
+    assert!(is_supported_widget_id("Kick"));
+    assert!(is_supported_widget_id("kick"));
 
-    for retired in ["Clipboard", "FileShelf", "Todo", "AiAgents", "agents"] {
+    for id in [
+        "QuickNotes",
+        "Todo",
+        "FileDrop",
+        "ClipboardHistory",
+        "Currency",
+        "Crypto",
+        "StockMarket",
+        "GitStatus",
+        "GitHubActivity",
+        "Email",
+    ] {
+        assert!(is_supported_widget_id(id), "{id}");
+    }
+    assert_eq!(
+        canonical_builtin_widget_id("quicknotes"),
+        Some("QuickNotes")
+    );
+    assert_eq!(canonical_builtin_widget_id("todo"), Some("Todo"));
+    assert_eq!(canonical_builtin_widget_id("filedrop"), Some("FileDrop"));
+    assert_eq!(canonical_builtin_widget_id("currency"), Some("Currency"));
+
+    for retired in ["Clipboard", "FileShelf", "Tasks", "AiAgents", "agents"] {
         assert!(!is_supported_widget_id(retired), "{retired}");
     }
+    for analytics in ["DevPlausible", "DevDataFast", "DevDub"] {
+        assert!(is_supported_widget_id(analytics), "{analytics}");
+    }
+}
+
+#[test]
+fn analytics_widget_ids_and_plausible_site_id_round_trip_and_normalize() {
+    assert_eq!(canonical_widget_setting_id("dev_plausible"), "DevPlausible");
+    assert_eq!(canonical_widget_setting_id("plausible"), "DevPlausible");
+    assert_eq!(canonical_widget_setting_id("dev_datafast"), "DevDataFast");
+    assert_eq!(canonical_widget_setting_id("datafast"), "DevDataFast");
+    assert_eq!(canonical_widget_setting_id("dev_dub"), "DevDub");
+    assert_eq!(canonical_widget_setting_id("dub"), "DevDub");
+
+    assert_eq!(
+        DockSettings::normalize_plausible_site_id("  HTTPS://Example.COM/blog?ref=1  "),
+        "example.com"
+    );
+    assert_eq!(
+        DockSettings::normalize_plausible_site_id("http://sub.site.io."),
+        "sub.site.io"
+    );
+    assert_eq!(
+        DockSettings::normalize_plausible_site_id("bad domain name"),
+        ""
+    );
+
+    let mut settings = DockSettings::default();
+    // Default analytics widgets are opt-in (disabled) and site_id is omitted when empty.
+    assert!(!settings.is_widget_enabled("dev_plausible"));
+    assert!(!settings.is_widget_enabled("dev_datafast"));
+    assert!(!settings.is_widget_enabled("dev_dub"));
+    let default_json = serde_json::to_string(&settings).unwrap();
+    assert!(!default_json.contains("PlausibleSiteId"));
+
+    // Snake_case alias deserializes cleanly.
+    let loaded: DockSettings =
+        serde_json::from_str(r#"{"plausible_site_id": "docs.opentaskbar.dev"}"#).unwrap();
+    assert_eq!(loaded.plausible_site_id, "docs.opentaskbar.dev");
+    assert_eq!(loaded.validate(), [] as [&str; 0]);
+
+    // Invalid hand-edited values are flagged by validation.
+    settings.plausible_site_id = "bad\nvalue".to_owned();
+    assert!(settings.validate().contains(&"PlausibleSiteIdInvalid"));
+}
+
+#[test]
+fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.email_client_id(), "");
+    assert_eq!(settings.email_refresh_minutes(), 5);
+    assert_eq!(settings.email_credential_revision(), 0);
+
+    settings.set_email_client_id("A0B1C2D3-E4F5-6789-ABCD-0123456789EF".to_owned());
+    assert_eq!(
+        settings.email_client_id(),
+        "a0b1c2d3-e4f5-6789-abcd-0123456789ef"
+    );
+    settings.set_email_client_id("not-a-guid".to_owned());
+    assert_eq!(
+        settings.email_client_id(),
+        "a0b1c2d3-e4f5-6789-abcd-0123456789ef"
+    );
+
+    settings.set_email_refresh_minutes(1);
+    assert_eq!(settings.email_refresh_minutes(), 5);
+    settings.set_email_refresh_minutes(60);
+    assert_eq!(settings.email_refresh_minutes(), 60);
+    settings.mark_email_credentials_changed();
+    assert_eq!(settings.email_credential_revision(), 1);
+    settings.clear_email_client_id();
+    assert_eq!(settings.email_client_id(), "");
+}
+
+#[test]
+fn brightness_widget_id_canonicalizes_to_the_catalog_spelling() {
+    assert!(is_supported_widget_id("Brightness"));
+    assert!(is_supported_widget_id("brightness"));
+    assert_eq!(
+        canonical_builtin_widget_id("brightness"),
+        Some("Brightness")
+    );
+    assert_eq!(
+        canonical_builtin_widget_id("BRIGHTNESS"),
+        Some("Brightness")
+    );
+    // The catalog order keeps the brightness card right after Audio.
+    let audio = SUPPORTED_WIDGET_IDS
+        .iter()
+        .position(|id| *id == "Audio")
+        .expect("Audio is a supported widget");
+    assert_eq!(SUPPORTED_WIDGET_IDS[audio + 1], "Brightness");
+}
+
+#[test]
+fn brightness_settings_defaults_clamping_and_round_trip() {
+    let mut settings = DockSettings::default();
+
+    // Factory defaults: unison off, percentage shown, wheel on, 5% steps.
+    assert!(!settings.brightness_unison());
+    assert!(settings.brightness_show_percent());
+    assert!(settings.brightness_wheel_enabled());
+    assert_eq!(settings.brightness_wheel_step(), 5);
+    assert_eq!(DockSettings::BRIGHTNESS_WHEEL_STEP_DEFAULT, 5);
+    assert_eq!(DockSettings::BRIGHTNESS_WHEEL_STEP_MIN, 1);
+    assert_eq!(DockSettings::BRIGHTNESS_WHEEL_STEP_MAX, 10);
+
+    // A legacy settings file without the keys keeps the defaults.
+    let legacy: DockSettings = serde_json::from_str("{}").expect("empty legacy JSON parses");
+    assert!(!legacy.brightness_unison());
+    assert!(legacy.brightness_show_percent());
+    assert!(legacy.brightness_wheel_enabled());
+    assert_eq!(legacy.brightness_wheel_step(), 5);
+
+    settings.set_brightness_unison(true);
+    settings.set_brightness_show_percent(false);
+    settings.set_brightness_wheel_enabled(false);
+    settings.set_brightness_wheel_step(3);
+
+    // Out-of-range wheel steps clamp to 1..=10.
+    settings.set_brightness_wheel_step(0);
+    assert_eq!(settings.brightness_wheel_step(), 1);
+    settings.set_brightness_wheel_step(99);
+    assert_eq!(settings.brightness_wheel_step(), 10);
+
+    // The typed accessors persist through the `extra` map under the exact
+    // canonical key names used by the reference build.
+    let json = serde_json::to_string(&settings).expect("serialize settings");
+    assert!(json.contains("\"BrightnessUnison\":true"));
+    assert!(json.contains("\"BrightnessShowPercent\":false"));
+    assert!(json.contains("\"BrightnessWheelEnabled\":false"));
+    assert!(json.contains("\"BrightnessWheelStep\":10"));
+    let reloaded: DockSettings = serde_json::from_str(&json).expect("deserialize settings");
+    assert!(reloaded.brightness_unison());
+    assert!(!reloaded.brightness_show_percent());
+    assert!(!reloaded.brightness_wheel_enabled());
+    assert_eq!(reloaded.brightness_wheel_step(), 10);
+}
+
+#[test]
+fn social_youtube_widget_settings_default_empty_canonicalize_and_validate() {
+    let mut s = DockSettings::default();
+    assert_eq!(s.youtube_channel_id, "");
+    assert!(!s.is_widget_enabled("social_youtube"));
+    assert_eq!(
+        canonical_widget_setting_id("social_youtube"),
+        "SocialYouTube"
+    );
+    assert_eq!(canonical_widget_setting_id("youtube"), "SocialYouTube");
+    assert!(is_supported_widget_id("SocialYouTube"));
+
+    s.set_widget_enabled("social_youtube", true);
+    s.youtube_channel_id = "@OpenTaskbar".to_owned();
+    assert!(s.validate().is_empty(), "{:?}", s.validate());
+
+    let encoded = serde_json::to_value(&s).unwrap();
+    assert_eq!(encoded["YoutubeChannelId"], "@OpenTaskbar");
+    let decoded: DockSettings = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded.youtube_channel_id, "@OpenTaskbar");
+
+    let mut oversized = DockSettings {
+        youtube_channel_id: "a".repeat(129),
+        ..Default::default()
+    };
+    let errs = oversized.validate();
+    assert!(errs.contains(&"YouTubeChannelIdTooLong"), "{errs:?}");
+    oversized.youtube_channel_id.clear();
+    assert_eq!(oversized.validate(), Vec::<&str>::new());
+}
+
+#[test]
+fn awake_widget_id_and_settings_default_normalize_and_round_trip() {
+    assert!(is_supported_widget_id("Awake"));
+    assert!(is_supported_widget_id("awake"));
+    assert_eq!(canonical_widget_setting_id("awake"), "Awake");
+    assert_eq!(canonical_builtin_widget_id(" AWAKE "), Some("Awake"));
+
+    let defaults = DockSettings::default();
+    assert!(defaults.awake_keep_display);
+    assert_eq!(defaults.awake_default_minutes, AWAKE_DEFAULT_MINUTES);
+    assert_eq!(AWAKE_DEFAULT_MINUTES, 60);
+    assert!(AWAKE_DURATION_PRESETS.contains(&0), "indefinite preset");
+
+    let dir = temp_dir("cfg-awake");
+    let path = dir.join("settings.json");
+    let s = DockSettings {
+        awake_keep_display: false,
+        awake_default_minutes: 0,
+        ..DockSettings::default()
+    };
+    save_to(&path, &s).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"AwakeKeepDisplay\": false"), "{raw}");
+    assert!(raw.contains("\"AwakeDefaultMinutes\": 0"), "{raw}");
+    let loaded = load_from(&path);
+    assert!(!loaded.awake_keep_display);
+    assert_eq!(loaded.awake_default_minutes, 0);
+
+    // An unknown imported duration falls back to the default preset instead of
+    // rejecting the whole file.
+    std::fs::write(
+        &path,
+        raw.replace("\"AwakeDefaultMinutes\": 0", "\"AwakeDefaultMinutes\": 7"),
+    )
+    .unwrap();
+    let repaired = load_from(&path);
+    assert_eq!(repaired.awake_default_minutes, AWAKE_DEFAULT_MINUTES);
+    assert!(!repaired.awake_keep_display);
+
+    let mut corrupted = DockSettings {
+        awake_default_minutes: 45,
+        ..DockSettings::default()
+    };
+    corrupted.normalize_awake_fields();
+    assert_eq!(corrupted.awake_default_minutes, AWAKE_DEFAULT_MINUTES);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finance_widget_ids_and_settings_validation() {
+    for (snake, pascal) in [
+        ("fin_total_revenue", "FinTotalRevenue"),
+        ("fin_stripe", "FinStripe"),
+        ("fin_polar", "FinPolar"),
+        ("fin_lemon_squeezy", "FinLemonSqueezy"),
+        ("fin_paddle", "FinPaddle"),
+        ("fin_gumroad", "FinGumroad"),
+        ("fin_dodo", "FinDodo"),
+        ("fin_shopify", "FinShopify"),
+    ] {
+        assert_eq!(canonical_widget_setting_id(snake), pascal);
+        assert!(is_supported_widget_id(pascal));
+    }
+
+    let mut s = DockSettings::default();
+    assert_eq!(s.finance_monthly_goal_usd, 15_000.0);
+    assert_eq!(s.shopify_store_domain, "");
+    assert_eq!(s.validate(), [] as [&str; 0]);
+
+    s.finance_monthly_goal_usd = 0.0;
+    assert!(s.validate().contains(&"FinanceMonthlyGoalOutOfRange"));
+    s.finance_monthly_goal_usd = f64::NAN;
+    assert!(s.validate().contains(&"FinanceMonthlyGoalOutOfRange"));
+    s.finance_monthly_goal_usd = 25_000.0;
+
+    assert_eq!(
+        normalize_shopify_store_domain("  HTTPS://My-Store.myshopify.com/  "),
+        "my-store.myshopify.com"
+    );
+    assert!(is_valid_shopify_store_domain("my-store.myshopify.com"));
+    assert!(!is_valid_shopify_store_domain(
+        "http://my-store.myshopify.com"
+    ));
+    assert!(!is_valid_shopify_store_domain("evil.example.com"));
+    assert!(!is_valid_shopify_store_domain("sub.my-store.myshopify.com"));
+    assert!(!is_valid_shopify_store_domain(
+        "my-store.myshopify.com/admin"
+    ));
+    assert!(!is_valid_shopify_store_domain("-bad.myshopify.com"));
+
+    s.shopify_store_domain = "http://bad.myshopify.com".to_owned();
+    assert!(s.validate().contains(&"ShopifyStoreDomainInvalid"));
+    s.shopify_store_domain = "my-store.myshopify.com".to_owned();
+    assert_eq!(s.validate(), [] as [&str; 0]);
 }
 
 #[test]
@@ -1393,10 +1732,42 @@ fn extra_backed_feature_settings_defaults_clamping_and_round_trip() {
 
     assert!(s.shelf_enabled());
     assert_eq!(s.shelf_max_items(), 16);
+    assert!(s.shelf_confirm_clear());
+
+    assert_eq!(s.currency_base(), "USD");
+    assert_eq!(s.currency_quote(), "TRY");
+    assert_eq!(s.currency_refresh_minutes(), 30);
+    assert!(s.currency_show_change());
+    s.set_currency_base(" eur ".to_owned());
+    s.set_currency_quote("gbp".to_owned());
+    s.set_currency_refresh_minutes(5);
+    s.set_currency_show_change(false);
+    assert_eq!(s.currency_base(), "EUR");
+    assert_eq!(s.currency_quote(), "GBP");
+    assert_eq!(s.currency_refresh_minutes(), 15);
+    assert!(!s.currency_show_change());
+    s.set_currency_base("U$D".to_owned());
+    assert_eq!(s.currency_base(), "USD");
+    s.set_currency_refresh_minutes(1000);
+    assert_eq!(s.currency_refresh_minutes(), 120);
 
     assert!(!s.clipboard_history_enabled());
-    assert_eq!(s.clipboard_max_items(), 15);
+    assert_eq!(s.clipboard_max_items(), 50);
     assert!(s.clipboard_ignore_sensitive());
+    assert_eq!(s.clipboard_retention_days(), 7);
+    assert!(s.clipboard_excluded_apps().is_empty());
+
+    s.set_clipboard_max_items(500);
+    assert_eq!(s.clipboard_max_items(), 50);
+    s.set_clipboard_retention_days(0);
+    assert_eq!(s.clipboard_retention_days(), 1);
+    s.set_clipboard_excluded_apps(vec![
+        "chrome.exe".to_owned(),
+        "Chrome.exe".to_owned(),
+        r"C:\\Apps\\browser.exe".to_owned(),
+        "editor.exe".to_owned(),
+    ]);
+    assert_eq!(s.clipboard_excluded_apps(), ["chrome.exe", "editor.exe"]);
 
     assert!(s.smart_ocr_enabled());
     assert!(s.quick_screenshot_enabled());
@@ -1500,6 +1871,7 @@ fn extra_backed_feature_settings_defaults_clamping_and_round_trip() {
 
     s.set_shelf_enabled(false);
     s.set_shelf_max_items(24);
+    s.set_shelf_confirm_clear(false);
 
     s.set_clipboard_history_enabled(true);
     s.set_clipboard_max_items(30);
@@ -1571,6 +1943,7 @@ fn extra_backed_feature_settings_defaults_clamping_and_round_trip() {
 
     assert!(!reloaded.shelf_enabled());
     assert_eq!(reloaded.shelf_max_items(), 24);
+    assert!(!reloaded.shelf_confirm_clear());
 
     assert!(reloaded.clipboard_history_enabled());
     assert_eq!(reloaded.clipboard_max_items(), 30);
@@ -1608,6 +1981,111 @@ fn extra_backed_feature_settings_defaults_clamping_and_round_trip() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn crypto_settings_validate_watchlist_quote_refresh_and_period() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH"]);
+    assert_eq!(settings.crypto_quote(), "USD");
+    assert_eq!(settings.crypto_refresh_minutes(), 5);
+    assert_eq!(settings.crypto_period_hours(), 24);
+
+    settings.set_crypto_watchlist(vec![
+        " btc ".to_owned(),
+        "eth".to_owned(),
+        "BTC".to_owned(),
+        "not-a-coin".to_owned(),
+    ]);
+    settings.set_crypto_quote(" eur ".to_owned());
+    settings.set_crypto_refresh_minutes(1);
+    settings.set_crypto_period_hours(168);
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH"]);
+    assert_eq!(settings.crypto_quote(), "EUR");
+    assert_eq!(settings.crypto_refresh_minutes(), 5);
+    assert_eq!(settings.crypto_period_hours(), 168);
+
+    settings.set_crypto_watchlist(Vec::new());
+    settings.set_crypto_quote("unsupported".to_owned());
+    settings.set_crypto_refresh_minutes(1_000);
+    settings.set_crypto_period_hours(48);
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH"]);
+    assert_eq!(settings.crypto_quote(), "USD");
+    assert_eq!(settings.crypto_refresh_minutes(), 60);
+    assert_eq!(settings.crypto_period_hours(), 24);
+}
+
+#[test]
+fn stock_market_settings_normalize_values_and_track_credential_changes() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.stock_market_symbol(), "MSFT");
+    assert_eq!(settings.stock_market_exchange(), "NASDAQ");
+    assert_eq!(settings.stock_market_refresh_minutes(), 15);
+    assert_eq!(settings.stock_market_period(), StockMarketPeriod::Day);
+    assert_eq!(settings.stock_market_credential_revision(), 0);
+
+    settings.set_stock_market_symbol(" brk.b ".to_owned());
+    settings.set_stock_market_exchange("nyse arca".to_owned());
+    settings.set_stock_market_refresh_minutes(30);
+    settings.set_stock_market_period(StockMarketPeriod::Year);
+    settings.mark_stock_market_credentials_changed();
+    assert_eq!(settings.stock_market_symbol(), "BRK.B");
+    assert_eq!(settings.stock_market_exchange(), "NYSE ARCA");
+    assert_eq!(settings.stock_market_refresh_minutes(), 30);
+    assert_eq!(settings.stock_market_period(), StockMarketPeriod::Year);
+    assert_eq!(settings.stock_market_credential_revision(), 1);
+
+    settings.set_stock_market_symbol("BRK/B".to_owned());
+    settings.set_stock_market_exchange("OTC".to_owned());
+    settings.set_stock_market_refresh_minutes(1);
+    assert_eq!(settings.stock_market_symbol(), "BRK.B");
+    assert_eq!(settings.stock_market_exchange(), "NASDAQ");
+    assert_eq!(settings.stock_market_refresh_minutes(), 15);
+}
+
+#[test]
+fn git_status_settings_normalize_refresh_and_keep_local_repository_path() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.git_status_repo_path(), "");
+    assert_eq!(settings.git_status_refresh_seconds(), 30);
+    assert!(settings.git_status_show_branch());
+    assert!(settings.git_status_show_changes());
+
+    settings.set_git_status_repo_path(" C:\\repos\\OpenTaskbar ".to_owned());
+    settings.set_git_status_refresh_seconds(120);
+    settings.set_git_status_show_branch(false);
+    settings.set_git_status_show_changes(false);
+    assert_eq!(settings.git_status_repo_path(), "C:\\repos\\OpenTaskbar");
+    assert_eq!(settings.git_status_refresh_seconds(), 120);
+    assert!(!settings.git_status_show_branch());
+    assert!(!settings.git_status_show_changes());
+
+    settings.set_git_status_refresh_seconds(1);
+    assert_eq!(settings.git_status_refresh_seconds(), 15);
+}
+
+#[test]
+fn github_activity_settings_validate_repository_and_track_credentials() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.github_activity_repository(), "");
+    assert_eq!(settings.github_activity_refresh_minutes(), 5);
+    assert!(settings.github_activity_review_alerts());
+    assert_eq!(settings.github_activity_credential_revision(), 0);
+
+    settings.set_github_activity_repository(" alztrk/OpenTaskbar ".to_owned());
+    settings.set_github_activity_refresh_minutes(15);
+    settings.set_github_activity_review_alerts(false);
+    settings.mark_github_activity_credentials_changed();
+    assert_eq!(settings.github_activity_repository(), "alztrk/OpenTaskbar");
+    assert_eq!(settings.github_activity_refresh_minutes(), 15);
+    assert!(!settings.github_activity_review_alerts());
+    assert_eq!(settings.github_activity_credential_revision(), 1);
+
+    settings.set_github_activity_repository("owner/../repo?state=all".to_owned());
+    settings.set_github_activity_refresh_minutes(1);
+    assert_eq!(settings.github_activity_repository(), "alztrk/OpenTaskbar");
+    assert_eq!(settings.github_activity_refresh_minutes(), 5);
+    assert!(normalized_github_repository("owner/repo+filter").is_none());
 }
 
 #[test]

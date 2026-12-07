@@ -1736,7 +1736,7 @@ pub fn compute_window_rect_with(
         // Side docks: the strip length runs along Y, thickness along X. Height is content
         // driven (`ResizeSideDockToContent`); width keeps the magnification headroom.
         let side_profile = effective.size_profile(settings);
-        let side_h = settings.dock_custom_width_dips.unwrap_or_else(|| {
+        let natural_side_h = effective.live_rest_content_dips.unwrap_or_else(|| {
             layout::side_dock_height_dips(
                 slot_count + 3,
                 side_profile.cell + slot_gap(settings),
@@ -1745,6 +1745,14 @@ pub fn compute_window_rect_with(
                 monitor.height() as f32 / dpi - 24.0,
             )
         });
+        let available_side_h = (monitor.height() as f32 / dpi - 24.0).max(1.0);
+        let side_h = settings
+            .dock_custom_width_dips
+            .unwrap_or(natural_side_h)
+            .clamp(
+                (layout::MIN_CELL_SIZE_DIPS * 2.0).min(available_side_h),
+                available_side_h,
+            );
         let cross = if magnification_expands_dock(settings) {
             side_profile.shelf
         } else {

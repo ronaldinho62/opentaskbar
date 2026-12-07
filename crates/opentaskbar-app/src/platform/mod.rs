@@ -6,13 +6,15 @@
 //! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
 pub use opentaskbar_platform::{
-    core_audio, cursor_auth, explorer_tray, http, hud_monitor, icon_pack, json_ext, jumplist,
-    live_tray, logon_task, notification_listener, pins, privacy_dots, radio, render_mode,
+    brightness, core_audio, cursor_auth, explorer_tray, http, hud_monitor, icon_pack, json_ext,
+    jumplist, live_tray, logon_task, notification_listener, pins, privacy_dots, radio, render_mode,
     shell_files, shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
     taskbar_pin_monitor, toast, tray_host, win32_ex, win32_helpers, wireless_battery,
 };
 
+pub mod command_bridge;
 pub mod gpu_preference;
+pub mod launcher_compat;
 
 pub mod country_city {
     pub use opentaskbar_platform::country_city::*;
@@ -42,5 +44,6 @@ pub mod icon_cache {
 
 pub mod theme_packs;
 pub mod update;
+pub mod uri_protocol;
 pub mod volume_watch;
 pub mod win32;

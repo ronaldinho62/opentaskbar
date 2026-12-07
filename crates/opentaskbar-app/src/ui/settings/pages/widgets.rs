@@ -99,6 +99,186 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = Vec::new();
 
+        let active_widgets: Vec<_> = widgets::active_widgets(&self.settings)
+            .into_iter()
+            .filter(|widget| {
+                matches!(self.widget_category, "All" | "Active")
+                    || self.widget_category == widget.category
+            })
+            .collect();
+        if !active_widgets.is_empty() {
+            let placement_rows = active_widgets
+                .iter()
+                .map(|widget| {
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8A1}"),
+                        widgets::widget_name(widget.id),
+                        loc::t("DynamicIslandWidgetLocationDescription"),
+                        self.render_widget_placement_dropdown(
+                            format!("widget-placement-{}", widget.id),
+                            widget.id,
+                            t,
+                            cx,
+                        ),
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            out.push(
+                section_card(t, loc::t("DynamicIslandWidgetLocation"), placement_rows)
+                    .into_any_element(),
+            );
+        }
+
+        if !active_widgets.is_empty() {
+            let per_widget = self.settings.widget_density_per_widget();
+            let scope = segmented_track(
+                t,
+                vec![
+                    segmented_item(
+                        "widget-density-scope-general",
+                        t,
+                        loc::t("General"),
+                        !per_widget,
+                        cx.listener(|this, _, _, cx| {
+                            if this.settings.widget_density_per_widget() {
+                                this.settings.set_widget_density_per_widget(false);
+                                this.auto_save(cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                    segmented_item(
+                        "widget-density-scope-per-widget",
+                        t,
+                        loc::t("WidgetDensityPerWidget"),
+                        per_widget,
+                        cx.listener(|this, _, _, cx| {
+                            if !this.settings.widget_density_per_widget() {
+                                this.settings.set_widget_density_per_widget(true);
+                                this.auto_save(cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                ],
+            );
+            let mut density_rows: Vec<AnyElement> = vec![
+                setting_row_desc(
+                    t,
+                    Some("\u{E8B0}"),
+                    loc::t("WidgetDensity"),
+                    loc::t("SettingDescWidgetDensityScope"),
+                    scope,
+                )
+                .into_any_element(),
+            ];
+            if per_widget {
+                for widget in &active_widgets {
+                    density_rows.push(
+                        setting_row_desc(
+                            t,
+                            Some("\u{E80A}"),
+                            widgets::widget_name(widget.id),
+                            loc::t("SettingDescWidgetDensity"),
+                            self.render_widget_density_dropdown(widget.id, t, cx),
+                        )
+                        .into_any_element(),
+                    );
+                }
+            } else {
+                let density_opts: Vec<DropdownOption> = [
+                    (WidgetDensityMode::Auto, loc::t("WidgetDensityAuto")),
+                    (WidgetDensityMode::Compact, loc::t("WidgetDensityCompact")),
+                    (WidgetDensityMode::Full, loc::t("WidgetDensityFull")),
+                ]
+                .into_iter()
+                .map(|(mode, label)| {
+                    let entity = cx.entity().downgrade();
+                    DropdownOption {
+                        label: SharedString::from(label),
+                        flag_path: None,
+                        glyph: None,
+                        selected: self.settings.global_widget_density == mode,
+                        on_select: std::rc::Rc::new(move |_win, app| {
+                            let _ = entity.update(app, |this, cx| {
+                                this.open_dropdown = None;
+                                this.settings.global_widget_density = mode;
+                                this.auto_save(cx);
+                            });
+                        }),
+                    }
+                })
+                .collect();
+                density_rows.push(self.target_row(
+                    "WidgetDensityCompact",
+                    t,
+                    Some("\u{E80A}"),
+                    loc::t("General"),
+                    self.make_dropdown("widget-density", t, density_opts, cx),
+                ));
+            }
+
+            let trigger_opts: Vec<DropdownOption> = [
+                (
+                    opentaskbar_core::settings::WidgetFlyoutTrigger::Click,
+                    loc::t("WidgetFlyoutTriggerClick"),
+                ),
+                (
+                    opentaskbar_core::settings::WidgetFlyoutTrigger::Hover,
+                    loc::t("WidgetFlyoutTriggerHover"),
+                ),
+            ]
+            .into_iter()
+            .map(|(mode, label)| {
+                let entity = cx.entity().downgrade();
+                DropdownOption {
+                    label: SharedString::from(label),
+                    flag_path: None,
+                    glyph: None,
+                    selected: self.settings.widget_flyout_trigger == mode,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            this.settings.widget_flyout_trigger = mode;
+                            this.auto_save(cx);
+                        });
+                    }),
+                }
+            })
+            .collect();
+            density_rows.push(
+                setting_row_desc(
+                    t,
+                    Some("\u{E8B0}"),
+                    loc::t("WidgetFlyoutTrigger"),
+                    loc::t("SettingDescWidgetFlyoutTrigger"),
+                    self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
+                )
+                .into_any_element(),
+            );
+            let shrink_priority = self.number_stepper(
+                "shrink-priority",
+                t,
+                self.settings.shrink_priority_bias(),
+                -10,
+                10,
+                |s| s.shrink_priority_bias(),
+                |s, value| s.set_shrink_priority_bias(value),
+                cx,
+            );
+            density_rows.push(self.target_row_desc(
+                "ShrinkPriority",
+                t,
+                Some("\u{E80A}"),
+                loc::t("ShrinkPriority"),
+                loc::t("ShrinkPriorityDesc"),
+                shrink_priority,
+            ));
+            out.push(section_card(t, loc::t("WidgetDensity"), density_rows).into_any_element());
+        }
+
         for &cat in widgets::WIDGET_CATEGORIES.iter() {
             if !matches!(self.widget_category, "All" | "Active") && self.widget_category != cat {
                 continue;
@@ -177,102 +357,6 @@ impl SettingsView {
             return out;
         }
 
-        let density_opts: Vec<DropdownOption> = [
-            (WidgetDensityMode::Auto, loc::t("WidgetDensityAuto")),
-            (WidgetDensityMode::Compact, loc::t("WidgetDensityCompact")),
-            (WidgetDensityMode::Full, loc::t("WidgetDensityFull")),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            let entity = cx.entity().downgrade();
-            DropdownOption {
-                label: SharedString::from(label),
-                flag_path: None,
-                glyph: None,
-                selected: self.settings.global_widget_density == mode,
-                on_select: std::rc::Rc::new(move |_win, app| {
-                    let _ = entity.update(app, |this, cx| {
-                        this.open_dropdown = None;
-                        this.settings.global_widget_density = mode;
-                        this.auto_save(cx);
-                    });
-                }),
-            }
-        })
-        .collect();
-
-        let trigger_opts: Vec<DropdownOption> = [
-            (
-                opentaskbar_core::settings::WidgetFlyoutTrigger::Click,
-                loc::t("WidgetFlyoutTriggerClick"),
-            ),
-            (
-                opentaskbar_core::settings::WidgetFlyoutTrigger::Hover,
-                loc::t("WidgetFlyoutTriggerHover"),
-            ),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            let entity = cx.entity().downgrade();
-            DropdownOption {
-                label: SharedString::from(label),
-                flag_path: None,
-                glyph: None,
-                selected: self.settings.widget_flyout_trigger == mode,
-                on_select: std::rc::Rc::new(move |_win, app| {
-                    let _ = entity.update(app, |this, cx| {
-                        this.open_dropdown = None;
-                        this.settings.widget_flyout_trigger = mode;
-                        this.auto_save(cx);
-                    });
-                }),
-            }
-        })
-        .collect();
-
-        let shrink_priority = self.number_stepper(
-            "shrink-priority",
-            t,
-            self.settings.shrink_priority_bias(),
-            -10,
-            10,
-            |s| s.shrink_priority_bias(),
-            |s, value| s.set_shrink_priority_bias(value),
-            cx,
-        );
-
-        out.push(
-            section_card(
-                t,
-                loc::t("WidgetDensity"),
-                vec![
-                    setting_row_desc(
-                        t,
-                        Some("\u{E8B0}"),
-                        loc::t("WidgetFlyoutTrigger"),
-                        loc::t("SettingDescWidgetFlyoutTrigger"),
-                        self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
-                    )
-                    .into_any_element(),
-                    self.target_row(
-                        "WidgetDensityCompact",
-                        t,
-                        Some("\u{E80A}"),
-                        loc::t("WidgetDensity"),
-                        self.make_dropdown("widget-density", t, density_opts, cx),
-                    ),
-                    self.target_row_desc(
-                        "ShrinkPriority",
-                        t,
-                        Some("\u{E80A}"),
-                        loc::t("ShrinkPriority"),
-                        loc::t("ShrinkPriorityDesc"),
-                        shrink_priority,
-                    ),
-                ],
-            )
-            .into_any_element(),
-        );
         out
     }
 }

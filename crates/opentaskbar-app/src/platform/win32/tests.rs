@@ -1,15 +1,55 @@
 use super::{
-    ContextAction, MENU_CONTROL_CENTER, MENU_EXIT, MENU_FOCUS_MODE, MENU_NOTIFICATION_CENTER,
-    MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM,
-    MENU_TASKMGR, MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, MonitorInfo,
-    STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION,
-    WS_THICKFRAME, WidgetContextAction, build_dock_menu_entries, dock_menu_entries,
-    folder_stack_menu_entries, fullscreen_scan_verdict, fullscreen_suppresses_dock,
-    is_borderless_fullscreen_candidate, map_context_action, map_widget_context_action,
-    monitor_from_raw, order_monitors, widget_menu_entries,
+    ContextAction, FULLSCREEN_SCAN_CACHE_TTL, FullscreenScanCache, FullscreenTops,
+    MENU_CONTROL_CENTER, MENU_EXIT, MENU_FOCUS_MODE, MENU_NOTIFICATION_CENTER, MENU_RESTORE,
+    MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM, MENU_TASKMGR,
+    MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, MonitorInfo, STACK_MENU_ADD,
+    STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION, WS_THICKFRAME,
+    WidgetContextAction, build_dock_menu_entries, dock_menu_entries, folder_stack_menu_entries,
+    fullscreen_pid_on_monitor, fullscreen_scan_verdict, fullscreen_suppresses_dock,
+    invalidate_stale_jump_lists, is_borderless_fullscreen_candidate, jump_list_key,
+    map_context_action, map_widget_context_action, monitor_from_raw, order_monitors,
+    record_fullscreen_step, widget_menu_entries,
 };
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
+
+#[test]
+fn jump_list_cache_keys_use_one_captured_taskbar_generation() {
+    let first_generation = jump_list_key(42, r"C:\Apps\Browser.lnk", 7);
+    let same_generation = jump_list_key(42, r"C:\Apps\Browser.lnk", 7);
+    let after_explorer_restart = jump_list_key(42, r"C:\Apps\Browser.lnk", 8);
+
+    assert_eq!(first_generation, same_generation);
+    assert_ne!(first_generation, after_explorer_restart);
+}
+
+#[test]
+fn jump_list_cache_discards_entries_from_an_old_taskbar_generation() {
+    use super::{CachedJumpList, JumpListCacheEntry};
+    use crate::platform::jumplist::{ApplicationJumpList, JumpListStatus};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let list = ApplicationJumpList {
+        session_id: i64::MAX,
+        status: JumpListStatus::Empty,
+        groups: Vec::new(),
+    };
+    let mut cache = HashMap::from([(
+        "old-generation".to_owned(),
+        JumpListCacheEntry {
+            list: Arc::new(CachedJumpList { list }),
+            expires_at: Instant::now() + std::time::Duration::from_secs(30),
+            last_used: Instant::now(),
+            taskbar_generation: 7,
+        },
+    )]);
+
+    invalidate_stale_jump_lists(&mut cache, 8);
+
+    assert!(cache.is_empty());
+}
 
 #[test]
 fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
@@ -552,4 +592,63 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         matches!(&top[3], MenuEntry::Submenu { label, items, .. } if label == "Tools" && items.len() == 1)
     );
     assert_eq!(commands.get(&APP_NATIVE_MENU_ID_BASE), Some(&42));
+}
+
+#[test]
+fn single_pass_fullscreen_walk_matches_per_monitor_walks() {
+    // Interleaved z-order across two monitors, top first:
+    // (monitor, is borderless fullscreen, is always-on-top, pid).
+    let z_order: &[(usize, bool, bool, u32)] = &[
+        (1, false, true, 10),  // overlay above the game on monitor 1: keep walking
+        (2, false, false, 20), // browser on top of monitor 2
+        (1, true, false, 30),  // the game on monitor 1
+        (2, true, false, 40),  // fullscreen app behind the browser on monitor 2
+        (1, false, false, 50),
+    ];
+    let mut tops = FullscreenTops::new();
+    for &(monitor, fullscreen, topmost, pid) in z_order {
+        record_fullscreen_step(&mut tops, monitor, fullscreen, topmost, pid);
+    }
+    // Same verdicts as a dedicated walk per monitor.
+    for monitor in [1, 2] {
+        let per_monitor = z_order
+            .iter()
+            .filter(|window| window.0 == monitor)
+            .find_map(|&(_, fullscreen, topmost, pid)| {
+                fullscreen_scan_verdict(fullscreen, topmost).map(|found| found.then_some(pid))
+            })
+            .flatten()
+            .unwrap_or(0);
+        assert_eq!(fullscreen_pid_on_monitor(&tops, monitor), per_monitor);
+    }
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 1), 30);
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 2), 0);
+    // A monitor with no eligible window is never fullscreen.
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 3), 0);
+}
+
+#[test]
+fn fullscreen_scan_cache_is_shared_for_its_ttl_and_forced_rescans_bypass_it() {
+    let mut cache = FullscreenScanCache::default();
+    let mut scans = 0;
+    let start = std::time::Instant::now();
+    let mut scan_at = |cache: &mut FullscreenScanCache, at, force, pid| {
+        cache
+            .tops_with(at, force, || {
+                scans += 1;
+                vec![(1, pid)]
+            })
+            .to_vec()
+    };
+    assert_eq!(scan_at(&mut cache, start, false, 7), vec![(1, 7)]);
+    // Every other dock (and the island) inside the TTL reuses the same walk.
+    let inside = start + FULLSCREEN_SCAN_CACHE_TTL / 2;
+    assert_eq!(scan_at(&mut cache, inside, false, 8), vec![(1, 7)]);
+    // An explicit recheck refreshes immediately.
+    assert_eq!(scan_at(&mut cache, inside, true, 9), vec![(1, 9)]);
+    // An expired walk is refreshed.
+    let expired = inside + FULLSCREEN_SCAN_CACHE_TTL;
+    assert_eq!(scan_at(&mut cache, expired, false, 0), vec![(1, 0)]);
+    let _ = scan_at;
+    assert_eq!(scans, 3);
 }

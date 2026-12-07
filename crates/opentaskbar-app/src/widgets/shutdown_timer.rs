@@ -27,7 +27,7 @@ const SECONDS_PER_DAY: u32 = MINUTES_PER_DAY * 60;
 /// How far ahead the time field starts, before rounding up to a step.
 const DEFAULT_LEAD_MINUTES: u32 = 60;
 /// A shutdown still not done this long after its time was cancelled elsewhere.
-const EXPIRY_GRACE: Duration = Duration::from_secs(120);
+const EXPIRY_GRACE: Duration = Duration::from_mins(2);
 /// `ERROR_SHUTDOWN_IS_SCHEDULED`: a shutdown from elsewhere is already pending.
 const ERROR_SHUTDOWN_IS_SCHEDULED: i32 = 1190;
 /// `ERROR_NO_SHUTDOWN_IN_PROGRESS`: there was nothing to cancel.

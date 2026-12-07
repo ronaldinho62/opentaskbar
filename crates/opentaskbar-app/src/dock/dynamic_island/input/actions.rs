@@ -31,6 +31,21 @@ pub(crate) fn make_volume_hud_event(pct: u8, muted: bool, settings: &DockSetting
     }
 }
 
+/// Builds a smooth Brightness HUD event immediately for wheel adjustments without waiting
+/// for the background HUD poll tick.
+pub(crate) fn make_brightness_hud_event(pct: u8, settings: &DockSettings) -> HudEvent {
+    let pct = pct.min(100);
+    HudEvent {
+        kind: crate::platform::hud_monitor::HudKind::Brightness,
+        icon: "\u{E706}",
+        title: loc::t("QuickBrightness"),
+        subtitle: format!("{pct}%"),
+        progress: Some(f32::from(pct) / 100.0),
+        accent_rgb: None,
+        duration_ms: settings.hud_duration_ms(),
+    }
+}
+
 impl DynamicIslandWindow {
     /// Attaches the visuals of `presentation`: page viewport + detail card for Full, the
     /// overlay node for Overlay, chrome only for Minimal. The overlay surface is released as

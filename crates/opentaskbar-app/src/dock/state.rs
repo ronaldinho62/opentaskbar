@@ -615,14 +615,14 @@ pub struct TrayDragState {
 /// the drag keeps tracking the pointer when it leaves the chip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MediaScrubState {
-    pub(crate) chip_left: f32,
+    pub(crate) chip_main_start: f32,
     pub(crate) fit: f32,
     pub(crate) bar: crate::widgets::MediaSeekBar,
 }
 
 impl MediaScrubState {
-    pub(crate) fn ratio_at(self, mx: f32) -> f32 {
-        self.bar.ratio_at((mx - self.chip_left) / self.fit)
+    pub(crate) fn ratio_at(self, main: f32) -> f32 {
+        self.bar.ratio_at((main - self.chip_main_start) / self.fit)
     }
 }
 
@@ -775,6 +775,16 @@ pub type IconBatchQueue = Arc<Mutex<Vec<Vec<IconLoadResult>>>>;
 pub type FolderSnapshotQueue = Arc<Mutex<Vec<FolderSnapshotResult>>>;
 pub type DipRect = (f32, f32, f32, f32);
 
+pub(crate) struct KeyboardFocusSurface {
+    pub(crate) width_px: u32,
+    pub(crate) height_px: u32,
+    pub(crate) margin_px: u32,
+    pub(crate) stroke_px: u32,
+    pub(crate) radius_px: u32,
+    pub(crate) color: crate::design::Rgb,
+    pub(crate) surface: IDCompositionSurface,
+}
+
 pub struct DockState {
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
@@ -815,11 +825,15 @@ pub struct DockState {
     pub(crate) last_widget_refresh: Option<Instant>,
     /// Secondary docks either mirror the main strip or reserve a light shelf.
     pub(crate) is_secondary: bool,
+    pub(crate) clipboard_history_listener_registered: bool,
     pub(crate) light_strip: bool,
     pub(crate) appbar_registered: bool,
     /// Reason/tag passed to `appbar::register` so shutdown removes the same
     /// AppBar instance (light shelf vs #178 mirror dock).
     pub(crate) appbar_reason: &'static str,
+    /// Last per-monitor AppBar `(edge, rect)` committed for this dock so
+    /// unrelated settings reloads do not spam redundant `SHAppBarMessage` calls.
+    pub(crate) last_monitor_appbar: Option<(u32, RECT)>,
     pub(crate) dcomp: DcompEngine,
     pub(crate) spatial_glass: Option<design::spatial_glass::SpatialGlassHost>,
     pub(crate) pill: PillNodes,
@@ -835,10 +849,13 @@ pub struct DockState {
     pub(crate) divider: VisualNode,
     pub(crate) scroll_container: VisualNode,
     pub(crate) scroll_clip: IDCompositionRectangleClip,
+    pub(crate) keyboard_focus_scroll_node: VisualNode,
     /// Rounded capsule clip matching the dock pill inner geometry for widgets and pill-bound
     /// controls so overflowing cards never poke past the pill's rounded corners.
     pub(crate) pill_scroll_container: VisualNode,
     pub(crate) pill_scroll_clip: IDCompositionRectangleClip,
+    pub(crate) keyboard_focus_pill_node: VisualNode,
+    pub(crate) keyboard_focus_surface: Option<KeyboardFocusSurface>,
     pub(crate) scroll_prev_node: VisualNode,
     pub(crate) scroll_next_node: VisualNode,
     pub(crate) scroll_prev_surf: IDCompositionSurface,
@@ -961,8 +978,10 @@ pub struct DockState {
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
     pub(crate) resize_drag: Option<ResizeDragState>,
-    /// Keyboard navigation cursor over dock slots.
-    pub(crate) keyboard_idx: Option<usize>,
+    /// Stable layout token of the current keyboard focus target.
+    pub(crate) keyboard_focus: Option<String>,
+    /// App hover state created by keyboard focus, cleared when focus leaves that app.
+    pub(crate) keyboard_hovered_app: Option<usize>,
     /// Cached peak magnification scale for the current hover session.
     pub(crate) session_max_scale: f32,
     /// Resting scroll metrics frozen when a hover session starts, so the fisheye
@@ -1044,6 +1063,9 @@ pub struct DockState {
     pub(crate) media_wave_color: Option<(u8, u8, u8)>,
     /// `TIMER_MEDIA_WAVE` is running.
     pub(crate) media_wave_timer: bool,
+    /// Set while `TIMER_WIDGET_ANIM` is parked because the dock is hidden, covered
+    /// by a fullscreen app or suspended; cleared when the dock is back on screen.
+    pub(crate) widget_anim_parked: bool,
     /// Backoff deadline after `SetTimer` fails for the media wave.
     pub(crate) media_wave_retry_after: Option<Instant>,
     /// Rate-limits animation wake-ups to one per VSync frame (>=8 ms).
@@ -1064,6 +1086,9 @@ pub struct DockState {
     pub(crate) hide_vel: f32,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
+    /// Explicit visibility override set by external commands (`hide-dock` / `show-dock` /
+    /// `toggle-dock`). `Some(true)` keeps the dock hidden until shown again or Win-key revealed.
+    pub(crate) manual_hidden_override: Option<bool>,
     /// Cached Win32 state for the dock HWND and Show Desktop corner so
     /// `sync_window_input_and_visibility` only calls Win32 APIs on transitions.
     pub(crate) native_window: crate::dock::autohide::NativeWindowCache,
@@ -1242,9 +1267,13 @@ impl DockState {
         let scroll_container = dcomp.create_node()?;
         let scroll_clip = dcomp.create_rect_clip()?;
         scroll_container.set_clip(&scroll_clip);
+        let keyboard_focus_scroll_node = dcomp.create_node()?;
+        keyboard_focus_scroll_node.hide();
         let pill_scroll_container = dcomp.create_node()?;
         let pill_scroll_clip = dcomp.create_rect_clip()?;
         pill_scroll_container.set_clip(&pill_scroll_clip);
+        let keyboard_focus_pill_node = dcomp.create_node()?;
+        keyboard_focus_pill_node.hide();
         let se_w_px = (SCROLL_EDGE_W_DIPS * dpi).ceil() as u32;
         let se_h_px = (pill_h * dpi).ceil() as u32;
         let scroll_prev_surf = dcomp.create_scroll_edge_surface(
@@ -1334,7 +1363,14 @@ impl DockState {
         let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
         let all_monitors = win32::enumerate_monitors();
         let mut widget_runtime = Box::new(WidgetRuntime::with_settings(&settings));
-        widget_runtime.tick(&settings);
+        // A dock without widgets leaves telemetry polling to the main dock.
+        if !super::visual::dock_renders_no_widgets(
+            light_strip,
+            is_secondary,
+            settings.secondary_widgets,
+        ) {
+            widget_runtime.tick(&settings);
+        }
         let dynamic_island = if !is_secondary {
             // SAFETY: the runtime is boxed (stable address), owned by this `DockState`
             // next to the manager, which is declared (and therefore dropped) first; both
@@ -1423,9 +1459,11 @@ impl DockState {
             window_creation_signaled_at: None,
             last_widget_refresh: None,
             is_secondary,
+            clipboard_history_listener_registered: false,
             light_strip,
             appbar_registered: false,
             appbar_reason: "secondary-light-strip",
+            last_monitor_appbar: None,
             dcomp,
             spatial_glass,
             pill,
@@ -1440,8 +1478,11 @@ impl DockState {
             divider,
             scroll_container,
             scroll_clip,
+            keyboard_focus_scroll_node,
             pill_scroll_container,
             pill_scroll_clip,
+            keyboard_focus_pill_node,
+            keyboard_focus_surface: None,
             scroll_prev_node,
             scroll_next_node,
             scroll_prev_surf,
@@ -1530,7 +1571,8 @@ impl DockState {
             stack_drag: None,
             content_order_drag: None,
             resize_drag: None,
-            keyboard_idx: None,
+            keyboard_focus: None,
+            keyboard_hovered_app: None,
             session_max_scale: layout::MAX_FISHEYE_SCALE,
             hover_rest_sm: None,
             wheel_dedup: layout::WheelDedup::default(),
@@ -1574,6 +1616,7 @@ impl DockState {
             media_wave_bars: [0; 4],
             media_wave_color: None,
             media_wave_timer: false,
+            widget_anim_parked: false,
             media_wave_retry_after: None,
             last_animation_request: None,
             island: IslandState::new(Vec::new()),
@@ -1588,6 +1631,7 @@ impl DockState {
             hide_vel: 0.0,
             hide_opacity_applied: 1.0,
             target_hidden: false,
+            manual_hidden_override: None,
             // Startup (`run.rs`) creates the HWND without `WS_EX_TRANSPARENT`,
             // shows it with `SW_SHOWNOACTIVATE`, and creates the corner with
             // `initial_corner_visible`.

@@ -21,6 +21,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod artwork;
+pub mod color_math;
 pub mod diagnostics;
 pub mod hover;
 pub mod lyrics;

@@ -359,9 +359,9 @@ pub fn run(
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .collect();
-        if lang_list.len() != 14 {
+        if lang_list.len() != 15 {
             return Err(vec![format!(
-                "MSI {} PID_TEMPLATE lists {} languages ({template}); expected 14.",
+                "MSI {} PID_TEMPLATE lists {} languages ({template}); expected 15.",
                 msi.display(),
                 lang_list.len()
             )]);
@@ -607,6 +607,6 @@ mod tests {
                 path.display()
             );
         }
-        assert_eq!(files, 14, "expected 14 MSI localization files");
+        assert_eq!(files, 15, "expected 15 MSI localization files");
     }
 }

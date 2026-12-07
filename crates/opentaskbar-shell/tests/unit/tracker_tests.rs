@@ -174,7 +174,7 @@ fn async_snapshot_posts_wake_after_delivering_reply() {
     // Untitled utility window cannot interfere with parallel app lookup tests.
     let window = HiddenWindow::new(WS_EX_TOOLWINDOW, w!(""));
     let (tx, rx) = mpsc::channel();
-    enumerate_windows_async_and_notify(tx, window.0 as usize, SNAPSHOT_READY);
+    enumerate_windows_async_and_notify(tx, window.0 as usize, SNAPSHOT_READY, None);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     // SAFETY: MSG is a plain Win32 structure and zero is a valid initialization.
@@ -354,4 +354,51 @@ fn toggle_foreground_bridges_a_null_foreground_with_the_last_known_app() {
         "activation gap keeps the last app"
     );
     assert_eq!(super::toggle_foreground(0, 0), 0, "no history stays empty");
+}
+
+#[test]
+fn snapshot_batch_drains_every_queued_request() {
+    let (tx, rx) = mpsc::channel();
+    for request in 2..=4 {
+        tx.send(request).expect("queue");
+    }
+    assert_eq!(drain_snapshot_batch(1, &rx), vec![1, 2, 3, 4]);
+    assert!(
+        rx.try_recv().is_err(),
+        "the batch must leave the queue empty"
+    );
+    assert_eq!(drain_snapshot_batch(9, &rx), vec![9]);
+}
+
+#[test]
+fn snapshot_pass_reuse_honours_every_max_age_in_the_batch() {
+    let taken = Instant::now();
+    let fresh_enough = taken + Duration::from_millis(100);
+    let too_old = taken + Duration::from_millis(400);
+    let periodic = Some(Duration::from_millis(250));
+
+    // No previous pass: always enumerate.
+    assert!(!snapshot_pass_reusable(
+        None,
+        fresh_enough,
+        [periodic].into_iter()
+    ));
+    // Periodic scans from several monitors share a recent pass.
+    assert!(snapshot_pass_reusable(
+        Some(taken),
+        fresh_enough,
+        [periodic, periodic, periodic].into_iter()
+    ));
+    // A pass older than the requested age is refreshed.
+    assert!(!snapshot_pass_reusable(
+        Some(taken),
+        too_old,
+        [periodic].into_iter()
+    ));
+    // One urgent request (creation/activation follow-up) forces a fresh pass.
+    assert!(!snapshot_pass_reusable(
+        Some(taken),
+        fresh_enough,
+        [periodic, None].into_iter()
+    ));
 }

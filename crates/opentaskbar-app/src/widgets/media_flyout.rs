@@ -32,10 +32,14 @@ pub fn build_media_flyout(
         } else {
             details.title.clone()
         },
-        caption: if details.artist.is_empty() {
+        caption: if details.title.is_empty() {
             Some(loc::t("MediaStartPlaybackHint"))
-        } else {
+        } else if !details.artist.is_empty() {
             Some(details.artist.clone())
+        } else if !details.app_name.is_empty() {
+            Some(details.app_name.clone())
+        } else {
+            None
         },
         centered: true,
         large: false,

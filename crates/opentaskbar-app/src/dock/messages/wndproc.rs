@@ -7,7 +7,8 @@
 use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_MOUSEACTIVATE,
+    GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_COPYDATA,
+    WM_MOUSEACTIVATE,
 };
 
 /// Returns `true` when clicking the dock should activate it on `WM_MOUSEACTIVATE`
@@ -189,12 +190,65 @@ unsafe extern "system" fn dock_wnd_proc(
     // Handle shutdown before the reentrancy guard without accessing that state.
     if msg == WM_CLOSE {
         crate::ui::flyout::dismiss_active_flyout();
+        crate::ui::menu::dismiss_active_menu();
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
         return 0;
     }
+    // Validate incoming external commands synchronously so `SendMessageTimeoutW` returns
+    // immediately (`1` = accepted, `0` = ignored/rejected) without blocking on modal UI or
+    // aliasing `&mut DockState`.
+    if msg == WM_COPYDATA {
+        let Some(command) = crate::platform::command_bridge::parse_copydata_command(lparam) else {
+            return 0;
+        };
+        if matches!(
+            command,
+            opentaskbar_core::external_command::ExternalCommand::Quit
+        ) {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            REBUILD_DOCKS.store(false, Ordering::SeqCst);
+            opentaskbar_shell::taskbar::end_replacement();
+            unsafe { PostQuitMessage(0) };
+            return 1;
+        }
+        if matches!(
+            command,
+            opentaskbar_core::external_command::ExternalCommand::ToggleFlyout { .. }
+        ) && crate::ui::flyout::is_active_flyout_open()
+        {
+            crate::ui::flyout::dismiss_active_flyout();
+            return 1;
+        }
+        crate::dock::run::enqueue_external_command(command);
+        // SAFETY: posting to this dock's own window on the UI thread.
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_EXTERNAL_COMMAND, 0, 0);
+        }
+        return 1;
+    }
     let Some(_guard) = DockWndProcGuard::try_enter(hwnd as usize) else {
+        // If an external Command Palette / launcher activates while a modal flyout or
+        // context menu is pumping messages on this dock, dismiss our popup immediately
+        // without borrowing `DockState`.
+        let shellhook_msg = SHELLHOOK_MSG.load(Ordering::Relaxed);
+        if msg != 0
+            && msg == shellhook_msg
+            && matches!(
+                wparam,
+                HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE
+            )
+            && crate::platform::launcher_compat::should_dismiss_popups_now(
+                crate::platform::launcher_compat::is_enabled(),
+                crate::platform::launcher_compat::is_launcher_hwnd(lparam as HWND)
+                    || crate::platform::launcher_compat::is_launcher_foreground(),
+            )
+        {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+        }
         // A reentrant call must not consume the VSync pending flag: it is cleared
         // only in the normal WM_APP_VSYNC handler. Re-post at most once so the
         // VSync producer cannot stall with `tick_pending` stuck true, and a
@@ -400,6 +454,9 @@ unsafe extern "system" fn dock_wnd_proc(
             }
         }
         WM_LBUTTONDOWN => {
+            if state.display_off {
+                state.update_suspension_state(state.session_locked, false);
+            }
             // Swallow a press queued after an Escape-cancelled drag: it must not
             // re-arm the grab. The latch re-arms for that gesture's release only
             // while the button is still down; a later fresh press clears it so
@@ -435,7 +492,8 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_MBUTTONDOWN => {
             let mx = loword_i16(lparam) / state.dpi;
-            state.handle_mbutton_down(mx);
+            let my = hiword_i16(lparam) / state.dpi;
+            state.handle_mbutton_down(mx, my);
             0
         }
         WM_MBUTTONUP => {
@@ -643,6 +701,12 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_EDGE_REVEAL => {
+            if crate::platform::launcher_compat::should_suppress_edge_reveal(
+                state.settings.command_palette_compat_enabled,
+                crate::platform::launcher_compat::is_launcher_foreground(),
+            ) {
+                return 0;
+            }
             // Posted by the WH_MOUSE_LL hook: the hidden dock is HTTRANSPARENT,
             // so edge motion cannot reach it through ordinary mouse messages.
             // Each dock judges the point against its own monitor and edge.
@@ -693,6 +757,12 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_APP_EXTERNAL_FOREGROUND => {
             state.note_external_foreground();
+            0
+        }
+        WM_APP_EXTERNAL_COMMAND => {
+            for command in crate::dock::run::drain_external_commands() {
+                state.execute_external_command(command);
+            }
             0
         }
         WM_APP_FULLSCREEN_RECHECK => {
@@ -782,6 +852,14 @@ unsafe extern "system" fn dock_wnd_proc(
         windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
         | windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
             state.cancel_genie(true);
+            if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE {
+                state.widget_runtime.on_display_change(&state.settings);
+            }
+            // Monitor geometry and per-monitor DPI feed dock placement and AppBar sizing.
+            // Queue one rebuild; default processing applies this message before the loop exits.
+            if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+                unsafe { PostQuitMessage(0) };
+            }
             // SAFETY: forward the original, unchanged window message to default processing.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -799,7 +877,10 @@ unsafe extern "system" fn dock_wnd_proc(
             1
         }
         WM_POWERBROADCAST => {
-            if wparam as u32 == PBT_POWERSETTINGCHANGE && lparam != 0 {
+            const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+            const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+            let event = wparam as u32;
+            if event == PBT_POWERSETTINGCHANGE && lparam != 0 {
                 let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
                 if guid_eq(setting.PowerSetting, GUID_SESSION_DISPLAY_STATUS) {
                     let status = if setting.DataLength >= 4 {
@@ -812,6 +893,10 @@ unsafe extern "system" fn dock_wnd_proc(
                     };
                     state.update_suspension_state(state.session_locked, status == 0);
                 }
+            } else if matches!(event, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC)
+                && state.display_off
+            {
+                state.update_suspension_state(state.session_locked, false);
             }
             1
         }
@@ -840,7 +925,9 @@ unsafe extern "system" fn dock_wnd_proc(
                     register_global_hotkeys(hwnd, &state.settings);
                 }
                 state.resync_foreground_after_session();
-                state.update_suspension_state(false, state.display_off);
+                // Unlocking the interactive session guarantees the display is active;
+                // clear any missed display-off state so timers always resume.
+                state.update_suspension_state(false, false);
             }
             0
         }
@@ -895,7 +982,13 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_HOVER_INTENT => {
-            if state.is_suspended() || (state.fullscreen_on_own_monitor && state.target_hidden) {
+            if state.is_suspended()
+                || (state.fullscreen_on_own_monitor && state.target_hidden)
+                || crate::platform::launcher_compat::should_suppress_edge_reveal(
+                    state.settings.command_palette_compat_enabled,
+                    crate::platform::launcher_compat::is_launcher_foreground(),
+                )
+            {
                 return 0;
             }
             state.tick_widget_hover();
@@ -933,7 +1026,12 @@ unsafe extern "system" fn dock_wnd_proc(
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_PREVIEW_SHOW);
             }
-            if state.is_suspended() {
+            if state.is_suspended()
+                || crate::platform::launcher_compat::should_suppress_edge_reveal(
+                    state.settings.command_palette_compat_enabled,
+                    crate::platform::launcher_compat::is_launcher_foreground(),
+                )
+            {
                 state.preview_pending_idx = None;
                 return 0;
             }
@@ -993,6 +1091,9 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.is_suspended() {
                 return 0;
             }
+            // Expired minimize snapshots hold full-window GPU textures; free them
+            // once their TTL passes instead of keeping them until the next capture.
+            state.evict_expired_genie_snapshots(Instant::now());
             if dynamic_island::is_modal_flyout_active() {
                 if state.tick_and_repaint_live_chips() {
                     state.update_visuals();
@@ -1002,30 +1103,14 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.widget_drag.is_some_and(|d| d.active) {
                 return 0;
             }
-            let alerts_changed = state.check_ai_quota_resets();
+            // A dock without widgets would only duplicate the main dock's toasts.
+            let alerts_changed = !state.renders_no_widgets() && state.check_ai_quota_resets();
             if state.refresh_widgets() || alerts_changed {
                 state.update_visuals();
             }
             state.sync_clock_second_timer();
             state.display_care_tick();
-            let wants_widget_anim =
-                (effective_animations_enabled(
-                    state.settings.animations_enabled,
-                    state.settings.focus_mode,
-                ) && state.widget_runtime.needs_animation_tick(&state.settings))
-                    || state
-                        .widget_runtime
-                        .has_active_media_progress(&state.settings);
-            if wants_widget_anim {
-                let interval = state.widget_anim_interval_ms();
-                unsafe {
-                    SetTimer(hwnd, TIMER_WIDGET_ANIM, interval, None);
-                }
-            } else {
-                unsafe {
-                    let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
-                }
-            }
+            state.sync_widget_anim_timer();
             0
         }
         WM_TIMER if wparam == TIMER_FULLSCREEN_RECHECK => {
@@ -1060,23 +1145,16 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.widget_drag.is_some_and(|d| d.active) {
                 return 0;
             }
-            let wants_widget_anim =
-                (effective_animations_enabled(
-                    state.settings.animations_enabled,
-                    state.settings.focus_mode,
-                ) && state.widget_runtime.needs_animation_tick(&state.settings))
-                    || state
-                        .widget_runtime
-                        .has_active_media_progress(&state.settings);
-            if wants_widget_anim {
-                if state.refresh_widgets() {
-                    state.update_visuals();
-                }
-            } else {
-                unsafe {
-                    let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
-                }
+            // A hidden or fullscreen-covered dock parks the timer instead of
+            // repainting chips nobody can see.
+            if state.widget_anim_gate_open()
+                && state.widget_anim_wanted()
+                && state.refresh_widgets()
+            {
+                state.update_visuals();
             }
+            // Re-armed after the repaint so the next tick lands on the next phase step.
+            state.sync_widget_anim_timer();
             0
         }
         WM_TIMER if wparam == TIMER_POLL => {
@@ -1141,10 +1219,15 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        crate::dock::clipboard_history::WM_CLIPBOARDUPDATE => {
+            state.capture_clipboard_history();
+            0
+        }
         WM_DESTROY => {
             state.cancel_genie(false);
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);
+            state.set_clipboard_history_listener(false);
             if !state.is_secondary {
                 sync_keyboard_hook(false);
             }
@@ -1315,7 +1398,7 @@ impl DockState {
             }
             return;
         }
-        if Self::hit_rect_in_vp(&sm, bin_rc, mx, my) {
+        if self.hit_rect_in_dock_viewport(&sm, bin_rc, mx, my) {
             self.hover_flyout_open = true;
             let action = win32::show_recycle_bin_context_menu(
                 self.hwnd,
@@ -1338,15 +1421,17 @@ impl DockState {
         }
         if let Some((wid, _)) = wrects
             .iter()
-            .find(|(_, rc)| Self::hit_rect_in_vp(&sm, Some(*rc), mx, my))
+            .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
         {
             self.widget_runtime.hover.suppress(wid, Instant::now());
             let reset_label = loc::t("Reset");
             let sound_label = loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]);
+            let display_label = loc::t("DisplayOpenSettings");
             let focus_label = loc::t("FocusMode");
             let secondary_label = match *wid {
                 "stopwatch" | "countdown" | "focus" => Some(reset_label.as_str()),
                 "audio" => Some(sound_label.as_str()),
+                "brightness" => Some(display_label.as_str()),
                 "quicksettings" => Some(focus_label.as_str()),
                 _ => None,
             };
@@ -1397,12 +1482,7 @@ impl DockState {
                         self.reload_settings_live();
                         if self.reload_msg != 0 {
                             unsafe {
-                                windows_sys::Win32::UI::WindowsAndMessaging::SendNotifyMessageW(
-                                    HWND_BROADCAST,
-                                    self.reload_msg,
-                                    0,
-                                    0,
-                                );
+                                let _ = PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
                             }
                         }
                     }
@@ -1424,12 +1504,8 @@ impl DockState {
                             self.reload_settings_live();
                             if self.reload_msg != 0 {
                                 unsafe {
-                                    windows_sys::Win32::UI::WindowsAndMessaging::SendNotifyMessageW(
-                                        HWND_BROADCAST,
-                                        self.reload_msg,
-                                        0,
-                                        0,
-                                    );
+                                    let _ =
+                                        PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
                                 }
                             }
                         }
@@ -1492,7 +1568,8 @@ impl DockState {
                             }
                             widgets::DirectClickOutcome::Handled
                             | widgets::DirectClickOutcome::Failed
-                            | widgets::DirectClickOutcome::OpenFlyout => {
+                            | widgets::DirectClickOutcome::OpenFlyout
+                            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
                                 self.refresh_widgets_throttled();
                                 self.update_visuals();
                             }
@@ -1840,11 +1917,116 @@ impl DockState {
             }
             ContextAction::Exit => {
                 crate::ui::flyout::dismiss_active_flyout();
+                crate::ui::menu::dismiss_active_menu();
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::None => {}
+        }
+    }
+
+    /// Dispatches a validated external command delivered from a Command Palette, launcher,
+    /// `opentaskbar://` URI, or CLI `--command` invocation.
+    pub(crate) fn execute_external_command(
+        &mut self,
+        command: opentaskbar_core::external_command::ExternalCommand,
+    ) {
+        use opentaskbar_core::external_command::ExternalCommand;
+
+        match command {
+            ExternalCommand::OpenSettings { section } => {
+                settings_ui::spawn_settings_window_for_section(section);
+            }
+            ExternalCommand::ToggleFlyout { widget_id } => {
+                crate::ui::menu::dismiss_active_menu();
+                if crate::ui::flyout::is_active_flyout_open() {
+                    crate::ui::flyout::dismiss_active_flyout();
+                    return;
+                }
+                let canonical = registry::canonical_widget_id(&widget_id);
+                let target_id = if canonical.is_empty() {
+                    widget_id.as_str()
+                } else {
+                    canonical
+                };
+                let (_, _, wrects) = self.right_widget_rects_dips();
+                let anchor_rc = wrects
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(target_id))
+                    .map_or_else(
+                        || {
+                            let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
+                            let cx = pill_left + pill_w * 0.5;
+                            (cx - 24.0, pill_top, cx + 24.0, pill_top + pill_h)
+                        },
+                        |(_, rc)| *rc,
+                    );
+                crate::ui::flyout::set_next_hover_anchor(None);
+                crate::platform::launcher_compat::note_external_flyout_opened();
+                let changed = self.open_widget_flyout_at(target_id, anchor_rc);
+                if changed {
+                    if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                        opentaskbar_core::log::error(format!(
+                            "Could not save widget settings after external command: {error}"
+                        ));
+                    }
+                    self.reload_settings_live();
+                } else {
+                    self.refresh_widgets_throttled();
+                    self.update_visuals();
+                }
+            }
+            ExternalCommand::ToggleDock => {
+                if self.target_hidden {
+                    self.execute_external_command(ExternalCommand::ShowDock);
+                } else {
+                    self.execute_external_command(ExternalCommand::HideDock);
+                }
+            }
+            ExternalCommand::ShowDock => {
+                self.manual_hidden_override = Some(false);
+                self.win_key_reveal_until =
+                    Some(Instant::now() + Duration::from_millis(layout::WIN_KEY_GRACE_MS));
+                self.set_target_hidden(false);
+                self.sync_window_input_and_visibility();
+                self.raise_dock_topmost();
+                self.ensure_animation();
+                self.update_visuals();
+            }
+            ExternalCommand::HideDock => {
+                self.manual_hidden_override = Some(true);
+                self.win_key_reveal_until = None;
+                crate::ui::flyout::dismiss_active_flyout();
+                crate::ui::menu::dismiss_active_menu();
+                self.set_target_hidden(true);
+                self.sync_window_input_and_visibility();
+                self.ensure_animation();
+                self.update_visuals();
+            }
+            ExternalCommand::ToggleFocus => {
+                self.widget_runtime
+                    .focus
+                    .with_mut(crate::widgets::focus_break::FocusSession::toggle);
+                self.widget_runtime.sync_focus_mirrors();
+                self.refresh_widgets_throttled();
+                self.update_visuals();
+            }
+            ExternalCommand::ReloadSettings => {
+                self.reload_settings_live();
+                if self.reload_msg != 0 {
+                    // SAFETY: broadcasting the registered settings-reload message to secondary docks.
+                    unsafe {
+                        let _ = PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+                    }
+                }
+            }
+            ExternalCommand::ToggleIsland => {
+                self.toggle_island_from_hotkey();
+            }
+            ExternalCommand::Quit => {
+                self.execute_context_action(ContextAction::Exit);
+            }
         }
     }
 }
@@ -1863,39 +2045,76 @@ impl DockState {
             .collect()
     }
 
-    fn next_visual_app_index(&self, reverse: bool) -> Option<usize> {
-        let indices = self.visual_app_indices();
-        let current = self
-            .keyboard_idx
-            .and_then(|index| indices.iter().position(|&candidate| candidate == index));
-        keyboard_next_index(current, indices.len(), reverse).map(|index| indices[index])
+    fn next_keyboard_focus_cell(&self, reverse: bool) -> Option<layout::ContentCell> {
+        let cells = self.movable_content_cells();
+        let index = layout::next_keyboard_focus_cell_index(
+            &cells,
+            self.keyboard_focus.as_deref(),
+            reverse,
+        )?;
+        cells.get(index).cloned()
     }
 
-    pub(crate) fn start_keyboard_navigation(&mut self) {
-        let Some(idx) = self
-            .next_visual_app_index(false)
-            .or_else(|| self.visual_app_indices().first().copied())
-        else {
-            return;
-        };
-        self.keyboard_idx = Some(idx);
-        // Resting center (P1-4): a shifted live center could land between two
-        // rest cells and make keyboard focus skip an icon.
-        self.begin_hover_session();
-        let center = self.rest_slot_center_x(idx);
-        self.hover_mouse_x = Some(center);
-        self.hovered_idx = Some(idx);
-        self.sync_preview_hover();
-        self.arm_win_key_reveal();
+    fn current_keyboard_focus_cell(&self) -> Option<layout::ContentCell> {
+        let token = self.keyboard_focus.as_deref()?;
+        self.movable_content_cells()
+            .into_iter()
+            .find(|cell| cell.token == token)
+    }
+
+    fn set_keyboard_focus_cell(&mut self, cell: Option<layout::ContentCell>, reveal: bool) {
+        if let Some(index) = self.keyboard_hovered_app.take()
+            && self.hovered_idx == Some(index)
+        {
+            self.hovered_idx = None;
+            self.hover_mouse_x = None;
+            self.sync_preview_hover();
+        }
+        self.keyboard_focus = cell.as_ref().map(|cell| cell.token.clone());
+        if let Some(cell) = cell {
+            self.scroll_content_item_into_view(cell.item);
+            if let layout::ContentItem::App(index) = cell.item {
+                self.begin_hover_session();
+                let center = self.rest_slot_center_x(index);
+                self.hover_mouse_x = Some(center);
+                self.hovered_idx = Some(index);
+                self.keyboard_hovered_app = Some(index);
+                self.sync_preview_hover();
+                self.session_max_scale = layout::MAX_FISHEYE_SCALE;
+            }
+        }
+        if reveal {
+            self.arm_win_key_reveal();
+        }
         self.ensure_animation();
         self.evaluate_auto_hide();
         self.update_visuals();
     }
 
-    pub(crate) fn activate_keyboard_slot(&mut self) {
-        let Some(idx) = self.keyboard_idx else {
+    pub(crate) fn start_keyboard_navigation(&mut self) {
+        let cells = self.movable_content_cells();
+        let index =
+            layout::next_keyboard_focus_cell_index(&cells, self.keyboard_focus.as_deref(), false)
+                .or_else(|| layout::next_keyboard_focus_cell_index(&cells, None, false));
+        let Some(cell) = index.and_then(|index| cells.get(index).cloned()) else {
             return;
         };
+        self.set_keyboard_focus_cell(Some(cell), true);
+    }
+
+    pub(crate) fn activate_keyboard_slot(&mut self) {
+        let Some(cell) = self.current_keyboard_focus_cell() else {
+            return;
+        };
+        match cell.item {
+            layout::ContentItem::App(index) => self.activate_keyboard_app(index),
+            layout::ContentItem::Stack(index) => self.open_stack_flyout(index),
+            layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index),
+            layout::ContentItem::Start | layout::ContentItem::Tray => {}
+        }
+    }
+
+    fn activate_keyboard_app(&mut self, idx: usize) {
         let animations_on = self.animations_effective();
         let Some(slot) = self.slots.get_mut(idx) else {
             return;
@@ -1924,6 +2143,73 @@ impl DockState {
         let picker_opened = self.show_picker_for_windows(&slot_windows, &launch_path);
         if !picker_opened && !self.activate_dock_windows(idx, &identities) {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
+        }
+    }
+
+    fn activate_keyboard_widget(&mut self, index: usize) {
+        let Some(id) = self.widget_visuals.get(index).map(|widget| widget.id) else {
+            return;
+        };
+        let Some((_, rect)) = self
+            .right_widget_rects_dips()
+            .2
+            .into_iter()
+            .find(|(widget_id, _)| *widget_id == id)
+        else {
+            return;
+        };
+        let fit = self.widget_fit_scale();
+        let width = ((rect.2 - rect.0) / fit).max(1.0);
+        let stopped_blink = self.clear_ai_reset_alert(id);
+        if stopped_blink && widgets::telemetry::chip_click_opens_claude(id, &self.settings) {
+            return;
+        }
+        if id == "screenshot" {
+            crate::ui::flyout::dismiss_active_flyout();
+            self.hide_tooltip_for_flyout();
+            self.flyout_focus_return = 0;
+        }
+        let outcome =
+            self.widget_runtime
+                .handle_direct_click(id, width * 0.5, width, &mut self.settings);
+        match outcome {
+            widgets::DirectClickOutcome::SettingsChanged => {
+                if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                    opentaskbar_core::log::error(format!(
+                        "Could not save widget settings: {error}"
+                    ));
+                }
+                self.reload_settings_live();
+            }
+            widgets::DirectClickOutcome::Handled => {
+                self.refresh_widgets_throttled();
+                self.update_visuals();
+            }
+            widgets::DirectClickOutcome::Failed => self.update_visuals(),
+            widgets::DirectClickOutcome::OpenFlyout
+            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                crate::ui::flyout::set_next_hover_anchor(None);
+                let flyout_id = match outcome {
+                    widgets::DirectClickOutcome::OpenNetworkFlyout(
+                        widgets::NetworkPickerFocus::Wifi,
+                    ) => "quicknetworkwifi",
+                    widgets::DirectClickOutcome::OpenNetworkFlyout(
+                        widgets::NetworkPickerFocus::Bluetooth,
+                    ) => "quicknetworkbt",
+                    _ => id,
+                };
+                if self.open_widget_flyout_at(flyout_id, rect) {
+                    if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                        opentaskbar_core::log::error(format!(
+                            "Could not save widget settings: {error}"
+                        ));
+                    }
+                    self.reload_settings_live();
+                } else {
+                    self.refresh_widgets_throttled();
+                    self.update_visuals();
+                }
+            }
         }
     }
 
@@ -2067,7 +2353,8 @@ impl DockState {
                     == InputDisposition::PassThrough
                 {
                     self.hide_preview_now();
-                    self.keyboard_idx = None;
+                    self.keyboard_focus = None;
+                    self.keyboard_hovered_app = None;
                     closed_transient = true;
                 }
                 if closed_transient && self.flyout_focus_return != 0 {
@@ -2078,8 +2365,23 @@ impl DockState {
                 self.evaluate_auto_hide();
                 self.update_visuals();
             }
-            VK_TAB | VK_LEFT | VK_RIGHT => {
-                let reverse = vk == VK_LEFT || (vk == VK_TAB && win32::is_shift_down());
+            VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                let vertical = layout::is_vertical(effective_edge(&self.settings));
+                let axis_key = if vertical {
+                    vk == VK_UP || vk == VK_DOWN
+                } else {
+                    vk == VK_LEFT || vk == VK_RIGHT
+                };
+                if vk != VK_TAB && !axis_key {
+                    return;
+                }
+                let reverse = if vk == VK_TAB {
+                    win32::is_shift_down()
+                } else if vertical {
+                    vk == VK_UP
+                } else {
+                    vk == VK_LEFT
+                };
                 if self.island.expanded
                     && self.island.pre_process_input(if reverse {
                         IslandInput::Left
@@ -2089,18 +2391,8 @@ impl DockState {
                 {
                     return;
                 }
-                let next = self.next_visual_app_index(reverse);
-                self.keyboard_idx = next;
-                if let Some(idx) = next {
-                    self.begin_hover_session();
-                    let mx = self.rest_slot_center_x(idx);
-                    self.hover_mouse_x = Some(mx);
-                    self.hovered_idx = Some(idx);
-                    self.sync_preview_hover();
-                    self.ensure_animation();
-                    self.session_max_scale = layout::MAX_FISHEYE_SCALE;
-                }
-                self.update_visuals();
+                let next = self.next_keyboard_focus_cell(reverse);
+                self.set_keyboard_focus_cell(next, false);
             }
             VK_RETURN => self.activate_keyboard_slot(),
             _ => {}

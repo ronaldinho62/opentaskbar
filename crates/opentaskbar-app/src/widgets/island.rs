@@ -218,6 +218,61 @@ pub fn build_app_groups_flyout_spec(
     )
 }
 
+/// Copies UTF-8 text directly to the Windows clipboard via Win32 `CF_UNICODETEXT`,
+/// falling back to [`copy_to_clipboard`] if another process holds the clipboard lock.
+pub fn copy_text_to_clipboard_fast(text: &str) {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: isize) -> isize;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *mut u16;
+        fn GlobalUnlock(mem: isize) -> i32;
+        fn GlobalFree(mem: isize) -> isize;
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    // SAFETY: Win32 clipboard ownership protocol — allocate moveable memory, copy UTF-16
+    // NUL-terminated payload, unlock before transferring ownership to `SetClipboardData`,
+    // and free on any failure before ownership transfers.
+    let ok = unsafe {
+        if OpenClipboard(0) == 0 {
+            false
+        } else {
+            let mut copied = false;
+            if EmptyClipboard() != 0 {
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+                if hmem != 0 {
+                    let dst = GlobalLock(hmem);
+                    if !dst.is_null() {
+                        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                        GlobalUnlock(hmem);
+                        if SetClipboardData(CF_UNICODETEXT, hmem) != 0 {
+                            copied = true;
+                        } else {
+                            GlobalFree(hmem);
+                        }
+                    } else {
+                        GlobalFree(hmem);
+                    }
+                }
+            }
+            CloseClipboard();
+            copied
+        }
+    };
+    if !ok {
+        copy_to_clipboard(text);
+    }
+}
+
 /// Copies diagnostics text to the Windows clipboard without showing a console window.
 pub fn copy_to_clipboard(text: &str) {
     use std::os::windows::process::CommandExt;
@@ -665,6 +720,138 @@ impl WidgetRuntime {
                 Self::island_detail_action("open_dashboard", loc::t("AiUsageOpenDashboard"), false),
             ],
             has_full_flyout: widget_has_flyout(ai.id),
+            stats: None,
+        }
+    }
+
+    pub(crate) fn build_analytics_island_detail(
+        &self,
+        analytics: &telemetry::AnalyticsProviderMeta,
+        settings: &DockSettings,
+    ) -> IslandDetailSpec {
+        let snap = self
+            .analytics
+            .lock()
+            .ok()
+            .map(|cache| cache.snapshot(analytics.id))
+            .unwrap_or_default();
+        let configured = telemetry::analytics_is_configured(analytics.id, settings);
+        let period = loc::t(analytics.period_key);
+        let metric = loc::t(analytics.primary_metric_key);
+
+        let headline = if let Some(count) = snap.primary_count {
+            let compact = telemetry::format_compact_count(count);
+            match snap.trend_pct.and_then(telemetry::format_trend_pct) {
+                Some(trend) => format!("{compact} · {trend}"),
+                None => compact,
+            }
+        } else if !configured {
+            "—".to_owned()
+        } else if snap.loading {
+            "…".to_owned()
+        } else {
+            "—".to_owned()
+        };
+
+        let subtitle = if analytics.requires_site_id {
+            let site = telemetry::plausible_site_id(settings);
+            if site.is_empty() {
+                loc::t("AnalyticsSiteMissing")
+            } else {
+                format!("{site} · {period}")
+            }
+        } else {
+            format!("{} · {period}", analytics.name)
+        };
+
+        let mut rows = Vec::new();
+        if let Some(count) = snap.primary_count {
+            rows.push(Self::island_detail_row(
+                format!("{metric} ({period})"),
+                telemetry::format_exact_count(count),
+                None,
+            ));
+            if let Some(secondary) = snap.secondary_count {
+                let pv_val = match snap
+                    .secondary_trend_pct
+                    .and_then(telemetry::format_trend_pct)
+                {
+                    Some(trend) => {
+                        format!("{} ({trend})", telemetry::format_exact_count(secondary))
+                    }
+                    None => telemetry::format_exact_count(secondary),
+                };
+                rows.push(Self::island_detail_row(
+                    loc::t("AnalyticsPageviews"),
+                    pv_val,
+                    None,
+                ));
+            }
+            if let Some(trend) = snap.trend_pct.and_then(telemetry::format_trend_pct) {
+                rows.push(Self::island_detail_row(
+                    loc::t("AnalyticsTrend"),
+                    trend,
+                    None,
+                ));
+            }
+            if !snap.daily.is_empty() {
+                let max_day = snap.daily.iter().map(|p| p.count).max().unwrap_or(1).max(1);
+                for point in snap
+                    .daily
+                    .iter()
+                    .rev()
+                    .take(4usize.saturating_sub(rows.len()))
+                {
+                    rows.push(Self::island_detail_row(
+                        point.date.clone(),
+                        telemetry::format_exact_count(point.count),
+                        Some((point.count as f32 / max_day as f32).clamp(0.0, 1.0)),
+                    ));
+                }
+            }
+        } else {
+            let status = if !telemetry::analytics_has_api_key(analytics.id) {
+                loc::t("AnalyticsApiKeyMissing")
+            } else if analytics.requires_site_id
+                && telemetry::plausible_site_id(settings).is_empty()
+            {
+                loc::t("AnalyticsSiteMissing")
+            } else if snap.loading {
+                loc::t("AiUsageStatusLoading")
+            } else if let Some(err) = snap.error {
+                loc::t(err.status_key())
+            } else {
+                loc::t("AnalyticsStatusUnavailable")
+            };
+            rows.push(Self::island_detail_row(
+                loc::t("WidgetDetailStatus"),
+                status,
+                None,
+            ));
+        }
+        rows.truncate(4);
+
+        let actions = if configured {
+            vec![
+                Self::island_detail_action("refresh", loc::t("AiUsageRefresh"), true),
+                Self::island_detail_action("open_dashboard", loc::t("AiUsageOpenDashboard"), false),
+            ]
+        } else {
+            vec![
+                Self::island_detail_action("open_settings", loc::t("Settings"), true),
+                Self::island_detail_action("open_dashboard", loc::t("AiUsageOpenDashboard"), false),
+            ]
+        };
+
+        IslandDetailSpec {
+            widget_id: analytics.id.to_owned(),
+            title: widget_name(analytics.id),
+            headline,
+            subtitle,
+            rows,
+            actions,
+            has_full_flyout: widget_has_flyout(analytics.id),
+            stats: None,
         }
     }
 
@@ -721,10 +908,17 @@ impl WidgetRuntime {
             rows,
             actions,
             has_full_flyout,
+            stats: None,
         };
 
+        if canonical == "calendar" {
+            return super::calendar::island(settings);
+        }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::island(widget, settings);
+        }
+        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
+            return super::finance::island(widget, settings);
         }
         if custom_widgets::is_custom(id) {
             let chip = custom_widgets::chip(id);
@@ -765,6 +959,9 @@ impl WidgetRuntime {
 
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             return self.build_ai_island_detail(ai, settings);
+        }
+        if let Some(analytics) = telemetry::analytics_provider_meta(id) {
+            return self.build_analytics_island_detail(analytics, settings);
         }
         if id == "prayer" {
             let configured = settings.prayer_location().is_some();
@@ -808,6 +1005,37 @@ impl WidgetRuntime {
                 actions,
             );
         }
+        if id == "markets" {
+            let active = self.active_market_symbol(settings);
+            let snap = self.markets_snapshot();
+            let (headline, subtitle) = match snap.quote(active) {
+                Some(q) => (
+                    q.full_price(),
+                    format!("{} · {}", active.display_ticker(), q.signed_delta()),
+                ),
+                None => (active.display_ticker().to_owned(), loc::t("MarketsLoading")),
+            };
+            let rows = telemetry::MarketSymbol::ALL
+                .into_iter()
+                .filter(|&sym| sym != active)
+                .map(|sym| {
+                    let value = snap.quote(sym).map_or_else(
+                        || "—".to_owned(),
+                        |q| format!("{} ({})", q.compact_price(), q.signed_delta()),
+                    );
+                    row(sym.display_ticker().to_owned(), value, None)
+                })
+                .collect();
+            return make_spec(
+                headline,
+                subtitle,
+                rows,
+                vec![
+                    act("cycle", loc::t("MediaNext"), false),
+                    act("refresh", loc::t("AiUsageRefresh"), true),
+                ],
+            );
+        }
 
         let mut spec = match id {
             "clock" => {
@@ -841,6 +1069,47 @@ impl WidgetRuntime {
                     ],
                     vec![act("open_settings", loc::t("LauncherDateTime"), false)],
                 )
+            }
+            "worldclock" => {
+                let times = telemetry::live_tracked_city_times(settings);
+                let active = self.worldclock_active_city(settings);
+                let active_time = times
+                    .iter()
+                    .find(|t| t.city.id == active.id)
+                    .or_else(|| times.first());
+                let headline = active_time.map_or_else(
+                    || "—".to_owned(),
+                    |t| {
+                        format!(
+                            "{} · {}",
+                            t.city.code,
+                            t.formatted_time(settings.clock_24_hour)
+                        )
+                    },
+                );
+                let subtitle = active_time.map_or_else(
+                    || widget_name("worldclock"),
+                    |t| {
+                        format!(
+                            "{} · {} · {}",
+                            t.city.name,
+                            t.relative_day.localized(),
+                            t.utc_offset_label()
+                        )
+                    },
+                );
+                let rows = times
+                    .iter()
+                    .take(4)
+                    .map(|t| {
+                        row(
+                            format!("{} ({})", t.city.name, t.utc_offset_label()),
+                            t.formatted_time(settings.clock_24_hour),
+                            None,
+                        )
+                    })
+                    .collect();
+                make_spec(headline, subtitle, rows, Vec::new())
             }
             "weather" => {
                 let snap = self
@@ -887,6 +1156,273 @@ impl WidgetRuntime {
                         row(loc::t("WeatherToday"), dash_or(&range), None),
                     ],
                     vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "currency" => {
+                let display = currency_display_from_shared(&self.currency, settings);
+                let headline = display
+                    .rate
+                    .clone()
+                    .unwrap_or_else(|| loc::t(display.status_key));
+                let mut rows = vec![
+                    row(loc::t("CurrencyPair"), display.pair.clone(), None),
+                    row(loc::t("CurrencyProvider"), "ECB", None),
+                    row(
+                        loc::t("CurrencyAsOf"),
+                        display
+                            .published_on
+                            .clone()
+                            .unwrap_or_else(|| loc::t(display.status_key)),
+                        None,
+                    ),
+                ];
+                if let Some(change) = display.change.clone() {
+                    rows.push(row(loc::t("CurrencyChange"), change, None));
+                }
+                make_spec(
+                    headline,
+                    format!("{} · {}", display.pair, loc::t(display.status_key)),
+                    rows,
+                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "crypto" => {
+                let display = crypto_display_from_shared(&self.crypto, settings);
+                let headline = display
+                    .price
+                    .clone()
+                    .unwrap_or_else(|| loc::t(display.status_key));
+                let mut rows = vec![
+                    row(loc::t("CryptoSource"), "Kraken Spot", None),
+                    row(
+                        loc::t("CryptoAsOf"),
+                        display
+                            .as_of
+                            .clone()
+                            .unwrap_or_else(|| loc::t(display.status_key)),
+                        None,
+                    ),
+                ];
+                if let Some(change) = display.change.clone() {
+                    rows.push(row(
+                        loc::t("CryptoChange"),
+                        format!("{change} · {}", display.period_label),
+                        None,
+                    ));
+                }
+                if let Some(asset) = display
+                    .watchlist
+                    .iter()
+                    .find(|asset| asset.symbol != display.symbol)
+                {
+                    rows.push(row(
+                        asset.pair.clone(),
+                        asset
+                            .price
+                            .clone()
+                            .unwrap_or_else(|| loc::t(asset.status_key)),
+                        None,
+                    ));
+                }
+                make_spec(
+                    headline,
+                    format!("{} · {}", display.pair, loc::t(display.status_key)),
+                    rows,
+                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "stockmarket" => {
+                let display = stock_market_display_from_shared(&self.stock_market, settings);
+                let headline = display
+                    .price
+                    .clone()
+                    .unwrap_or_else(|| loc::t(display.status_key));
+                let mut rows = Vec::new();
+                if let Some(price) = display.price.clone() {
+                    let value = display
+                        .smart_mid_source_time
+                        .as_ref()
+                        .map_or(price.clone(), |time| format!("{price} · {time}"));
+                    rows.push(row(loc::t("StockMarketSmartMid"), value, None));
+                }
+                if let Some(price) = display.last_trade.clone() {
+                    let value = display
+                        .last_trade_source_time
+                        .as_ref()
+                        .map_or(price.clone(), |time| format!("{price} · {time}"));
+                    rows.push(row(loc::t("StockMarketLastTrade"), value, None));
+                }
+                if let Some(price) = display.previous_close.clone() {
+                    rows.push(row(loc::t("StockMarketPreviousClose"), price, None));
+                }
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetDetailState"),
+                        loc::t(display.status_key),
+                        None,
+                    ));
+                }
+                make_spec(
+                    headline,
+                    format!(
+                        "{} · {} · {}",
+                        display.symbol,
+                        display.exchange,
+                        loc::t(display.status_key)
+                    ),
+                    rows,
+                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "gitstatus" => {
+                let display = git_status_display_from_shared(&self.git_status);
+                let headline = display
+                    .branch
+                    .clone()
+                    .or_else(|| display.repository_name.clone())
+                    .unwrap_or_else(|| loc::t(display.state_key));
+                let mut rows = Vec::new();
+                if let Some(branch) = &display.branch {
+                    rows.push(row(loc::t("GitStatusBranch"), branch.clone(), None));
+                }
+                if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {
+                    rows.push(row(
+                        loc::t("GitStatusSync"),
+                        format!("↑{ahead} · ↓{behind}"),
+                        None,
+                    ));
+                }
+                if let Some(changed_files) = display.changed_files {
+                    rows.push(row(
+                        loc::t("GitStatusChanges"),
+                        if changed_files == 0 {
+                            loc::t("GitStatusClean")
+                        } else {
+                            loc::t_fmt("GitStatusChangedFiles", &[&changed_files.to_string()])
+                        },
+                        None,
+                    ));
+                }
+                if let Some(commit_sha) = display.last_commit_sha {
+                    rows.push(row(loc::t("GitStatusLastCommit"), commit_sha, None));
+                }
+                if let Some(subject) = display.last_commit_subject {
+                    rows.push(row(loc::t("GitStatusCommitSubject"), subject, None));
+                }
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetDetailState"),
+                        loc::t(display.state_key),
+                        None,
+                    ));
+                }
+                make_spec(
+                    headline,
+                    display
+                        .repository_name
+                        .clone()
+                        .unwrap_or_else(|| loc::t(display.state_key)),
+                    rows,
+                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "githubactivity" => {
+                let display = github_activity_display_from_shared(&self.github_activity);
+                let headline = display
+                    .repository
+                    .clone()
+                    .unwrap_or_else(|| loc::t(display.state_key));
+                let mut rows = Vec::new();
+                if let Some(account) = &display.account_login {
+                    rows.push(row(
+                        loc::t("GitHubActivityAccount"),
+                        format!("@{account}"),
+                        None,
+                    ));
+                }
+                if let Some(count) = display.open_pull_requests {
+                    rows.push(row(
+                        loc::t("GitHubActivityPullRequests"),
+                        count.to_string(),
+                        None,
+                    ));
+                }
+                if let Some(count) = display.open_issues {
+                    rows.push(row(loc::t("GitHubActivityIssues"), count.to_string(), None));
+                }
+                if let Some(count) = display.reviews_requested {
+                    rows.push(row(
+                        loc::t("GitHubActivityReviews"),
+                        count.to_string(),
+                        None,
+                    ));
+                }
+                if let Some(workflow) = &display.latest_workflow {
+                    rows.push(row(
+                        workflow.title.clone(),
+                        loc::t(workflow.status_key),
+                        None,
+                    ));
+                }
+                if display.stale || display.open_pull_requests.is_none() {
+                    rows.push(row(
+                        loc::t("WidgetDetailState"),
+                        loc::t(display.state_key),
+                        None,
+                    ));
+                }
+                make_spec(
+                    headline,
+                    loc::t("WidgetGitHubActivity"),
+                    rows,
+                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                )
+            }
+            "email" => {
+                let display = email_activity_display_from_shared(&self.email_activity);
+                let headline = display.total_unread.map_or_else(
+                    || loc::t(display.state_key),
+                    |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
+                );
+                let connected = display.accounts.len();
+                let mut rows = Vec::new();
+                for account in display.accounts.iter().take(3) {
+                    rows.push(row(
+                        account.address.clone(),
+                        email_account_value(account),
+                        None,
+                    ));
+                }
+                if connected > 3 {
+                    rows.push(row(
+                        loc::t("EmailOtherAccounts"),
+                        (connected - 3).to_string(),
+                        None,
+                    ));
+                }
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetDetailState"),
+                        loc::t(display.state_key),
+                        None,
+                    ));
+                }
+                let mut actions = Vec::new();
+                if settings.email_client_id().is_empty() {
+                    actions.push(act("configure", loc::t("EmailConfigureClientId"), false));
+                } else {
+                    actions.push(act("openinbox", loc::t("EmailOpenInbox"), false));
+                }
+                actions.push(act("refresh", loc::t("AiUsageRefresh"), true));
+                make_spec(
+                    headline,
+                    if connected == 0 {
+                        loc::t(display.state_key)
+                    } else {
+                        loc::t_fmt("EmailConnectedAccounts", &[&connected.to_string()])
+                    },
+                    rows,
+                    actions,
                 )
             }
             "dayprogress" => {
@@ -990,6 +1526,65 @@ impl WidgetRuntime {
                     ],
                 )
             }
+            "awake" => {
+                let snap = self.awake.snapshot(settings, Instant::now());
+                let active = snap.mood.is_active();
+                let mut rows = vec![
+                    row(
+                        loc::t("AwakeSystemSleep"),
+                        loc::t(if active {
+                            "AwakeSleepBlocked"
+                        } else {
+                            "AwakeSleepNormal"
+                        }),
+                        None,
+                    ),
+                    row(
+                        loc::t("AwakeDisplay"),
+                        loc::t(if active && snap.keep_display {
+                            "AwakeDisplayKeptOn"
+                        } else {
+                            "AwakeDisplayMayDim"
+                        }),
+                        None,
+                    ),
+                ];
+                if let (Some(secs), Some(preset)) = (snap.remaining_secs, snap.preset_minutes) {
+                    let total = (u64::from(preset) * 60).max(secs).max(1);
+                    rows.push(row(
+                        loc::t("AwakeRemaining"),
+                        awake::countdown_clock(secs),
+                        Some(secs as f32 / total as f32),
+                    ));
+                }
+                rows.push(row(
+                    loc::t("AwakeDefaultDuration"),
+                    awake::duration_label(u64::from(snap.default_minutes)),
+                    None,
+                ));
+                let mut actions = vec![act(
+                    "toggle",
+                    loc::t(if active {
+                        "AwakeTurnOff"
+                    } else {
+                        "AwakeStayAwake"
+                    }),
+                    true,
+                )];
+                if snap.mood == CaffeineMood::ActiveTimed {
+                    actions.push(act(
+                        "extend",
+                        loc::t_fmt("AwakeExtend", &[&awake::AWAKE_EXTEND_MINUTES.to_string()]),
+                        false,
+                    ));
+                }
+                make_spec(
+                    awake::remaining_label(&snap).unwrap_or_else(|| loc::t("AwakeRemainingOff")),
+                    awake::status_badge(&snap),
+                    rows,
+                    actions,
+                )
+            }
             "focus" => {
                 self.focus.with_mut(|s| s.sync_from_settings(settings));
                 self.sync_focus_mirrors();
@@ -1025,6 +1620,41 @@ impl WidgetRuntime {
                     ],
                 )
             }
+            "quicknotes" | "todo" | "filedrop" => {
+                let summary = self.local_widget_store.lock().map_or_else(
+                    |_| ("—".to_owned(), loc::t("LocalWidgetDataError"), true),
+                    |store| {
+                        local_widgets::local_widget_chip_text(
+                            &store,
+                            id,
+                            setting_bool(settings, "QuickNotesShowTitle", true),
+                        )
+                    },
+                );
+                make_spec(
+                    summary.0.clone(),
+                    summary.1.clone(),
+                    vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
+                    vec![act("open_settings", loc::t("Settings"), false)],
+                )
+            }
+            "clipboardhistory" => {
+                let summary = self.local_widget_store.lock().map_or_else(
+                    |_| ("—".to_owned(), loc::t("LocalWidgetDataError"), true),
+                    |store| {
+                        local_widgets::clipboard_history_chip_text(
+                            &store,
+                            settings.clipboard_history_enabled(),
+                        )
+                    },
+                );
+                make_spec(
+                    summary.0.clone(),
+                    summary.1.clone(),
+                    vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
+                    vec![act("open_settings", loc::t("Settings"), false)],
+                )
+            }
             "stats" => {
                 let (_, used_gib, total_gib) = telemetry::sample_ram_info();
                 let mut rows = vec![
@@ -1056,7 +1686,7 @@ impl WidgetRuntime {
                         Some(c as f32 / 100.0),
                     ));
                 }
-                make_spec(
+                let mut spec = make_spec(
                     loc::t_fmt(
                         "StatsCpuRamSummary",
                         &[&format_percent(self.cpu_pct), &format_percent(self.ram_pct)],
@@ -1067,7 +1697,100 @@ impl WidgetRuntime {
                         act("refresh", loc::t("AiUsageRefresh"), false),
                         act("taskmgr", loc::t("TaskManager"), false),
                     ],
-                )
+                );
+
+                let mut metrics = Vec::with_capacity(4);
+                if settings.stats_meters & 1 != 0 {
+                    metrics.push(IslandStatsMetric {
+                        kind: IslandStatsMetricKind::Cpu,
+                        label: loc::t("StatsCpuShort"),
+                        value: format_percent(self.cpu_pct),
+                        ratio: Some(self.cpu_pct as f32 / 100.0),
+                    });
+                }
+                if settings.stats_meters & 16 != 0
+                    && gpu_metrics_visible(self.gpu_samples, self.gpu_misses)
+                {
+                    metrics.push(IslandStatsMetric {
+                        kind: IslandStatsMetricKind::Gpu,
+                        label: loc::t("StatsGpuShort"),
+                        value: format_percent(self.gpu_pct),
+                        ratio: Some(self.gpu_pct as f32 / 100.0),
+                    });
+                }
+                if settings.stats_meters & 2 != 0 {
+                    metrics.push(IslandStatsMetric {
+                        kind: IslandStatsMetricKind::Memory,
+                        label: loc::t("StatsRamShort"),
+                        value: format_percent(self.ram_pct),
+                        ratio: Some(self.ram_pct as f32 / 100.0),
+                    });
+                }
+                if settings.stats_meters & 32 != 0
+                    && let Some(temp) = self.gpu_temp_c
+                {
+                    metrics.push(IslandStatsMetric {
+                        kind: IslandStatsMetricKind::GpuTemperature,
+                        label: loc::t("GpuTemperature"),
+                        value: telemetry::format_temperature(
+                            f64::from(temp),
+                            weather_unit(settings),
+                        ),
+                        ratio: Some(temp as f32 / 100.0),
+                    });
+                }
+
+                let total_memory_bytes = f64::from(total_gib) * 1_073_741_824.0;
+                let processes = {
+                    let sampled_processes = self.stats_top.lock().map(|top| {
+                        top.iter()
+                            .take(8)
+                            .map(|(name, _, bytes)| (name.clone(), *bytes))
+                            .collect::<Vec<_>>()
+                    });
+                    match sampled_processes {
+                        Ok(rows) if !rows.is_empty() => IslandStatsProcesses::Ready(
+                            rows.into_iter()
+                                .map(|(name, bytes)| IslandStatsProcessMemory {
+                                    name,
+                                    value: telemetry::format_bytes(bytes),
+                                    ratio: (total_memory_bytes.is_finite()
+                                        && total_memory_bytes > 0.0)
+                                        .then(|| {
+                                            (bytes as f64 / total_memory_bytes).clamp(0.0, 1.0)
+                                                as f32
+                                        }),
+                                })
+                                .collect(),
+                        ),
+                        Ok(_) => {
+                            let sampling = self.stats_top_in_flight.load(Ordering::Acquire)
+                                || self.last_stats_top.is_some_and(|checked| {
+                                    checked.elapsed() < std::time::Duration::from_secs(10)
+                                });
+                            if sampling {
+                                IslandStatsProcesses::Loading
+                            } else {
+                                IslandStatsProcesses::Empty
+                            }
+                        }
+                        Err(_) => IslandStatsProcesses::Unavailable,
+                    }
+                };
+                let process_status_message = match &processes {
+                    IslandStatsProcesses::Ready(_) => None,
+                    IslandStatsProcesses::Loading => Some(loc::t("StatsSamplingProcesses")),
+                    IslandStatsProcesses::Empty => Some(loc::t("StatsTopProcessesEmpty")),
+                    IslandStatsProcesses::Unavailable => Some(loc::t("SystemDataUnavailable")),
+                };
+                spec.stats = Some(IslandStatsDetail {
+                    metrics,
+                    processes_title: loc::t("StatsTopProcesses"),
+                    process_memory_label: loc::t("StatsRamShort"),
+                    processes,
+                    process_status_message,
+                });
+                spec
             }
             "netspeed" => {
                 let running = self.speedtest.state().is_running();
@@ -1321,6 +2044,143 @@ impl WidgetRuntime {
                     ],
                 )
             }
+            "brightness" => {
+                let snap = self.brightness.snapshot();
+                let unison = settings.brightness_unison();
+                let primary_pct = Self::brightness_primary_percent(&snap);
+                let supported_count = snap.monitors.iter().filter(|m| m.is_supported()).count();
+                let headline =
+                    primary_pct.map_or_else(|| "—".to_owned(), |p| format_percent(u32::from(p)));
+                let subtitle = if !snap.initialized && snap.loading {
+                    loc::t("BrightnessDetecting")
+                } else if snap.monitors.is_empty() {
+                    loc::t("BrightnessNoMonitors")
+                } else if snap.monitors.len() == 1 {
+                    snap.monitors[0].name.clone()
+                } else {
+                    let count_str = loc::t_fmt(
+                        "BrightnessDisplayCount",
+                        &[&snap.monitors.len().to_string()],
+                    );
+                    if unison {
+                        format!("{count_str} · {}", loc::t("BrightnessLinked"))
+                    } else {
+                        count_str
+                    }
+                };
+                let mut rows: Vec<IslandDetailRow> = snap
+                    .monitors
+                    .iter()
+                    .take(4)
+                    .map(|mon| {
+                        let val = if mon.is_supported() {
+                            format_percent(u32::from(mon.level))
+                        } else {
+                            loc::t("BrightnessDdcUnavailable")
+                        };
+                        row(
+                            mon.name.clone(),
+                            val,
+                            mon.is_supported().then_some(f32::from(mon.level) / 100.0),
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetBrightness"),
+                        if !snap.initialized && snap.loading {
+                            loc::t("BrightnessDetecting")
+                        } else {
+                            loc::t("BrightnessNoMonitors")
+                        },
+                        None,
+                    ));
+                }
+                let third_action = if supported_count >= 2 {
+                    act("toggle_link", loc::t("BrightnessLinkAll"), unison)
+                } else {
+                    act("refresh", loc::t("AiUsageRefresh"), false)
+                };
+                make_spec(
+                    headline,
+                    subtitle,
+                    rows,
+                    vec![
+                        act("bright_down", "-5%", false),
+                        act("bright_up", "+5%", false),
+                        third_action,
+                    ],
+                )
+            }
+            "privacy" => {
+                let snap = &self.privacy;
+                let headline = match snap.mood {
+                    telemetry::PrivacyMood::Muted => loc::t("PrivacyGuardHeroMuted"),
+                    telemetry::PrivacyMood::LiveActive => loc::t("PrivacyGuardHeroOnAir"),
+                    telemetry::PrivacyMood::ReadyStandby if !snap.mic_present => {
+                        loc::t("PrivacyGuardNoMic")
+                    }
+                    telemetry::PrivacyMood::ReadyStandby => loc::t("PrivacyGuardHeroStandby"),
+                };
+                let subtitle = snap
+                    .mic_device_name
+                    .clone()
+                    .unwrap_or_else(|| loc::t("NoMicDevice"));
+                let mic_val = if !snap.mic_present {
+                    loc::t("PrivacyGuardNoMic")
+                } else if snap.mic_muted {
+                    loc::t("PrivacyGuardStatusMuted")
+                } else if snap.mic_active_count > 0 {
+                    loc::t_fmt(
+                        "PrivacyGuardActiveCount",
+                        &[&snap.mic_active_count.to_string()],
+                    )
+                } else {
+                    loc::t("PrivacyGuardStatusIdle")
+                };
+                let cam_val = if snap.cam_active_count > 0 {
+                    loc::t_fmt(
+                        "PrivacyGuardActiveCount",
+                        &[&snap.cam_active_count.to_string()],
+                    )
+                } else {
+                    loc::t("PrivacyGuardStatusOff")
+                };
+                let mut rows = vec![
+                    row(
+                        loc::t("PrivacyGuardMicrophone"),
+                        mic_val,
+                        snap.mic_present.then(|| snap.mic_volume as f32 / 100.0),
+                    ),
+                    row(loc::t("PrivacyGuardCamera"), cam_val, None),
+                ];
+                for app in snap.active_apps.iter().take(2) {
+                    let tag = match (app.uses_mic, app.uses_cam) {
+                        (true, true) => loc::t("PrivacyGuardBadgeMicCam"),
+                        (false, true) => loc::t("PrivacyGuardBadgeCam"),
+                        _ => loc::t("PrivacyGuardBadgeMic"),
+                    };
+                    rows.push(row(app.name.clone(), tag, None));
+                }
+                let mut actions = Vec::new();
+                if snap.mic_present {
+                    actions.push(act(
+                        "toggle_mic",
+                        loc::t(if snap.mic_muted {
+                            "PrivacyGuardUnmuteMic"
+                        } else {
+                            "PrivacyGuardMuteMic"
+                        }),
+                        true,
+                    ));
+                }
+                actions.push(act(
+                    "mic_settings",
+                    loc::t("PrivacyGuardMicSettings"),
+                    false,
+                ));
+                make_spec(headline, subtitle, rows, actions)
+            }
             "quicksettings" => make_spec(
                 title.clone(),
                 format!(
@@ -1382,6 +2242,87 @@ impl WidgetRuntime {
                     vec![act("next_layout", loc::t("WidgetKeyboardLayout"), true)],
                 )
             }
+            "kick" => {
+                let channels = kick_channels(settings);
+                let configured = !channels.is_empty();
+                let cache = self
+                    .kick
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                let live_count = cache.live_count();
+                let headline = if !configured {
+                    "—".to_owned()
+                } else if channels.len() == 1 {
+                    if let Some(primary) = cache.primary_channel() {
+                        if primary.is_live {
+                            format!("● {}", telemetry::format_kick_count(primary.viewers))
+                        } else if let Some(followers) = primary.followers {
+                            telemetry::format_kick_count(followers)
+                        } else {
+                            "0".to_owned()
+                        }
+                    } else {
+                        live_count.to_string()
+                    }
+                } else if live_count > 0 {
+                    format!("● {live_count}")
+                } else {
+                    "0".to_owned()
+                };
+                let subtitle = if !configured {
+                    loc::t("KickUnconfigured")
+                } else if live_count > 0 {
+                    loc::t_fmt("KickLiveNow", &[&live_count.to_string()])
+                } else {
+                    loc::t("KickAllOffline")
+                };
+                let rows = if !configured {
+                    vec![row(
+                        loc::t("WidgetDetailStatus"),
+                        loc::t("KickUnconfigured"),
+                        None,
+                    )]
+                } else if cache.channels.is_empty() {
+                    vec![row(
+                        loc::t("WidgetDetailStatus"),
+                        loc::t(if cache.error {
+                            "SystemDataUnavailable"
+                        } else {
+                            "AiUsageStatusLoading"
+                        }),
+                        None,
+                    )]
+                } else {
+                    cache
+                        .channels
+                        .iter()
+                        .take(4)
+                        .map(|ch| {
+                            let value = if ch.is_live {
+                                format!("● {}", telemetry::format_kick_count(ch.viewers))
+                            } else if let Some(followers) = ch.followers {
+                                loc::t_fmt(
+                                    "KickFollowers",
+                                    &[&telemetry::format_kick_count(followers)],
+                                )
+                            } else {
+                                loc::t("KickOfflineSection")
+                            };
+                            row(ch.display_name.clone(), value, None)
+                        })
+                        .collect()
+                };
+                make_spec(
+                    headline,
+                    subtitle,
+                    rows,
+                    vec![
+                        act("refresh", loc::t("AiUsageRefresh"), configured),
+                        act("settings", loc::t("Settings"), !configured),
+                    ],
+                )
+            }
             "stacks" => {
                 let mut rows: Vec<IslandDetailRow> = settings
                     .stack_folders
@@ -1435,6 +2376,138 @@ impl WidgetRuntime {
                     Vec::new(),
                 )
             }
+            "social_youtube" => {
+                let configured = telemetry::social_is_configured(
+                    telemetry::SOCIAL_YOUTUBE_ID,
+                    &settings.youtube_channel_id,
+                );
+                let snap = self
+                    .social
+                    .lock()
+                    .ok()
+                    .map(|g| g.youtube.clone())
+                    .unwrap_or_default();
+                if let Some(stats) = snap.data {
+                    let subs = if stats.hidden_subscriber_count {
+                        "—".to_owned()
+                    } else {
+                        telemetry::format_social_compact_count(stats.subscriber_count)
+                    };
+                    let subs_full = if stats.hidden_subscriber_count {
+                        "—".to_owned()
+                    } else {
+                        telemetry::format_grouped_count(stats.subscriber_count)
+                    };
+                    make_spec(
+                        format!("{subs} {}", loc::t("SocialSubscribers")),
+                        stats.title,
+                        vec![
+                            row(loc::t("SocialSubscribers"), subs_full, None),
+                            row(
+                                loc::t("SocialTotalViews"),
+                                telemetry::format_grouped_count(stats.view_count),
+                                None,
+                            ),
+                            row(
+                                loc::t("SocialVideos"),
+                                telemetry::format_grouped_count(stats.video_count),
+                                None,
+                            ),
+                        ],
+                        vec![
+                            act("refresh", loc::t("AiUsageRefresh"), true),
+                            act("settings", loc::t("Settings"), false),
+                        ],
+                    )
+                } else {
+                    let status_key = if !configured {
+                        "SocialStatusConfigure"
+                    } else if snap.loading {
+                        "AiUsageStatusLoading"
+                    } else {
+                        snap.error.map_or(
+                            "SocialStatusUnavailable",
+                            telemetry::SocialError::status_key,
+                        )
+                    };
+                    make_spec(
+                        loc::t(status_key),
+                        loc::t("WidgetSocialYouTube"),
+                        vec![row(loc::t("WidgetDetailStatus"), loc::t(status_key), None)],
+                        vec![
+                            act("refresh", loc::t("AiUsageRefresh"), configured),
+                            act("settings", loc::t("Settings"), !configured),
+                        ],
+                    )
+                }
+            }
+            "uptime" => {
+                let snapshot = self
+                    .uptime
+                    .lock()
+                    .map(|g| g.snapshot.clone())
+                    .unwrap_or_default();
+                let mood = snapshot.mood();
+                let headline = if snapshot.endpoints.is_empty() {
+                    loc::t("UptimeIdleHint")
+                } else {
+                    format!("{}/{}", snapshot.healthy_count(), snapshot.endpoints.len())
+                };
+                let mut rows: Vec<IslandDetailRow> = snapshot
+                    .endpoints
+                    .iter()
+                    .take(4)
+                    .map(|endpoint| {
+                        row(
+                            endpoint.host.clone(),
+                            uptime::uptime_endpoint_latency(endpoint),
+                            None,
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(row(loc::t("WidgetUptime"), loc::t("UptimeIdleHint"), None));
+                }
+                make_spec(
+                    headline,
+                    uptime::uptime_hero_title(mood, &snapshot),
+                    rows,
+                    vec![act("check_now", loc::t("UptimeCheckNow"), true)],
+                )
+            }
+            "colorpicker" => {
+                let colors = self
+                    .colorpicker
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let active = colorpicker::active_color(&colors);
+                let mut rows: Vec<IslandDetailRow> = colors
+                    .iter()
+                    .take(4)
+                    .map(|rgb| {
+                        row(
+                            color_math::format_color_hex(*rgb),
+                            color_math::format_color_rgb(*rgb),
+                            None,
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetColorPicker"),
+                        loc::t("EyedropperNoColors"),
+                        None,
+                    ));
+                }
+                make_spec(
+                    active
+                        .map_or_else(|| loc::t("WidgetColorPicker"), color_math::format_color_hex),
+                    loc::t("EyedropperRecent"),
+                    rows,
+                    vec![act("pick_color", loc::t("EyedropperPick"), true)],
+                )
+            }
             _ => make_spec(
                 title.clone(),
                 loc::t("WidgetDetails"),
@@ -1459,6 +2532,9 @@ impl WidgetRuntime {
         } else {
             canonical_widget_id(widget_id)
         };
+        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
+            return super::finance::handle_island_action(widget, action_id, settings);
+        }
         if custom_widgets::is_custom(id) {
             if action_id == "refresh" {
                 custom_widgets::poll_widget(id, settings);
@@ -1481,7 +2557,50 @@ impl WidgetRuntime {
                 _ => false,
             };
         }
+        if let Some(analytics) = telemetry::analytics_provider_meta(id) {
+            return match action_id {
+                "refresh" => {
+                    if telemetry::analytics_is_configured(analytics.id, settings) {
+                        self.refresh_analytics_provider(analytics.id, settings, true);
+                    } else {
+                        crate::dock::spawn_settings_for_widget(analytics.id);
+                    }
+                    true
+                }
+                "open_dashboard" => {
+                    let url = telemetry::analytics_dashboard_url(analytics.id, settings);
+                    if !url.is_empty() {
+                        pins::launch(url);
+                    }
+                    true
+                }
+                "open_settings" => {
+                    crate::dock::spawn_settings_for_widget(analytics.id);
+                    true
+                }
+                _ => false,
+            };
+        }
         match (id, action_id) {
+            ("uptime", "check_now") => {
+                let urls = telemetry::sanitize_uptime_urls(&settings.uptime_urls);
+                telemetry::poll_uptime(&self.uptime, &urls, true);
+                true
+            }
+            ("colorpicker", "pick_color") => {
+                let shared = std::sync::Arc::clone(&*self.colorpicker);
+                let _: bool = colorpicker::start_interactive_pick(shared);
+                true
+            }
+            ("calendar", "join") => super::calendar::launch_primary_meeting(settings),
+            ("calendar", "refresh") => {
+                if super::calendar::is_configured(settings) {
+                    super::calendar::force_refresh(settings);
+                } else {
+                    crate::dock::spawn_settings_for_widget("calendar");
+                }
+                true
+            }
             ("prayer", "refresh") => {
                 if settings.prayer_location().is_some() {
                     self.request_prayer_manual_refresh(settings);
@@ -1490,13 +2609,55 @@ impl WidgetRuntime {
                 }
                 true
             }
+            ("markets", "cycle") => {
+                let next = self.active_market_symbol(settings).next();
+                self.markets_selected_symbol = Some(next);
+                self.tooltip_text = None;
+                true
+            }
+            ("markets", "refresh") => {
+                self.request_markets_manual_refresh();
+                true
+            }
             ("clock", "open_settings") => {
                 pins::launch("ms-settings:dateandtime".to_owned());
+                true
+            }
+            ("quicknotes" | "todo" | "filedrop" | "clipboardhistory", "open_settings") => {
+                crate::dock::spawn_settings_for_widget(id);
                 true
             }
             ("weather", "refresh") => {
                 telemetry::refresh_weather(&self.weather, &settings.weather_city, true);
                 self.weather_retry_at = Some(Instant::now() + Duration::from_secs(30 * 60));
+                true
+            }
+            ("githubactivity", "refresh") => {
+                telemetry::refresh_github_activity(
+                    &self.github_activity,
+                    &settings.github_activity_repository(),
+                    settings.github_activity_credential_revision(),
+                    settings.github_activity_refresh_minutes(),
+                    true,
+                );
+                true
+            }
+            ("email", "refresh") => {
+                telemetry::refresh_email_activity(
+                    &self.email_activity,
+                    &settings.email_client_id(),
+                    settings.email_credential_revision(),
+                    settings.email_refresh_minutes(),
+                    true,
+                );
+                true
+            }
+            ("email", "openinbox") => {
+                pins::launch("https://outlook.office.com/mail/inbox".to_owned());
+                true
+            }
+            ("email", "configure") => {
+                crate::dock::spawn_settings_for_widget("email");
                 true
             }
             ("stopwatch", "toggle") => {
@@ -1544,6 +2705,18 @@ impl WidgetRuntime {
             ("countdown", "reset") => {
                 self.countdown_running = false;
                 self.countdown_remaining_secs = self.countdown_total_secs;
+                true
+            }
+            ("awake", "toggle") => {
+                self.awake.toggle(settings, Instant::now());
+                true
+            }
+            ("awake", "extend") => {
+                self.awake.extend(
+                    awake::AWAKE_EXTEND_MINUTES,
+                    settings.awake_keep_display,
+                    Instant::now(),
+                );
                 true
             }
             ("focus", "toggle") => {
@@ -1639,6 +2812,43 @@ impl WidgetRuntime {
                 pins::launch("ms-settings:sound".to_owned());
                 true
             }
+            ("brightness", "bright_down") => {
+                if self
+                    .brightness
+                    .step_brightness(None, -5, settings.brightness_unison())
+                    .is_some()
+                {
+                    self.tooltip_text = None;
+                }
+                true
+            }
+            ("brightness", "bright_up") => {
+                if self
+                    .brightness
+                    .step_brightness(None, 5, settings.brightness_unison())
+                    .is_some()
+                {
+                    self.tooltip_text = None;
+                }
+                true
+            }
+            ("brightness", "refresh") => {
+                self.refresh_brightness_forced();
+                true
+            }
+            ("brightness", "toggle_link") => true,
+            ("privacy", "toggle_mic") => {
+                self.toggle_privacy_mic_mute();
+                true
+            }
+            ("privacy", "mic_settings") => {
+                pins::launch("ms-settings:privacy-microphone".to_owned());
+                true
+            }
+            ("privacy", "cam_settings") => {
+                pins::launch("ms-settings:privacy-webcam".to_owned());
+                true
+            }
             ("quicksettings", "wifi") => {
                 self.toggle_radio("wifi");
                 true
@@ -1659,6 +2869,22 @@ impl WidgetRuntime {
             }
             ("keyboard", "next_layout") => {
                 self.cycle_keyboard_layout(true);
+                true
+            }
+            ("social_youtube", "refresh") => {
+                telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, true);
+                true
+            }
+            ("social_youtube", "settings") => {
+                crate::dock::spawn_settings_for_widget("social_youtube");
+                true
+            }
+            ("kick", "refresh") => {
+                telemetry::refresh_kick(&self.kick, &kick_channels(settings), true);
+                true
+            }
+            ("kick", "settings") => {
+                crate::dock::spawn_settings_for_widget("kick");
                 true
             }
             _ => false,

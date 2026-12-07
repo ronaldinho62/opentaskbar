@@ -414,6 +414,20 @@ pub fn widget_shrink_factors(
     out
 }
 
+/// Excludes widgets explicitly set to full density from automatic overflow shrinking.
+pub(crate) fn widget_shrink_candidates(
+    settings: &DockSettings,
+    widths: &[(&'static str, f32)],
+) -> Vec<(&'static str, f32)> {
+    widths
+        .iter()
+        .copied()
+        .filter(|(id, _)| {
+            settings::resolve_widget_density(settings, id) != settings::WidgetDensityMode::Full
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[test]
 fn compact_stopwatch_has_room_for_minutes_and_seconds() {

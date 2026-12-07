@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn builtin_registry_metadata_is_well_formed() {
+    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 65);
     let categories: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|w| w.catalog)
@@ -61,6 +62,18 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(WidgetOption::for_id("netspeed").unwrap().has_settings);
     assert!(WidgetOption::for_id("weather").unwrap().live_preview);
     assert!(widget_descriptor("stacks").is_some_and(|d| !d.catalog && d.dock_descriptor));
+    assert!(widget_has_flyout("quicknotes"));
+    assert!(widget_has_flyout("todo"));
+    assert!(widget_has_flyout("filedrop"));
+    assert!(widget_has_flyout("clipboardhistory"));
+    assert!(widget_has_flyout("currency"));
+    assert!(widget_has_flyout("crypto"));
+    assert!(descriptor_has_settings("quicknotes"));
+    assert!(descriptor_has_settings("todo"));
+    assert!(descriptor_has_settings("filedrop"));
+    assert!(descriptor_has_settings("clipboardhistory"));
+    assert!(descriptor_has_settings("currency"));
+    assert!(descriptor_has_settings("crypto"));
     assert!(WidgetOption::for_id("stacks").is_none());
     // Case-insensitive + canonical lookup through the one shared helper.
     assert_eq!(descriptor_for("Clock").unwrap().id, "clock");
@@ -72,8 +85,11 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(descriptor_has_settings("Clock"));
     assert!(!descriptor_has_settings("Dns"));
     assert!(widget_has_inline_settings("Stats"));
+    assert!(widget_has_inline_settings("currency"));
+    assert!(widget_has_inline_settings("crypto"));
     assert!(!widget_has_inline_settings("Countdown"));
     assert_eq!(category_i18n_key("AI Quotas"), "WidgetCategoryAi");
+    assert_eq!(category_i18n_key("Finance"), "WidgetCategoryFinance");
 }
 
 #[test]
@@ -168,6 +184,20 @@ fn prayer_descriptor_has_expected_category_inline_settings_and_search() {
     assert!(opt.matches_search("namaz"));
     assert!(opt.matches_search("prayer"));
     assert_eq!(canonical_widget_id("Prayer"), "prayer");
+}
+
+#[test]
+fn social_youtube_descriptor_lives_under_productivity_with_flyout_and_inline_settings() {
+    let (id, alias, pascal) = ("social_youtube", "youtube", "SocialYouTube");
+    let opt = WidgetOption::for_id(id).expect("social catalog descriptor");
+    assert_eq!(opt.descriptor.category, "Productivity");
+    assert!(opt.live_preview);
+    assert!(opt.has_settings);
+    assert!(widget_has_inline_settings(id));
+    assert!(widget_has_flyout(id));
+    assert_eq!(canonical_widget_id(alias), id);
+    assert_eq!(canonical_widget_id(pascal), id);
+    assert_eq!(WIDGET_CATEGORIES.len(), 7);
 }
 
 #[test]

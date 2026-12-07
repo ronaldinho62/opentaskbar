@@ -82,3 +82,20 @@ fn shell_tray_spy_hwnd_registers_and_clears() {
     set_shell_tray_spy_hwnd(0);
     assert_eq!(SHELL_TRAY_SPY_HWND.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn spy_yield_guard_refcounts_nested_calls_without_hwnd() {
+    set_shell_tray_spy_hwnd(0);
+    assert!(!is_spy_yielded());
+    {
+        let _outer = SpyYieldGuard::enter();
+        assert!(is_spy_yielded());
+        {
+            let _inner = SpyYieldGuard::enter();
+            assert!(is_spy_yielded());
+        }
+        // Inner guard dropped while outer still holds the yield active.
+        assert!(is_spy_yielded());
+    }
+    assert!(!is_spy_yielded());
+}

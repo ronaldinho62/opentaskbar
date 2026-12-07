@@ -562,6 +562,7 @@ impl SettingsView {
                             ButtonVariant::Secondary,
                             cx.listener(|this, _, _, cx| {
                                 this.open_dropdown = None;
+                                this.finish_stepper_edit(cx);
                                 this.page = SettingsPage::Displays;
                                 this.refresh_display_monitors(cx);
                                 this.highlight_row = None;

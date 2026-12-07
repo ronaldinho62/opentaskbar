@@ -13,6 +13,7 @@ impl SettingsView {
         self.cancel_hotkey_recording(0, cx);
         self.clear_search();
         self.open_dropdown = None;
+        self.finish_stepper_edit(cx);
         self.page = entry.page;
         if self.page == SettingsPage::Displays {
             self.refresh_display_monitors(cx);

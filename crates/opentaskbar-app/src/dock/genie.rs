@@ -2,7 +2,7 @@
 
 mod gpu;
 
-use super::{DockEdge, DockState, effective_edge};
+use super::{DockEdge, DockState, effective_edge, layout};
 use gpu::{Capture, Gpu, Overlay, Snapshot};
 use std::sync::{
     Arc, Mutex,
@@ -24,9 +24,9 @@ use windows_sys::Win32::{
         DwmSetWindowAttribute,
     },
     UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowPlacement,
-        GetWindowThreadProcessId, IsIconic, SW_MINIMIZE, SW_SHOWMAXIMIZED, ShowWindow, WDA_NONE,
-        WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+        GA_ROOTOWNER, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity,
+        GetWindowPlacement, GetWindowThreadProcessId, IsIconic, SW_MINIMIZE, SW_SHOWMAXIMIZED,
+        ShowWindow, WDA_NONE, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     },
 };
 
@@ -72,6 +72,24 @@ fn foreground_hwnd() -> usize {
     unsafe { GetForegroundWindow() as usize }
 }
 
+fn is_own_process_window(hwnd: usize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: Win32 validates the handle and writes into a local PID.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd as _, &raw mut pid) };
+    thread != 0 && pid == std::process::id()
+}
+
+fn root_owner_hwnd(hwnd: usize) -> usize {
+    if hwnd == 0 {
+        return 0;
+    }
+    // SAFETY: Win32 validates the handle and returns a window handle or null.
+    unsafe { GetAncestor(hwnd as _, GA_ROOTOWNER) as usize }
+}
+
 enum Renderer {
     Disabled,
     Preparing(Receiver<windows::core::Result<Arc<Gpu>>>),
@@ -79,11 +97,25 @@ enum Renderer {
     Unavailable,
 }
 
+/// Whether the settings ask for the Genie effect at all.
+pub(super) fn genie_wanted(settings: &opentaskbar_core::settings::DockSettings) -> bool {
+    settings.genie_effect && settings.animations_enabled && !settings.focus_mode
+}
+
+/// Drops every entry whose expiry passed, and returns the spare capacity once the
+/// cache is empty.
+pub(super) fn evict_expired<T>(cache: &mut Vec<T>, now: Instant, expires: impl Fn(&T) -> Instant) {
+    cache.retain(|entry| expires(entry) > now);
+    if cache.is_empty() {
+        cache.shrink_to_fit();
+    }
+}
+
 pub(super) fn update_renderer(settings: &opentaskbar_core::settings::DockSettings) {
     let mut renderer = RENDERER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !settings.genie_effect || !settings.animations_enabled || settings.focus_mode {
+    if !genie_wanted(settings) {
         *renderer = Renderer::Disabled;
         return;
     }
@@ -212,59 +244,22 @@ struct WindowPlacementSnapshot {
     maximized: bool,
 }
 
-/// Reads the target window's current `DWMWA_TRANSITIONS_FORCEDISABLED` value.
-/// Returns `None` when DWM refuses the query (for example an elevated window),
-/// in which case callers must not mutate the target's animation policy.
-fn transitions_forced_disabled(window: Window) -> Option<i32> {
-    let mut disabled: i32 = 0;
-    // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` expects a 4-byte `BOOL`.
-    let hr = unsafe {
-        DwmGetWindowAttribute(
-            window.hwnd().0,
-            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-            (&raw mut disabled).cast(),
-            std::mem::size_of::<i32>() as u32,
-        )
-    };
-    (hr >= 0).then_some(disabled)
-}
-
 /// Suppresses Windows' native DWM minimize/restore transition animation on a
 /// target HWND while Genie drives the visual transition.
 ///
-/// The previous value is read first so that a window which already disabled its
-/// own DWM transitions keeps that setting, and only the value OpenTaskbar
-/// actually changed is restored on drop.
+/// `DWMWA_TRANSITIONS_FORCEDISABLED` is write-only in DWM (`DwmGetWindowAttribute`
+/// returns `E_INVALIDARG`), so we set `1` via `DwmSetWindowAttribute` and restore
+/// `0` on drop when the target window is still live.
 struct TransitionSuppression {
     window: Window,
-    /// Value to restore, present only when OpenTaskbar changed the attribute.
-    restore: Option<i32>,
-    /// Whether native transitions are known to be disabled for the duration of
-    /// the animation (either by us or by the target application).
+    /// Whether OpenTaskbar disabled native transitions on `window` and must restore `0`.
+    restore: bool,
+    /// Whether native transitions were successfully suppressed for this animation.
     safe: bool,
 }
 
 impl TransitionSuppression {
     fn disable(window: Window) -> Self {
-        let Some(previous) = transitions_forced_disabled(window) else {
-            // Unknown prior state: mutating the attribute could leave the target
-            // permanently without transitions, so fall back to a native
-            // transition instead of animating on top of an unknown policy.
-            return Self {
-                window,
-                restore: None,
-                safe: false,
-            };
-        };
-        if previous != 0 {
-            // The target already suppressed its own transitions; honour it and
-            // do not write anything, so Drop has nothing to restore.
-            return Self {
-                window,
-                restore: None,
-                safe: true,
-            };
-        }
         let disabled: i32 = 1;
         // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` takes a 4-byte `BOOL`.
         let hr = unsafe {
@@ -275,10 +270,11 @@ impl TransitionSuppression {
                 std::mem::size_of::<i32>() as u32,
             )
         };
+        let ok = hr >= 0;
         Self {
             window,
-            restore: (hr >= 0).then_some(previous),
-            safe: hr >= 0,
+            restore: ok,
+            safe: ok,
         }
     }
 
@@ -289,25 +285,21 @@ impl TransitionSuppression {
 
 impl Drop for TransitionSuppression {
     fn drop(&mut self) {
-        let Some(original) = self.restore else {
+        if !self.restore {
             return;
-        };
+        }
         // Revalidate the HWND/PID pair before writing: the window may have been
         // destroyed or its handle reused while the animation owned the guard.
         if !self.window.live() {
             return;
         }
-        // Do not clobber a policy another actor installed while we held the
-        // guard; restore only the value OpenTaskbar itself wrote.
-        if transitions_forced_disabled(self.window) != Some(1) {
-            return;
-        }
+        let enabled: i32 = 0;
         // SAFETY: `DWMWA_TRANSITIONS_FORCEDISABLED` takes a 4-byte `BOOL`.
         unsafe {
             let _ = DwmSetWindowAttribute(
                 self.window.hwnd().0,
                 DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                (&raw const original).cast(),
+                (&raw const enabled).cast(),
                 std::mem::size_of::<i32>() as u32,
             );
         }
@@ -332,7 +324,22 @@ impl Window {
     }
 
     fn foreground_for_toggle(self, dock_hwnd: usize, last_foreground: usize) -> bool {
-        is_foreground_for_toggle(foreground_hwnd(), dock_hwnd, last_foreground, self.hwnd)
+        let live_fg = foreground_hwnd();
+        let live_fg_is_own = live_fg != 0 && is_own_process_window(live_fg);
+        let effective = if live_fg == 0 || live_fg == dock_hwnd || live_fg_is_own {
+            last_foreground
+        } else {
+            live_fg
+        };
+        let effective_root_owner = root_owner_hwnd(effective);
+        is_foreground_for_toggle(
+            live_fg,
+            live_fg_is_own,
+            dock_hwnd,
+            last_foreground,
+            self.hwnd,
+            effective_root_owner,
+        )
     }
 
     fn capture_excluded(self) -> bool {
@@ -529,21 +536,24 @@ pub(super) struct CachedImage {
 }
 
 /// Pure foreground check matching `tracker::toggle_foreground`: treats a brief
-/// NULL foreground (right after restore) or the dock HWND as falling back to the
-/// last known external foreground app.
+/// NULL foreground (right after restore), the dock HWND, or any other OpenTaskbar
+/// window as falling back to the last known external foreground app, and matches
+/// owned dialogs/popups via their `GA_ROOTOWNER`.
 #[must_use]
 fn is_foreground_for_toggle(
     live_fg: usize,
+    live_fg_is_own: bool,
     dock_hwnd: usize,
     last_foreground: usize,
     window_hwnd: usize,
+    effective_root_owner: usize,
 ) -> bool {
-    let effective = if live_fg == 0 || live_fg == dock_hwnd {
+    let effective = if live_fg == 0 || live_fg == dock_hwnd || live_fg_is_own {
         last_foreground
     } else {
         live_fg
     };
-    effective == window_hwnd
+    effective != 0 && (effective == window_hwnd || effective_root_owner == window_hwnd)
 }
 
 /// Clamps a window rect onto `monitor`, accepting maximized/snapped/fractional-DPI
@@ -957,21 +967,35 @@ impl DockState {
 
     fn genie_target(&self, index: usize) -> Option<((i32, i32), DockEdge)> {
         let slot = self.slots.get(index)?;
-        let (_, pill_top, _, pill_height) = self.live_pill_geometry();
+        let (pill_left, pill_top, pill_width, pill_height) = self.live_pill_geometry();
+        let pill = (
+            pill_left,
+            pill_top,
+            pill_left + pill_width,
+            pill_top + pill_height,
+        );
+        let edge = effective_edge(&self.settings);
+        let axis = layout::axis_for_edge(edge);
         let scroll = self.live_scroll_metrics();
         let center = self.slot_centers(&scroll, false)[index] + slot.slide_x;
         if slot.is_exiting() || center < scroll.vp_left || center > scroll.vp_right {
             return None;
         }
         let icon_size = self.size_profile().icon;
-        let (_, icon_bottom, _) =
-            super::app_icon_vertical_metrics(pill_top, pill_height, icon_size);
-        let icon_center = icon_bottom - self.slot_lift(slot) - icon_size * slot.scale * 0.5;
+        let (cross_start, cross_end) = axis.cross_span(pill);
+        let cross_center = if axis == layout::DockAxis::Vertical {
+            (cross_start + cross_end) * 0.5 + layout::bounce_direction(edge) * self.slot_lift(slot)
+        } else {
+            let (_, icon_bottom, _) =
+                super::app_icon_vertical_metrics(pill_top, pill_height, icon_size);
+            icon_bottom - self.slot_lift(slot) - icon_size * slot.scale * 0.5
+        };
         let (left, top, right, bottom) = self.dock_screen_rect();
+        let (local_x, local_y) = axis.point(center, cross_center);
         let x =
-            left + ((center * self.dpi).round() + self.dcomp.root_x.get().unwrap_or(0.0)) as i32;
-        let y = top
-            + ((icon_center * self.dpi).round() + self.dcomp.root_y.get().unwrap_or(0.0)) as i32;
+            left + ((local_x * self.dpi).round() + self.dcomp.root_x.get().unwrap_or(0.0)) as i32;
+        let y =
+            top + ((local_y * self.dpi).round() + self.dcomp.root_y.get().unwrap_or(0.0)) as i32;
 
         // The native window clips the DirectComposition tree, including on side docks.
         // A slot outside that clip cannot serve as the visible end of the animation.
@@ -980,7 +1004,7 @@ impl DockState {
             && x < right.min(monitor.right)
             && top.max(monitor.top) <= y
             && y < bottom.min(monitor.bottom))
-        .then_some(((x, y), effective_edge(&self.settings)))
+        .then_some(((x, y), edge))
     }
 
     fn record_restored_foreground(&mut self, hwnd: usize) {
@@ -1035,6 +1059,21 @@ impl DockState {
                     }
                 }
             }
+        }
+    }
+
+    /// Frees minimize snapshots whose TTL passed. Each one holds a full-window
+    /// D3D11 texture (tens of MB at 4K), which otherwise stayed allocated until a
+    /// later capture happened to evict it.
+    pub(crate) fn evict_expired_genie_snapshots(&mut self, now: Instant) {
+        evict_expired(&mut self.genie_cache, now, |cached| cached.expires);
+    }
+
+    /// Releases every cached snapshot right away once Genie is turned off.
+    pub(crate) fn release_genie_snapshots_if_disabled(&mut self) {
+        if !genie_wanted(&self.settings) {
+            self.genie_cache.clear();
+            self.genie_cache.shrink_to_fit();
         }
     }
 
@@ -1656,12 +1695,23 @@ mod tests {
     #[test]
     fn foreground_toggle_falls_back_on_null_or_dock_foreground() {
         const DOCK: usize = 0x10;
+        const OWN_FLYOUT: usize = 0x11;
         const APP: usize = 0x20;
+        const APP_DIALOG: usize = 0x21;
         const OTHER: usize = 0x30;
-        assert!(is_foreground_for_toggle(APP, DOCK, OTHER, APP));
-        assert!(is_foreground_for_toggle(0, DOCK, APP, APP));
-        assert!(is_foreground_for_toggle(DOCK, DOCK, APP, APP));
-        assert!(!is_foreground_for_toggle(OTHER, DOCK, APP, APP));
+        assert!(is_foreground_for_toggle(APP, false, DOCK, OTHER, APP, APP));
+        assert!(is_foreground_for_toggle(0, false, DOCK, APP, APP, APP));
+        assert!(is_foreground_for_toggle(DOCK, true, DOCK, APP, APP, APP));
+        assert!(is_foreground_for_toggle(
+            OWN_FLYOUT, true, DOCK, APP, APP, APP
+        ));
+        assert!(is_foreground_for_toggle(
+            APP_DIALOG, false, DOCK, OTHER, APP, APP
+        ));
+        assert!(!is_foreground_for_toggle(
+            OTHER, false, DOCK, APP, APP, OTHER
+        ));
+        assert!(!is_foreground_for_toggle(0, false, DOCK, 0, APP, 0));
     }
 
     #[test]
@@ -1857,5 +1907,41 @@ mod tests {
                 maximized: true,
             }
         );
+    }
+
+    #[test]
+    fn expired_genie_snapshots_are_evicted_and_their_capacity_released() {
+        let expired = Instant::now();
+        let now = expired + Duration::from_secs(1);
+        let mut cache = vec![
+            ("expired", expired),
+            ("live", now + SNAPSHOT_LIFETIME),
+            ("expiring-now", now),
+        ];
+        evict_expired(&mut cache, now, |entry| entry.1);
+        assert_eq!(cache, vec![("live", now + SNAPSHOT_LIFETIME)]);
+        // Once the TTL passes for the last one the buffer itself is returned.
+        evict_expired(&mut cache, now + SNAPSHOT_LIFETIME, |entry| entry.1);
+        assert_eq!(cache, Vec::new());
+        assert_eq!(cache.capacity(), 0);
+    }
+
+    #[test]
+    fn genie_is_wanted_only_with_the_effect_on_and_motion_allowed() {
+        let mut settings = opentaskbar_core::settings::DockSettings {
+            genie_effect: true,
+            animations_enabled: true,
+            focus_mode: false,
+            ..Default::default()
+        };
+        assert!(genie_wanted(&settings));
+        settings.focus_mode = true;
+        assert!(!genie_wanted(&settings));
+        settings.focus_mode = false;
+        settings.animations_enabled = false;
+        assert!(!genie_wanted(&settings));
+        settings.animations_enabled = true;
+        settings.genie_effect = false;
+        assert!(!genie_wanted(&settings));
     }
 }

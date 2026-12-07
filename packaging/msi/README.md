@@ -71,7 +71,7 @@ cargo xtask gate msi --msi-path artifacts/msi-rust/OpenTaskbar-<tag>-win-x64.msi
 ```
 
 The gate runs `wix msi validate` without `-sice` suppression, checks the
-`Upgrade` and `InstallExecuteSequence` tables, verifies the 14-language
+`Upgrade` and `InstallExecuteSequence` tables, verifies the 15-language
 inventory, and performs a silent install/uninstall into a custom folder.
 Because WiX refuses to open a package whose summary lists multiple languages
 (WIX0309), the ICE step validates a temporary copy whose template is reduced to

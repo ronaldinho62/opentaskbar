@@ -97,6 +97,7 @@ pub fn dropdown_option_row(
     let cb = opt.on_select.clone();
     let mut left = div()
         .flex()
+        .flex_1()
         .items_center()
         .gap(px(8.0))
         .min_w_0()
@@ -121,6 +122,8 @@ pub fn dropdown_option_row(
                 gpui::FontWeight::MEDIUM
             })
             .text_color(rgba(opt_fg))
+            .whitespace_nowrap()
+            .text_ellipsis()
             .overflow_hidden()
             .child(opt.label.clone()),
     );
@@ -232,6 +235,7 @@ pub fn dropdown_labeled(
     let ring = theme.focus_indicator;
     let mut trigger_left = div()
         .flex()
+        .flex_1()
         .items_center()
         .gap(px(8.0))
         .min_w_0()
@@ -252,6 +256,8 @@ pub fn dropdown_labeled(
             .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgba(theme.text_primary))
+            .whitespace_nowrap()
+            .text_ellipsis()
             .overflow_hidden()
             .child(current_label),
     );
@@ -299,7 +305,7 @@ pub fn dropdown_labeled(
         let handle = dropdown_scroll_handle(id.as_ref());
         let mut menu_list = div()
             .id(SharedString::from(format!("dd-menu-{id}")))
-            .w(px(216.0))
+            .w(px(260.0))
             .max_h(px(POPOVER_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&handle)

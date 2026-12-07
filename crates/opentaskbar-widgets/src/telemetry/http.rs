@@ -129,3 +129,48 @@ pub(super) fn winhttp_developer_json(
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
+
+/// Bounded response size for calendar `.ics` feeds (2 MiB).
+pub const CALENDAR_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// HTTPS-only calendar `.ics` GET with optional `If-None-Match` ETag, `Retry-After`, and a 2 MiB cap.
+/// HTTPS-to-HTTP downgrade redirects are rejected in `opentaskbar_platform::http`.
+pub(super) fn winhttp_calendar_ics(
+    host: &str,
+    port: u16,
+    path: &str,
+    etag: Option<&str>,
+) -> Option<(u32, String, Option<u32>, Option<String>)> {
+    let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
+    http_cfg.port = port;
+    http_cfg.secure = true;
+    http_cfg.follow_redirects = true;
+    http_cfg.timeouts = [
+        HTTP_TIMEOUTS_AI.0 as u32,
+        HTTP_TIMEOUTS_AI.1 as u32,
+        HTTP_TIMEOUTS_AI.2 as u32,
+        HTTP_TIMEOUTS_AI.3 as u32,
+    ];
+    http_cfg.headers.push((
+        "Accept".to_owned(),
+        "text/calendar, text/plain;q=0.9".to_owned(),
+    ));
+    if let Some(tag) = etag.map(str::trim).filter(|t| !t.is_empty()) {
+        http_cfg
+            .headers
+            .push(("If-None-Match".to_owned(), tag.to_owned()));
+    }
+    http_cfg.max_response_bytes = Some(CALENDAR_MAX_BODY_BYTES);
+    let mut raw = Vec::new();
+    let (status, retry_after, next_etag) =
+        opentaskbar_platform::http::request_with_etag(&http_cfg, host, path, "GET", |chunk| {
+            raw.extend_from_slice(chunk);
+            true
+        })?;
+    Some((
+        status,
+        String::from_utf8_lossy(&raw).into_owned(),
+        retry_after,
+        next_etag,
+    ))
+}

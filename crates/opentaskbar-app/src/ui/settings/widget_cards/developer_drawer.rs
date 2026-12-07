@@ -167,6 +167,30 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        // The GitHub widgets accept an existing `gh` login, so say so instead of leaving the
+        // token row looking unconfigured. The PAT controls below stay available either way.
+        if widget.group() == DeveloperWidget::GitHubNotifications
+            && telemetry::github_cli_connected()
+        {
+            rows.push(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(t.accent_soft))
+                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_color(rgba(t.accent))
+                            .child(loc::t("DeveloperGitHubCliConnected")),
+                    )
+                    .into_any_element(),
+            );
+        }
         if let Some(key) = widget.secret_key() {
             let label = match widget.group() {
                 DeveloperWidget::Supabase => "DeveloperAccessToken",

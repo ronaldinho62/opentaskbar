@@ -5,6 +5,17 @@
 use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 
+fn ai_auth_probe_or_probe(
+    cache: &HashMap<&'static str, widgets::telemetry::AiAuthProbe>,
+    provider: &str,
+    probe: impl FnOnce(&str) -> widgets::telemetry::AiAuthProbe,
+) -> widgets::telemetry::AiAuthProbe {
+    cache
+        .get(provider)
+        .cloned()
+        .unwrap_or_else(|| probe(provider))
+}
+
 impl SettingsView {
     fn ai_provider_status_label(probe: &widgets::telemetry::AiAuthProbe) -> String {
         if probe.env_override {
@@ -61,8 +72,27 @@ impl SettingsView {
     /// Invalidates every built-in provider's cached display identity.
     pub(crate) fn invalidate_ai_identity_cache(&mut self) {
         self.ai_identity_cache.clear();
+        self.invalidate_ai_auth_probe_cache();
         self.ai_identity_dirty
             .extend(widgets::telemetry::AI_PROVIDERS.iter().map(|meta| meta.id));
+    }
+
+    pub(crate) fn invalidate_ai_auth_probe_cache(&mut self) {
+        self.ai_auth_probe_cache.clear();
+    }
+
+    fn refresh_ai_auth_probe_cache(&mut self) {
+        for meta in widgets::telemetry::AI_PROVIDERS {
+            self.ai_auth_probe_cache
+                .entry(meta.id)
+                .or_insert_with(|| widgets::telemetry::ai_auth_probe(meta.id));
+        }
+    }
+
+    pub(super) fn cached_ai_auth_probe(&self, provider: &str) -> widgets::telemetry::AiAuthProbe {
+        ai_auth_probe_or_probe(&self.ai_auth_probe_cache, provider, |id| {
+            widgets::telemetry::ai_auth_probe(id)
+        })
     }
 
     /// Invalidates one built-in provider. Unknown ids are ignored so the cache stays
@@ -72,6 +102,7 @@ impl SettingsView {
             return;
         }
         self.ai_identity_cache.remove(provider);
+        self.ai_auth_probe_cache.remove(provider);
         self.ai_identity_dirty.insert(provider);
     }
 
@@ -86,7 +117,7 @@ impl SettingsView {
             if !dirty.contains(meta.id) {
                 continue;
             }
-            let probe = widgets::telemetry::ai_auth_probe(meta.id);
+            let probe = self.cached_ai_auth_probe(meta.id);
             let identity = if matches!(
                 probe.source,
                 AiAuthSource::CliFile | AiAuthSource::GhKeyring | AiAuthSource::CursorPkce
@@ -109,9 +140,11 @@ impl SettingsView {
                 self.ai_identity_page_visible = true;
                 self.invalidate_ai_identity_cache();
             }
+            self.refresh_ai_auth_probe_cache();
             self.refresh_ai_identity_cache();
         } else {
             self.ai_identity_page_visible = false;
+            self.refresh_ai_auth_probe_cache();
         }
     }
 
@@ -126,7 +159,7 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = Vec::new();
         let meta = widgets::telemetry::ai_provider_meta(wid);
-        let probe = widgets::telemetry::ai_auth_probe(wid);
+        let probe = self.cached_ai_auth_probe(wid);
         let is_testing = self.ai_testing.contains(wid);
 
         // Only a CLI/OAuth session can carry trustworthy local account identity. Env and
@@ -555,7 +588,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = Vec::new();
-        let probe = widgets::telemetry::ai_auth_probe(wid);
+        let probe = self.cached_ai_auth_probe(wid);
         let status_label = Self::ai_provider_status_label(&probe);
 
         let mut drawer_controls = div()
@@ -573,6 +606,7 @@ impl SettingsView {
             loc::t("AiAccountsHeading"),
             ButtonVariant::Secondary,
             cx.listener(|this, _, _, cx| {
+                this.finish_stepper_edit(cx);
                 this.page = SettingsPage::AiAccounts;
                 this.open_dropdown = None;
                 this.highlight_row = None;
@@ -762,5 +796,54 @@ impl SettingsView {
             }
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_ai_auth_probe_does_not_repeat_credential_discovery() {
+        let expected = widgets::telemetry::AiAuthProbe {
+            source: AiAuthSource::CliFile,
+            cli_installed: true,
+            has_token: true,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let cache = HashMap::from([("aiusage_codex", expected.clone())]);
+        let mut discovery_called = false;
+
+        let actual = ai_auth_probe_or_probe(&cache, "aiusage_codex", |_| {
+            discovery_called = true;
+            expected.clone()
+        });
+
+        assert_eq!(actual, expected);
+        assert!(!discovery_called);
+    }
+
+    #[test]
+    fn uncached_ai_auth_probe_uses_one_explicit_discovery_call() {
+        let cache = HashMap::new();
+        let expected = widgets::telemetry::AiAuthProbe {
+            source: AiAuthSource::None,
+            cli_installed: false,
+            has_token: false,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let mut discovery_count = 0;
+
+        let actual = ai_auth_probe_or_probe(&cache, "aiusage_codex", |_| {
+            discovery_count += 1;
+            expected.clone()
+        });
+
+        assert_eq!(actual, expected);
+        assert_eq!(discovery_count, 1);
     }
 }

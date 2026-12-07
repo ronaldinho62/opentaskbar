@@ -62,7 +62,7 @@ pub fn show_flyout_impl<'a>(
     let s = |v: f32| (v * dpi).round() as i32;
     let margin = s(10.0);
     let work_w = (screen.right - screen.left - 2 * margin).max(1);
-    let width_px = s(spec.width_dips.clamp(240.0, 380.0)).min(work_w);
+    let width_px = resolve_flyout_width_px(spec.width_dips, work_w, dpi);
     let pad = s(FLYOUT_PAD_DIPS);
     let (content_top_px, content_h_px, targets) = layout_flyout(&spec, width_px, dpi);
     let available_h = flyout_available_height(
@@ -109,6 +109,10 @@ pub fn show_flyout_impl<'a>(
     };
 
     let animate = FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed);
+    let accepts_file_drop = spec
+        .blocks
+        .iter()
+        .any(|block| matches!(block, FlyoutBlock::DropZone { .. }));
     let slide_px = if animate { s(SLIDE_OFFSET_DIPS) } else { 0 };
     let (dx, dy) = slide_offset(options.edge, slide_px);
     let use_glass_backdrop = border.glass_config.enabled;
@@ -140,6 +144,10 @@ pub fn show_flyout_impl<'a>(
             handle.detach();
         }
         return None;
+    }
+    if accepts_file_drop {
+        // SAFETY: `hwnd` is the live native flyout window created above.
+        unsafe { DragAcceptFiles(hwnd, 1) };
     }
 
     let (spatial_glass, dcomp_fg) = if use_glass_backdrop {
@@ -231,6 +239,7 @@ pub fn show_flyout_impl<'a>(
         hook: None,
         shadow_rings: options.shadow_rings.min(8),
         wheel_slider: options.wheel_slider,
+        wheel_any_slider_step: options.wheel_any_slider_step,
         on_secondary,
         on_live,
         live_update,

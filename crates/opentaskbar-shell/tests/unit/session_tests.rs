@@ -305,3 +305,36 @@ fn a_failed_reconcile_retries_instead_of_giving_the_taskbar_back() {
     assert_eq!(body.matches("abort_replacement").count(), 1);
     assert_eq!(body.matches("retry_reconcile_later").count(), 2);
 }
+
+#[test]
+fn shell_hook_ranges_skip_object_destroy() {
+    const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    for (event_min, event_max) in SHELL_HOOK_EVENT_RANGES {
+        assert!(event_min <= event_max);
+        assert!(
+            !(event_min..=event_max).contains(&EVENT_OBJECT_DESTROY),
+            "destroy events must never wake the shell hook thread"
+        );
+    }
+    let covers = |event: u32| {
+        SHELL_HOOK_EVENT_RANGES
+            .iter()
+            .any(|&(min, max)| (min..=max).contains(&event))
+    };
+    assert!(covers(EVENT_OBJECT_CREATE));
+    assert!(covers(EVENT_OBJECT_SHOW));
+}
+
+#[test]
+fn tray_class_match_is_case_insensitive_and_exact() {
+    let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    assert!(is_shell_tray_class(&utf16("Shell_TrayWnd")));
+    assert!(is_shell_tray_class(&utf16("shell_traywnd")));
+    assert!(is_shell_tray_class(&utf16("SHELL_SECONDARYTRAYWND")));
+    assert!(!is_shell_tray_class(&utf16("Shell_TrayWnd2")));
+    assert!(!is_shell_tray_class(&utf16("Shell_Tray")));
+    assert!(!is_shell_tray_class(&utf16("")));
+    assert!(!is_shell_tray_class(&utf16("Progman")));
+    assert!(utf16_eq_ignore_ascii_case(&utf16("abc"), "ABC"));
+    assert!(!utf16_eq_ignore_ascii_case(&utf16("ab["), "AB{"));
+}

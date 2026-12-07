@@ -5,16 +5,539 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::dcomp::*;
-use crate::dock::dynamic_island::SurfaceAtmosphere;
+use crate::dock::dynamic_island::{
+    AnalyticsAtmosphereKind, DevAtmosphereKind, FinanceMomentum, SurfaceAtmosphere,
+};
 use crate::widgets::{
     STOPWATCH_TEXT_GAP_DIPS, STOPWATCH_TEXT_LEFT_DIPS, TIMED_CHIP_BUTTON_INSET_DIPS,
     TIMED_CHIP_BUTTON_MAX_DIPS, stats_column_layout, stats_row_layout, weather_show_range,
 };
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 
+const VERTICAL_WIDGET_ICON_CENTER_X_OFFSET_DIPS: f32 = -1.0;
+const VERTICAL_WIDGET_ICON_CENTER_Y_DIPS: f32 = 16.0;
+
+fn vertical_primary_font_size(id: &str) -> f32 {
+    if id == "crypto" { 9.0 } else { 12.0 }
+}
+
+fn vertical_widget_icon(id: &str) -> Option<WidgetIcon> {
+    let (name, scale, style) = match id {
+        "quicknotes" => ("IconEdit", LucideScale::ThreeQuarter, LucideStyle::Outline),
+        "todo" => ("IconCheck", LucideScale::ThreeQuarter, LucideStyle::Outline),
+        "filedrop" => (
+            "IconFolder",
+            LucideScale::ThreeQuarter,
+            LucideStyle::Outline,
+        ),
+        "clipboardhistory" => (
+            "IconDuplicate",
+            LucideScale::ThreeQuarter,
+            LucideStyle::Outline,
+        ),
+        "currency" => (
+            "IconRotate",
+            LucideScale::ThreeQuarter,
+            LucideStyle::Outline,
+        ),
+        "crypto" => ("IconZap", LucideScale::ThreeQuarter, LucideStyle::Outline),
+        "stockmarket" => (
+            "IconStockCandles",
+            LucideScale::ThreeQuarter,
+            LucideStyle::Outline,
+        ),
+        "githubactivity" => ("IconGitHub", LucideScale::ThreeQuarter, LucideStyle::Fill),
+        "gitstatus" => (
+            "IconTerminal",
+            LucideScale::ThreeQuarter,
+            LucideStyle::Outline,
+        ),
+        "email" => ("IconBell", LucideScale::ThreeQuarter, LucideStyle::Outline),
+        _ => return None,
+    };
+    Some(WidgetIcon::Lucide { name, scale, style })
+}
+
+fn vertical_widget_summary(
+    id: &str,
+    spec: &WidgetChipSpec,
+    is_dark: bool,
+) -> (WidgetIcon, Rgb, String, String, Option<f32>) {
+    let pal = design::palette(is_dark);
+    let default_icon = match id {
+        "clock" => WidgetIcon::Glyph(0xE823),
+        "worldclock" => WidgetIcon::Glyph(0xE774),
+        "weather" => WidgetIcon::Glyph(0xE753),
+        "currency" => WidgetIcon::Glyph(0xE8D4),
+        "crypto" => WidgetIcon::Glyph(0xE945),
+        "stockmarket" => WidgetIcon::Glyph(0xE9D9),
+        "prayer" => WidgetIcon::Glyph(0xE708),
+        "dayprogress" => WidgetIcon::Glyph(0xE916),
+        "stopwatch" => WidgetIcon::Glyph(0xE916),
+        "countdown" => WidgetIcon::Glyph(0xE823),
+        "focus" => WidgetIcon::Glyph(0xE7C1),
+        "stats" => WidgetIcon::Glyph(0xE9D9),
+        "netspeed" => WidgetIcon::Glyph(0xE968),
+        "battery" => WidgetIcon::Glyph(0xE850),
+        "bluetoothbattery" => WidgetIcon::Glyph(0xE702),
+        "storage" => WidgetIcon::Glyph(0xE7B8),
+        "media" => WidgetIcon::Glyph(0xE768),
+        "audio" => WidgetIcon::Glyph(0xE767),
+        "brightness" => WidgetIcon::Glyph(0xE706),
+        "quicksettings" => WidgetIcon::Glyph(0xE713),
+        "quicknotes" => WidgetIcon::Glyph(0xE70B),
+        "todo" => WidgetIcon::Glyph(0xE8FB),
+        "filedrop" | "stacks" => WidgetIcon::Glyph(0xE8B7),
+        "clipboardhistory" => WidgetIcon::Glyph(0xE8C8),
+        "gitstatus" => WidgetIcon::Glyph(0xE756),
+        "githubactivity" => WidgetIcon::Glyph(0xE77B),
+        "email" => WidgetIcon::Glyph(0xE7F4),
+        "screenshot" => WidgetIcon::Glyph(0xE7C3),
+        "groups" => WidgetIcon::Glyph(0xF0E2),
+        "keyboard" => WidgetIcon::Glyph(0xE765),
+        "dev_plausible" => WidgetIcon::Glyph(0xE9D2),
+        "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
+        "dev_dub" => WidgetIcon::Glyph(0xE71B),
+        "social_youtube" => WidgetIcon::Glyph(0xE714),
+        _ => WidgetIcon::Glyph(0xE8A5),
+    };
+    let (icon, mut color) = match spec {
+        WidgetChipSpec::Crypto { icon, .. }
+        | WidgetChipSpec::StockMarket { icon, .. }
+        | WidgetChipSpec::Simple { icon, .. }
+        | WidgetChipSpec::Custom { icon, .. }
+        | WidgetChipSpec::Icon { icon, .. } => {
+            let color = match spec {
+                WidgetChipSpec::Crypto { .. } | WidgetChipSpec::StockMarket { .. } => {
+                    pal.widget_accent
+                }
+                WidgetChipSpec::Simple { icon_color, .. }
+                | WidgetChipSpec::Icon { icon_color, .. } => *icon_color,
+                WidgetChipSpec::Custom { color, .. } => *color,
+                _ => pal.widget_accent,
+            };
+            (icon.clone(), color)
+        }
+        WidgetChipSpec::Weather { icon_color, .. } => (default_icon.clone(), *icon_color),
+        _ => (default_icon.clone(), pal.widget_accent),
+    };
+    let icon = if let Some(icon) = vertical_widget_icon(id) {
+        color = pal.text_primary;
+        icon
+    } else {
+        icon
+    };
+    let unavailable = || loc::t("SystemDataUnavailable").clone();
+    let (primary, secondary, ratio) = match spec {
+        WidgetChipSpec::Clock { time, date, .. } => (time.clone(), date.clone(), None),
+        WidgetChipSpec::Weather {
+            available,
+            temp,
+            place,
+            condition,
+            ..
+        } => {
+            if *available {
+                (temp.clone(), condition.clone(), None)
+            } else {
+                (condition.clone(), place.clone(), None)
+            }
+        }
+        WidgetChipSpec::Currency { rate, status, .. } => (
+            rate.clone().unwrap_or_else(|| status.clone()),
+            String::new(),
+            None,
+        ),
+        WidgetChipSpec::Crypto { price, status, .. } => (
+            price.clone().unwrap_or_else(|| status.clone()),
+            String::new(),
+            None,
+        ),
+        WidgetChipSpec::StockMarket {
+            price,
+            freshness,
+            status,
+            ..
+        } => (
+            price.clone().unwrap_or_else(|| status.clone()),
+            freshness.clone().unwrap_or_default(),
+            None,
+        ),
+        WidgetChipSpec::Prayer {
+            available,
+            next_name,
+            next_time,
+            countdown,
+            city,
+            status,
+            ..
+        } => {
+            if *available {
+                (
+                    next_time.clone(),
+                    countdown.clone().unwrap_or_else(|| next_name.clone()),
+                    None,
+                )
+            } else {
+                (
+                    status.clone().unwrap_or_else(unavailable),
+                    city.clone(),
+                    None,
+                )
+            }
+        }
+        WidgetChipSpec::DayProgress {
+            ratio,
+            percent,
+            unit,
+        } => (percent.clone(), unit.clone(), Some(*ratio)),
+        WidgetChipSpec::Timed {
+            is_focus,
+            running,
+            text,
+        } => (
+            text.clone(),
+            if *running {
+                loc::t("WidgetDetailRunning").clone()
+            } else if *is_focus {
+                loc::t("WidgetDetailPaused").clone()
+            } else {
+                String::new()
+            },
+            None,
+        ),
+        WidgetChipSpec::SystemStats { columns } => columns.first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |column| {
+                (
+                    column.value_text.clone(),
+                    column.label.clone(),
+                    Some(column.ratio),
+                )
+            },
+        ),
+        WidgetChipSpec::NetSpeed { down, up, .. } => (down.clone(), up.clone(), None),
+        WidgetChipSpec::BatteryLiquid {
+            present,
+            percent,
+            charging,
+            ..
+        } => (
+            if *present {
+                crate::widgets::format_percent(*percent)
+            } else {
+                loc::t("WidgetDetailNoBattery").clone()
+            },
+            if *charging {
+                loc::t("Charging").clone()
+            } else {
+                String::new()
+            },
+            (*present).then_some(*percent as f32 / 100.0),
+        ),
+        WidgetChipSpec::Bluetooth { devices } => devices.first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |(kind, percent, _, _)| {
+                (
+                    crate::widgets::format_percent(*percent),
+                    crate::widgets::telemetry::bluetooth_kind_label(*kind).clone(),
+                    Some(*percent as f32 / 100.0),
+                )
+            },
+        ),
+        WidgetChipSpec::Storage { drives } => drives.first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |(drive, usage)| (usage.clone(), drive.clone(), None),
+        ),
+        WidgetChipSpec::Media {
+            title,
+            artist,
+            position_text,
+            duration_text,
+            progress,
+            time_left,
+        } => (
+            title.clone(),
+            if !artist.trim().is_empty() {
+                artist.clone()
+            } else if let Some(remaining) = time_left {
+                remaining.clone()
+            } else if !position_text.is_empty() {
+                format!("{position_text} / {duration_text}")
+            } else {
+                String::new()
+            },
+            Some(*progress),
+        ),
+        WidgetChipSpec::Audio { volume, muted } => (
+            crate::widgets::format_percent(*volume),
+            if *muted {
+                loc::t("WidgetDetailMuted").clone()
+            } else {
+                String::new()
+            },
+            Some(*volume as f32 / 100.0),
+        ),
+        WidgetChipSpec::QuickSettings { .. } => spec.details_lines().first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |(label, value)| (value.clone(), label.clone(), None),
+        ),
+        WidgetChipSpec::AiDual { .. }
+        | WidgetChipSpec::AiOpenCode { .. }
+        | WidgetChipSpec::AiCopilot { .. }
+        | WidgetChipSpec::AiBalance { .. } => crate::dock::compact_ai_summary(spec).map_or_else(
+            || {
+                spec.details_lines().first().map_or_else(
+                    || (unavailable(), String::new(), None),
+                    |(label, value)| (value.clone(), label.clone(), None),
+                )
+            },
+            |(label, value)| (value, label, None),
+        ),
+        WidgetChipSpec::Simple { top, bottom, .. } => (top.clone(), bottom.clone(), None),
+        WidgetChipSpec::Keyboard { code } => (code.clone(), String::new(), None),
+        WidgetChipSpec::Icon { .. } => (String::new(), String::new(), None),
+        WidgetChipSpec::Custom {
+            label,
+            value,
+            ratio,
+            ..
+        } => (value.clone(), label.clone(), *ratio),
+        WidgetChipSpec::Analytics {
+            label, value_text, ..
+        } => (value_text.clone(), label.clone(), None),
+        WidgetChipSpec::Brightness { percent, .. } => {
+            let text = percent.map_or_else(unavailable, |p| {
+                crate::widgets::format_percent(u32::from(p))
+            });
+            let ratio = percent.map(|p| f32::from(p) / 100.0);
+            (text, loc::t("WidgetBrightness"), ratio)
+        }
+        WidgetChipSpec::WorldClock { code, time, .. } => (time.clone(), code.clone(), None),
+        WidgetChipSpec::Social {
+            label, value_text, ..
+        } => (value_text.clone(), label.clone(), None),
+        WidgetChipSpec::Awake {
+            label, remaining, ..
+        } => match remaining {
+            Some(rem) => (rem.clone(), label.clone(), None),
+            None => (label.clone(), String::new(), None),
+        },
+        WidgetChipSpec::GitHubPrIssues { prs, issues, .. } => (prs.clone(), issues.clone(), None),
+        WidgetChipSpec::GitHubStars { stars, delta, .. } => {
+            (stars.clone(), delta.clone().unwrap_or_default(), None)
+        }
+        WidgetChipSpec::Heatmap { summary_lines, .. } => summary_lines.first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |(label, value)| (value.clone(), label.clone(), None),
+        ),
+        WidgetChipSpec::Markets {
+            available,
+            symbol,
+            price,
+            delta,
+            status,
+            ..
+        } => {
+            if *available {
+                (price.clone(), format!("{symbol} {delta}"), None)
+            } else {
+                (
+                    status.clone().unwrap_or_else(unavailable),
+                    symbol.clone(),
+                    None,
+                )
+            }
+        }
+        WidgetChipSpec::Calendar {
+            primary, secondary, ..
+        } => (primary.clone(), secondary.clone(), None),
+        WidgetChipSpec::Privacy {
+            primary_label,
+            secondary_label,
+            ..
+        } => (primary_label.clone(), secondary_label.clone(), None),
+        WidgetChipSpec::Kick {
+            live_count,
+            configured,
+            channel_count,
+            primary_viewers,
+            primary_followers,
+        } => (
+            crate::widgets::kick_chip_label(
+                *configured,
+                *live_count,
+                *channel_count,
+                *primary_viewers,
+                *primary_followers,
+            ),
+            loc::t("WidgetKick"),
+            None,
+        ),
+    };
+    (icon, color, primary, secondary, ratio)
+}
+
 impl DcompEngine {
+    /// Renders the narrow portrait card used by the left and right dock strips.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_vertical_widget_chip_surface(
+        &self,
+        id: &str,
+        spec: &WidgetChipSpec,
+        settings: &opentaskbar_core::settings::DockSettings,
+        width_dips: f32,
+        height_dips: f32,
+        dpi: f32,
+        is_dark: bool,
+        interaction: WidgetInteraction,
+        border_rgb: Option<Rgb>,
+        border_width_dips: f32,
+        chrome: ChipChrome,
+    ) -> Result<IDCompositionSurface> {
+        let (default_icon, color, primary, secondary, ratio) =
+            vertical_widget_summary(id, spec, is_dark);
+        let has_figma_vertical_icon = matches!(&default_icon, WidgetIcon::Lucide { .. });
+        let icon = crate::widgets::widget_icons::resolve_widget_icon(id, settings, default_icon);
+        let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
+        let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let card_style = ChipCardStyle::resolve_vertical(chrome);
+        let primary_format = self.cached_text_format(
+            design::fonts::scaled_size(vertical_primary_font_size(id)),
+            true,
+            0,
+        )?;
+        let secondary_format =
+            self.cached_text_format(design::fonts::scaled_size(9.0), false, 0)?;
+        let palette = design::palette(is_dark);
+        let text_primary = color_rgba(
+            palette.text_primary.0,
+            palette.text_primary.1,
+            palette.text_primary.2,
+            1.0,
+        );
+        let text_secondary = color_rgba(
+            palette.text_secondary.0,
+            palette.text_secondary.1,
+            palette.text_secondary.2,
+            1.0,
+        );
+        let icon_center_x = if has_figma_vertical_icon {
+            width_dips * 0.5 + VERTICAL_WIDGET_ICON_CENTER_X_OFFSET_DIPS
+        } else {
+            width_dips * 0.5
+        };
+        let icon_center_y = if has_figma_vertical_icon {
+            VERTICAL_WIDGET_ICON_CENTER_Y_DIPS
+        } else {
+            17.0
+        };
+
+        self.draw_surface(w_px, h_px, |dc, _, _| unsafe {
+            let _prev = set_dpi_transform(dc, dpi);
+            draw_chip_card(
+                &card_style,
+                dc,
+                width_dips,
+                height_dips,
+                is_dark,
+                None,
+                interaction,
+                border_rgb,
+                border_width_dips,
+            )?;
+            let icon_size = 15.0_f32.min(width_dips * 0.5);
+            draw_chip_icon(
+                self,
+                &self.d2d_factory,
+                dc,
+                &icon,
+                icon_center_x,
+                icon_center_y,
+                icon_size,
+                color,
+            )?;
+            let primary_brush = dc.CreateSolidColorBrush(&text_primary, None)?;
+            let secondary_brush = dc.CreateSolidColorBrush(&text_secondary, None)?;
+            let draw_line = |text: &str,
+                             format: &IDWriteTextFormat,
+                             brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+                             top: f32,
+                             bottom: f32| {
+                if text.is_empty() {
+                    return;
+                }
+                let utf16: Vec<u16> = text.encode_utf16().collect();
+                let line_height = (bottom - top).max(1.0);
+                if let Ok(layout) = self.dwrite_factory.CreateTextLayout(
+                    &utf16,
+                    format,
+                    (width_dips - 2.0).max(1.0),
+                    line_height,
+                ) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(format) {
+                        let _ = layout.SetTrimming(&trimming, Some(&sign));
+                    }
+                    dc.DrawTextLayout(
+                        Vector2 { X: 0.0, Y: top },
+                        &layout,
+                        brush,
+                        windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    );
+                }
+            };
+            if secondary.is_empty() {
+                draw_line(&primary, &primary_format, &primary_brush, 33.0, 47.0);
+            } else {
+                draw_line(&primary, &primary_format, &primary_brush, 28.0, 44.0);
+                draw_line(&secondary, &secondary_format, &secondary_brush, 44.0, 56.0);
+            }
+            if let Some(ratio) = ratio {
+                let track = dc.CreateSolidColorBrush(
+                    &color_rgba(
+                        palette.text_secondary.0,
+                        palette.text_secondary.1,
+                        palette.text_secondary.2,
+                        0.2,
+                    ),
+                    None,
+                )?;
+                dc.FillRoundedRectangle(
+                    &rrect(
+                        5.0,
+                        height_dips - 3.0,
+                        width_dips - 5.0,
+                        height_dips - 1.0,
+                        1.0,
+                    ),
+                    &track,
+                );
+                let fill =
+                    dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, 0.95), None)?;
+                let available = (width_dips - 10.0).max(0.0);
+                let end = 5.0 + available * ratio.clamp(0.0, 1.0);
+                if end > 5.0 {
+                    dc.FillRoundedRectangle(
+                        &rrect(5.0, height_dips - 3.0, end, height_dips - 1.0, 1.0),
+                        &fill,
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Renders one of the 1-to-1 reference dock widget modules at automatic `height_dips`
     /// derived from the live dock pill height, using Slate/Aurora tokens and Windows 11 Fluent icons.
     #[allow(clippy::too_many_arguments)]
@@ -130,8 +653,15 @@ impl DcompEngine {
         let has_sky_chrome = matches!(
             spec,
             WidgetChipSpec::Prayer { .. }
+                | WidgetChipSpec::Privacy { .. }
                 | WidgetChipSpec::Clock { .. }
+                | WidgetChipSpec::Awake { .. }
                 | WidgetChipSpec::Weather { .. }
+                | WidgetChipSpec::WorldClock { .. }
+                | WidgetChipSpec::Analytics { .. }
+                | WidgetChipSpec::Markets { .. }
+                | WidgetChipSpec::Calendar { .. }
+                | WidgetChipSpec::Kick { .. }
         );
         let system_colors = has_sky_chrome
             .then(crate::platform::win32::forced_window_colors)
@@ -142,8 +672,10 @@ impl DcompEngine {
             .filter(|scene| {
                 chrome != ChipChrome::Bare
                     && !forced_colors
-                    && (matches!(scene, SurfaceAtmosphere::Prayer(_))
-                        || card_style.surface.background != SurfaceBackground::None)
+                    && (matches!(
+                        scene,
+                        SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::Privacy(_)
+                    ) || card_style.surface.background != SurfaceBackground::None)
             })
             .map(|scene| (scene, scene.palette(dark_sky)));
         let surface_ink = system_colors
@@ -175,14 +707,34 @@ impl DcompEngine {
         // Formats come from the engine cache; a redraw only AddRefs them.
         let fmt_18_b_l = self.cached_text_format(design::fonts::scaled_size(18.0), true, 1)?;
         let fmt_15_b_l = self.cached_text_format(design::fonts::scaled_size(15.0), true, 1)?;
-        let fmt_14_b_c = self.cached_text_format(design::fonts::scaled_size(14.0), true, 0)?;
-        let fmt_14_b_l = self.cached_text_format(design::fonts::scaled_size(14.0), true, 1)?;
-        let fmt_13_b_c = self.cached_text_format(design::fonts::scaled_size(13.0), true, 0)?;
-        let fmt_13_b_l = self.cached_text_format(design::fonts::scaled_size(13.0), true, 1)?;
+        let fmt_14_b_c = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+            true,
+            0,
+        )?;
+        let fmt_14_b_l = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+            true,
+            1,
+        )?;
+        let fmt_13_b_c = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipPrimary),
+            true,
+            0,
+        )?;
+        let fmt_13_b_l = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipPrimary),
+            true,
+            1,
+        )?;
         let fmt_12_b_l = self.cached_text_format(design::fonts::scaled_size(12.0), true, 1)?;
         let fmt_11_b_l = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
         let fmt_11_b_c = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;
-        let fmt_11_l = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
+        let fmt_11_l = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipSecondary),
+            false,
+            1,
+        )?;
         let fmt_11_b_r = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_10_b_l = self.cached_text_format(design::fonts::scaled_size(10.0), true, 1)?;
         let fmt_10_l = self.cached_text_format(design::fonts::scaled_size(10.0), false, 1)?;
@@ -255,7 +807,9 @@ impl DcompEngine {
                         return m.widthIncludingTrailingWhitespace.ceil();
                     }
                 }
-                text.len() as f32 * 7.5
+                // Fallback only when DirectWrite cannot build a layout: count scalar
+                // values, not UTF-8 bytes, so non-ASCII text is not overestimated.
+                text.chars().count() as f32 * 7.5
             };
             let draw_text =
                 |text: &str,
@@ -409,13 +963,11 @@ impl DcompEngine {
                     draw_vdiv(32.0, 18.0);
                     let rx = 38.0;
                     let (lbl_r, bl, bw, reset_span) = {
-                        // Reserve room for the longest measured localised label.
-                        let label_font = design::fonts::scaled_size(10.0);
+                        // Reserve room for the longest label, measured with the exact
+                        // DirectWrite format the label is drawn with.
                         let label_w = rows
                             .iter()
-                            .map(|(lbl, _, _, _)| {
-                                crate::ui::menu::estimate_text_width_dips(lbl, label_font)
-                            })
+                            .map(|(lbl, _, _, _)| measure_text_w(lbl, &fmt_10_b_l))
                             .fold(0.0_f32, f32::max)
                             + 2.0;
                         ai_dual_row_geometry_with_label(width_dips, label_w)
@@ -466,8 +1018,11 @@ impl DcompEngine {
                     let top_y = cy - 28.0_f32.min(height_dips - 6.0) * 0.5;
                     for (ci, (lbl, pct_txt, used, bar_col, reset_txt)) in columns.iter().take(3).enumerate() {
                         let cx_l = start_x + ci as f32 * (col_w + col_gap);
-                        let lbl_r = cx_l + col_w * 0.45;
-                        let pct_l = (lbl_r + 1.0).min(cx_l + col_w);
+                        // Value first: the percentage keeps its measured width, the label
+                        // gets what is left instead of a fixed 45% split.
+                        let pct_w = measure_text_w(pct_txt, &fmt_11_b_r) + 2.0;
+                        let pct_l = (cx_l + col_w - pct_w).max(cx_l + 12.0).min(cx_l + col_w);
+                        let lbl_r = (pct_l - 1.0).max(cx_l);
                         draw_text(lbl, &fmt_10_l, rect(cx_l, top_y, lbl_r, top_y + 12.0), &s_brush);
                         draw_text(pct_txt, &fmt_11_b_r, rect(pct_l, top_y, cx_l + col_w, top_y + 12.0), &p_brush);
                         let by = top_y + 13.5;
@@ -645,7 +1200,12 @@ impl DcompEngine {
                     draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, border_rgb)?;
                 }
             } else if has_sky_chrome
-                && !matches!(spec, WidgetChipSpec::Prayer { .. })
+                && !matches!(
+                    spec,
+                    WidgetChipSpec::Prayer { .. }
+                        | WidgetChipSpec::Calendar { .. }
+                        | WidgetChipSpec::Privacy { .. }
+                )
                 && width_dips < 180.0
             {
                 draw_card(None)?;
@@ -677,6 +1237,79 @@ impl DcompEngine {
                 }
             };
             match spec {
+                WidgetChipSpec::WorldClock {
+                    code,
+                    time,
+                    is_night,
+                    ..
+                } => {
+                    let glyph = if *is_night { "\u{E708}" } else { "\u{E706}" };
+                    let glyph_col = if *is_night {
+                        if dark_sky { (0xa5, 0xb4, 0xfc) } else { (0x43, 0x38, 0xca) }
+                    } else if dark_sky {
+                        (0xfb, 0xbf, 0x24)
+                    } else {
+                        (0xb4, 0x53, 0x09)
+                    };
+                    let content_w = measure_text_w(code, &fmt_10_b_l)
+                        .max(measure_text_w(time, &fmt_13_b_l));
+                    let text_r = reserve_motif(30.0 + content_w)?;
+                    draw_glyph(
+                        glyph,
+                        rect(9.0, cy - 8.0, 24.0, cy + 8.0),
+                        14.0,
+                        glyph_col,
+                        0.96,
+                    )?;
+                    let mid = height_dips * 0.50;
+                    draw_text(
+                        code,
+                        &fmt_10_b_l,
+                        rect(29.0, (mid - 13.5).max(2.0), text_r - 4.0, mid - 0.5),
+                        &s_brush,
+                    );
+                    draw_text(
+                        time,
+                        &fmt_13_b_l,
+                        rect(29.0, mid - 1.5, text_r - 4.0, (mid + 14.0).min(height_dips - 2.0)),
+                        &p_brush,
+                    );
+                }
+                WidgetChipSpec::Awake {
+                    mood,
+                    label,
+                    remaining,
+                    ..
+                } => {
+                    let glyph_col = crate::widgets::awake::mood_accent(*mood, dark_sky);
+                    let text = remaining.as_deref().unwrap_or(label);
+                    let fmt = if remaining.is_some() { &fmt_13_b_l } else { &fmt_11_b_l };
+                    if width_dips < 52.0 {
+                        // Icon-only density: the cup alone, optically centered.
+                        draw_glyph(
+                            crate::widgets::awake::AWAKE_GLYPH_STR,
+                            rect(0.0, cy - 9.0, width_dips, cy + 9.0),
+                            15.0,
+                            glyph_col,
+                            0.98,
+                        )?;
+                    } else {
+                        let text_r = reserve_motif(30.0 + measure_text_w(text, fmt))?;
+                        draw_glyph(
+                            crate::widgets::awake::AWAKE_GLYPH_STR,
+                            rect(8.0, cy - 8.5, 25.0, cy + 8.5),
+                            14.5,
+                            glyph_col,
+                            if mood.is_active() { 0.98 } else { 0.86 },
+                        )?;
+                        draw_text(
+                            text,
+                            fmt,
+                            rect(29.0, 0.0, (text_r - 4.0).max(30.0), height_dips),
+                            if remaining.is_some() { &p_brush } else { &s_brush },
+                        );
+                    }
+                }
                 WidgetChipSpec::Clock {
                     time,
                     date,
@@ -797,13 +1430,15 @@ impl DcompEngine {
                             clock_icon_col,
                             0.90,
                         )?;
-                        let time_fmt = if time.len() > 6 && width_dips < 168.0 {
-                            &fmt_13_b_l
-                        } else {
+                        // Prefer the larger face whenever the measured time still fits the
+                        // space left for the date column.
+                        let time_room = (width_dips - 86.0).max(46.0);
+                        let time_fmt = if measure_text_w(&steady_time, &fmt_15_b_l) <= time_room {
                             &fmt_15_b_l
+                        } else {
+                            &fmt_13_b_l
                         };
-                        let measured = measure_text_w(&steady_time, time_fmt)
-                            .clamp(40.0, (width_dips - 86.0).max(46.0));
+                        let measured = measure_text_w(&steady_time, time_fmt).clamp(40.0, time_room);
                         let time_r = 28.0 + measured + 2.0;
                         draw_text(time, time_fmt, rect(28.0, 0.0, time_r, height_dips), &p_brush);
                         let div_x = time_r + 5.0;
@@ -1044,6 +1679,222 @@ impl DcompEngine {
                         }
                     }
                 }
+                WidgetChipSpec::Currency {
+                    pair,
+                    rate,
+                    change,
+                    change_positive,
+                    stale,
+                    status,
+                } => {
+                    draw_card(border_rgb)?;
+                    let mid = height_dips * 0.5;
+                    let left = 8.0;
+                    let right = width_dips - 8.0;
+                    if let Some(rate) = rate {
+                        if width_dips >= 104.0 {
+                            draw_text(
+                                pair,
+                                &fmt_10_b_l,
+                                rect(left, (mid - 13.0).max(2.0), right, mid),
+                                &s_brush,
+                            );
+                            let lower_detail = if *stale {
+                                Some(status.as_str())
+                            } else {
+                                change.as_deref()
+                            };
+                            // The rate is the critical value: give it its measured width and
+                            // leave the remainder to the change/status detail.
+                            let rate_right = if lower_detail.is_some() {
+                                (left + measure_text_w(rate, &fmt_13_b_l) + 4.0)
+                                    .max(left + 32.0)
+                                    .min(right - 24.0)
+                            } else {
+                                right
+                            };
+                            draw_text(
+                                rate,
+                                &fmt_13_b_l,
+                                rect(
+                                    left,
+                                    mid - 0.5,
+                                    rate_right,
+                                    (mid + 14.0).min(height_dips - 2.0),
+                                ),
+                                &p_brush,
+                            );
+                            if let Some(detail) = lower_detail {
+                                let color = if *stale {
+                                    pal.warning
+                                } else if *change_positive {
+                                    pal.success
+                                } else {
+                                    pal.danger
+                                };
+                                let change_color = color_rgba(color.0, color.1, color.2, 0.98);
+                                let change_brush = dc.CreateSolidColorBrush(&change_color, None)?;
+                                draw_text(
+                                    detail,
+                                    &fmt_9_l,
+                                    rect(rate_right + 2.0, mid - 0.5, right, height_dips - 2.0),
+                                    &change_brush,
+                                );
+                            }
+                        } else {
+                            draw_text(rate, &fmt_12_b_l, rect(left, 0.0, right, height_dips), &p_brush);
+                        }
+                    } else {
+                        let line = if width_dips < 100.0 { status } else { pair };
+                        draw_text(line, &fmt_10_b_l, rect(left, (mid - 13.0).max(2.0), right, mid), &s_brush);
+                        draw_text(status, &fmt_10_l, rect(left, mid - 0.5, right, height_dips - 2.0), &s_brush);
+                    }
+                }
+                WidgetChipSpec::Crypto {
+                    icon,
+                    symbol,
+                    pair,
+                    price,
+                    change,
+                    period,
+                    change_positive,
+                    stale,
+                    status,
+                } => {
+                    draw_card(border_rgb)?;
+                    let crypto_icon_color = crate::design::brand_paths::crypto_brand_color(symbol)
+                        .unwrap_or(pal.text_primary);
+                    draw_chip_icon(
+                        self,
+                        &self.d2d_factory,
+                        dc,
+                        icon,
+                        16.0,
+                        cy,
+                        14.0,
+                        crypto_icon_color,
+                    )?;
+                    let primary = price
+                        .as_ref()
+                        .map_or_else(|| pair.clone(), |price| format!("{symbol} {price}"));
+                    draw_text(
+                        &primary,
+                        &fmt_13_b_l,
+                        rect(31.0, (cy - 13.0).max(1.0), width_dips - 5.0, cy + 1.0),
+                        &p_brush,
+                    );
+                    let secondary = if *stale {
+                        status.clone()
+                    } else if let Some(change) = change {
+                        format!("{change} · {period}")
+                    } else {
+                        status.clone()
+                    };
+                    let color = if *stale {
+                        pal.warning
+                    } else if change.is_some() && !change_positive {
+                        pal.danger
+                    } else if change.is_some() {
+                        pal.success
+                    } else {
+                        pal.text_secondary
+                    };
+                    let secondary_color = color_rgba(color.0, color.1, color.2, 0.98);
+                    let secondary_brush = dc.CreateSolidColorBrush(&secondary_color, None)?;
+                    draw_text(
+                        &secondary,
+                        &fmt_10_l,
+                        rect(31.0, cy, width_dips - 5.0, height_dips - 2.0),
+                        &secondary_brush,
+                    );
+                }
+                WidgetChipSpec::StockMarket {
+                    icon,
+                    symbol,
+                    price,
+                    freshness,
+                    stale,
+                    status,
+                    ..
+                } => {
+                    draw_card(border_rgb)?;
+                    if matches!(icon, WidgetIcon::PathData(_)) {
+                        let stock_icon_color =
+                            crate::design::brand_paths::stock_brand_color(symbol)
+                                .unwrap_or(pal.text_primary);
+                        draw_chip_icon(
+                            self,
+                            &self.d2d_factory,
+                            dc,
+                            icon,
+                            16.0,
+                            cy,
+                            14.0,
+                            stock_icon_color,
+                        )?;
+                    } else {
+                        let badge_bg = color_rgba(
+                            pal.accent.0,
+                            pal.accent.1,
+                            pal.accent.2,
+                            if is_dark { 0.22 } else { 0.16 },
+                        );
+                        let badge_brush = dc.CreateSolidColorBrush(&badge_bg, None)?;
+                        let badge_rect = D2D1_ROUNDED_RECT {
+                            rect: rect(7.0, cy - 9.0, 25.0, cy + 9.0),
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        };
+                        dc.FillRoundedRectangle(&badge_rect, &badge_brush);
+                        let monogram: String = symbol
+                            .chars()
+                            .filter(char::is_ascii_alphanumeric)
+                            .take(2)
+                            .collect();
+                        let label = if monogram.is_empty() {
+                            "$".to_owned()
+                        } else {
+                            monogram
+                        };
+                        let fmt_badge =
+                            self.cached_text_format(design::fonts::scaled_size(9.0), true, 0)?;
+                        draw_text(
+                            &label,
+                            &fmt_badge,
+                            rect(7.0, cy - 9.0, 25.0, cy + 9.0),
+                            &p_brush,
+                        );
+                    }
+                    let primary = price
+                        .as_ref()
+                        .map_or_else(|| symbol.clone(), |price| format!("{symbol} {price}"));
+                    draw_text(
+                        &primary,
+                        &fmt_13_b_l,
+                        rect(31.0, (cy - 13.0).max(1.0), width_dips - 5.0, cy + 1.0),
+                        &p_brush,
+                    );
+                    let secondary = if *stale {
+                        status.clone()
+                    } else {
+                        freshness.clone().unwrap_or_else(|| status.clone())
+                    };
+                    let color = if *stale {
+                        pal.warning
+                    } else {
+                        pal.text_secondary
+                    };
+                    let secondary_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(color.0, color.1, color.2, 0.98),
+                        None,
+                    )?;
+                    draw_text(
+                        &secondary,
+                        &fmt_10_l,
+                        rect(31.0, cy, width_dips - 5.0, height_dips - 2.0),
+                        &secondary_brush,
+                    );
+                }
                 WidgetChipSpec::DayProgress {
                     ratio,
                     percent,
@@ -1131,7 +1982,11 @@ impl DcompEngine {
                             if *running { ring_col } else { pal.text_secondary },
                             0.96,
                         )?;
-                        let time_fmt = if text.len() > 5 { &fmt_11_b_l } else { &fmt_13_b_l };
+                        let time_fmt = if measure_text_w(text, &fmt_13_b_l) <= btn_l - 4.0 - 34.0 {
+                            &fmt_13_b_l
+                        } else {
+                            &fmt_11_b_l
+                        };
                         draw_text(text, time_fmt, rect(34.0, 0.0, btn_l - 4.0, height_dips), &p_brush);
                         (ring_col, ring_col)
                     } else if is_stopwatch {
@@ -1207,7 +2062,11 @@ impl DcompEngine {
                             if *running { bar_col } else { pal.text_secondary },
                             0.95,
                         )?;
-                        let time_fmt = if text.len() > 5 { &fmt_11_b_l } else { &fmt_13_b_l };
+                        let time_fmt = if measure_text_w(text, &fmt_13_b_l) <= btn_l - 4.0 - 30.0 {
+                            &fmt_13_b_l
+                        } else {
+                            &fmt_11_b_l
+                        };
                         draw_text(text, time_fmt, rect(30.0, 0.0, btn_l - 4.0, height_dips - 2.0), &p_brush);
                         if is_countdown {
                             draw_chip_ratio(cd_ratio, bar_col)?;
@@ -1436,7 +2295,13 @@ impl DcompEngine {
                     };
 
                     let mid = height_dips * 0.5;
-                    let unit_x = (width_dips - 34.0).max(rx + 36.0);
+                    // The unit column is as wide as the widest measured unit (localised
+                    // unit strings differ), never a fixed 34 DIP.
+                    let unit_w = [down.as_str(), up.as_str()]
+                        .iter()
+                        .map(|t| t.rsplit_once(' ').map_or(0.0, |(_, unit)| measure_text_w(unit, &fmt_10_l)))
+                        .fold(0.0_f32, f32::max);
+                    let unit_x = (width_dips - 7.0 - unit_w).max(rx + 36.0);
                     for (glyph, col, text, y_top, y_bot, num_top, num_bot) in [
                         ("\u{E74B}", down_col, down.as_str(), (mid - 14.0).max(2.0), mid, (mid - 15.0).max(2.0), mid + 1.0),
                         ("\u{E74A}", up_col, up.as_str(), mid, (mid + 14.0).min(height_dips - 2.0), mid - 1.0, (mid + 15.0).min(height_dips - 2.0)),
@@ -1798,8 +2663,13 @@ impl DcompEngine {
                                 || "—".to_owned(),
                                 |r| crate::widgets::format_percent((r * 100.0).round() as u32),
                             );
-                            draw_text(letter, &fmt_11_b_l, rect(sx, 3.0, sx + (seg_w * 0.55), 16.0), &p_brush);
-                            draw_text(&percent_label, &fmt_11_b_r, rect(sx + (seg_w * 0.45), 3.0, sx + seg_w, 16.0), &s_brush);
+                            let letter_w = (measure_text_w(letter, &fmt_11_b_l) + 2.0).min(seg_w);
+                            let percent_w = measure_text_w(&percent_label, &fmt_11_b_r) + 2.0;
+                            let percent_l = (sx + seg_w - percent_w)
+                                .max(sx + letter_w + 2.0)
+                                .min(sx + seg_w);
+                            draw_text(letter, &fmt_11_b_l, rect(sx, 3.0, sx + letter_w, 16.0), &p_brush);
+                            draw_text(&percent_label, &fmt_11_b_r, rect(percent_l, 3.0, sx + seg_w, 16.0), &s_brush);
                             draw_text(pair, &fmt_10_l, rect(sx, 15.0, sx + seg_w, bar_y - 1.0), &s_brush);
                             if let Some(ratio) = used_ratio {
                                 draw_bar(dc, sx, bar_y, seg_w, 2.0, 1.0, ratio, 1.5, &tr_brush, bar_col, 0.95)?;
@@ -2194,139 +3064,492 @@ impl DcompEngine {
                     );
                     // The audio chip shows the speaker glyph and percentage only; no meter bar.
                 }
+                WidgetChipSpec::Brightness {
+                    percent,
+                    monitor_count,
+                    linked,
+                    show_percent,
+                } => {
+                    draw_card(border_rgb)?;
+                    let supported = percent.is_some();
+                    let icon_col = if !supported {
+                        pal.text_secondary
+                    } else if *linked && *monitor_count > 1 {
+                        pal.widget_accent
+                    } else {
+                        pal.text_primary
+                    };
+                    if *show_percent {
+                        let pad_l = if width_dips < 74.0 { 7.0 } else { 10.0 };
+                        draw_glyph(
+                            "\u{E706}",
+                            rect(pad_l, cy - 9.0, pad_l + 16.0, cy + 7.0),
+                            15.0,
+                            icon_col,
+                            0.96,
+                        )?;
+                        let txt = percent.map_or_else(
+                            || "—".to_owned(),
+                            |p| crate::widgets::format_percent(u32::from(p)),
+                        );
+                        draw_text(
+                            &txt,
+                            if width_dips < 74.0 { &fmt_11_b_l } else { &fmt_12_b_l },
+                            rect(pad_l + 20.0, 0.0, width_dips - 6.0, height_dips - 3.0),
+                            if supported { &p_brush } else { &s_brush },
+                        );
+                    } else {
+                        draw_glyph(
+                            "\u{E706}",
+                            rect(0.0, cy - 8.5, width_dips, cy + 8.5),
+                            16.0,
+                            icon_col,
+                            0.96,
+                        )?;
+                    }
+                }
+                WidgetChipSpec::Privacy {
+                    mood,
+                    primary_label,
+                    secondary_label,
+                    ..
+                } => {
+                    let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
+                    let ink_brush =
+                        dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    let sub_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(ink.0, ink.1, ink.2, if dark_sky { 0.80 } else { 0.76 }),
+                        None,
+                    )?;
+                    let mood_pal = atmosphere
+                        .map(|(_, sky)| sky)
+                        .unwrap_or_else(|| SurfaceAtmosphere::Privacy(*mood).palette(dark_sky));
+                    let icon_col = if forced_colors {
+                        ink
+                    } else {
+                        mood_pal.accent
+                    };
+                    let has_motif =
+                        atmosphere.is_some() && width_dips >= 116.0 && chrome != ChipChrome::Bare;
+                    let icon_cx = 15.0;
+                    draw_privacy_leading_icon(
+                        &self.d2d_factory,
+                        dc,
+                        icon_cx,
+                        cy,
+                        *mood,
+                        icon_col,
+                        dark_sky,
+                    )?;
+                    let text_l = 27.0;
+                    let text_r = if has_motif {
+                        (width_dips - 26.0).max(40.0)
+                    } else {
+                        (width_dips - 7.0).max(text_l + 10.0)
+                    };
+                    let two_lines_fit =
+                        height_dips >= 28.0 && width_dips >= 106.0 && !secondary_label.is_empty();
+                    if two_lines_fit {
+                        let mid = height_dips * 0.5;
+                        draw_text(
+                            primary_label,
+                            &fmt_11_b_l,
+                            rect(text_l, (mid - 12.0).max(1.0), text_r, mid + 1.5),
+                            &ink_brush,
+                        );
+                        draw_text(
+                            secondary_label,
+                            &fmt_10_l,
+                            rect(
+                                text_l,
+                                mid + 0.5,
+                                text_r,
+                                (mid + 12.5).min(height_dips - 2.0),
+                            ),
+                            &sub_brush,
+                        );
+                    } else {
+                        draw_text(
+                            primary_label,
+                            &fmt_12_b_l,
+                            rect(text_l, 0.0, text_r, height_dips),
+                            &ink_brush,
+                        );
+                    }
+                    if has_motif {
+                        dc.PushAxisAlignedClip(
+                            &rect(0.0, 0.0, width_dips, height_dips),
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        let motif_res = draw_atmosphere_motif(
+                            &self.d2d_factory,
+                            dc,
+                            width_dips - 17.0,
+                            cy,
+                            SurfaceAtmosphere::Privacy(*mood),
+                            mood_pal,
+                            dark_sky,
+                            0.24,
+                        );
+                        dc.PopAxisAlignedClip();
+                        motif_res?;
+                    }
+                }
                 WidgetChipSpec::QuickSettings { pills } => {
                     draw_card(border_rgb)?;
-                    // 3 circular glass toggle pills + 4th compact Control Center chevron pill.
-                    let (gap, panel_w) = (4.0_f32, 22.0_f32);
-                    let max_sz = ((width_dips - 14.0 - panel_w - gap * 3.0) / 3.0).max(20.0);
-                    let sz = 28.0_f32.min(height_dips - 8.0).min(max_sz);
-                    let r = sz * 0.5;
-                    let start_x = ((width_dips - (sz * 3.0 + gap * 3.0 + panel_w)) * 0.5).max(6.0);
-                    for (i, (_glyph, active)) in pills.iter().enumerate() {
-                        let cx_btn = start_x + i as f32 * (sz + gap) + r;
-                        let ell = D2D1_ELLIPSE { point: Vector2 { X: cx_btn, Y: cy }, radiusX: r, radiusY: r };
-                        let hov = active_sub == Some(i as u8);
-                        let is_night = i == 2;
-                        if *active {
-                            let fill = if is_night {
-                                color_rgba(pal.warning.0, pal.warning.1, pal.warning.2, if is_dark { 0.18 } else { 0.15 })
-                            } else if is_dark {
-                                color_rgba(0xff, 0xff, 0xff, if hov { 0.20 } else { 0.14 })
-                            } else {
-                                color_rgba(0x18, 0x18, 0x1b, if hov { 0.15 } else { 0.10 })
-                            };
-                            let fb = dc.CreateSolidColorBrush(&fill, None)?;
-                            dc.FillEllipse(&ell, &fb);
-                        } else if hov {
-                            let fill = if is_dark { color_rgba(0xff, 0xff, 0xff, 0.08) } else { color_rgba(0x00, 0x00, 0x00, 0.06) };
-                            let hb = dc.CreateSolidColorBrush(&fill, None)?;
-                            dc.FillEllipse(&ell, &hb);
-                        }
+                    // One segmented surface groups both split radio controls with the
+                    // Night light and flyout buttons, matching the Quick Toggles card.
+                    let gap = 10.0_f32;
+                    let pad = 4.0_f32;
+                    let icon_w = 32.0_f32;
+                    let chev_w = 18.0_f32;
+                    let split_w = icon_w + chev_w;
+                    let night_w = 30.0_f32;
+                    let up_w = 30.0_f32;
+                    let total = split_w * 2.0 + gap * 3.0 + night_w + up_w;
+                    let start_x = ((width_dips - total) * 0.5).max(4.0 + pad);
+                    let sz = 32.0_f32.min(height_dips - 10.0);
+                    let side = sz * 0.5;
+                    let container = D2D1_ROUNDED_RECT {
+                        rect: rect(
+                            start_x - pad,
+                            cy - side - pad,
+                            start_x + total + pad,
+                            cy + side + pad,
+                        ),
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    };
+                    dc.FillRoundedRectangle(&container, &surf_sel_b);
+                    let container_edge = if is_dark {
+                        color_rgba(0xff, 0xff, 0xff, 0.08)
+                    } else {
+                        color_rgba(0x00, 0x00, 0x00, 0.06)
+                    };
+                    dc.DrawRoundedRectangle(
+                        &container,
+                        &dc.CreateSolidColorBrush(&container_edge, None)?,
+                        1.0,
+                        None,
+                    );
 
-                        let icon_color = if *active {
-                            if is_night {
-                                if is_dark { color_rgba(0xfc, 0xd3, 0x4d, 0.98) } else { color_rgba(0xb4, 0x53, 0x09, 0.98) }
-                            } else if is_dark {
-                                color_rgba(0xff, 0xff, 0xff, 0.98)
+                    for i in 0..2usize {
+                        let x0 = start_x + i as f32 * (split_w + gap);
+                        let x1 = x0 + split_w;
+                        let active = pills.get(i).is_some_and(|(_, active)| *active);
+                        let icon_hover = active_sub == Some(if i == 0 { 0 } else { 2 });
+                        let chev_hover = active_sub == Some(if i == 0 { 1 } else { 3 });
+                        let accent =
+                            color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
+
+                        let split_rect = D2D1_ROUNDED_RECT {
+                            rect: rect(x0, cy - side, x1, cy + side),
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        };
+                        if active {
+                            let fill = color_rgba(
+                                pal.accent.0,
+                                pal.accent.1,
+                                pal.accent.2,
+                                if is_dark { 0.16 } else { 0.12 },
+                            );
+                            dc.FillRoundedRectangle(
+                                &split_rect,
+                                &dc.CreateSolidColorBrush(&fill, None)?,
+                            );
+                            dc.DrawRoundedRectangle(
+                                &split_rect,
+                                &dc.CreateSolidColorBrush(&accent, None)?,
+                                1.2,
+                                None,
+                            );
+                        } else if icon_hover || chev_hover {
+                            let (hx0, hx1) = if icon_hover {
+                                (x0, x0 + icon_w)
                             } else {
-                                color_rgba(0x18, 0x18, 0x1b, 0.98)
-                            }
-                        } else if is_dark {
-                            color_rgba(pal.text_primary.0, pal.text_primary.1, pal.text_primary.2, if hov { 0.78 } else { 0.36 })
+                                (x0 + icon_w, x1)
+                            };
+                            let hb = dc.CreateSolidColorBrush(
+                                &if is_dark {
+                                    color_rgba(0xff, 0xff, 0xff, 0.12)
+                                } else {
+                                    color_rgba(0x00, 0x00, 0x00, 0.08)
+                                },
+                                None,
+                            )?;
+                            dc.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: rect(
+                                        hx0 + 1.0,
+                                        cy - side + 1.0,
+                                        hx1 - 1.0,
+                                        cy + side - 1.0,
+                                    ),
+                                    radiusX: 9.0,
+                                    radiusY: 9.0,
+                                },
+                                &hb,
+                            );
+                        }
+                        let sep = if is_dark {
+                            color_rgba(0xff, 0xff, 0xff, if active { 0.22 } else { 0.10 })
                         } else {
-                            color_rgba(0x18, 0x18, 0x1b, if hov { 0.78 } else { 0.36 })
+                            color_rgba(0x00, 0x00, 0x00, if active { 0.18 } else { 0.08 })
+                        };
+                        let sep_b = dc.CreateSolidColorBrush(&sep, None)?;
+                        dc.DrawLine(
+                            Vector2 {
+                                X: x0 + icon_w,
+                                Y: cy - side + 6.0,
+                            },
+                            Vector2 {
+                                X: x0 + icon_w,
+                                Y: cy + side - 6.0,
+                            },
+                            &sep_b,
+                            1.0,
+                            None,
+                        );
+
+                        let center = x0 + icon_w * 0.5;
+                        let icon_color = if active {
+                            accent
+                        } else if is_dark {
+                            color_rgba(
+                                pal.text_primary.0,
+                                pal.text_primary.1,
+                                pal.text_primary.2,
+                                if icon_hover { 0.82 } else { 0.50 },
+                            )
+                        } else {
+                            color_rgba(0x18, 0x18, 0x1b, if icon_hover { 0.82 } else { 0.50 })
                         };
                         let ib = dc.CreateSolidColorBrush(&icon_color, None)?;
-
-                        match i {
-                            0 => {
-                                let oy = cy + 4.8;
-                                let (a0, a1) = (-std::f32::consts::FRAC_PI_4 * 3.0, -std::f32::consts::FRAC_PI_4);
-                                for rad in [3.5_f32, 6.5_f32, 9.5_f32] {
-                                    let path = self.d2d_factory.CreatePathGeometry()?;
-                                    let sink = path.Open()?;
-                                    sink.BeginFigure(Vector2 { X: cx_btn + a0.cos() * rad, Y: oy + a0.sin() * rad }, D2D1_FIGURE_BEGIN_HOLLOW);
-                                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                                        point: Vector2 { X: cx_btn + a1.cos() * rad, Y: oy + a1.sin() * rad },
-                                        size: D2D_SIZE_F { width: rad, height: rad },
-                                        rotationAngle: 0.0,
-                                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                                        arcSize: D2D1_ARC_SIZE_SMALL,
-                                    });
-                                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                                    sink.Close()?;
-                                    dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
-                                }
-                                dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx_btn, Y: oy }, radiusX: 1.05, radiusY: 1.05 }, &ib);
-                            }
-                            1 => {
-                                let pt = |x: f32, y: f32| Vector2 { X: cx_btn + (x - 12.0) * 0.58, Y: cy + (y - 12.0) * 0.58 };
-                                let path = self.d2d_factory.CreatePathGeometry()?;
-                                let sink = path.Open()?;
-                                sink.BeginFigure(pt(7.0, 7.0), D2D1_FIGURE_BEGIN_HOLLOW);
-                                for (px, py) in [(17.0, 17.0), (12.0, 22.0), (12.0, 2.0), (17.0, 7.0), (7.0, 17.0)] {
-                                    sink.AddLine(pt(px, py));
-                                }
-                                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                                sink.Close()?;
-                                dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
-                            }
-                            _ => {
-                                let sc = 0.60_f32;
-                                let pt = |x: f32, y: f32| Vector2 { X: cx_btn + (x - 12.0) * sc, Y: cy + (y - 12.0) * sc };
-                                let rad = 8.5 * sc;
+                        if i == 0 {
+                            let oy = cy + 4.8;
+                            let (a0, a1) = (
+                                -std::f32::consts::FRAC_PI_4 * 3.0,
+                                -std::f32::consts::FRAC_PI_4,
+                            );
+                            for rad in [3.5_f32, 6.5_f32, 9.5_f32] {
                                 let path = self.d2d_factory.CreatePathGeometry()?;
                                 let sink = path.Open()?;
                                 sink.BeginFigure(
-                                    pt(20.2, 14.4),
-                                    if *active {
-                                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED
-                                    } else {
-                                        D2D1_FIGURE_BEGIN_HOLLOW
+                                    Vector2 {
+                                        X: center + a0.cos() * rad,
+                                        Y: oy + a0.sin() * rad,
                                     },
+                                    D2D1_FIGURE_BEGIN_HOLLOW,
                                 );
                                 sink.AddArc(&D2D1_ARC_SEGMENT {
-                                    point: pt(9.6, 3.8),
-                                    size: D2D_SIZE_F { width: rad, height: rad },
+                                    point: Vector2 {
+                                        X: center + a1.cos() * rad,
+                                        Y: oy + a1.sin() * rad,
+                                    },
+                                    size: D2D_SIZE_F {
+                                        width: rad,
+                                        height: rad,
+                                    },
                                     rotationAngle: 0.0,
                                     sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                                     arcSize: D2D1_ARC_SIZE_SMALL,
                                 });
-                                sink.AddArc(&D2D1_ARC_SEGMENT {
-                                    point: pt(20.2, 14.4),
-                                    size: D2D_SIZE_F { width: rad, height: rad },
-                                    rotationAngle: 0.0,
-                                    sweepDirection: windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                                    arcSize: D2D1_ARC_SIZE_LARGE,
-                                });
-                                sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                                sink.EndFigure(D2D1_FIGURE_END_OPEN);
                                 sink.Close()?;
-                                if *active {
-                                    dc.FillGeometry(&path, &ib, None);
-                                } else {
-                                    dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
-                                }
+                                dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
                             }
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: Vector2 { X: center, Y: oy },
+                                    radiusX: 1.05,
+                                    radiusY: 1.05,
+                                },
+                                &ib,
+                            );
+                        } else {
+                            let pt = |x: f32, y: f32| {
+                                Vector2 {
+                                    X: center + (x - 12.0) * 0.58,
+                                    Y: cy + (y - 12.0) * 0.58,
+                                }
+                            };
+                            let path = self.d2d_factory.CreatePathGeometry()?;
+                            let sink = path.Open()?;
+                            sink.BeginFigure(pt(7.0, 7.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                            for (px, py) in
+                                [(17.0, 17.0), (12.0, 22.0), (12.0, 2.0), (17.0, 7.0), (7.0, 17.0)]
+                            {
+                                sink.AddLine(pt(px, py));
+                            }
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                            sink.Close()?;
+                            dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
                         }
+                        let chev_color = if chev_hover {
+                            pal.text_primary
+                        } else if active {
+                            pal.accent
+                        } else {
+                            pal.text_secondary
+                        };
+                        draw_glyph(
+                            "\u{E76C}",
+                            rect(x0 + icon_w, cy - side, x1, cy + side),
+                            9.5,
+                            chev_color,
+                            0.92,
+                        )?;
                     }
-                    let panel_l = start_x + 3.0 * (sz + gap);
-                    let panel_rect = rect(panel_l, cy - sz * 0.5, (panel_l + panel_w).min(width_dips - 5.0), cy + sz * 0.5);
-                    let panel_hov = active_sub == Some(3);
-                    let panel_rr = D2D1_ROUNDED_RECT { rect: panel_rect, radiusX: 7.0, radiusY: 7.0 };
-                    if panel_hov {
-                        let hb = dc.CreateSolidColorBrush(
-                            &if is_dark { color_rgba(0xff, 0xff, 0xff, 0.14) } else { color_rgba(0x00, 0x00, 0x00, 0.09) },
+
+                    let night_center =
+                        start_x + split_w * 2.0 + gap * 2.0 + night_w * 0.5;
+                    let hov = active_sub == Some(4);
+                    let active = pills.get(2).is_some_and(|(_, active)| *active);
+                    let r = night_w * 0.5;
+                    let ell = D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: night_center,
+                            Y: cy,
+                        },
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    let circle_base = if is_dark {
+                        color_rgba(0xff, 0xff, 0xff, 0.05)
+                    } else {
+                        color_rgba(0x00, 0x00, 0x00, 0.04)
+                    };
+                    dc.FillEllipse(&ell, &dc.CreateSolidColorBrush(&circle_base, None)?);
+                    if active {
+                        let fill = color_rgba(
+                            pal.warning.0,
+                            pal.warning.1,
+                            pal.warning.2,
+                            if is_dark { 0.18 } else { 0.15 },
+                        );
+                        let fb = dc.CreateSolidColorBrush(&fill, None)?;
+                        dc.FillEllipse(&ell, &fb);
+                    } else if hov {
+                        let fill = if is_dark {
+                            color_rgba(0xff, 0xff, 0xff, 0.08)
+                        } else {
+                            color_rgba(0x00, 0x00, 0x00, 0.06)
+                        };
+                        let hb = dc.CreateSolidColorBrush(&fill, None)?;
+                        dc.FillEllipse(&ell, &hb);
+                    }
+                    let moon_color = if active {
+                        if is_dark {
+                            color_rgba(0xfc, 0xd3, 0x4d, 0.98)
+                        } else {
+                            color_rgba(0xb4, 0x53, 0x09, 0.98)
+                        }
+                    } else if is_dark {
+                        color_rgba(
+                            pal.text_primary.0,
+                            pal.text_primary.1,
+                            pal.text_primary.2,
+                            if hov { 0.78 } else { 0.36 },
+                        )
+                    } else {
+                        color_rgba(0x18, 0x18, 0x1b, if hov { 0.78 } else { 0.36 })
+                    };
+                    let ib = dc.CreateSolidColorBrush(&moon_color, None)?;
+                    let sc = 0.60_f32;
+                    let pt = |x: f32, y: f32| {
+                        Vector2 {
+                            X: night_center + (x - 12.0) * sc,
+                            Y: cy + (y - 12.0) * sc,
+                        }
+                    };
+                    let rad = 8.5 * sc;
+                    let path = self.d2d_factory.CreatePathGeometry()?;
+                    let sink = path.Open()?;
+                    sink.BeginFigure(
+                        pt(20.2, 14.4),
+                        if active {
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED
+                        } else {
+                            D2D1_FIGURE_BEGIN_HOLLOW
+                        },
+                    );
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: pt(9.6, 3.8),
+                        size: D2D_SIZE_F {
+                            width: rad,
+                            height: rad,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: pt(20.2, 14.4),
+                        size: D2D_SIZE_F {
+                            width: rad,
+                            height: rad,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection:
+                            windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                        arcSize: D2D1_ARC_SIZE_LARGE,
+                    });
+                    sink.EndFigure(
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED,
+                    );
+                    sink.Close()?;
+                    if active {
+                        dc.FillGeometry(&path, &ib, None);
+                    } else {
+                        dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
+                    }
+
+                    let up_center = start_x
+                        + split_w * 2.0
+                        + gap * 3.0
+                        + night_w
+                        + up_w * 0.5;
+                    let up_hover = active_sub == Some(5);
+                    let up_ell = D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: up_center,
+                            Y: cy,
+                        },
+                        radiusX: up_w * 0.5,
+                        radiusY: up_w * 0.5,
+                    };
+                    let up_base = if is_dark {
+                        color_rgba(0xff, 0xff, 0xff, 0.05)
+                    } else {
+                        color_rgba(0x00, 0x00, 0x00, 0.04)
+                    };
+                    dc.FillEllipse(&up_ell, &dc.CreateSolidColorBrush(&up_base, None)?);
+                    if up_hover {
+                        let ub = dc.CreateSolidColorBrush(
+                            &if is_dark {
+                                color_rgba(0xff, 0xff, 0xff, 0.12)
+                            } else {
+                                color_rgba(0x00, 0x00, 0x00, 0.07)
+                            },
                             None,
                         )?;
-                        dc.FillRoundedRectangle(&panel_rr, &hb);
-                    } else {
-                        dc.FillRoundedRectangle(&panel_rr, &surf_sel_b);
+                        dc.FillEllipse(&up_ell, &ub);
                     }
                     draw_glyph(
                         "\u{E70E}",
-                        panel_rect,
+                        rect(
+                            up_center - up_w * 0.5,
+                            cy - side,
+                            up_center + up_w * 0.5,
+                            cy + side,
+                        ),
                         9.5,
-                        if panel_hov { pal.text_primary } else { pal.text_secondary },
+                        if up_hover {
+                            pal.text_primary
+                        } else {
+                            pal.text_secondary
+                        },
                         0.92,
                     )?;
                 }
@@ -2495,6 +3718,165 @@ impl DcompEngine {
                         }
                     }
                 }
+                WidgetChipSpec::Markets {
+                    available,
+                    trend,
+                    symbol,
+                    price,
+                    delta,
+                    status,
+                } => {
+                    use crate::widgets::telemetry::MarketTrend;
+                    let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
+                    let ink_brush = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    if !*available {
+                        let line = status.as_deref().unwrap_or(symbol.as_str());
+                        if !line.is_empty() {
+                            let txt_w = measure_text_w(line, &fmt_11_l);
+                            let sx = ((width_dips - txt_w) * 0.5)
+                                .max(8.0)
+                                .min((width_dips - txt_w - 8.0).max(8.0));
+                            draw_text(
+                                line,
+                                &fmt_11_l,
+                                rect(sx, 0.0, width_dips - 6.0, height_dips),
+                                &ink_brush,
+                            );
+                        }
+                    } else {
+                        let trend_col = if forced_colors {
+                            ink
+                        } else {
+                            match trend {
+                                MarketTrend::Bullish => {
+                                    if dark_sky { (0x34, 0xd3, 0x99) } else { (0x04, 0x78, 0x57) }
+                                }
+                                MarketTrend::Bearish => {
+                                    if dark_sky { (0xfb, 0x71, 0x85) } else { (0xbe, 0x12, 0x3c) }
+                                }
+                                MarketTrend::Flat => {
+                                    if dark_sky { (0xea, 0xb3, 0x08) } else { (0xa1, 0x62, 0x07) }
+                                }
+                            }
+                        };
+                        let glyph = match trend {
+                            MarketTrend::Bullish => "\u{E74A}",
+                            MarketTrend::Bearish => "\u{E74B}",
+                            MarketTrend::Flat => "\u{E9D2}",
+                        };
+                        let well_sz = 20.0_f32.min(height_dips - 10.0).max(16.0);
+                        let well_l = 8.0;
+                        let well_t = cy - well_sz * 0.5;
+                        let well_b = dc.CreateSolidColorBrush(
+                            &color_rgba(
+                                trend_col.0,
+                                trend_col.1,
+                                trend_col.2,
+                                if forced_colors {
+                                    0.0
+                                } else if dark_sky {
+                                    0.20
+                                } else {
+                                    0.15
+                                },
+                            ),
+                            None,
+                        )?;
+                        if !forced_colors {
+                            dc.FillRoundedRectangle(
+                                &rrect(well_l, well_t, well_l + well_sz, well_t + well_sz, 6.0),
+                                &well_b,
+                            );
+                        }
+                        draw_glyph(
+                            glyph,
+                            rect(well_l, well_t, well_l + well_sz, well_t + well_sz),
+                            11.0,
+                            trend_col,
+                            0.98,
+                        )?;
+                        let text_l = well_l + well_sz + 7.0;
+                        let quote_line = if delta.is_empty() {
+                            price.clone()
+                        } else {
+                            format!("{price} {delta}")
+                        };
+                        let line_w = measure_text_w(symbol, &fmt_11_b_l)
+                            .max(measure_text_w(&quote_line, &fmt_10_l));
+                        let right = reserve_motif(text_l + line_w)?;
+                        let text_r = (right - 6.0).max(text_l + 24.0);
+                        let mid = height_dips * 0.50;
+                        let two_lines_fit = height_dips >= 28.0;
+                        if two_lines_fit {
+                            draw_text(
+                                symbol,
+                                &fmt_11_b_l,
+                                rect(text_l, (mid - 12.5).max(1.0), text_r, mid + 1.0),
+                                &ink_brush,
+                            );
+                            draw_text(
+                                &quote_line,
+                                &fmt_10_l,
+                                rect(
+                                    text_l,
+                                    mid + 0.5,
+                                    text_r,
+                                    (mid + 12.5).min(height_dips - 2.0),
+                                ),
+                                &ink_brush,
+                            );
+                        } else {
+                            let single = format!("{symbol} {price}");
+                            draw_text(
+                                &single,
+                                &fmt_11_b_l,
+                                rect(text_l, 0.0, text_r, height_dips),
+                                &ink_brush,
+                            );
+                        }
+                    }
+                }
+                WidgetChipSpec::Kick {
+                    live_count,
+                    configured,
+                    channel_count,
+                    primary_viewers,
+                    primary_followers,
+                } => {
+                    let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
+                    let ink_brush =
+                        dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    let sky_pal = atmosphere.map(|(_, palette)| palette);
+                    let live = *configured && *live_count > 0;
+                    let icon_col = if live {
+                        sky_pal.map_or(
+                            if dark_sky {
+                                (0x53, 0xfc, 0x18)
+                            } else {
+                                (0x15, 0x80, 0x3d)
+                            },
+                            |palette| palette.accent,
+                        )
+                    } else {
+                        pal.text_secondary
+                    };
+                    let count_text = crate::widgets::kick_chip_label(
+                        *configured,
+                        *live_count,
+                        *channel_count,
+                        *primary_viewers,
+                        *primary_followers,
+                    );
+                    let count_w = measure_text_w(&count_text, &fmt_15_b_l);
+                    let width_dips = reserve_motif(27.0 + count_w)?;
+                    draw_brand("kick", rect(9.0, cy - 7.5, 24.0, cy + 7.5), icon_col)?;
+                    draw_text(
+                        &count_text,
+                        &fmt_15_b_l,
+                        rect(30.0, 0.0, width_dips - 6.0, height_dips),
+                        &ink_brush,
+                    );
+                }
                 WidgetChipSpec::Keyboard { code } => {
                     draw_card(border_rgb)?;
                     draw_text(code, &fmt_11_b_c, rect(0.0, 0.0, width_dips, height_dips), &p_brush);
@@ -2520,6 +3902,125 @@ impl DcompEngine {
                 | WidgetChipSpec::AiBalance { .. } => {
                     draw_card(border_rgb)?;
                     draw_ai_body(width_dips)?;
+                }
+                WidgetChipSpec::Analytics {
+                    provider_id,
+                    brand_color,
+                    label,
+                    value_text,
+                    trend_text,
+                    trend_positive,
+                    ..
+                } => {
+                    // Dock cards and the brand wash come from the sky-chrome branch; a
+                    // frameless island chip still paints its own hover/press pill.
+                    if chrome == ChipChrome::Bare {
+                        draw_card(border_rgb)?;
+                    }
+                    draw_brand(
+                        provider_id,
+                        rect(10.0, cy - 8.0, 26.0, cy + 8.0),
+                        *brand_color,
+                    )?;
+                    draw_vdiv(32.0, 18.0);
+                    let tx = 39.0;
+                    // Keep a trailing pocket for the bespoke geometric motif whenever
+                    // the chip is wide enough to leave the measured value readable.
+                    let motif_end = width_dips - 40.0;
+                    let right = if chip_motif_fits(width_dips, motif_end, chrome) {
+                        reserve_motif(motif_end)?
+                    } else {
+                        width_dips - 8.0
+                    };
+                    let mid = height_dips * 0.49;
+                    draw_text(
+                        label,
+                        &fmt_10_b_l,
+                        rect(tx, (mid - 13.0).max(2.0), right, mid),
+                        &s_brush,
+                    );
+                    let val_top = mid - 0.5;
+                    let val_bot = (mid + 14.0).min(height_dips - 4.0);
+                    if let Some(trend) = trend_text.as_deref().filter(|s| !s.is_empty()) {
+                        let val_w = measure_text_w(value_text, &fmt_12_b_l);
+                        let trend_x = tx + val_w + 5.0;
+                        if trend_x + 18.0 < right {
+                            draw_text(
+                                value_text,
+                                &fmt_12_b_l,
+                                rect(tx, val_top, trend_x - 2.0, val_bot),
+                                &p_brush,
+                            );
+                            let trend_rgb = match trend_positive {
+                                Some(true) => pal.success,
+                                Some(false) => pal.danger,
+                                None => pal.text_secondary,
+                            };
+                            let trend_brush = dc.CreateSolidColorBrush(
+                                &color_rgba(trend_rgb.0, trend_rgb.1, trend_rgb.2, 0.96),
+                                None,
+                            )?;
+                            draw_text(
+                                trend,
+                                &fmt_10_b_l,
+                                rect(trend_x, val_top + 1.5, right, val_bot),
+                                &trend_brush,
+                            );
+                        } else {
+                            draw_text(
+                                value_text,
+                                &fmt_12_b_l,
+                                rect(tx, val_top, right, val_bot),
+                                &p_brush,
+                            );
+                        }
+                    } else {
+                        draw_text(
+                            value_text,
+                            &fmt_12_b_l,
+                            rect(tx, val_top, right, val_bot),
+                            &p_brush,
+                        );
+                    }
+                }
+                WidgetChipSpec::Social {
+                    widget_id,
+                    brand_color,
+                    label,
+                    value_text,
+                    ..
+                } => {
+                    draw_card(border_rgb)?;
+                    draw_brand(widget_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), *brand_color)?;
+                    if width_dips >= 96.0 && height_dips >= 30.0 && !label.is_empty() {
+                        draw_vdiv(32.0, 18.0);
+                        let tx = 39.0;
+                        let mid = height_dips * 0.49;
+                        draw_text(
+                            label,
+                            &fmt_10_l,
+                            rect(tx, (mid - 13.0).max(2.0), width_dips - 8.0, mid),
+                            &s_brush,
+                        );
+                        draw_text(
+                            value_text,
+                            &fmt_12_b_l,
+                            rect(
+                                tx,
+                                mid - 0.5,
+                                width_dips - 8.0,
+                                (mid + 14.0).min(height_dips - 3.0),
+                            ),
+                            &p_brush,
+                        );
+                    } else {
+                        draw_text(
+                            value_text,
+                            &fmt_13_b_l,
+                            rect(31.0, 0.0, width_dips - 8.0, height_dips),
+                            &p_brush,
+                        );
+                    }
                 }
                 WidgetChipSpec::Simple {
                     icon,
@@ -2551,6 +4052,379 @@ impl DcompEngine {
                     primary_format: &fmt_11_b_l,
                     secondary_format: &fmt_11_l,
                 })?,
+                WidgetChipSpec::GitHubPrIssues {
+                    prs,
+                    issues,
+                    available,
+                } => {
+                    draw_card(border_rgb)?;
+                    let pad = 9.0_f32;
+                    let logo_sz = 14.0_f32;
+                    let _ = design::brand_paths::draw_brand_logo(
+                        &self.d2d_factory,
+                        dc,
+                        "dev_github_notifications",
+                        rect(pad, cy - logo_sz * 0.5, pad + logo_sz, cy + logo_sz * 0.5),
+                        pal.text_primary,
+                        if *available { 0.96 } else { 0.65 },
+                    );
+                    let pr_col = if *available {
+                        if is_dark { (0x3f, 0xb9, 0x50) } else { (0x1a, 0x7f, 0x37) }
+                    } else {
+                        pal.text_secondary
+                    };
+                    let issue_col = if *available {
+                        if is_dark { (0x58, 0xa6, 0xff) } else { (0x09, 0x69, 0xda) }
+                    } else {
+                        pal.text_secondary
+                    };
+                    let rx = pad + logo_sz + 7.0;
+                    let right = (width_dips - pad).max(rx + 40.0);
+                    let div_x = rx + (right - rx) * 0.5;
+                    let icon_sz = 11.5_f32;
+                    let text_brush = if *available { &p_brush } else { &s_brush };
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        design::brand_paths::GITHUB_PR_PATH,
+                        rect(rx, cy - icon_sz * 0.5, rx + icon_sz, cy + icon_sz * 0.5),
+                        pr_col,
+                        0.98,
+                    );
+                    draw_text(
+                        prs,
+                        &fmt_12_b_l,
+                        rect(rx + icon_sz + 3.5, 0.0, (div_x - 4.0).max(rx + icon_sz + 8.0), height_dips),
+                        text_brush,
+                    );
+                    draw_vdiv(div_x, (height_dips - 16.0).max(12.0));
+                    let ix = div_x + 5.5;
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        design::brand_paths::GITHUB_ISSUE_PATH,
+                        rect(ix, cy - icon_sz * 0.5, ix + icon_sz, cy + icon_sz * 0.5),
+                        issue_col,
+                        0.98,
+                    );
+                    draw_text(
+                        issues,
+                        &fmt_12_b_l,
+                        rect(ix + icon_sz + 3.5, 0.0, right.max(ix + icon_sz + 8.0), height_dips),
+                        text_brush,
+                    );
+                }
+                WidgetChipSpec::GitHubStars {
+                    stars,
+                    delta,
+                    sparkline,
+                    available,
+                } => {
+                    draw_card(border_rgb)?;
+                    let pad = 9.0_f32;
+                    let star_col = if is_dark {
+                        (0xfb, 0xbf, 0x24)
+                    } else {
+                        (0xd9, 0x77, 0x06)
+                    };
+                    let delta_col = if is_dark {
+                        (0x3f, 0xb9, 0x50)
+                    } else {
+                        (0x1a, 0x7f, 0x37)
+                    };
+                    let star_sz = 13.5_f32;
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        design::brand_paths::GITHUB_STAR_PATH,
+                        rect(pad, cy - star_sz * 0.5, pad + star_sz, cy + star_sz * 0.5),
+                        if *available { star_col } else { pal.text_secondary },
+                        0.98,
+                    );
+                    let show_spark = width_dips >= 112.0;
+                    let sw = if show_spark {
+                        (width_dips * 0.34).clamp(36.0, 52.0)
+                    } else {
+                        0.0
+                    };
+                    let sx = width_dips - pad - sw;
+                    let tx = pad + star_sz + 5.5;
+                    let text_right = if show_spark {
+                        (sx - 6.0).max(tx + 24.0)
+                    } else {
+                        (width_dips - pad).max(tx + 24.0)
+                    };
+                    let text_brush = if *available { &p_brush } else { &s_brush };
+                    if let Some(delta_text) = delta {
+                        let positive = delta_text.starts_with('+') && delta_text != "+0";
+                        let delta_brush = if positive {
+                            dc.CreateSolidColorBrush(
+                                &color_rgba(delta_col.0, delta_col.1, delta_col.2, 0.98),
+                                None,
+                            )?
+                        } else {
+                            s_brush.clone()
+                        };
+                        draw_text(
+                            stars,
+                            &fmt_12_b_l,
+                            rect(tx, (cy - 13.5).max(1.0), text_right, cy + 1.0),
+                            text_brush,
+                        );
+                        draw_text(
+                            delta_text,
+                            &fmt_10_b_l,
+                            rect(tx, cy - 0.5, text_right, (cy + 13.5).min(height_dips - 1.0)),
+                            &delta_brush,
+                        );
+                    } else {
+                        draw_text(
+                            stars,
+                            &fmt_12_b_l,
+                            rect(tx, 0.0, text_right, height_dips),
+                            text_brush,
+                        );
+                    }
+                    if show_spark {
+                        let sy = 6.0_f32;
+                        let sh = (height_dips - 12.0).max(14.0);
+                        let lane_rr = rrect(sx, sy, sx + sw, sy + sh, 4.0);
+                        let lane_bg = dc.CreateSolidColorBrush(
+                            &if is_dark {
+                                color_rgba(0xff, 0xff, 0xff, 0.045)
+                            } else {
+                                color_rgba(0x00, 0x00, 0x00, 0.04)
+                            },
+                            None,
+                        )?;
+                        dc.FillRoundedRectangle(&lane_rr, &lane_bg);
+                        if !sparkline.is_empty() {
+                            let pts: Vec<Vector2> = if sparkline.len() >= 2 {
+                                let n = sparkline.len();
+                                sparkline
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &v)| Vector2 {
+                                        X: sx + 2.0 + (i as f32 / (n - 1) as f32) * (sw - 4.0),
+                                        Y: (sy + sh - 2.5) - v.clamp(0.0, 1.0) * (sh - 5.5),
+                                    })
+                                    .collect()
+                            } else {
+                                let y = (sy + sh - 2.5) - sparkline[0].clamp(0.0, 1.0) * (sh - 5.5);
+                                vec![
+                                    Vector2 { X: sx + 2.0, Y: y },
+                                    Vector2 { X: sx + sw - 2.0, Y: y },
+                                ]
+                            };
+                            let build_path = |closed: bool| -> Result<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
+                                let path = self.d2d_factory.CreatePathGeometry()?;
+                                let sink = path.Open()?;
+                                sink.BeginFigure(
+                                    pts[0],
+                                    if closed {
+                                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED
+                                    } else {
+                                        D2D1_FIGURE_BEGIN_HOLLOW
+                                    },
+                                );
+                                for pair in pts.windows(2) {
+                                    let (p0, p1) = (pair[0], pair[1]);
+                                    let mx = (p0.X + p1.X) * 0.5;
+                                    sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                                        point1: Vector2 { X: mx, Y: p0.Y },
+                                        point2: Vector2 { X: mx, Y: p1.Y },
+                                        point3: p1,
+                                    });
+                                }
+                                if closed {
+                                    let tip = *pts.last().unwrap_or(&pts[0]);
+                                    sink.AddLine(Vector2 { X: tip.X, Y: sy + sh - 2.0 });
+                                    sink.AddLine(Vector2 { X: pts[0].X, Y: sy + sh - 2.0 });
+                                    sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                                } else {
+                                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                                }
+                                sink.Close()?;
+                                Ok(path.into())
+                            };
+                            let area = build_path(true)?;
+                            let area_b = linear_grad_brush(
+                                dc,
+                                (sx, sy),
+                                (sx, sy + sh),
+                                &[
+                                    (0.0, color_rgba(star_col.0, star_col.1, star_col.2, 0.34)),
+                                    (1.0, color_rgba(star_col.0, star_col.1, star_col.2, 0.03)),
+                                ],
+                            )?;
+                            dc.FillGeometry(&area, &area_b, None);
+                            let line = build_path(false)?;
+                            let line_b = dc.CreateSolidColorBrush(
+                                &color_rgba(star_col.0, star_col.1, star_col.2, 0.98),
+                                None,
+                            )?;
+                            dc.DrawGeometry(&line, &line_b, 1.45, Some(&stroke));
+                            if let Some(&tip) = pts.last() {
+                                dc.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: tip,
+                                        radiusX: 1.6,
+                                        radiusY: 1.6,
+                                    },
+                                    &line_b,
+                                );
+                            }
+                        }
+                    }
+                }
+                WidgetChipSpec::Heatmap { palette, cells, .. } => {
+                    draw_card(border_rgb)?;
+                    const ROWS: usize = 3;
+                    const COLS: usize = 10;
+                    let gap = 2.2_f32;
+                    let avail_w = (width_dips - 14.0).max(20.0);
+                    let avail_h = (height_dips - 12.0).max(12.0);
+                    let cell = ((avail_w - gap * (COLS as f32 - 1.0)) / COLS as f32)
+                        .min((avail_h - gap * (ROWS as f32 - 1.0)) / ROWS as f32)
+                        .clamp(4.0, 9.0);
+                    let grid_w = cell * COLS as f32 + gap * (COLS as f32 - 1.0);
+                    let grid_h = cell * ROWS as f32 + gap * (ROWS as f32 - 1.0);
+                    let ox = (width_dips - grid_w) * 0.5;
+                    let oy = (height_dips - grid_h) * 0.5;
+                    let cr = (cell * 0.24).clamp(1.2, 2.2);
+                    let mut brushes = Vec::with_capacity(5);
+                    for level in 0..=4u8 {
+                        let (rgb, alpha) = palette.level_rgba(level, is_dark);
+                        brushes.push(dc.CreateSolidColorBrush(
+                            &color_rgba(rgb.0, rgb.1, rgb.2, alpha),
+                            None,
+                        )?);
+                    }
+                    for col in 0..COLS {
+                        for row in 0..ROWS {
+                            let idx = col * ROWS + row;
+                            let level = usize::from(cells[idx].min(4));
+                            let x = ox + col as f32 * (cell + gap);
+                            let y = oy + row as f32 * (cell + gap);
+                            dc.FillRoundedRectangle(
+                                &rrect(x, y, x + cell, y + cell, cr),
+                                &brushes[level],
+                            );
+                        }
+                    }
+                }
+                WidgetChipSpec::Calendar {
+                    available,
+                    mood,
+                    primary,
+                    secondary,
+                    has_meeting_link,
+                } => {
+                    if !*available && atmosphere.is_none() {
+                        draw_card(border_rgb)?;
+                    }
+                    let ink = surface_ink.unwrap_or(if *available {
+                        SurfaceAtmosphere::ink(dark_sky)
+                    } else {
+                        pal.text_primary
+                    });
+                    let ink_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(ink.0, ink.1, ink.2, 1.0),
+                        None,
+                    )?;
+                    let sub_ink_brush = if surface_ink.is_some() {
+                        dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 0.88), None)?
+                    } else {
+                        dc.CreateSolidColorBrush(
+                            &color_rgba(
+                                pal.text_secondary.0,
+                                pal.text_secondary.1,
+                                pal.text_secondary.2,
+                                0.90,
+                            ),
+                            None,
+                        )?
+                    };
+                    let glyph_col = if forced_colors {
+                        ink
+                    } else if let Some((_, sky)) = atmosphere {
+                        sky.accent
+                    } else {
+                        pal.text_secondary
+                    };
+                    // Video-call glyph when actively in a joinable call, calendar leaf otherwise.
+                    let leading_glyph = if *has_meeting_link
+                        && *mood == crate::widgets::telemetry::CalendarMood::InMeeting
+                    {
+                        "\u{E714}"
+                    } else {
+                        "\u{E787}"
+                    };
+                    draw_glyph(
+                        leading_glyph,
+                        rect(7.0, 0.0, 24.0, height_dips),
+                        13.0,
+                        glyph_col,
+                        0.96,
+                    )?;
+                    let text_l = 27.0;
+                    let has_motif = *available
+                        && atmosphere.is_some()
+                        && width_dips >= 120.0
+                        && chrome != ChipChrome::Bare;
+                    let text_r = if has_motif {
+                        (width_dips - 28.0).max(text_l + 24.0)
+                    } else {
+                        (width_dips - 8.0).max(text_l + 16.0)
+                    };
+                    let two_lines_fit =
+                        height_dips >= 28.0 && width_dips >= 116.0 && !secondary.is_empty();
+                    if two_lines_fit {
+                        let mid = height_dips * 0.5;
+                        draw_text(
+                            primary,
+                            &fmt_11_b_l,
+                            rect(text_l, (mid - 12.0).max(1.0), text_r, mid + 1.5),
+                            &ink_brush,
+                        );
+                        draw_text(
+                            secondary,
+                            &fmt_10_l,
+                            rect(
+                                text_l,
+                                mid + 0.5,
+                                text_r,
+                                (mid + 12.5).min(height_dips - 2.0),
+                            ),
+                            &sub_ink_brush,
+                        );
+                    } else {
+                        draw_text(
+                            primary,
+                            &fmt_11_b_l,
+                            rect(text_l, 0.0, text_r, height_dips),
+                            &ink_brush,
+                        );
+                    }
+                    if has_motif && let Some((scene, sky)) = atmosphere {
+                        dc.PushAxisAlignedClip(
+                            &rect(0.0, 0.0, width_dips, height_dips),
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        let motif_res = draw_atmosphere_motif(
+                            &self.d2d_factory,
+                            dc,
+                            width_dips - 16.0,
+                            cy,
+                            scene,
+                            sky,
+                            dark_sky,
+                            0.22,
+                        );
+                        dc.PopAxisAlignedClip();
+                        motif_res?;
+                    }
+                }
             }
             Ok(())
         })
@@ -2603,7 +4477,363 @@ fn draw_atmospheric_chip_backdrop(
     Ok(())
 }
 
-/// A static 22 DIP halo and weather or celestial silhouette, shared by chips and flyout heroes.
+/// Draws a compact ledger motif in a 64 × 22 DIP pocket on the finance header.
+pub(crate) fn draw_finance_header_motif(
+    factory: &ID2D1Factory1,
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    origin: Vector2,
+    scale: f32,
+    mood: FinanceMomentum,
+    accent: Rgb,
+) -> Result<()> {
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT;
+    let heights = match mood {
+        FinanceMomentum::Growing => [4.0, 6.0, 9.0, 12.0],
+        FinanceMomentum::Steady => [7.0, 7.0, 7.0, 7.0],
+        FinanceMomentum::Declining => [12.0, 9.0, 6.0, 4.0],
+        FinanceMomentum::Setup => [3.0, 3.0, 3.0, 3.0],
+    };
+    let point = |x: f32, y: f32| Vector2 {
+        X: origin.X + x * scale,
+        Y: origin.Y + y * scale,
+    };
+    let (r, g, b) = accent;
+    let opacity = if mood == FinanceMomentum::Setup {
+        0.60
+    } else {
+        1.0
+    };
+    // SAFETY: the caller has begun drawing on dc. All target-bound brushes and
+    // the path geometry are used only during this draw.
+    unsafe {
+        let bars = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.28 * opacity), None)?;
+        let line = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.72 * opacity), None)?;
+        for (i, &height) in heights.iter().enumerate() {
+            let x = 3.0 + i as f32 * 9.0;
+            let top = point(x, 19.0 - height);
+            let bottom = point(x + 5.0, 19.0);
+            dc.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: top.X,
+                        top: top.Y,
+                        right: bottom.X,
+                        bottom: bottom.Y,
+                    },
+                    radiusX: 1.2 * scale,
+                    radiusY: 1.2 * scale,
+                },
+                &bars,
+            );
+        }
+        let curve = factory.CreatePathGeometry()?;
+        let sink = curve.Open()?;
+        sink.BeginFigure(point(5.5, 16.0 - heights[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+        for (i, pair) in heights.windows(2).enumerate() {
+            let x = 5.5 + i as f32 * 9.0;
+            let start = 16.0 - pair[0];
+            let end = 16.0 - pair[1];
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: point(x + 3.0, start),
+                point2: point(x + 6.0, end),
+                point3: point(x + 9.0, end),
+            });
+        }
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        dc.DrawGeometry(&curve, &line, 1.25 * scale, None);
+
+        let coin = |radius: f32| D2D1_ELLIPSE {
+            point: point(50.0, 11.0),
+            radiusX: radius * scale,
+            radiusY: radius * scale,
+        };
+        dc.FillEllipse(&coin(8.0), &bars);
+        dc.DrawEllipse(&coin(10.0), &bars, scale, None);
+        dc.DrawEllipse(&coin(6.0), &line, scale, None);
+        dc.DrawLine(point(50.0, 8.0), point(50.0, 14.0), &line, scale, None);
+    }
+    Ok(())
+}
+
+/// Bespoke radar motif for the Site Uptime Monitor atmosphere, shared by the chip
+/// halo and the flyout hero: concentric ping rings + a steady heartbeat waveform
+/// (`AllUp`), an oscillating warning ring (`Degraded`), an alert beacon with a broken
+/// pulse (`Down`) or a quiet standby ring (`Idle`).
+unsafe fn draw_uptime_radar_motif(
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    mood: crate::widgets::telemetry::UptimeMood,
+    is_dark: bool,
+    body_a: f32,
+) -> Result<()> {
+    use crate::widgets::telemetry::UptimeMood;
+    // SAFETY: every brush is created from and dies on the caller's live render target.
+    unsafe {
+        let color = mood.status_color(is_dark);
+        let brush =
+            |alpha: f32| -> Result<windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush> {
+                dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, alpha), None)
+            };
+        let ring = |r: f32, alpha: f32, width: f32| -> Result<()> {
+            dc.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 { X: cx, Y: cy - 0.8 },
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &brush(alpha)?,
+                width,
+                None,
+            );
+            Ok(())
+        };
+        let dot = |r: f32, alpha: f32| -> Result<()> {
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 { X: cx, Y: cy - 0.8 },
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &brush(alpha)?,
+            );
+            Ok(())
+        };
+        // Heartbeat pulse waveform along the bottom of the 22 DIP motif box.
+        let pulse = |points: &[(f32, f32)], alpha: f32| -> Result<()> {
+            let ink = brush(alpha)?;
+            for pair in points.windows(2) {
+                dc.DrawLine(
+                    Vector2 {
+                        X: cx + pair[0].0,
+                        Y: cy + 6.2 + pair[0].1,
+                    },
+                    Vector2 {
+                        X: cx + pair[1].0,
+                        Y: cy + 6.2 + pair[1].1,
+                    },
+                    &ink,
+                    0.9,
+                    None,
+                );
+            }
+            Ok(())
+        };
+        match mood {
+            UptimeMood::AllUp => {
+                // Concentric radar ping rings, fading outward.
+                ring(2.6, body_a * 0.95, 0.9)?;
+                ring(5.2, body_a * 0.55, 0.8)?;
+                ring(7.8, body_a * 0.30, 0.75)?;
+                dot(1.5, body_a)?;
+                // Steady heartbeat: baseline with a sharp QRS spike.
+                pulse(
+                    &[
+                        (-7.8, 0.0),
+                        (-4.2, 0.0),
+                        (-3.2, -1.2),
+                        (-2.2, 0.0),
+                        (-1.4, 0.0),
+                        (-0.5, -3.4),
+                        (0.6, 2.2),
+                        (1.4, 0.0),
+                        (4.2, 0.0),
+                        (7.8, 0.0),
+                    ],
+                    body_a * 0.85,
+                )?;
+            }
+            UptimeMood::Degraded => {
+                // Oscillating warning radar: two offset rings + a latency spike.
+                ring(7.6, body_a * 0.32, 0.8)?;
+                ring(4.6, body_a * 0.72, 0.9)?;
+                dot(1.4, body_a * 0.95)?;
+                pulse(
+                    &[
+                        (-6.8, 0.0),
+                        (-3.6, 0.0),
+                        (-1.8, -2.6),
+                        (0.2, 1.6),
+                        (2.4, 0.0),
+                        (6.8, 0.0),
+                    ],
+                    body_a * 0.6,
+                )?;
+            }
+            UptimeMood::Down => {
+                // Alert beacon: hollow warning triangle + exclamation mark.
+                let tri = &brush(body_a * 0.9)?;
+                for (ax, ay, bx, by) in [
+                    (0.0, -6.4, 5.6, 3.6),
+                    (5.6, 3.6, -5.6, 3.6),
+                    (-5.6, 3.6, 0.0, -6.4),
+                ] {
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx + ax,
+                            Y: cy - 0.8 + ay,
+                        },
+                        Vector2 {
+                            X: cx + bx,
+                            Y: cy - 0.8 + by,
+                        },
+                        tri,
+                        1.0,
+                        None,
+                    );
+                }
+                let mark = &brush(body_a)?;
+                dc.DrawLine(
+                    Vector2 { X: cx, Y: cy - 1.6 },
+                    Vector2 { X: cx, Y: cy + 0.9 },
+                    mark,
+                    1.1,
+                    None,
+                );
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy + 2.3 },
+                        radiusX: 0.65,
+                        radiusY: 0.65,
+                    },
+                    mark,
+                );
+                // Broken pulse: the waveform splits around the beacon.
+                pulse(
+                    &[(-7.8, 0.0), (-6.0, 0.0), (-4.8, -2.8), (-3.6, 0.8)],
+                    body_a * 0.55,
+                )?;
+                pulse(
+                    &[(3.6, 0.8), (4.8, -2.8), (6.0, 0.0), (7.8, 0.0)],
+                    body_a * 0.55,
+                )?;
+            }
+            UptimeMood::Idle => {
+                // Quiet charcoal-teal standby: dim hollow ring + faint core.
+                ring(4.8, body_a * 0.42, 0.8)?;
+                dot(1.1, body_a * 0.5)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Faceted color droplet / eyedropper prism ring motif for the Color Picker
+/// atmosphere, tinted with the exact picked `rgb`.
+unsafe fn draw_color_swatch_motif(
+    factory: &ID2D1Factory1,
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rgb: Rgb,
+    body_a: f32,
+) -> Result<()> {
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    };
+    // SAFETY: geometry and brushes live only for the duration of this draw call.
+    unsafe {
+        // Prism ring around the droplet, tinted with the exact picked color.
+        let ring_ink =
+            dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, body_a * 0.55), None)?;
+        dc.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: Vector2 { X: cx, Y: cy - 0.4 },
+                radiusX: 7.9,
+                radiusY: 7.9,
+            },
+            &ring_ink,
+            0.8,
+            None,
+        );
+        // Faceted droplet silhouette (top tip at cy - 7, bulge centered at cy + 2.4).
+        let pt = |x: f32, y: f32| Vector2 {
+            X: cx + x,
+            Y: cy - 0.4 + y,
+        };
+        let droplet: windows::Win32::Graphics::Direct2D::ID2D1PathGeometry =
+            factory.CreatePathGeometry()?.into();
+        let sink = droplet.Open()?;
+        sink.BeginFigure(pt(0.0, -6.6), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(-3.4, -3.4),
+            point2: pt(-4.7, -0.2),
+            point3: pt(-4.7, 1.8),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(-4.7, 4.9),
+            point2: pt(-2.6, 6.6),
+            point3: pt(0.0, 6.6),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(2.6, 6.6),
+            point2: pt(4.7, 4.9),
+            point3: pt(4.7, 1.8),
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(4.7, -0.2),
+            point2: pt(3.4, -3.4),
+            point3: pt(0.0, -6.6),
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        // Luminous top-lit fill: a lightened picked hue near the droplet's shoulder
+        // deepening toward the exact picked color at the bottom.
+        let shade = |a: Rgb, b: Rgb, t: f32| -> Rgb {
+            (
+                (f32::from(a.0) + (f32::from(b.0) - f32::from(a.0)) * t).round() as u8,
+                (f32::from(a.1) + (f32::from(b.1) - f32::from(a.1)) * t).round() as u8,
+                (f32::from(a.2) + (f32::from(b.2) - f32::from(a.2)) * t).round() as u8,
+            )
+        };
+        let light = shade(rgb, (255, 255, 255), 0.45);
+        let deep = shade(rgb, (0, 0, 0), 0.28);
+        let stops = [
+            windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: color_rgba(light.0, light.1, light.2, body_a),
+            },
+            windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP {
+                position: 0.62,
+                color: color_rgba(rgb.0, rgb.1, rgb.2, body_a * 0.95),
+            },
+            windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: color_rgba(deep.0, deep.1, deep.2, body_a * 0.9),
+            },
+        ];
+        let collection = dc.CreateGradientStopCollection(
+            &stops,
+            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let fill = dc.CreateLinearGradientBrush(
+            &windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: pt(0.0, -6.6),
+                endPoint: pt(0.0, 6.6),
+            },
+            None,
+            &collection,
+        )?;
+        dc.FillGeometry(&droplet, &fill, None);
+        // Specular facet highlight near the droplet's shoulder.
+        let specular =
+            dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, body_a * 0.55), None)?;
+        dc.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: pt(-1.7, 1.1),
+                radiusX: 1.15,
+                radiusY: 1.55,
+            },
+            &specular,
+        );
+        Ok(())
+    }
+}
+
+/// A static 22 DIP halo and weather, celestial, or reactive built-in silhouette,
+/// shared by chips and flyout heroes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_atmosphere_motif(
     factory: &ID2D1Factory1,
@@ -2614,6 +4844,28 @@ pub(crate) unsafe fn draw_atmosphere_motif(
     pal: crate::widgets::media_ambient::AmbientPalette,
     is_dark: bool,
     halo_alpha: f32,
+) -> Result<()> {
+    // SAFETY: forwards to draw_atmosphere_motif_with_progress with the caller's live target.
+    unsafe {
+        draw_atmosphere_motif_with_progress(
+            factory, dc, cx, cy, scene, pal, is_dark, halo_alpha, 0.0,
+        )
+    }
+}
+
+/// Variant of [`draw_atmosphere_motif`] accepting normalized progress (`0.0..=1.0`)
+/// for Countdown and DayProgress motifs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
+    factory: &ID2D1Factory1,
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    scene: SurfaceAtmosphere,
+    pal: crate::widgets::media_ambient::AmbientPalette,
+    is_dark: bool,
+    halo_alpha: f32,
+    progress: f32,
 ) -> Result<()> {
     use crate::widgets::{WeatherKind, telemetry::PrayerPeriod};
     // SAFETY: all brushes and geometry are used on the caller's live render target.
@@ -2729,9 +4981,350 @@ pub(crate) unsafe fn draw_atmosphere_motif(
             );
             Ok(())
         };
+        // Analytics headers carry their own bespoke geometric brand motif.
+        if let SurfaceAtmosphere::Analytics(kind) = scene {
+            return draw_analytics_motif(dc, cx, cy, kind, pal, body_a);
+        }
+        // Kick broadcast-reactive motif: glowing neon-green live beacon + concentric
+        // broadcast signal arcs while live, or a quiet standby dot when offline.
+        if let SurfaceAtmosphere::KickLive { live_count } = scene {
+            if live_count > 0 {
+                let beacon = if is_dark {
+                    (0x53u8, 0xfc, 0x18)
+                } else {
+                    pal.accent
+                };
+                let glow = dc.CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: color_rgba(beacon.0, beacon.1, beacon.2, body_a * 0.65),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: color_rgba(beacon.0, beacon.1, beacon.2, 0.0),
+                        },
+                    ],
+                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let glow_brush = dc.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: cx - 2.0, Y: cy },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    },
+                    None,
+                    &glow,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx - 2.0, Y: cy },
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    },
+                    &glow_brush,
+                );
+                let dot = dc.CreateSolidColorBrush(
+                    &color_rgba(beacon.0, beacon.1, beacon.2, body_a.max(0.92)),
+                    None,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx - 2.0, Y: cy },
+                        radiusX: 2.2,
+                        radiusY: 2.2,
+                    },
+                    &dot,
+                );
+                // Right-facing concentric broadcast signal arcs.
+                // Create the brush before pushing the clip so an error never leaves the
+                // D2D clip stack unbalanced.
+                let arc = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.9),
+                    None,
+                )?;
+                dc.PushAxisAlignedClip(
+                    &rect(cx - 2.0, cy - 9.0, cx + 10.0, cy + 9.0),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                for r in [4.0_f32, 6.5, 9.0] {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { X: cx - 2.0, Y: cy },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &arc,
+                        1.0,
+                        None,
+                    );
+                }
+                dc.PopAxisAlignedClip();
+            } else {
+                let ring = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.42),
+                    None,
+                )?;
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: 4.2,
+                        radiusY: 4.2,
+                    },
+                    &ring,
+                    0.9,
+                    None,
+                );
+                let dot = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.65),
+                    None,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: 1.9,
+                        radiusY: 1.9,
+                    },
+                    &dot,
+                );
+            }
+            return Ok(());
+        }
         // Clock and clear weather reuse the six established celestial silhouettes.
         let period = match scene {
+            SurfaceAtmosphere::Caffeine(mood) => {
+                return super::caffeine::draw_caffeine_motif(
+                    factory, dc, cx, cy, mood, pal, is_dark, halo_alpha,
+                );
+            }
+            SurfaceAtmosphere::Finance { .. } => return Ok(()),
+            SurfaceAtmosphere::Uptime(mood) => {
+                draw_uptime_radar_motif(dc, cx, cy, mood, is_dark, body_a)?;
+                return Ok(());
+            }
+            SurfaceAtmosphere::ColorSwatch { rgb } => {
+                draw_color_swatch_motif(factory, dc, cx, cy, rgb, body_a)?;
+                return Ok(());
+            }
+            SurfaceAtmosphere::Calendar(mood) => {
+                use crate::widgets::telemetry::CalendarMood;
+                use windows::Win32::Graphics::Direct2D::Common::{
+                    D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+                };
+                use windows::Win32::Graphics::Direct2D::{
+                    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                };
+                let stroke_a = if is_dark { 0.72 } else { 0.62 };
+                let soft_a = if is_dark { 0.24 } else { 0.18 };
+                let accent_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, stroke_a),
+                    None,
+                )?;
+                let track_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, soft_a),
+                    None,
+                )?;
+                let fill_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.48),
+                    None,
+                )?;
+
+                // Orbital countdown ring around the desk calendar leaf.
+                let ring_r = 9.0_f32;
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: ring_r,
+                        radiusY: ring_r,
+                    },
+                    &track_brush,
+                    1.0,
+                    None,
+                );
+                match mood {
+                    CalendarMood::InMeeting => {
+                        dc.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 { X: cx, Y: cy },
+                                radiusX: ring_r,
+                                radiusY: ring_r,
+                            },
+                            &accent_brush,
+                            1.35,
+                            None,
+                        );
+                        // Glowing live beacon at top-right of the orbit.
+                        let beacon_a = if is_dark { 0.95 } else { 0.85 };
+                        let beacon = dc.CreateSolidColorBrush(
+                            &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, beacon_a),
+                            None,
+                        )?;
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    X: cx + ring_r * 0.707,
+                                    Y: cy - ring_r * 0.707,
+                                },
+                                radiusX: 1.8,
+                                radiusY: 1.8,
+                            },
+                            &beacon,
+                        );
+                    }
+                    CalendarMood::UpcomingSoon
+                    | CalendarMood::UpcomingLater
+                    | CalendarMood::Free => {
+                        let sweep_deg: f32 = match mood {
+                            CalendarMood::UpcomingSoon => 270.0,
+                            CalendarMood::UpcomingLater => 150.0,
+                            CalendarMood::Free => 95.0,
+                            CalendarMood::InMeeting => 360.0,
+                        };
+                        let start_rad = -std::f32::consts::FRAC_PI_2;
+                        let end_rad = start_rad + sweep_deg.to_radians();
+                        let start_pt = Vector2 {
+                            X: cx + ring_r * start_rad.cos(),
+                            Y: cy + ring_r * start_rad.sin(),
+                        };
+                        let end_pt = Vector2 {
+                            X: cx + ring_r * end_rad.cos(),
+                            Y: cy + ring_r * end_rad.sin(),
+                        };
+                        let geo = factory.CreatePathGeometry()?;
+                        let sink = geo.Open()?;
+                        sink.BeginFigure(start_pt, D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: end_pt,
+                            size: D2D_SIZE_F {
+                                width: ring_r,
+                                height: ring_r,
+                            },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: if sweep_deg > 180.0 {
+                                D2D1_ARC_SIZE_LARGE
+                            } else {
+                                D2D1_ARC_SIZE_SMALL
+                            },
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink.Close()?;
+                        let stroke_w = if mood == CalendarMood::UpcomingSoon {
+                            1.35
+                        } else {
+                            1.1
+                        };
+                        dc.DrawGeometry(&geo, &accent_brush, stroke_w, None);
+                        if mood == CalendarMood::UpcomingSoon {
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: end_pt,
+                                    radiusX: 1.4,
+                                    radiusY: 1.4,
+                                },
+                                &accent_brush,
+                            );
+                        }
+                    }
+                }
+
+                // Minimalist geometric desk calendar leaf inside the orbit:
+                // rounded frame, twin top binding rings, header strip, and grid dots / check.
+                let leaf = rrect(cx - 4.5, cy - 3.3, cx + 4.5, cy + 4.7, 1.5);
+                dc.FillRoundedRectangle(
+                    &rrect(cx - 4.5, cy - 3.3, cx + 4.5, cy - 1.1, 1.2),
+                    &fill_brush,
+                );
+                dc.DrawRoundedRectangle(&leaf, &accent_brush, 0.95, None);
+                dc.DrawLine(
+                    Vector2 {
+                        X: cx - 4.3,
+                        Y: cy - 1.1,
+                    },
+                    Vector2 {
+                        X: cx + 4.3,
+                        Y: cy - 1.1,
+                    },
+                    &accent_brush,
+                    0.75,
+                    None,
+                );
+                // Twin top binding rings.
+                for rx in [-2.1_f32, 2.1_f32] {
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx + rx,
+                            Y: cy - 4.8,
+                        },
+                        Vector2 {
+                            X: cx + rx,
+                            Y: cy - 2.3,
+                        },
+                        &accent_brush,
+                        1.0,
+                        None,
+                    );
+                }
+                if mood == CalendarMood::Free {
+                    // Calm minimalist checkmark inside the calendar leaf when schedule is clear.
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx - 2.1,
+                            Y: cy + 1.8,
+                        },
+                        Vector2 {
+                            X: cx - 0.5,
+                            Y: cy + 3.2,
+                        },
+                        &accent_brush,
+                        1.05,
+                        None,
+                    );
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx - 0.5,
+                            Y: cy + 3.2,
+                        },
+                        Vector2 {
+                            X: cx + 2.3,
+                            Y: cy + 0.4,
+                        },
+                        &accent_brush,
+                        1.05,
+                        None,
+                    );
+                } else {
+                    // Subtle 3x2 grid dots inside the desk calendar body.
+                    for dy in [0.7_f32, 2.7_f32] {
+                        for dx in [-2.2_f32, 0.0_f32, 2.2_f32] {
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: Vector2 {
+                                        X: cx + dx,
+                                        Y: cy + dy,
+                                    },
+                                    radiusX: 0.6,
+                                    radiusY: 0.6,
+                                },
+                                &accent_brush,
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            SurfaceAtmosphere::Privacy(mood) => {
+                return draw_privacy_studio_motif(factory, dc, cx, cy, mood, pal, is_dark, body_a);
+            }
             SurfaceAtmosphere::Prayer(period) => period,
+            SurfaceAtmosphere::Developer(kind) => {
+                return draw_developer_motif(dc, cx, cy, kind, pal, is_dark, body_a);
+            }
+            // Handled by the dedicated broadcast-reactive block above.
+            SurfaceAtmosphere::KickLive { .. } => PrayerPeriod::Dhuhr,
             SurfaceAtmosphere::Clock(time) => match time.minutes() {
                 300..390 => PrayerPeriod::Fajr,
                 390..495 => PrayerPeriod::Sunrise,
@@ -2747,6 +5340,263 @@ pub(crate) unsafe fn draw_atmosphere_motif(
                 } else {
                     PrayerPeriod::Dhuhr
                 }
+            }
+            SurfaceAtmosphere::WorldClock {
+                active_is_night, ..
+            } => {
+                // Bespoke cartographic globe wireframe + curved meridian arcs + glowing city pin dot.
+                let wire_col = pal.accent;
+                let wire_outer = dc.CreateSolidColorBrush(
+                    &color_rgba(wire_col.0, wire_col.1, wire_col.2, body_a * 0.92),
+                    None,
+                )?;
+                let wire_inner = dc.CreateSolidColorBrush(
+                    &color_rgba(wire_col.0, wire_col.1, wire_col.2, body_a * 0.62),
+                    None,
+                )?;
+                let r = 6.8_f32;
+                // Outer globe circle.
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &wire_outer,
+                    0.95,
+                    None,
+                );
+                // Curved longitude meridian ellipse + central meridian axis.
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: 3.1,
+                        radiusY: r,
+                    },
+                    &wire_inner,
+                    0.75,
+                    None,
+                );
+                dc.DrawLine(
+                    Vector2 { X: cx, Y: cy - r },
+                    Vector2 { X: cx, Y: cy + r },
+                    &wire_inner,
+                    0.60,
+                    None,
+                );
+                // Curved equator latitude ellipse + upper/lower parallels.
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: r,
+                        radiusY: 2.35,
+                    },
+                    &wire_inner,
+                    0.75,
+                    None,
+                );
+                let lat_y = 3.7_f32;
+                let lat_hw = (r * r - lat_y * lat_y).sqrt();
+                for dy in [-lat_y, lat_y] {
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx - lat_hw,
+                            Y: cy + dy,
+                        },
+                        Vector2 {
+                            X: cx + lat_hw,
+                            Y: cy + dy,
+                        },
+                        &wire_inner,
+                        0.60,
+                        None,
+                    );
+                }
+                // Glowing city pin dot (golden for daytime city, silver-indigo for nighttime).
+                let (pin_x, pin_y) = (cx + 2.9, cy - 2.3);
+                let (glow_rgb, core_rgb) = if active_is_night {
+                    ((0xc7, 0xd2, 0xfe), (0xf8, 0xfa, 0xff))
+                } else {
+                    ((0xfb, 0xbf, 0x24), (0xff, 0xf7, 0xd6))
+                };
+                let pin_stops = dc.CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: color_rgba(glow_rgb.0, glow_rgb.1, glow_rgb.2, body_a * 1.15),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: color_rgba(glow_rgb.0, glow_rgb.1, glow_rgb.2, 0.0),
+                        },
+                    ],
+                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let pin_glow = dc.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: pin_x, Y: pin_y },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: 3.4,
+                        radiusY: 3.4,
+                    },
+                    None,
+                    &pin_stops,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: pin_x, Y: pin_y },
+                        radiusX: 3.4,
+                        radiusY: 3.4,
+                    },
+                    &pin_glow,
+                );
+                let pin_core = dc.CreateSolidColorBrush(
+                    &color_rgba(
+                        core_rgb.0,
+                        core_rgb.1,
+                        core_rgb.2,
+                        (body_a + 0.35).min(0.96),
+                    ),
+                    None,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: pin_x, Y: pin_y },
+                        radiusX: 1.35,
+                        radiusY: 1.35,
+                    },
+                    &pin_core,
+                );
+                return Ok(());
+            }
+            SurfaceAtmosphere::Market(trend) => {
+                use crate::widgets::telemetry::MarketTrend;
+                let body_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a),
+                    None,
+                )?;
+                let line_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(
+                        pal.accent.0,
+                        pal.accent.1,
+                        pal.accent.2,
+                        (body_a * 1.28).min(0.92),
+                    ),
+                    None,
+                )?;
+                let rail_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.45),
+                    None,
+                )?;
+                let draw_seg = |x1: f32,
+                                y1: f32,
+                                x2: f32,
+                                y2: f32,
+                                w: f32,
+                                brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx + x1,
+                            Y: cy + y1,
+                        },
+                        Vector2 {
+                            X: cx + x2,
+                            Y: cy + y2,
+                        },
+                        brush,
+                        w,
+                        None,
+                    );
+                };
+                match trend {
+                    MarketTrend::Bullish => {
+                        // Rising 3-candlestick formation + upward trajectory arrow.
+                        for (x, wick_top, body_top, body_bot, wick_bot) in [
+                            (-5.2_f32, 0.2_f32, 1.4_f32, 4.4_f32, 5.8_f32),
+                            (0.0, -3.2, -1.7, 1.7, 3.3),
+                            (5.2, -6.4, -4.8, -1.2, 0.2),
+                        ] {
+                            draw_seg(x, wick_top, x, wick_bot, 0.9, &body_brush);
+                            dc.FillRoundedRectangle(
+                                &rrect(
+                                    cx + x - 1.35,
+                                    cy + body_top,
+                                    cx + x + 1.35,
+                                    cy + body_bot,
+                                    0.6,
+                                ),
+                                &body_brush,
+                            );
+                        }
+                        for (x1, y1, x2, y2) in [
+                            (-7.4, 5.2, -2.0, 2.0),
+                            (-2.0, 2.0, 2.4, -1.2),
+                            (2.4, -1.2, 7.4, -6.2),
+                            (7.4, -6.2, 4.7, -6.2),
+                            (7.4, -6.2, 7.4, -3.5),
+                        ] {
+                            draw_seg(x1, y1, x2, y2, 1.05, &line_brush);
+                        }
+                    }
+                    MarketTrend::Bearish => {
+                        // Falling 3-candlestick selloff formation + downward trajectory arrow.
+                        for (x, wick_top, body_top, body_bot, wick_bot) in [
+                            (-5.2_f32, -5.8_f32, -4.4_f32, -1.4_f32, -0.2_f32),
+                            (0.0, -3.3, -1.7, 1.7, 3.2),
+                            (5.2, -0.2, 1.2, 4.8, 6.4),
+                        ] {
+                            draw_seg(x, wick_top, x, wick_bot, 0.9, &body_brush);
+                            dc.FillRoundedRectangle(
+                                &rrect(
+                                    cx + x - 1.35,
+                                    cy + body_top,
+                                    cx + x + 1.35,
+                                    cy + body_bot,
+                                    0.6,
+                                ),
+                                &body_brush,
+                            );
+                        }
+                        for (x1, y1, x2, y2) in [
+                            (-7.4, -5.2, -2.0, -2.0),
+                            (-2.0, -2.0, 2.4, 1.2),
+                            (2.4, 1.2, 7.4, 6.2),
+                            (7.4, 6.2, 4.7, 6.2),
+                            (7.4, 6.2, 7.4, 3.5),
+                        ] {
+                            draw_seg(x1, y1, x2, y2, 1.05, &line_brush);
+                        }
+                    }
+                    MarketTrend::Flat => {
+                        // Balanced equilibrium band + upper/lower channel rails + calm wave.
+                        draw_mini_band(cx, cy, 8.6, 2.6)?;
+                        draw_seg(-7.2, -3.5, 7.2, -3.5, 0.75, &rail_brush);
+                        draw_seg(-7.2, 3.5, 7.2, 3.5, 0.75, &rail_brush);
+                        for (x1, y1, x2, y2) in [
+                            (-7.2, 0.0, -3.6, -1.1),
+                            (-3.6, -1.1, 0.0, 0.2),
+                            (0.0, 0.2, 3.6, 1.1),
+                            (3.6, 1.1, 7.2, 0.0),
+                        ] {
+                            draw_seg(x1, y1, x2, y2, 1.05, &line_brush);
+                        }
+                        for (nx, ny) in [(-3.6_f32, -1.1_f32), (0.0, 0.2), (3.6, 1.1)] {
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: Vector2 {
+                                        X: cx + nx,
+                                        Y: cy + ny,
+                                    },
+                                    radiusX: 1.05,
+                                    radiusY: 1.05,
+                                },
+                                &line_brush,
+                            );
+                        }
+                    }
+                }
+                return Ok(());
             }
             SurfaceAtmosphere::Weather(kind, _) => {
                 let ink = dc.CreateSolidColorBrush(
@@ -2789,6 +5639,19 @@ pub(crate) unsafe fn draw_atmosphere_motif(
                 }
                 return Ok(());
             }
+            builtin if builtin.has_builtin_header() => {
+                return super::builtin_motif::draw_builtin_motif(
+                    factory,
+                    dc,
+                    (cx, cy),
+                    builtin,
+                    pal,
+                    progress,
+                );
+            }
+            // Analytics headers returned their bespoke motif above; keep the match total.
+            SurfaceAtmosphere::Analytics(_) => return Ok(()),
+            _ => return Ok(()),
         };
         match period {
             PrayerPeriod::Fajr => {
@@ -2841,5 +5704,927 @@ pub(crate) unsafe fn draw_atmosphere_motif(
             }
         }
         Ok(())
+    }
+}
+
+/// Bespoke Developer-widget micro-motif drawn inside the shared 22 DIP halo: a
+/// contribution matrix, a star with an orbital arc, a git fork, code brackets, a
+/// precision ring, an envelope flight arc or a stacked database cylinder.
+///
+/// Every shape stays inside the halo box so the chip and flyout hero pockets can host it
+/// at any scale. The accent carries the brand hue and a low-alpha ink contour keeps the
+/// silhouette legible on the light paper tint, where the accent alone can wash out.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_developer_motif(
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    kind: DevAtmosphereKind,
+    pal: crate::widgets::media_ambient::AmbientPalette,
+    is_dark: bool,
+    body_a: f32,
+) -> Result<()> {
+    use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1SolidColorBrush};
+    // SAFETY: every brush is created and consumed on the caller's live render target.
+    unsafe {
+        let a = if kind.is_active() {
+            body_a
+        } else {
+            body_a * 0.6
+        };
+        let accent = color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, a);
+        let ink = crate::dock::dynamic_island::SurfaceAtmosphere::ink(is_dark);
+        let contour = color_rgba(ink.0, ink.1, ink.2, a * 0.45);
+        let accent_brush = dc.CreateSolidColorBrush(&accent, None)?;
+        let contour_brush = dc.CreateSolidColorBrush(&contour, None)?;
+        // Polyline arc: the render target has no arc primitive, and a ten-segment chord
+        // approximation is indistinguishable at 22 DIP with per-primitive antialiasing.
+        let arc = |radius: f32, from: f32, to: f32, brush: &ID2D1SolidColorBrush, width: f32| {
+            let steps = 10;
+            let mut previous = (cx + radius * from.cos(), cy + radius * from.sin());
+            for step in 1..=steps {
+                let angle = from + (to - from) * step as f32 / steps as f32;
+                let point = (cx + radius * angle.cos(), cy + radius * angle.sin());
+                dc.DrawLine(
+                    Vector2 {
+                        X: previous.0,
+                        Y: previous.1,
+                    },
+                    Vector2 {
+                        X: point.0,
+                        Y: point.1,
+                    },
+                    brush,
+                    width,
+                    None,
+                );
+                previous = point;
+            }
+        };
+        let dot = |x: f32, y: f32, r: f32, brush: &ID2D1SolidColorBrush| -> Result<()> {
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 { X: x, Y: y },
+                    radiusX: r,
+                    radiusY: r,
+                },
+                brush,
+            );
+            Ok(())
+        };
+        let line = |x: f32, y: f32, x2: f32, y2: f32, brush: &ID2D1SolidColorBrush, w: f32| {
+            dc.DrawLine(
+                Vector2 {
+                    X: cx + x,
+                    Y: cy + y,
+                },
+                Vector2 {
+                    X: cx + x2,
+                    Y: cy + y2,
+                },
+                brush,
+                w,
+                None,
+            );
+        };
+        match kind {
+            // 3x3 contribution matrix, brightest at the newest cell.
+            DevAtmosphereKind::GitHubActivity { .. } => {
+                let cell = 3.4;
+                let gap = 1.5;
+                let span = cell * 3.0 + gap * 2.0;
+                for (col, row, level) in [
+                    (0, 0, 0.30),
+                    (1, 0, 0.55),
+                    (2, 0, 0.42),
+                    (0, 1, 0.62),
+                    (1, 1, 0.92),
+                    (2, 1, 0.48),
+                    (0, 2, 0.38),
+                    (1, 2, 0.70),
+                    (2, 2, 1.0),
+                ] {
+                    let left = cx - span * 0.5 + col as f32 * (cell + gap);
+                    let top = cy - span * 0.5 + row as f32 * (cell + gap);
+                    let cell_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, a * level),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(
+                        &rrect(left, top, left + cell, top + cell, 0.9),
+                        &cell_brush,
+                    );
+                }
+            }
+            // Four-point starburst inside a rising orbital arc.
+            DevAtmosphereKind::GitHubStars { .. } => {
+                for (dx, dy) in [(0.0, -4.6), (3.0, 0.0), (0.0, 4.6), (-3.0, 0.0)] {
+                    line(0.0, 0.0, dx, dy, &accent_brush, 1.1);
+                }
+                for (dx, dy) in [(2.0, -2.0), (2.0, 2.0), (-2.0, 2.0), (-2.0, -2.0)] {
+                    line(dx * 0.4, dy * 0.4, dx, dy, &accent_brush, 0.8);
+                }
+                dot(0.0, 0.0, 1.5, &accent_brush)?;
+                arc(7.4, -2.6, 0.55, &contour_brush, 0.9);
+                dot(7.4 * 0.55f32.cos(), 7.4 * 0.55f32.sin(), 1.0, &accent_brush)?;
+            }
+            // Git graph: trunk with a forked, merged branch and three commit nodes.
+            DevAtmosphereKind::GitHubPrIssues { .. } => {
+                line(-4.2, -5.6, -4.2, 5.6, &accent_brush, 1.2);
+                let curve = [
+                    (-4.2, 1.4, -1.2, 4.2),
+                    (-1.2, 4.2, 3.6, 4.2),
+                    (3.6, 4.2, 3.6, -1.2),
+                    (3.6, -1.2, 0.4, -4.4),
+                    (0.4, -4.4, -4.2, -4.4),
+                ];
+                for (x, y, x2, y2) in curve {
+                    line(x, y, x2, y2, &contour_brush, 1.0);
+                }
+                dot(-4.2, -4.4, 1.4, &accent_brush)?;
+                dot(-4.2, 1.4, 1.4, &accent_brush)?;
+                dot(3.6, 1.4, 1.4, &contour_brush)?;
+                dot(-4.2, 5.2, 1.1, &accent_brush)?;
+            }
+            // Angled code brackets with an amber spark.
+            DevAtmosphereKind::LeetCode { .. } => {
+                line(-3.6, -4.4, -7.0, 0.0, &accent_brush, 1.3);
+                line(-7.0, 0.0, -3.6, 4.4, &accent_brush, 1.3);
+                line(3.6, -4.4, 7.0, 0.0, &accent_brush, 1.3);
+                line(7.0, 0.0, 3.6, 4.4, &accent_brush, 1.3);
+                line(1.2, -1.0, -1.2, 1.4, &contour_brush, 1.0);
+                dot(0.6, 0.0, 1.5, &accent_brush)?;
+                line(1.9, -1.3, 3.4, -2.8, &accent_brush, 0.8);
+                line(-1.9, 1.3, -3.4, 2.8, &accent_brush, 0.8);
+            }
+            // Precision cycle ring with a leading node on the diagonal.
+            DevAtmosphereKind::Linear => {
+                arc(5.8, 0.55, 2.45, &accent_brush, 1.4);
+                arc(5.8, 2.85, 3.55, &contour_brush, 1.0);
+                dot(5.8 * 0.55f32.cos(), 5.8 * 0.55f32.sin(), 1.3, &accent_brush)?;
+                line(-2.6, 2.6, 1.4, -1.4, &contour_brush, 1.0);
+            }
+            // Envelope on a flight arc.
+            DevAtmosphereKind::Resend => {
+                arc(7.0, -2.9, -0.35, &contour_brush, 0.9);
+                dot(
+                    7.0 * -0.35f32.cos(),
+                    7.0 * -0.35f32.sin(),
+                    1.0,
+                    &accent_brush,
+                )?;
+                let (left, top, right, bottom) = (cx - 3.2, cy - 0.6, cx + 4.4, cy + 4.6);
+                dc.DrawRoundedRectangle(
+                    &rrect(left, top, right, bottom, 0.8),
+                    &accent_brush,
+                    1.1,
+                    None,
+                );
+                line(-3.2, 0.0, 0.6, 2.6, &accent_brush, 1.0);
+                line(0.6, 2.6, 4.4, 0.0, &accent_brush, 1.0);
+            }
+            // Stacked database cylinder.
+            DevAtmosphereKind::Supabase => {
+                for offset in [-3.6f32, 0.2, 4.0] {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: cx,
+                                Y: cy + offset,
+                            },
+                            radiusX: 5.0,
+                            radiusY: 1.8,
+                        },
+                        &accent_brush,
+                        1.1,
+                        None,
+                    );
+                }
+                line(-5.0, -3.6, -5.0, 4.0, &accent_brush, 1.1);
+                line(5.0, -3.6, 5.0, 4.0, &accent_brush, 1.1);
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy - 3.6 },
+                        radiusX: 5.0,
+                        radiusY: 1.8,
+                    },
+                    &contour_brush,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Precision geometric studio-hardware motif (22 DIP design space, scaled 2x in flyout hero
+/// headers and Dynamic Island): studio condenser microphone with grille lines, U-yoke cradle,
+/// stand, minimalist camera aperture iris, and mood-specific acoustic shield / ON-AIR waves.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_privacy_studio_motif(
+    factory: &ID2D1Factory1,
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    mood: crate::widgets::telemetry::PrivacyMood,
+    pal: crate::widgets::media_ambient::AmbientPalette,
+    is_dark: bool,
+    body_a: f32,
+) -> Result<()> {
+    use crate::widgets::telemetry::PrivacyMood;
+    use std::f32::consts::TAU;
+    // SAFETY: all brushes, stroke styles, and geometries are scoped to the live render target.
+    unsafe {
+        let round_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            ..Default::default()
+        };
+        let round: ID2D1StrokeStyle = factory.CreateStrokeStyle(&round_props, None)?.into();
+
+        let accent = pal.accent;
+        let stroke_a = (body_a + 0.24).clamp(0.55, 0.92);
+        let soft_a = (body_a * 0.55).clamp(0.20, 0.45);
+        let fill_a = if is_dark { 0.18 } else { 0.14 };
+
+        let stroke_brush =
+            dc.CreateSolidColorBrush(&color_rgba(accent.0, accent.1, accent.2, stroke_a), None)?;
+        let soft_brush =
+            dc.CreateSolidColorBrush(&color_rgba(accent.0, accent.1, accent.2, soft_a), None)?;
+        let fill_brush =
+            dc.CreateSolidColorBrush(&color_rgba(accent.0, accent.1, accent.2, fill_a), None)?;
+
+        let draw_arc = |center_x: f32,
+                        center_y: f32,
+                        rx: f32,
+                        ry: f32,
+                        start_rad: f32,
+                        end_rad: f32,
+                        brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+                        width: f32|
+         -> Result<()> {
+            let path: ID2D1PathGeometry = factory.CreatePathGeometry()?.into();
+            let sink = path.Open()?;
+            let sx = center_x + rx * start_rad.cos();
+            let sy = center_y + ry * start_rad.sin();
+            let ex = center_x + rx * end_rad.cos();
+            let ey = center_y + ry * end_rad.sin();
+            sink.BeginFigure(Vector2 { X: sx, Y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+            let sweep = (end_rad - start_rad).abs();
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: Vector2 { X: ex, Y: ey },
+                size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
+                    width: rx,
+                    height: ry,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: if end_rad >= start_rad {
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE
+                } else {
+                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                },
+                arcSize: if sweep > std::f32::consts::PI {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            dc.DrawGeometry(&path, brush, width, Some(&round));
+            Ok(())
+        };
+
+        // 1. Studio Condenser Microphone (offset slightly left so aperture iris balances right).
+        let mx = cx - 2.4;
+        let my = cy + 0.4;
+        let capsule = rrect(mx - 2.6, my - 6.8, mx + 2.6, my + 0.6, 2.6);
+        dc.FillRoundedRectangle(&capsule, &fill_brush);
+        dc.DrawRoundedRectangle(&capsule, &stroke_brush, 1.05, Some(&round));
+
+        // Precision condenser grille lines across the upper capsule.
+        for gy in [my - 4.7, my - 3.2, my - 1.7] {
+            dc.DrawLine(
+                Vector2 { X: mx - 1.5, Y: gy },
+                Vector2 { X: mx + 1.5, Y: gy },
+                &soft_brush,
+                0.7,
+                Some(&round),
+            );
+        }
+
+        // U-yoke cradle hugging the lower capsule + vertical stand + tapered base.
+        draw_arc(
+            mx,
+            my - 1.2,
+            4.4,
+            4.4,
+            0.08,
+            std::f32::consts::PI - 0.08,
+            &stroke_brush,
+            1.05,
+        )?;
+        dc.DrawLine(
+            Vector2 { X: mx, Y: my + 3.2 },
+            Vector2 { X: mx, Y: my + 6.4 },
+            &stroke_brush,
+            1.05,
+            Some(&round),
+        );
+        dc.DrawLine(
+            Vector2 {
+                X: mx - 2.9,
+                Y: my + 6.4,
+            },
+            Vector2 {
+                X: mx + 2.9,
+                Y: my + 6.4,
+            },
+            &stroke_brush,
+            1.1,
+            Some(&round),
+        );
+
+        // 2. Minimalist Camera Aperture Iris (upper right).
+        let ax = cx + 6.0;
+        let ay = cy - 3.6;
+        let iris_r = 3.1;
+        let iris_brush = if mood == PrivacyMood::LiveActive {
+            &stroke_brush
+        } else {
+            &soft_brush
+        };
+        dc.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: Vector2 { X: ax, Y: ay },
+                radiusX: iris_r,
+                radiusY: iris_r,
+            },
+            iris_brush,
+            if mood == PrivacyMood::LiveActive {
+                1.0
+            } else {
+                0.8
+            },
+            Some(&round),
+        );
+        dc.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: Vector2 { X: ax, Y: ay },
+                radiusX: 1.05,
+                radiusY: 1.05,
+            },
+            iris_brush,
+        );
+        for blade in 0..6 {
+            let a = (blade as f32 / 6.0) * TAU;
+            let b = a + 0.55;
+            dc.DrawLine(
+                Vector2 {
+                    X: ax + 1.15 * a.cos(),
+                    Y: ay + 1.15 * a.sin(),
+                },
+                Vector2 {
+                    X: ax + (iris_r - 0.25) * b.cos(),
+                    Y: ay + (iris_r - 0.25) * b.sin(),
+                },
+                &soft_brush,
+                0.55,
+                Some(&round),
+            );
+        }
+
+        // 3. Mood-specific signature optics.
+        match mood {
+            PrivacyMood::Muted => {
+                // Protective concentric emerald acoustic shield arcs.
+                draw_arc(
+                    cx,
+                    cy,
+                    9.6,
+                    9.6,
+                    0.35,
+                    std::f32::consts::PI - 0.35,
+                    &soft_brush,
+                    0.95,
+                )?;
+                draw_arc(
+                    cx,
+                    cy,
+                    9.6,
+                    9.6,
+                    -std::f32::consts::PI + 0.45,
+                    -0.55,
+                    &soft_brush,
+                    0.85,
+                )?;
+                // Crisp diagonal mute slash cutting across the condenser capsule.
+                let cut_bg = if is_dark {
+                    color_rgba(0x05, 0x2c, 0x22, 0.82)
+                } else {
+                    color_rgba(0xec, 0xfd, 0xf5, 0.88)
+                };
+                let cut_brush = dc.CreateSolidColorBrush(&cut_bg, None)?;
+                let slash_a = Vector2 {
+                    X: mx - 5.2,
+                    Y: my - 5.6,
+                };
+                let slash_b = Vector2 {
+                    X: mx + 5.2,
+                    Y: my + 4.4,
+                };
+                dc.DrawLine(slash_a, slash_b, &cut_brush, 2.5, Some(&round));
+                dc.DrawLine(slash_a, slash_b, &stroke_brush, 1.25, Some(&round));
+            }
+            PrivacyMood::LiveActive => {
+                // Glowing twin studio broadcast wave arcs radiating from the condenser capsule.
+                for (r, alpha) in [(6.2, stroke_a * 0.85), (8.6, stroke_a * 0.48)] {
+                    let wave = dc.CreateSolidColorBrush(
+                        &color_rgba(accent.0, accent.1, accent.2, alpha),
+                        None,
+                    )?;
+                    draw_arc(mx, my - 2.6, r, r, -0.78, 0.68, &wave, 0.95)?;
+                    draw_arc(
+                        mx,
+                        my - 2.6,
+                        r,
+                        r,
+                        std::f32::consts::PI - 0.68,
+                        std::f32::consts::PI + 0.78,
+                        &wave,
+                        0.95,
+                    )?;
+                }
+                // Vivid ON-AIR crimson beacon dot (luminous halo + crisp core).
+                let bx = cx + 6.0;
+                let by = cy + 4.6;
+                let beacon_col = if is_dark {
+                    (0xfb, 0x71, 0x85)
+                } else {
+                    (0xe1, 0x1d, 0x48)
+                };
+                let glow = dc.CreateSolidColorBrush(
+                    &color_rgba(beacon_col.0, beacon_col.1, beacon_col.2, 0.32),
+                    None,
+                )?;
+                let core = dc.CreateSolidColorBrush(
+                    &color_rgba(beacon_col.0, beacon_col.1, beacon_col.2, 0.96),
+                    None,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: bx, Y: by },
+                        radiusX: 3.1,
+                        radiusY: 3.1,
+                    },
+                    &glow,
+                );
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: bx, Y: by },
+                        radiusX: 1.55,
+                        radiusY: 1.55,
+                    },
+                    &core,
+                );
+                // Active outer ring around the camera aperture iris.
+                draw_arc(
+                    ax,
+                    ay,
+                    iris_r + 1.5,
+                    iris_r + 1.5,
+                    -2.6,
+                    2.2,
+                    &soft_brush,
+                    0.75,
+                )?;
+            }
+            PrivacyMood::ReadyStandby => {
+                // Calm subtle concentric cobalt standby halo.
+                draw_arc(cx, cy, 9.2, 9.2, -2.5, 2.4, &soft_brush, 0.75)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bespoke static geometric brand motifs for the three analytics widgets, drawn at the
+/// caller's nominal 22 DIP scale (chips draw them 1x, flyout headers 1.5-2x).
+///
+/// Every motif stays inside a 22 DIP square around `(cx, cy)` so it never collides with
+/// chip text or the flyout header title, and it is a pure one-shot vector draw: no timer,
+/// phase or per-frame state.
+unsafe fn draw_analytics_motif(
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    kind: AnalyticsAtmosphereKind,
+    pal: crate::widgets::media_ambient::AmbientPalette,
+    body_a: f32,
+) -> Result<()> {
+    // SAFETY: all brushes and shapes are used on the caller's live render target.
+    unsafe {
+        let accent = pal.accent;
+        let active = kind.is_active();
+        let ink = |alpha: f32| -> Result<windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush> {
+            dc.CreateSolidColorBrush(
+                &color_rgba(accent.0, accent.1, accent.2, alpha.clamp(0.0, 1.0)),
+                None,
+            )
+        };
+        match kind {
+            // Rising stepped telemetry bars plus a glowing live-visitor pulse ring.
+            AnalyticsAtmosphereKind::Plausible { .. } => {
+                let bars = ink(body_a * if active { 0.92 } else { 0.62 })?;
+                for (index, height) in [3.8_f32, 6.1, 8.4, 10.6].into_iter().enumerate() {
+                    let left = cx - 8.8 + index as f32 * 3.5;
+                    let bottom = cy + 6.8;
+                    dc.FillRectangle(&rect(left, bottom - height, left + 2.3, bottom), &bars);
+                }
+                let beacon = Vector2 {
+                    X: cx + 6.6,
+                    Y: cy - 4.8,
+                };
+                let ring = ink(body_a * if active { 1.0 } else { 0.55 })?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: beacon,
+                        radiusX: 1.5,
+                        radiusY: 1.5,
+                    },
+                    &ring,
+                );
+                // The second ring only burns while visits are live.
+                if active {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: beacon,
+                            radiusX: 4.2,
+                            radiusY: 4.2,
+                        },
+                        &ring,
+                        0.9,
+                        None,
+                    );
+                }
+            }
+            // Crisp conversion funnel layers with an upward spark arrow.
+            AnalyticsAtmosphereKind::DataFast { .. } => {
+                let layer = ink(body_a * if active { 0.9 } else { 0.6 })?;
+                let centre = cx - 2.4;
+                for (index, half_width) in [4.6_f32, 3.1, 1.6].into_iter().enumerate() {
+                    let top = cy - 6.4 + index as f32 * 4.1;
+                    dc.FillRectangle(
+                        &rect(centre - half_width, top, centre + half_width, top + 2.9),
+                        &layer,
+                    );
+                }
+                let spark = ink(body_a)?;
+                dc.DrawLine(
+                    Vector2 {
+                        X: cx + 4.3,
+                        Y: cy + 6.6,
+                    },
+                    Vector2 {
+                        X: cx + 8.0,
+                        Y: cy - 6.2,
+                    },
+                    &spark,
+                    1.2,
+                    None,
+                );
+                // Chevron head keeps the arrow crisp at chip resolution.
+                for (dx, dy) in [(-3.0_f32, 2.6_f32), (0.0, 3.4)] {
+                    dc.DrawLine(
+                        Vector2 {
+                            X: cx + 8.0,
+                            Y: cy - 6.2,
+                        },
+                        Vector2 {
+                            X: cx + 8.0 - dx,
+                            Y: cy - 6.2 + dy,
+                        },
+                        &spark,
+                        1.2,
+                        None,
+                    );
+                }
+            }
+            // Interlocking short-link chain rings plus an orbital click-trajectory node.
+            AnalyticsAtmosphereKind::Dub { .. } => {
+                let ring = ink(body_a * if active { 0.95 } else { 0.62 })?;
+                for (dx, dy) in [(-3.1_f32, 1.7_f32), (1.7, -1.7)] {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: cx + dx,
+                                Y: cy + dy,
+                            },
+                            radiusX: 3.4,
+                            radiusY: 3.4,
+                        },
+                        &ring,
+                        1.1,
+                        None,
+                    );
+                }
+                // Orbital trajectory out of the link pair towards the clicked node.
+                let trail = ink(body_a * 0.7)?;
+                dc.DrawLine(
+                    Vector2 {
+                        X: cx + 3.6,
+                        Y: cy - 3.4,
+                    },
+                    Vector2 {
+                        X: cx + 7.4,
+                        Y: cy - 6.4,
+                    },
+                    &trail,
+                    0.9,
+                    None,
+                );
+                let node = ink(body_a)?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: cx + 7.6,
+                            Y: cy - 6.6,
+                        },
+                        radiusX: if active { 1.6 } else { 1.2 },
+                        radiusY: if active { 1.6 } else { 1.2 },
+                    },
+                    &node,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Crisp 16 DIP leading studio condenser mic icon for the Privacy Guard dock/island chip.
+unsafe fn draw_privacy_leading_icon(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    mood: crate::widgets::telemetry::PrivacyMood,
+    color: Rgb,
+    is_dark: bool,
+) -> Result<()> {
+    use crate::widgets::telemetry::PrivacyMood;
+    // SAFETY: `dc` is the live chip device context.
+    unsafe {
+        let round_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            ..Default::default()
+        };
+        let round: ID2D1StrokeStyle = factory.CreateStrokeStyle(&round_props, None)?.into();
+        let brush = dc.CreateSolidColorBrush(
+            &color_rgba(color.0, color.1, color.2, if is_dark { 0.96 } else { 0.92 }),
+            None,
+        )?;
+        let fill_brush = dc.CreateSolidColorBrush(
+            &color_rgba(color.0, color.1, color.2, if is_dark { 0.22 } else { 0.16 }),
+            None,
+        )?;
+
+        // Rounded condenser capsule.
+        let cap = rrect(cx - 2.3, cy - 6.0, cx + 2.3, cy + 0.6, 2.3);
+        dc.FillRoundedRectangle(&cap, &fill_brush);
+        dc.DrawRoundedRectangle(&cap, &brush, 1.35, Some(&round));
+
+        // U-yoke cradle arc.
+        let yoke: ID2D1PathGeometry = factory.CreatePathGeometry()?.into();
+        let sink = yoke.Open()?;
+        sink.BeginFigure(
+            Vector2 {
+                X: cx - 4.4,
+                Y: cy - 0.8,
+            },
+            D2D1_FIGURE_BEGIN_HOLLOW,
+        );
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: Vector2 {
+                X: cx + 4.4,
+                Y: cy - 0.8,
+            },
+            size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
+                width: 4.4,
+                height: 4.4,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        dc.DrawGeometry(&yoke, &brush, 1.3, Some(&round));
+
+        // Stand stem + base.
+        dc.DrawLine(
+            Vector2 { X: cx, Y: cy + 3.6 },
+            Vector2 { X: cx, Y: cy + 6.2 },
+            &brush,
+            1.3,
+            Some(&round),
+        );
+        dc.DrawLine(
+            Vector2 {
+                X: cx - 2.6,
+                Y: cy + 6.2,
+            },
+            Vector2 {
+                X: cx + 2.6,
+                Y: cy + 6.2,
+            },
+            &brush,
+            1.3,
+            Some(&round),
+        );
+
+        match mood {
+            PrivacyMood::Muted => {
+                // Bold diagonal acoustic-lock slash across the mic.
+                let slash_a = Vector2 {
+                    X: cx - 5.2,
+                    Y: cy - 5.2,
+                };
+                let slash_b = Vector2 {
+                    X: cx + 5.2,
+                    Y: cy + 4.8,
+                };
+                dc.DrawLine(slash_a, slash_b, &brush, 1.65, Some(&round));
+            }
+            PrivacyMood::LiveActive => {
+                // Vivid ON-AIR indicator dot perched at upper-right of the capsule.
+                let dot = if is_dark {
+                    (0xfb, 0x71, 0x85)
+                } else {
+                    (0xe1, 0x1d, 0x48)
+                };
+                let halo =
+                    dc.CreateSolidColorBrush(&color_rgba(dot.0, dot.1, dot.2, 0.34), None)?;
+                let core = dc.CreateSolidColorBrush(&color_rgba(dot.0, dot.1, dot.2, 1.0), None)?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: cx + 5.0,
+                            Y: cy - 4.8,
+                        },
+                        radiusX: 3.1,
+                        radiusY: 3.1,
+                    },
+                    &halo,
+                );
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: cx + 5.0,
+                            Y: cy - 4.8,
+                        },
+                        radiusX: 1.75,
+                        radiusY: 1.75,
+                    },
+                    &core,
+                );
+            }
+            PrivacyMood::ReadyStandby => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod vertical_icon_tests {
+    use super::*;
+
+    #[test]
+    fn vertical_widget_icons_match_the_figma_catalog() {
+        for (id, expected, scale, style) in [
+            (
+                "quicknotes",
+                "IconEdit",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "todo",
+                "IconCheck",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "filedrop",
+                "IconFolder",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "clipboardhistory",
+                "IconDuplicate",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "currency",
+                "IconRotate",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "crypto",
+                "IconZap",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "stockmarket",
+                "IconStockCandles",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "githubactivity",
+                "IconGitHub",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Fill,
+            ),
+            (
+                "gitstatus",
+                "IconTerminal",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+            (
+                "email",
+                "IconBell",
+                LucideScale::ThreeQuarter,
+                LucideStyle::Outline,
+            ),
+        ] {
+            let Some(WidgetIcon::Lucide {
+                name,
+                scale: actual_scale,
+                style: actual_style,
+            }) = vertical_widget_icon(id)
+            else {
+                panic!("missing vertical Figma icon for {id}");
+            };
+            assert_eq!(name, expected);
+            assert_eq!(actual_scale, scale);
+            assert_eq!(actual_style, style);
+            assert!(design::icons::lucide(name).is_some());
+        }
+        assert_eq!(vertical_widget_icon("clock"), None);
+    }
+
+    #[test]
+    fn vertical_market_cards_follow_figma_value_rows() {
+        let currency = WidgetChipSpec::Currency {
+            pair: "EUR/USD".into(),
+            rate: Some("42.5".into()),
+            change: Some("+0.2%".into()),
+            change_positive: true,
+            stale: false,
+            status: "Unavailable".into(),
+        };
+        let (_, _, primary, secondary, _) = vertical_widget_summary("currency", &currency, false);
+        assert_eq!(primary, "42.5");
+        assert!(secondary.is_empty());
+
+        let crypto = WidgetChipSpec::Crypto {
+            icon: WidgetIcon::Glyph(0),
+            symbol: "BTC".into(),
+            pair: "BTC/USD".into(),
+            price: Some("92.5k".into()),
+            change: Some("+1.2%".into()),
+            period: "24h".into(),
+            change_positive: true,
+            stale: false,
+            status: "Unavailable".into(),
+        };
+        let (_, _, primary, secondary, _) = vertical_widget_summary("crypto", &crypto, false);
+        assert_eq!(primary, "92.5k");
+        assert!(secondary.is_empty());
+        assert_eq!(vertical_primary_font_size("crypto"), 9.0);
+
+        let stock = WidgetChipSpec::StockMarket {
+            icon: WidgetIcon::Glyph(0),
+            symbol: "AAPL".into(),
+            price: Some("425".into()),
+            change: Some("+1.2%".into()),
+            change_positive: true,
+            freshness: Some("Del-15".into()),
+            stale: false,
+            status: "Unavailable".into(),
+        };
+        let (_, _, primary, secondary, _) = vertical_widget_summary("stockmarket", &stock, false);
+        assert_eq!(primary, "425");
+        assert_eq!(secondary, "Del-15");
+        assert_eq!(vertical_primary_font_size("stockmarket"), 12.0);
     }
 }

@@ -63,3 +63,4 @@ The checked-in manifest declares `runFullTrust`, `userNotificationListener`, `ra
 - Review third-party AI names and icons in the UI and listing. Confirm that any retained use follows the providers' brand terms and communicates compatibility without implying endorsement. Replace any assets the project cannot use.
 - Confirm the final Store product name, publisher display name, and package identity with the owner of the Partner Center product. Resolve any discrepancy before building submission packages.
 - Decide whether native location and notification mirroring are part of the Store release, then align the packaged manifest, test results, and certification notes with that decision.
+- The manifest and WinRT lookup both use `OpenTaskbarStartup`. Keep this ID aligned if either side changes.

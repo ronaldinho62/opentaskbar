@@ -130,6 +130,7 @@ impl DynamicIslandWindow {
         let prev_slide_offset = self.slide_offset_px;
         self.current_page = target;
         self.focus_slot = 0;
+        self.detail_scroll_offset = 0.0;
         self.island.page_index = target.min(self.page_ids.len().saturating_sub(1));
         self.hovered_chip = None;
         self.hovered_widget_sub = None;
@@ -264,6 +265,12 @@ impl DynamicIslandWindow {
         if !self.island.set_expanded(expanded) {
             return;
         }
+        if expanded {
+            self.expanded_focus_id = self.current_widget_id().map(str::to_owned);
+            self.detail_scroll_offset = 0.0;
+        } else {
+            self.restore_expanded_focus();
+        }
         self.hovered_action = None;
         self.pressed_action = None;
         self.detail_key.clear();
@@ -275,6 +282,20 @@ impl DynamicIslandWindow {
         self.start_morph_animation(expanded);
         self.update_fast_tick();
         self.start_entrance();
+    }
+
+    pub(crate) fn restore_expanded_focus(&mut self) {
+        self.detail_scroll_offset = 0.0;
+        self.hovered_chip = None;
+        self.hovered_widget_sub = None;
+        if let Some(widget_id) = self.expanded_focus_id.take()
+            && let Some((page, slot)) =
+                widget_focus_position(&self.page_ids, &self.groups, &widget_id)
+        {
+            self.current_page = page;
+            self.focus_slot = slot;
+            self.island.page_index = page.min(self.page_ids.len().saturating_sub(1));
+        }
     }
 
     pub(crate) fn tick(&mut self) {
@@ -318,7 +339,9 @@ impl DynamicIslandWindow {
             .last_fullscreen_scan
             .is_none_or(|last| now.duration_since(last) >= FULLSCREEN_SCAN_INTERVAL)
         {
-            self.fullscreen_cached = win32::is_any_fullscreen_on_monitor(&self.monitor);
+            // Shares the docks' single-pass z-order walk instead of running its own.
+            self.fullscreen_cached =
+                win32::is_any_fullscreen_on_monitor_cached(&self.monitor, false);
             self.last_fullscreen_scan = Some(now);
         }
         self.fullscreen_cached
@@ -501,7 +524,11 @@ impl DynamicIslandWindow {
             }
             DynamicIslandIdleMode::Closed => self.revealed || self.pinned,
         };
-        if !idle_visible && !is_modal_flyout_active() && self.edge_reveal_requested() {
+        if !idle_visible
+            && !is_modal_flyout_active()
+            && !crate::platform::launcher_compat::should_suppress_foreground_edge_reveal()
+            && self.edge_reveal_requested()
+        {
             self.set_revealed(true);
             idle_visible = true;
         }
@@ -627,9 +654,11 @@ impl DynamicIslandWindow {
         if capture_active {
             self.set_input_passthrough(true);
         }
+        let yield_topmost = capture_active
+            || crate::platform::launcher_compat::should_yield_to_foreground_launcher();
         unsafe {
             ShowWindow(self.hwnd as HWND, SW_SHOWNOACTIVATE);
-            if !capture_active {
+            if !yield_topmost {
                 SetWindowPos(
                     self.hwnd as HWND,
                     HWND_TOPMOST,

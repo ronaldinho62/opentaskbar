@@ -1,17 +1,6 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 use super::*;
-use std::sync::Mutex;
-
-/// `FONT_SIZE_CENTI` is process-global: tests that overwrite it must not run
-/// concurrently, even though the backing atomic is thread-safe.
-static FONT_SIZE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_font_size() -> std::sync::MutexGuard<'static, ()> {
-    FONT_SIZE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 #[test]
 fn native_face_is_non_empty_and_list_has_fallbacks() {
@@ -44,6 +33,19 @@ fn font_size_is_clamped_and_scales() {
     set_font_size(18.0);
     assert!((font_size() - 18.0).abs() < 0.01);
     assert!((scaled_size(13.0) - 18.0).abs() < 0.01);
+    set_font_size(13.0);
+}
+
+#[test]
+fn scaled_role_size_and_line_height_follow_the_user_font_scale() {
+    let _font_lock = lock_font_size();
+    set_font_size(13.0);
+    assert_eq!(scaled_role_size(TypeRole::PageTitle), 24.0);
+    assert_eq!(scaled_role_line_height(TypeRole::PageTitle), 32.0);
+
+    set_font_size(19.5);
+    assert_eq!(scaled_role_size(TypeRole::PageTitle), 36.0);
+    assert_eq!(scaled_role_line_height(TypeRole::PageTitle), 48.0);
     set_font_size(13.0);
 }
 

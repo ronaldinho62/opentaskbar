@@ -417,7 +417,7 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "DeveloperGitHubToken",
             "WidgetDevGitHub",
             "dev_github_token",
-            "github notifications api key pat token",
+            "github pr pull requests issues stars activity api key pat token",
         ),
         (
             "dev_leetcode",
@@ -425,6 +425,83 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "WidgetDevLeetCode",
             "leetcode_username",
             "leetcode user username account",
+        ),
+        (
+            "fin_total_revenue",
+            "FinanceMonthlyGoal",
+            "WidgetFinTotalRevenue",
+            "finance_monthly_goal_usd",
+            "finance revenue goal monthly usd target pace",
+        ),
+        (
+            "fin_stripe",
+            "AiUsageApiKeyLabel",
+            "WidgetFinStripe",
+            "fin_stripe_api_key",
+            "finance stripe revenue api key restricted token",
+        ),
+        (
+            "fin_polar",
+            "AiUsageApiKeyLabel",
+            "WidgetFinPolar",
+            "fin_polar_api_key",
+            "finance polar revenue api key token",
+        ),
+        (
+            "fin_lemon_squeezy",
+            "AiUsageApiKeyLabel",
+            "WidgetFinLemonSqueezy",
+            "fin_lemon_squeezy_api_key",
+            "finance lemon squeezy revenue api key token",
+        ),
+        (
+            "fin_paddle",
+            "AiUsageApiKeyLabel",
+            "WidgetFinPaddle",
+            "fin_paddle_api_key",
+            "finance paddle revenue api key token",
+        ),
+        (
+            "fin_gumroad",
+            "AiUsageApiKeyLabel",
+            "WidgetFinGumroad",
+            "fin_gumroad_api_key",
+            "finance gumroad revenue api key token",
+        ),
+        (
+            "fin_dodo",
+            "AiUsageApiKeyLabel",
+            "WidgetFinDodo",
+            "fin_dodo_api_key",
+            "finance dodo payments revenue api key token",
+        ),
+        (
+            "fin_shopify",
+            "FinanceShopifyDomain",
+            "WidgetFinShopify",
+            "shopify_store_domain",
+            "finance shopify store domain myshopify.com",
+        ),
+        (
+            "fin_shopify",
+            "FinanceShopifyToken",
+            "WidgetFinShopify",
+            "fin_shopify_token",
+            "finance shopify admin access token api key",
+        ),
+        (
+            "calendar",
+            "CalendarSourceLabel",
+            "WidgetCalendar",
+            "calendar_ics_source",
+            "calendar ics ical url file google meet zoom teams webex meeting schedule takvim",
+        ),
+        (
+            "calendar",
+            "CalendarShowAllDay",
+            "WidgetCalendar",
+            "CalendarShowAllDay",
+            "calendar all day events holidays timeline",
         ),
         (
             "clock",
@@ -462,6 +539,13 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "date format yyyy mm dd",
         ),
         (
+            "worldclock",
+            "WorldClockWatchlist",
+            "WidgetWorldClock",
+            "",
+            "world clock timezone utc cities istanbul london new york tokyo globe saat",
+        ),
+        (
             "prayer",
             "PrayerCountryLabel",
             "WidgetPrayer",
@@ -490,11 +574,46 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "prayer namaz reminder notification alert dynamic island lead minutes",
         ),
         (
+            "social_youtube",
+            "SocialYoutubeChannelLabel",
+            "WidgetSocialYouTube",
+            "",
+            "youtube social channel handle subscribers views videos",
+        ),
+        (
+            "social_youtube",
+            "SocialYoutubeApiKeyLabel",
+            "WidgetSocialYouTube",
+            "",
+            "youtube social api key dpapi token googleapis",
+        ),
+        (
+            "markets",
+            "MarketsPrimarySymbol",
+            "WidgetMarkets",
+            "",
+            "markets finance crypto btc bitcoin eth ethereum fx forex usd try eur gold xau dolar euro altin doviz kripto borsa",
+        ),
+        (
+            "privacy",
+            "PrivacyGuardCompactMode",
+            "WidgetPrivacy",
+            "",
+            "privacy mic mute microphone camera webcam guard on air compact",
+        ),
+        (
             "stats",
             "Cpu",
             "StatsSettingsHeading",
             "",
             "cpu processor meter percentage",
+        ),
+        (
+            "uptime",
+            "UptimeUrlLabel",
+            "WidgetUptime",
+            "UptimeUrlLabel",
+            "uptime site monitor http https latency availability endpoints down",
         ),
         (
             "stats",
@@ -595,11 +714,32 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "media lyric line closed island pill music",
         ),
         (
-            "quicksettings",
-            "QuickPowerActionsEnabled",
-            "WidgetQuickSettings",
-            "",
-            "quick settings power lock sleep actions",
+            "brightness",
+            "BrightnessUnison",
+            "WidgetBrightness",
+            "BrightnessUnison",
+            "brightness monitorian ddc ci screen backlight display dimmer sun unison link",
+        ),
+        (
+            "brightness",
+            "BrightnessShowPercent",
+            "WidgetBrightness",
+            "BrightnessShowPercent",
+            "brightness percentage sun icon dock chip display",
+        ),
+        (
+            "brightness",
+            "BrightnessWheel",
+            "WidgetBrightness",
+            "BrightnessWheelEnabled",
+            "brightness mouse wheel scroll step display",
+        ),
+        (
+            "brightness",
+            "BrightnessWheelStep",
+            "WidgetBrightness",
+            "BrightnessWheelStep",
+            "brightness wheel step percent increment display",
         ),
         (
             "countdown",
@@ -630,6 +770,20 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "wireless bluetooth multi brand headset mouse protocols hid logitech razer corsair steelseries",
         ),
         (
+            "awake",
+            "AwakeKeepDisplay",
+            "WidgetAwake",
+            "AwakeKeepDisplay",
+            "keep awake caffeine coffee sleep screen display on dim",
+        ),
+        (
+            "awake",
+            "AwakeDefaultDuration",
+            "WidgetAwake",
+            "AwakeDefaultMinutes",
+            "keep awake caffeine coffee sleep duration minutes hours indefinite timer",
+        ),
+        (
             "focus",
             "FocusMinutesLabel",
             "WidgetFocus",
@@ -656,6 +810,13 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "WidgetAiUsage",
             "",
             "ai usage ring quota highest session weekly",
+        ),
+        (
+            "kick",
+            "KickChannelsLabel",
+            "WidgetKick",
+            "KickChannels",
+            "kick live stream channel channels viewers followers following",
         ),
     ];
     add(
@@ -845,8 +1006,25 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
                 "window picker switch previous next page",
             ),
             ("Startup", "", "run at startup boot launch"),
+            (
+                "CommandPaletteCompat",
+                "",
+                "command palette launcher powertoys cmdpal flow raycast fluent search listary ueli keypirinha everything wox topmost focus flyout",
+            ),
         ],
     );
+    #[cfg(not(feature = "store"))]
+    if crate::platform::uri_protocol::is_supported() {
+        add(
+            SettingsPage::Preferences,
+            "SectionSystem",
+            &[(
+                "UriProtocolRegistration",
+                "",
+                "uri protocol deep link opentaskbar scheme command palette powertoys flow launcher raycast cli",
+            )],
+        );
+    }
     add(
         SettingsPage::Preferences,
         "Preferences",
@@ -916,11 +1094,16 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
     }
 
     for widget in widgets::catalog_widgets() {
+        let keywords = if widget.id == "brightness" {
+            "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
+        } else {
+            widget.id
+        };
         entries.push(SettingsSearchEntry {
             page: SettingsPage::Widgets,
             title: widgets::widget_name(widget.id),
             section: super::settings::category_label(widget.category),
-            keywords: widget.id,
+            keywords,
             widget_filter: Some(widget.category),
             expand_widget: None,
             row_id: format!("widget-{}", widget.id),
@@ -1096,6 +1279,8 @@ settings_rows! {
         ("SearchLabelFocusMinutes", "FocusMinutes", &["pomodoro"]),
         ("SearchLabelFocusBreakMinutes", "FocusBreakMinutes", &["break"]),
         ("SearchLabelFocusSessions", "FocusSessions", &["session"]),
+        ("AwakeKeepDisplay", "AwakeKeepDisplay", &["caffeine", "sleep", "screen"]),
+        ("AwakeDefaultDuration", "AwakeDefaultMinutes", &["caffeine", "sleep", "timer"]),
         ("SearchLabelWirelessBatteryPoll", "WirelessBatteryPollSeconds", &["bluetooth", "interval"]),
         ("SearchLabelWirelessBatteryThreshold", "WirelessBatteryLowThreshold", &["low", "percent"]),
         ("SearchLabelExtendedWirelessProtocols", "WirelessMultiBrandEnabled", &["wireless", "bluetooth", "headset", "mouse", "hid"]),
@@ -1104,7 +1289,6 @@ settings_rows! {
         ("SearchLabelLiveAudioWaveform", "MediaWaveformEnabled", &["media", "waveform", "visualizer", "music"]),
         ("SearchLabelSyncedSongLyrics", "MediaLyricsEnabled", &["media", "lyrics", "lrclib", "music"]),
         ("SearchLabelLyricsPillClosedIsland", "MediaLyricsPillEnabled", &["media", "lyrics", "island", "pill"]),
-        ("SearchLabelQuickPowerActions", "QuickPowerActionsEnabled", &["quicksettings", "lock", "sleep", "power"]),
     ],
     ("DynamicIsland", "DynamicIslandTitle") => [
         ("SearchLabelRestingIslandMode", "DynamicIslandIdleMode", &["island", "idle", "minimal", "closed", "full"]),
@@ -1135,6 +1319,8 @@ settings_rows! {
     ("Preferences", "SearchSectionSystem") => [
         ("SearchLabelWindowPicker", "WindowPickerEnabled", &["WindowPickerTitle", "WindowPickerPrevious", "WindowPickerNext"]),
         ("Startup", "Startup", &["startup", "run", "registry"]),
+        ("CommandPaletteCompat", "CommandPaletteCompatEnabled", &["command palette", "powertoys", "cmdpal", "flow launcher", "raycast", "launcher", "topmost"]),
+        ("UriProtocolRegistration", "UriProtocolRegistration", &["opentaskbar://", "uri", "protocol", "deep link", "command palette", "cli"]),
     ],
     ("Shortcuts", "SearchSectionHotkeys") => [
         ("SearchLabelLauncherHotkey", "LauncherHotkey", &["capture", "shortcut", "key"]),

@@ -25,7 +25,7 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 | `opentaskbar-core` | 0 | 5 | Settings, paths, single-instance mutex, i18n |
 | `opentaskbar-shell` | 7 | 10 | AppBar, tracker, flyout reposition, UIA |
 | `opentaskbar-app` | 45 | 21 | Dock composition, design system, GPUI settings, window picker |
-| `opentaskbar-platform` | 21 | 22 | Icons, pins, audio, notifications, tray, wireless battery, logon task |
+| `opentaskbar-platform` | 23 | 22 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task |
 | `opentaskbar-widgets` | 10 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
 
 ### `opentaskbar-core` — `windows-sys` (5)
@@ -50,9 +50,9 @@ The app keeps its original list because the dock, design system and settings UI 
 
 `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_Networking_WinHttp`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_LibraryLoader`, `Win32_System_Power`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_SystemInformation`, `Win32_System_Threading`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
 
-### `opentaskbar-platform` — `windows` (21)
+### `opentaskbar-platform` — `windows` (23)
 
-`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Enumeration`, `Foundation`, `Media_Control`, `Storage_Streams`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_Variant`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Enumeration`, `Foundation`, `Media_Control`, `Storage_Streams`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_Variant`, `Win32_System_Wmi`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
 
 `Win32_Storage_FileSystem` is required by the `windows 0.62` method gate on `IShellLinkW::GetPath` (`*mut WIN32_FIND_DATAW`) in `pins.rs` and `startup_registration.rs`.
 

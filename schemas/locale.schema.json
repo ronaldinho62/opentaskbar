@@ -4,7 +4,7 @@
   "title": "OpenTaskbar locale catalog",
   "description": "Every locale catalog is a flat object of translation keys to UTF-8 strings. Cross-file invariants (identical key sets, placeholder parity, translation budgets) are enforced by `cargo xtask gate locale` / `gate i18n`.",
   "type": "object",
-  "minProperties": 1046,
+    "minProperties": 1134,
   "propertyNames": {
     "pattern": "^[A-Za-z][A-Za-z0-9]*$"
   },

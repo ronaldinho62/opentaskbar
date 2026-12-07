@@ -327,13 +327,14 @@ impl NetMonitorClient {
     fn helper_missing(&mut self, now: Instant) {
         self.reader = None;
         match self.status {
-            NetMonitorStatus::Starting => {
-                if self.job.is_none() && self.start_deadline.is_some_and(|at| now >= at) {
-                    log::warn("Network monitor did not publish after starting.");
-                    self.forget_helper();
-                    self.status = NetMonitorStatus::Failed;
-                }
+            NetMonitorStatus::Starting
+                if self.job.is_none() && self.start_deadline.is_some_and(|at| now >= at) =>
+            {
+                log::warn("Network monitor did not publish after starting.");
+                self.forget_helper();
+                self.status = NetMonitorStatus::Failed;
             }
+            NetMonitorStatus::Starting => {}
             NetMonitorStatus::Running if self.restarts < MAX_RESTARTS => {
                 self.restarts += 1;
                 self.run(Job::Start, now);

@@ -38,6 +38,13 @@ pub fn menu_key_action(msg: u32, wparam: WPARAM) -> MenuKeyAction {
 /// Snipaste). A null/foreign window closes the menu as before.
 #[must_use]
 fn screen_capture_keeps_menu_open(hwnd: HWND) -> bool {
+    if crate::platform::launcher_compat::should_dismiss_popups_on_foreground(
+        crate::platform::launcher_compat::is_enabled(),
+        crate::platform::launcher_compat::is_launcher_hwnd(hwnd)
+            || crate::platform::launcher_compat::is_launcher_foreground(),
+    ) {
+        return false;
+    }
     crate::platform::privacy_dots::is_screen_capture_window(hwnd)
         || crate::platform::win32::is_screen_capture_overlay_active_foreground()
 }
@@ -370,6 +377,7 @@ pub fn show_popup_menu_at_point_with_sections_and_icons(
     let session_info = session.info();
     let mut root = create_pane_window(session_info, combined, layout, x, y, 0, Some(formats))?;
     session.root = (&mut *root) as *mut MenuPane;
+    let previous_menu = ACTIVE_MENU_HWND.replace(root.hwnd);
 
     let icon_cancel = std::sync::Arc::new(AtomicBool::new(false));
     if let Some(loader) = icon_loader {
@@ -388,6 +396,7 @@ pub fn show_popup_menu_at_point_with_sections_and_icons(
         |_| ModalStep::Continue,
     );
 
+    ACTIVE_MENU_HWND.set(previous_menu);
     icon_cancel.store(true, Ordering::Release);
     session.icon_rx = None;
 
@@ -534,6 +543,7 @@ unsafe extern "system" fn menu_wnd_proc(
                 unsafe {
                     (*session_ptr).selected_id = None;
                     (*session_ptr).done.store(true, Ordering::Release);
+                    KillTimer(hwnd, TIMER_CAPTURE_RECHECK);
                 }
             }
             0
@@ -902,13 +912,34 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        WM_TIMER if wparam == TIMER_CAPTURE_RECHECK => {
+            if !session_ptr.is_null()
+                && !screen_capture_keeps_menu_open(unsafe { GetForegroundWindow() })
+            {
+                // SAFETY: the session outlives this window procedure while the
+                // modal loop runs; ending it destroys the timer with the pane.
+                unsafe {
+                    (*session_ptr).done.store(true, Ordering::Release);
+                }
+            }
+            0
+        }
         WM_ACTIVATE if (wparam & 0xffff) == 0 && unsafe { !(*pane_ptr).is_submenu() } => {
             let other = lparam as HWND;
             if !session_ptr.is_null() {
                 let is_own = unsafe { (*session_ptr).is_own_pane(other) };
-                if !is_own && !screen_capture_keeps_menu_open(other) {
-                    unsafe {
-                        (*session_ptr).done.store(true, Ordering::Release);
+                if !is_own {
+                    if screen_capture_keeps_menu_open(other) {
+                        // The overlay owns the foreground only for the duration
+                        // of the capture; poll until it releases so the menu can
+                        // close even though it receives no second focus message.
+                        unsafe {
+                            SetTimer(hwnd, TIMER_CAPTURE_RECHECK, CAPTURE_RECHECK_MS, None);
+                        }
+                    } else {
+                        unsafe {
+                            (*session_ptr).done.store(true, Ordering::Release);
+                        }
                     }
                 }
             }
@@ -918,9 +949,15 @@ unsafe extern "system" fn menu_wnd_proc(
             let other = wparam as HWND;
             if !session_ptr.is_null() {
                 let is_own = unsafe { (*session_ptr).is_own_pane(other) };
-                if !is_own && !screen_capture_keeps_menu_open(other) {
-                    unsafe {
-                        (*session_ptr).done.store(true, Ordering::Release);
+                if !is_own {
+                    if screen_capture_keeps_menu_open(other) {
+                        unsafe {
+                            SetTimer(hwnd, TIMER_CAPTURE_RECHECK, CAPTURE_RECHECK_MS, None);
+                        }
+                    } else {
+                        unsafe {
+                            (*session_ptr).done.store(true, Ordering::Release);
+                        }
                     }
                 }
             }

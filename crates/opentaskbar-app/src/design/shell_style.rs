@@ -569,7 +569,7 @@ pub fn apply_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
     settings.active_shell_preset = Some(preset.id.to_string());
 }
 
-/// Applies `preset`, or returns to the default look when it is already active.
+/// Applies `preset`, or returns to the user's prior look when it is already active.
 pub fn toggle_shell_preset(settings: &mut DockSettings, preset: &ShellPreset) {
     if settings.active_shell_preset.as_deref() == Some(preset.id) {
         clear_shell_preset(settings);

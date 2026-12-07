@@ -57,18 +57,21 @@ pub fn network_total_text(value: Option<u64>, current_sample: bool) -> String {
     }
 }
 
-/// A local time of day given in minutes, in the clock's 12/24-hour style.
-pub fn time_of_day_text(minutes: u32, use_24_hour: bool) -> String {
-    let (hour, minute) = ((minutes / 60) % 24, minutes % 60);
-    if use_24_hour {
-        return format!("{hour:02}:{minute:02}");
-    }
-    let suffix = loc::t(if hour < 12 { "ClockAm" } else { "ClockPm" });
-    let hour_12 = match hour % 12 {
-        0 => 12,
-        value => value,
-    };
-    format!("{hour_12}:{minute:02} {suffix}")
+/// One battery charging wave cycle; the wave phase restarts at its end.
+pub(crate) const BATTERY_WAVE_CYCLE_MS: u128 = 1600;
+/// The charging wave advances one discrete phase step every 67 ms (~15 FPS), so
+/// repainting more often than this never changes a pixel.
+pub(crate) const BATTERY_WAVE_STEP_MS: u128 = 67;
+
+/// Delay until just past the next battery wave phase boundary (or the cycle wrap),
+/// so the animation timer wakes once per visible step instead of at monitor Hz.
+/// Same one-shot alignment idiom as the seconds clock timer: a couple of ms past
+/// the boundary so the repaint never reads the previous phase.
+pub(crate) fn battery_wave_next_tick_ms(elapsed: Duration) -> u32 {
+    let in_cycle = elapsed.as_millis() % BATTERY_WAVE_CYCLE_MS;
+    let next_boundary =
+        ((in_cycle / BATTERY_WAVE_STEP_MS + 1) * BATTERY_WAVE_STEP_MS).min(BATTERY_WAVE_CYCLE_MS);
+    u32::try_from(next_boundary - in_cycle + 2).unwrap_or(u32::MAX)
 }
 
 pub fn battery_wave_phase_with_os(
@@ -87,7 +90,7 @@ pub fn battery_wave_phase_with_os(
         )
         .allows_motion()
     {
-        (((elapsed.as_millis() % 1600) / 67) as f32) / 24.0
+        (((elapsed.as_millis() % BATTERY_WAVE_CYCLE_MS) / BATTERY_WAVE_STEP_MS) as f32) / 24.0
     } else {
         0.0
     }
@@ -144,6 +147,19 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             "dev_linear" => (0x7c, 0x86, 0xff),
             "dev_supabase" => (0x3e, 0xcf, 0x8e),
             "dev_leetcode" => (0xff, 0xa1, 0x16),
+            "dev_plausible" => (0x81, 0x8c, 0xf8),
+            "dev_datafast" => (0xfb, 0x92, 0x3c),
+            "dev_dub" => (0xe4, 0xe4, 0xe7),
+            "social_youtube" => (0xff, 0x3b, 0x3b),
+            "fin_total_revenue" => (0x34, 0xd3, 0x99),
+            "fin_stripe" => (0x81, 0x8c, 0xf8),
+            "fin_polar" => (0x60, 0xa5, 0xfa),
+            "fin_lemon_squeezy" => (0xfb, 0xbf, 0x24),
+            "fin_paddle" => (0x2d, 0xd4, 0xbf),
+            "fin_gumroad" => (0xf4, 0x72, 0xb6),
+            "fin_dodo" => (0xfb, 0x92, 0x3c),
+            "fin_shopify" => (0x95, 0xbf, 0x47),
+            "kick" => (0x53, 0xfc, 0x18),
             _ => (0xaa, 0xb2, 0xc0),
         }
     } else {
@@ -160,9 +176,40 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             | "dev_resend"
             | "dev_github_notifications"
             | "dev_github_activity"
-            | "dev_github_overview" => (0x18, 0x18, 0x1b),
+            | "dev_github_overview"
+            | "dev_dub" => (0x18, 0x18, 0x1b),
             "dev_leetcode" => (0xd9, 0x77, 0x06),
+            "dev_plausible" => (0x4f, 0x46, 0xe5),
+            "dev_datafast" => (0xea, 0x58, 0x0c),
+            "social_youtube" => (0xdc, 0x26, 0x26),
+            "fin_total_revenue" => (0x05, 0x96, 0x69),
+            "fin_stripe" => (0x63, 0x5b, 0xff),
+            "fin_polar" => (0x00, 0x62, 0xff),
+            "fin_lemon_squeezy" => (0xb4, 0x53, 0x09),
+            "fin_paddle" => (0x0f, 0x76, 0x6e),
+            "fin_gumroad" => (0xdb, 0x27, 0x77),
+            "fin_dodo" => (0xea, 0x58, 0x0c),
+            "fin_shopify" => (0x4d, 0x7c, 0x0f),
+            "kick" => (0x15, 0x80, 0x3d),
             _ => (0x47, 0x55, 0x69),
         }
+    }
+}
+
+/// Formats a minute-of-day (`0..1440`) as `HH:MM` or `h:MM AM/PM`.
+pub(crate) fn time_of_day_text(minutes: u32, clock_24_hour: bool) -> String {
+    let total = minutes % 1440;
+    let hour = total / 60;
+    let minute = total % 60;
+    if clock_24_hour {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        let (h12, period) = match hour {
+            0 => (12, "AM"),
+            1..=11 => (hour, "AM"),
+            12 => (12, "PM"),
+            _ => (hour - 12, "PM"),
+        };
+        format!("{h12}:{minute:02} {period}")
     }
 }

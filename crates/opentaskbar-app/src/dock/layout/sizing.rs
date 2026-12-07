@@ -651,23 +651,45 @@ pub(crate) fn widget_chip_rects(
     dpi: f32,
     widths: impl Iterator<Item = f32>,
 ) -> impl Iterator<Item = crate::dock::DipRect> {
-    let top_px = ((pill_top + (pill_h - height) * 0.5) * dpi).round();
-    let bottom = (top_px + (height * dpi).ceil()) / dpi;
-    widths.enumerate().scan(start_x, move |x, (index, width)| {
-        if let Some((start_index, reserve)) = inserted_start
-            && index == start_index
-        {
-            *x += reserve;
-        }
-        let left_px = (*x * dpi).round();
-        *x += width + gap;
-        Some((
-            left_px / dpi,
-            top_px / dpi,
-            (left_px + (width * dpi).ceil()) / dpi,
-            bottom,
-        ))
-    })
+    widget_chip_rects_for_axis(
+        crate::dock::layout::DockAxis::Horizontal,
+        (start_x, pill_top, pill_h),
+        height,
+        gap,
+        inserted_start,
+        dpi,
+        widths,
+    )
+}
+
+pub(crate) fn widget_chip_rects_for_axis(
+    axis: crate::dock::layout::DockAxis,
+    (start_main, cross_start, cross_size): (f32, f32, f32),
+    cell_cross_size: f32,
+    gap: f32,
+    inserted_start: Option<(usize, f32)>,
+    dpi: f32,
+    main_sizes: impl Iterator<Item = f32>,
+) -> impl Iterator<Item = crate::dock::DipRect> {
+    let cross_px = ((cross_start + (cross_size - cell_cross_size) * 0.5) * dpi).round();
+    let cross_end = (cross_px + (cell_cross_size * dpi).ceil()) / dpi;
+    main_sizes
+        .enumerate()
+        .scan(start_main, move |main, (index, main_size)| {
+            if let Some((start_index, reserve)) = inserted_start
+                && index == start_index
+            {
+                *main += reserve;
+            }
+            let main_px = (*main * dpi).round();
+            *main += main_size + gap;
+            Some(axis.rect(
+                main_px / dpi,
+                cross_px / dpi,
+                (main_px + (main_size * dpi).ceil()) / dpi,
+                cross_end,
+            ))
+        })
 }
 
 /// A new or trailing-aligned capsule viewport keeps its widget island in view.
@@ -871,15 +893,23 @@ mod split_island_tests {
             assert!(left > sm.vp_left + clip_left && right < sm.vp_right - clip_right);
             let rect = Some((left, top, right, bottom));
             let mid_y = (top + bottom) * 0.5;
-            assert!(DockState::hit_rect_in_vp(&sm, rect, left, mid_y));
-            assert!(DockState::hit_rect_in_vp(
+            assert!(DockState::hit_rect_in_viewport(
                 &sm,
+                crate::dock::layout::DockAxis::Horizontal,
+                rect,
+                left,
+                mid_y
+            ));
+            assert!(DockState::hit_rect_in_viewport(
+                &sm,
+                crate::dock::layout::DockAxis::Horizontal,
                 rect,
                 right - 1.0 / dpi,
                 mid_y
             ));
-            assert!(!DockState::hit_rect_in_vp(
+            assert!(!DockState::hit_rect_in_viewport(
                 &sm,
+                crate::dock::layout::DockAxis::Horizontal,
                 rect,
                 left - 1.0 / dpi,
                 mid_y

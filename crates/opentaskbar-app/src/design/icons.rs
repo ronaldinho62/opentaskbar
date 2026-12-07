@@ -3,7 +3,7 @@
 //! Three complementary sources, one API:
 //! * the native `Segoe Fluent Icons` glyph catalog (Windows 11),
 //! * a Win10-compatible `Segoe MDL2 Assets` fallback list,
-//! * 93 Lucide `StreamGeometry` paths ported 1:1 from `Design/Icons/*.xaml`.
+//! * 92 Lucide `StreamGeometry` paths ported 1:1 from `Design/Icons/*.xaml`.
 
 #[path = "lucide_paths.rs"]
 mod lucide_paths;
@@ -177,7 +177,7 @@ pub fn lucide(name: &str) -> Option<&'static str> {
         .map(|(_, path)| *path)
 }
 
-/// Every ported Lucide key (93 entries, including the two Lucide-style brand marks).
+/// Every ported Lucide key (94 entries, including the two Lucide-style brand marks).
 pub fn lucide_names() -> impl Iterator<Item = &'static str> {
     lucide_paths::LUCIDE_PATHS.iter().map(|(key, _)| *key)
 }

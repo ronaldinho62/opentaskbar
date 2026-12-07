@@ -2,9 +2,13 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opentaskbar_core::{log, paths, settings};
+
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// `%LOCALAPPDATA%\OpenTaskbar\<file_name>`.
 pub(crate) fn data_path(file_name: &str) -> PathBuf {
@@ -51,8 +55,9 @@ pub(crate) fn write(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let seq = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let written = std::fs::File::create(&tmp).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
@@ -77,14 +82,19 @@ pub(crate) trait JsonDocument: Default {
 pub(crate) struct JsonFile<T> {
     path: PathBuf,
     doc: Option<T>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl<T: JsonDocument> JsonFile<T> {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path, doc: None }
+        Self {
+            path,
+            doc: None,
+            write_lock: Arc::new(Mutex::new(())),
+        }
     }
 
-    /// The document if it was already read.
+    /// The document if already loaded, without performing disk I/O.
     pub(crate) fn loaded(&self) -> Option<&T> {
         self.doc.as_ref()
     }
@@ -104,13 +114,38 @@ impl<T: JsonDocument> JsonFile<T> {
         })
     }
 
-    /// Writes the document; a failure is logged and leaves it changed in memory.
+    /// Writes the document synchronously; a failure is logged and leaves it changed in memory.
     pub(crate) fn save(&mut self) -> io::Result<()> {
         let text = self.get().to_json();
+        let _guard = self.write_lock.lock();
         let saved = write(&self.path, &text);
         if let Err(error) = &saved {
             log::warn(format!("Saving {} failed: {error}", self.path.display()));
         }
         saved
+    }
+
+    /// Serializes the document now and persists it on a background thread so UI ticks never
+    /// block on `sync_all()`. Serialized by `write_lock` to preserve write ordering.
+    pub(crate) fn save_background(&mut self) {
+        let text = self.get().to_json();
+        let path = self.path.clone();
+        let lock = Arc::clone(&self.write_lock);
+        let spawned = std::thread::Builder::new()
+            .name("otb-local-store-save".to_owned())
+            .spawn(move || {
+                let _guard = lock.lock();
+                if let Err(error) = write(&path, &text) {
+                    log::warn(format!("Saving {} failed: {error}", path.display()));
+                }
+            })
+            .is_ok();
+        if !spawned {
+            let fallback_text = self.get().to_json();
+            let _guard = self.write_lock.lock();
+            if let Err(error) = write(&self.path, &fallback_text) {
+                log::warn(format!("Saving {} failed: {error}", self.path.display()));
+            }
+        }
     }
 }

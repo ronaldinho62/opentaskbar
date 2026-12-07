@@ -17,12 +17,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_LOG_BYTES: u64 = 512 * 1024;
+/// Check file size for rotation every N writes instead of calling `metadata()` on every line.
+const ROTATE_CHECK_STRIDE: u64 = 16;
 /// Rotation destination for the shared `log.txt`, matching the original build's naming.
 pub const RUST_LOG_BACKUP_FILE_NAME: &str = "log.old.txt";
 /// Short-lived Rust-only log name used before the shared `log.txt` path was restored.
 const PRE_SHARED_LOG_FILE_NAME: &str = "opentaskbar.log";
 
-static LOG_PATH: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static ROTATE_LOCK: Mutex<()> = Mutex::new(());
+static WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// If the default shared log does not exist yet but the former Rust-only log does,
@@ -46,7 +50,7 @@ pub fn init(path: PathBuf) {
     if let Some(legacy) = migration_source(&path) {
         let _ = fs::rename(legacy, &path);
     }
-    if LOG_PATH.set(Mutex::new(path)).is_err() {
+    if LOG_PATH.set(path).is_err() {
         // `eprintln!` rather than `warn!`: the logger is already initialized and writing a
         // warning through it would obscure the fact that this call was ignored.
         eprintln!("log: init called more than once; keeping the first log path");
@@ -69,21 +73,23 @@ fn rotated_log_path(path: &Path) -> PathBuf {
 }
 
 fn write_line(level: &str, message: &str) {
-    let Some(lock) = LOG_PATH.get() else {
+    let Some(path) = LOG_PATH.get() else {
         return;
     };
-    let Ok(path) = lock.lock() else {
-        return;
-    };
-    if fs::metadata(&*path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let backup = rotated_log_path(&path);
-        let _ = fs::rename(&*path, backup);
+    let count = WRITE_COUNT.fetch_add(1, Ordering::Relaxed);
+    if count.is_multiple_of(ROTATE_CHECK_STRIDE)
+        && let Ok(_rotate_guard) = ROTATE_LOCK.try_lock()
+        && fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES)
+    {
+        let backup = rotated_log_path(path);
+        let _ = fs::rename(path, backup);
     }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&*path) {
-        let _ = writeln!(file, "[{ts}] [{level}] {message}");
+    let line = format!("[{ts}] [{level}] {message}\n");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 

@@ -1,4 +1,4 @@
-//! Embedded UI localization catalogs (14 languages, `LanguageCatalog` parity).
+//! Embedded UI localization catalogs (15 languages, `LanguageCatalog` parity).
 //!
 //! The JSON files live in `crates/opentaskbar-core/locales` and are compiled into
 //! the binary, so no loose resource files are needed at runtime. Lookup order
@@ -30,6 +30,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("tr-TR", "Türkçe"),
     ("uk-UA", "Українська"),
     ("zh-CN", "中文(简体)"),
+    ("zh-TW", "中文(台灣)"),
 ];
 
 const CATALOG_SOURCES: &[(&str, &str)] = &[
@@ -47,6 +48,7 @@ const CATALOG_SOURCES: &[(&str, &str)] = &[
     ("tr-TR", include_str!("../locales/tr-TR.json")),
     ("uk-UA", include_str!("../locales/uk-UA.json")),
     ("zh-CN", include_str!("../locales/zh-CN.json")),
+    ("zh-TW", include_str!("../locales/zh-TW.json")),
 ];
 
 pub const DEFAULT_LANGUAGE: &str = "en-US";
@@ -85,7 +87,7 @@ fn flatten(catalog: &Catalog) -> Vec<String> {
 }
 
 struct Catalogs {
-    /// Parsed on demand. Keeping all 14 catalogs alive costs ~2–3 MiB of heap for a
+    /// Parsed on demand. Keeping all 15 catalogs alive costs ~2–3 MiB of heap for a
     /// process that only ever displays one language.
     by_culture: RwLock<HashMap<&'static str, Arc<Catalog>>>,
 }
@@ -195,35 +197,47 @@ pub fn system_language() -> String {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
-        // Primary language IDs (low byte of a LANGID) for the 14 bundled cultures.
+        // Keep the full LANGID: the primary language ID alone collapses both Chinese
+        // scripts to `zh`, which previously selected the Simplified Chinese catalog.
         // SAFETY: `GetUserDefaultUILanguage` is a parameterless Win32 query with no
         // preconditions; it only reads the thread/UI language from the OS.
-        let id = (unsafe { GetUserDefaultUILanguage() } & 0xff) as u16;
-        let primary = match id {
-            0x07 => "de",
-            0x09 => "en",
-            0x0a => "es",
-            0x0c => "fr",
-            0x10 => "it",
-            0x11 => "ja",
-            0x12 => "ko",
-            0x13 => "nl",
-            0x15 => "pl",
-            0x16 => "pt",
-            0x19 => "ru",
-            0x1f => "tr",
-            0x17 => "uk",
-            0x04 => "zh",
-            _ => "en",
-        };
-        if let Some((tag, _)) = LANGUAGES
-            .iter()
-            .find(|(tag, _)| two_letter(tag).eq_ignore_ascii_case(primary))
-        {
-            return (*tag).to_owned();
-        }
+        language_for_langid(unsafe { GetUserDefaultUILanguage() }).to_owned()
     }
-    DEFAULT_LANGUAGE.to_owned()
+    #[cfg(not(windows))]
+    {
+        DEFAULT_LANGUAGE.to_owned()
+    }
+}
+
+fn language_for_langid(id: u16) -> &'static str {
+    match id {
+        // Chinese (Taiwan, Hong Kong, and Macau) use Traditional Chinese.
+        0x0404 | 0x0c04 | 0x1404 => return "zh-TW",
+        // Chinese (PRC and Singapore) use Simplified Chinese.
+        0x0804 | 0x1004 => return "zh-CN",
+        _ => {}
+    }
+    let primary = match id & 0xff {
+        0x07 => "de",
+        0x09 => "en",
+        0x0a => "es",
+        0x0c => "fr",
+        0x10 => "it",
+        0x11 => "ja",
+        0x12 => "ko",
+        0x13 => "nl",
+        0x15 => "pl",
+        0x16 => "pt",
+        0x19 => "ru",
+        0x1f => "tr",
+        0x17 => "uk",
+        0x04 => "zh",
+        _ => "en",
+    };
+    LANGUAGES
+        .iter()
+        .find(|(tag, _)| two_letter(tag).eq_ignore_ascii_case(primary))
+        .map_or(DEFAULT_LANGUAGE, |(tag, _)| tag)
 }
 
 fn lookup(culture: &str, key: &str) -> Option<String> {

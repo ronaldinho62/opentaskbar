@@ -25,9 +25,10 @@ test = false
 workspace = true
 
 [features]
-store = ["opentaskbar-platform/store", "opentaskbar-shell/store"]
+store = ["opentaskbar-platform/store", "opentaskbar-shell/store", "opentaskbar-widgets/store"]
 
 [dependencies]
+base64.workspace = true
 gpui.workspace = true
 image.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
@@ -99,7 +100,11 @@ windows-sys = { workspace = true, features = [
   "Win32_Networking_WinHttp",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
+  "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Memory",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",

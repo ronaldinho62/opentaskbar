@@ -489,6 +489,10 @@ pub struct DynamicIslandWindow {
     pub(crate) current_page: usize,
     /// Widget (index inside the current page) whose details the expanded card shows.
     pub(crate) focus_slot: usize,
+    /// Stable widget id selected when expanded details were opened.
+    pub(crate) expanded_focus_id: Option<String>,
+    /// Scroll position for the Notch System Stats body only.
+    pub(crate) detail_scroll_offset: f32,
     pub(crate) width_dips: f32,
     pub(crate) slide_offset_px: f32,
     pub(crate) slide_anim: Option<SlideAnim>,
@@ -502,6 +506,9 @@ pub struct DynamicIslandWindow {
     pub(crate) hovered_btn: Option<IslandButton>,
     /// Pointer over the expanded Media timeline bar (thumb grows on the next repaint).
     pub(crate) hovered_media_bar: bool,
+    /// Active drag-scrub preview ratio (`0.0..=1.0`) on the expanded Media timeline.
+    /// Committed as a single coalesced seek on pointer release; discarded on capture cancel.
+    pub(crate) media_scrub_ratio: Option<f32>,
     pub(crate) pressed_btn: Option<IslandButton>,
     pub(crate) hovered_chip: Option<usize>,
     pub(crate) hovered_widget_sub: Option<u8>,

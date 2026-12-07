@@ -807,8 +807,8 @@ static SHELL_HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 /// Set by `uninstall_shell_hooks` so a concurrent install stops before entering `GetMessageW`.
 static HOOK_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Raw WinEvent handle. The pump thread installs it and unhooks it exactly
-/// once when its message loop ends, so sharing it through a mutex is safe.
+/// Raw WinEvent handle. The pump thread installs each one and unhooks it exactly
+/// once when its message loop ends, so sharing them through a mutex is safe.
 struct HookHandle(HANDLE);
 
 // SAFETY: the handle is immutable once installed and closed only by the
@@ -816,7 +816,7 @@ struct HookHandle(HANDLE);
 unsafe impl Send for HookHandle {}
 unsafe impl Sync for HookHandle {}
 
-static HOOK_HANDLE: Mutex<Option<HookHandle>> = Mutex::new(None);
+static HOOK_HANDLE: Mutex<Vec<HookHandle>> = Mutex::new(Vec::new());
 
 /// Test-only seam for `SetWinEventHook` failure: the 20/40 hide budgets and the
 /// 45-attempt degraded budget depend on this hook, so a failed installation
@@ -907,43 +907,86 @@ unsafe extern "system" fn on_shell_event(
     if length <= 0 {
         return;
     }
-    let class = String::from_utf16_lossy(&class_buffer[..length as usize]);
-    if !class.eq_ignore_ascii_case("Shell_TrayWnd")
-        && !class.eq_ignore_ascii_case("Shell_SecondaryTrayWnd")
-    {
+    // Compared in place: this system-wide hook sees every window creation in the
+    // session, so it must not allocate a `String` per event.
+    if !is_shell_tray_class(&class_buffer[..length as usize]) {
         return;
     }
     invoke_shell_change_callback();
 }
 
-/// Registers the OS hook and publishes `HOOKS_INSTALLED` only when
-/// `SetWinEventHook` actually returned a handle. Kept separate from the message
-/// pump so the failure path can be exercised directly by unit tests.
+/// Case-insensitive ASCII comparison of a raw UTF-16 class name against
+/// `expected`, without allocating.
+fn utf16_eq_ignore_ascii_case(actual: &[u16], expected: &str) -> bool {
+    fn fold(unit: u16) -> u16 {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
+            unit + 32
+        } else {
+            unit
+        }
+    }
+    let mut expected_units = expected.encode_utf16();
+    for &unit in actual {
+        match expected_units.next() {
+            Some(other) if fold(unit) == fold(other) => {}
+            _ => return false,
+        }
+    }
+    expected_units.next().is_none()
+}
+
+/// True for the primary or a secondary Explorer taskbar window class.
+fn is_shell_tray_class(class: &[u16]) -> bool {
+    utf16_eq_ignore_ascii_case(class, "Shell_TrayWnd")
+        || utf16_eq_ignore_ascii_case(class, "Shell_SecondaryTrayWnd")
+}
+
+/// WinEvent ranges the shell watcher subscribes to. `EVENT_OBJECT_DESTROY`
+/// (`0x8001`) sits between CREATE and SHOW: one CREATE..SHOW range would wake
+/// this thread cross-process for every window destruction only to discard it.
+const SHELL_HOOK_EVENT_RANGES: [(u32, u32); 2] = [
+    (EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE),
+    (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+];
+
+/// Registers the OS hooks and publishes `HOOKS_INSTALLED` only when
+/// `SetWinEventHook` returned a handle for every range. Kept separate from the
+/// message pump so the failure path can be exercised directly by unit tests.
 fn install_win_event_hook() -> bool {
     #[cfg(test)]
     if FORCE_HOOK_FAILURE.load(Ordering::SeqCst) {
         log::warn("Injected SetWinEventHook failure; shell hooks not installed.");
         return false;
     }
-    // SAFETY: out-of-context hook; `on_shell_event` contains any callback panic
-    // with `catch_unwind` before it can cross the FFI boundary.
-    let hook = unsafe {
-        SetWinEventHook(
-            EVENT_OBJECT_CREATE,
-            EVENT_OBJECT_SHOW,
-            std::ptr::null_mut(),
-            Some(on_shell_event),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        )
-    };
-    if hook.is_null() {
-        log::warn("SetWinEventHook failed; Explorer-restart reconcile is disabled for now.");
-        return false;
+    let mut hooks = Vec::with_capacity(SHELL_HOOK_EVENT_RANGES.len());
+    for (event_min, event_max) in SHELL_HOOK_EVENT_RANGES {
+        // SAFETY: out-of-context hook; `on_shell_event` contains any callback panic
+        // with `catch_unwind` before it can cross the FFI boundary.
+        let hook = unsafe {
+            SetWinEventHook(
+                event_min,
+                event_max,
+                std::ptr::null_mut(),
+                Some(on_shell_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_null() {
+            for installed in hooks {
+                // SAFETY: a hook this thread installed above and never published.
+                unsafe {
+                    UnhookWinEvent(installed);
+                }
+            }
+            log::warn("SetWinEventHook failed; Explorer-restart reconcile is disabled for now.");
+            return false;
+        }
+        hooks.push(hook);
     }
     if let Ok(mut slot) = HOOK_HANDLE.lock() {
-        *slot = Some(HookHandle(hook));
+        slot.extend(hooks.into_iter().map(HookHandle));
     }
     HOOKS_INSTALLED.store(true, Ordering::SeqCst);
     true
@@ -951,8 +994,11 @@ fn install_win_event_hook() -> bool {
 
 fn uninstall_win_event_hook() {
     HOOKS_INSTALLED.store(false, Ordering::SeqCst);
-    let handle = HOOK_HANDLE.lock().ok().and_then(|mut slot| slot.take());
-    if let Some(hook) = handle {
+    let handles = HOOK_HANDLE
+        .lock()
+        .map(|mut slot| std::mem::take(&mut *slot))
+        .unwrap_or_default();
+    for hook in handles {
         // SAFETY: the hook handle is owned by this thread.
         unsafe {
             UnhookWinEvent(hook.0);

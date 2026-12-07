@@ -104,13 +104,16 @@ impl SystemInfo {
 
     /// The section's rows; parts that could not be read are left out.
     pub fn blocks(&self) -> Vec<FlyoutBlock> {
-        let row = |key: &str, value: String| FlyoutBlock::InfoRow {
-            label: loc::t(key),
-            value,
-        };
         let mut blocks = Vec::new();
+        let mut push_row = |label: String, value: String| {
+            blocks.push(FlyoutBlock::StatRow {
+                label,
+                value: String::new(),
+            });
+            blocks.push(FlyoutBlock::Paragraph(value));
+        };
         if !self.cpu.is_empty() {
-            blocks.push(row("Cpu", self.cpu.clone()));
+            push_row(loc::t("Cpu"), self.cpu.clone());
         }
         for (index, gpu) in self.gpus.iter().enumerate() {
             let mut value = gpu.name.clone();
@@ -127,10 +130,7 @@ impl SystemInfo {
             } else {
                 loc::t("Gpu")
             };
-            blocks.push(FlyoutBlock::InfoRow {
-                label: format!("{title} · {}", loc::t(gpu.kind.label_key())),
-                value,
-            });
+            push_row(format!("{title} · {}", loc::t(gpu.kind.label_key())), value);
         }
         if self.installed_memory_bytes > 0 {
             let modules = memory::summary(&self.memory_modules);
@@ -140,13 +140,13 @@ impl SystemInfo {
             } else {
                 format!("{total} · {modules}")
             };
-            blocks.push(row("Memory", value));
+            push_row(loc::t("Memory"), value);
         }
         if !self.board.is_empty() {
-            blocks.push(row("Motherboard", self.board.clone()));
+            push_row(loc::t("Motherboard"), self.board.clone());
         }
         if !self.windows.is_empty() {
-            blocks.push(row("OperatingSystem", self.windows.clone()));
+            push_row(loc::t("OperatingSystem"), self.windows.clone());
         }
         blocks
     }

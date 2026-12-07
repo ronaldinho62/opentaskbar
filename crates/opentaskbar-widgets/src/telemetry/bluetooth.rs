@@ -207,6 +207,7 @@ pub fn classify_bluetooth_device(name: &str, instance_id: &str) -> BluetoothDevi
         "buds",
         "stereo",
         "audio gateway",
+        "kraken",
         "kulaklık",
         "kulaklik",
     ]) {

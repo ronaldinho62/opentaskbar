@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SendNotifyMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    ShowWindowAsync,
 };
 
 use crate::{appbar, flyout_writer, journal, modifiers, native_tray, session, watchdog};
@@ -86,11 +87,12 @@ fn set_secondary_trays_visible(visible: bool) {
         if !lease.is_valid() {
             continue;
         }
-        // SAFETY: lease-validated Explorer-owned secondary taskbar.
+        // SAFETY: lease-validated Explorer-owned secondary taskbar. Hiding uses
+        // `ShowWindowAsync` so a busy Explorer cannot stall the dock poll timer.
         unsafe {
-            if (!visible && IsWindowVisible(lease.hwnd as HWND) != 0)
-                || (visible && IsWindowVisible(lease.hwnd as HWND) == 0)
-            {
+            if !visible && IsWindowVisible(lease.hwnd as HWND) != 0 {
+                ShowWindowAsync(lease.hwnd as HWND, cmd);
+            } else if visible && IsWindowVisible(lease.hwnd as HWND) == 0 {
                 ShowWindow(lease.hwnd as HWND, cmd);
             }
         }
@@ -293,10 +295,11 @@ pub fn ensure_hidden() -> bool {
     let mut hid = false;
     let tray = find_primary_tray();
     if !tray.is_null() {
-        // SAFETY: checking visibility and hiding Explorer's primary taskbar.
+        // SAFETY: checking visibility and asynchronously hiding Explorer's
+        // primary taskbar so a momentarily busy shell never blocks `TIMER_POLL`.
         unsafe {
             if IsWindowVisible(tray) != 0 {
-                ShowWindow(tray, SW_HIDE);
+                ShowWindowAsync(tray, SW_HIDE);
                 hid = true;
             }
         }

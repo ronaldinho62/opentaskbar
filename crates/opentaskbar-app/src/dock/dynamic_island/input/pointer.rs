@@ -87,6 +87,28 @@ impl DynamicIslandWindow {
             .position(|rect| rect_contains(*rect, mx, my))
     }
 
+    /// Maps a local DIP X coordinate onto the expanded Media timeline bar regardless
+    /// of vertical pointer drift during an active captured drag-scrub.
+    pub(crate) fn media_progress_ratio_at_x(&self, mx: f32) -> Option<f32> {
+        if !self.media_detail_expanded() {
+            return None;
+        }
+        let bar = self.detail_layout.as_ref()?.media.as_ref()?.progress_bar;
+        let width = bar.2 - bar.0;
+        if width <= 1.0 {
+            return None;
+        }
+        let radius = crate::widgets::media_ext::island_slider_thumb_radius(0.0);
+        Some(media_progress_ratio_px(mx - bar.0, width, radius, 1.0))
+    }
+
+    /// True when the active SMTC session supports seeking and has a valid finite duration.
+    pub(crate) fn can_scrub_media(&mut self) -> bool {
+        let snap = self.runtime.get().media_snapshot();
+        let dur = snap.effective_duration_secs_f64();
+        !snap.title.is_empty() && snap.can_seek && dur.is_finite() && dur > 0.0
+    }
+
     /// Click target for the expanded Media card's timeline bar, returning the
     /// normalized seek ratio in `[0.0, 1.0]`.
     pub(crate) fn hit_media_progress_ratio(&self, mx: f32, my: f32) -> Option<f32> {
@@ -100,10 +122,11 @@ impl DynamicIslandWindow {
         }
         let hit = (bar.0 - 4.0, bar.1 - 8.0, bar.2 + 4.0, bar.3 + 8.0);
         rect_contains(hit, mx, my).then(|| {
-            // The thumb inset is a DIP value; `mx`/`width` are physical pixels, so
-            // scale it by the pointer DPI to keep the seek aligned with the thumb.
+            // `mx`, `my` and `bar` are all DIPs (see `to_local_dips`), so the DIP thumb
+            // inset is used as-is with a unit scale; scaling by the pointer DPI would
+            // over-inset the thumb and skew the seek target at 150-200% DPI.
             let radius = crate::widgets::media_ext::island_slider_thumb_radius(0.0);
-            media_progress_ratio_px(mx - bar.0, width, radius, self.dpi())
+            media_progress_ratio_px(mx - bar.0, width, radius, 1.0)
         })
     }
 
@@ -273,6 +296,20 @@ impl DynamicIslandWindow {
                 }
                 self.render_all();
             }
+            "brightness" if self.settings.brightness_wheel_enabled() => {
+                let updated = self.runtime.get().adjust_brightness_wheel(
+                    i32::from(delta),
+                    Some(self.monitor.device_name.as_str()),
+                    &self.settings,
+                );
+                if self.settings.hud_brightness_enabled()
+                    && let Some(pct) = updated
+                {
+                    let event = make_brightness_hud_event(pct, &self.settings);
+                    self.push_overlay(IslandOverlay::Hud(event));
+                }
+                self.render_all();
+            }
             "keyboard" => {
                 let foreground =
                     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
@@ -288,14 +325,58 @@ impl DynamicIslandWindow {
         }
     }
 
+    pub(crate) fn handle_wheel_at_screen_point(
+        &mut self,
+        delta: i16,
+        horizontal: bool,
+        shift: bool,
+        screen_x: i32,
+        screen_y: i32,
+    ) {
+        if delta == 0 {
+            return;
+        }
+        if !horizontal
+            && !shift
+            && self.notch_stats_expanded()
+            && let Some((window_x, window_y, _, _)) = self.window_bounds
+            && let Some(stats_layout) = self
+                .detail_layout
+                .as_ref()
+                .and_then(|layout| layout.notch_stats.as_ref())
+        {
+            let dpi = self.dpi();
+            let (origin_x, origin_y) = self.origin_dips();
+            let x = (screen_x - window_x) as f32 / dpi - origin_x;
+            let y = (screen_y - window_y) as f32 / dpi - origin_y;
+            if rect_contains(stats_layout.viewport, x, y) {
+                let scroll_delta = -(f32::from(delta) / 120.0) * NOTCH_STATS_WHEEL_STEP_DIPS;
+                let next = island_detail_scroll_offset(
+                    self.detail_scroll_offset,
+                    stats_layout.max_scroll,
+                    scroll_delta,
+                );
+                if (next - self.detail_scroll_offset).abs() > 0.1 {
+                    self.detail_scroll_offset = next;
+                    self.render_all();
+                }
+                return;
+            }
+        }
+        self.handle_wheel(delta, horizontal, shift);
+    }
+
     pub(crate) fn save_and_broadcast(&self) {
         if let Err(err) = settings::save_to(&settings::settings_path(), &self.settings) {
             opentaskbar_core::log::error(format!("DynamicIsland settings save failed: {err}"));
             return;
         }
+        // SAFETY: `PostMessageW` is always asynchronous, even to same-thread
+        // dock windows; `SendNotifyMessageW` would synchronously re-enter
+        // `reload_settings_live` while `&mut DynamicIslandWindow` is still live.
         unsafe {
             if self.reload_msg != 0 {
-                windows_sys::Win32::UI::WindowsAndMessaging::SendNotifyMessageW(
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
                     windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST,
                     self.reload_msg,
                     0,
@@ -340,6 +421,15 @@ impl DynamicIslandWindow {
             }
             Presentation::Minimal => return,
             Presentation::Full => {}
+        }
+
+        if self.media_scrub_ratio.is_some() {
+            if let Some(ratio) = self.media_progress_ratio_at_x(mx) {
+                self.media_scrub_ratio = Some(ratio);
+                self.hovered_media_bar = true;
+                self.render_all();
+            }
+            return;
         }
 
         if self.is_dragging {
@@ -484,7 +574,11 @@ impl DynamicIslandWindow {
         }
         if let Some(ratio) = self.hit_media_progress_ratio(mx, my) {
             self.drag_start_x = 0.0;
-            self.seek_media_to_ratio(ratio);
+            if self.can_scrub_media() {
+                self.media_scrub_ratio = Some(ratio);
+                self.hovered_media_bar = true;
+                self.render_all();
+            }
             return;
         }
         self.drag_start_x = mx_px;
@@ -497,6 +591,7 @@ impl DynamicIslandWindow {
 
     pub(crate) fn handle_capture_changed(&mut self) {
         let was_dragging = self.is_dragging;
+        let was_scrubbing = self.media_scrub_ratio.take().is_some();
         let had_pressed = self.pressed_btn.is_some()
             || self.pressed_chip.is_some()
             || self.pressed_action.is_some();
@@ -511,7 +606,10 @@ impl DynamicIslandWindow {
             self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
             self.chrome_key.clear();
         }
-        if (was_dragging || had_pressed) && !is_modal_flyout_active() {
+        if was_scrubbing {
+            self.hovered_media_bar = false;
+        }
+        if (was_dragging || was_scrubbing || had_pressed) && !is_modal_flyout_active() {
             self.render_all();
         }
     }
@@ -545,6 +643,15 @@ impl DynamicIslandWindow {
                 return;
             }
             Presentation::Full => {}
+        }
+
+        if let Some(scrub_ratio) = self.media_scrub_ratio.take() {
+            let final_ratio = self.media_progress_ratio_at_x(mx).unwrap_or(scrub_ratio);
+            self.hovered_media_bar = self.hit_media_progress_ratio(mx, my).is_some();
+            self.drag_start_x = 0.0;
+            self.seek_media_to_ratio(final_ratio);
+            self.render_all();
+            return;
         }
 
         if self.is_dragging {
@@ -652,6 +759,12 @@ impl DynamicIslandWindow {
             widgets::DirectClickOutcome::OpenFlyout => {
                 self.open_flyout_for(&wid);
             }
+            widgets::DirectClickOutcome::OpenNetworkFlyout(focus) => {
+                self.open_flyout_for(match focus {
+                    widgets::NetworkPickerFocus::Wifi => "quicknetworkwifi",
+                    widgets::NetworkPickerFocus::Bluetooth => "quicknetworkbt",
+                });
+            }
         }
     }
 
@@ -662,6 +775,14 @@ impl DynamicIslandWindow {
             return;
         };
         if let Some(action) = spec.actions.get(index).filter(|_| index < 3) {
+            if registry::canonical_widget_id(&page_id) == "brightness" && action.id == "toggle_link"
+            {
+                let next = !self.settings.brightness_unison();
+                self.settings.set_brightness_unison(next);
+                self.detail_key.clear();
+                self.save_and_broadcast();
+                return;
+            }
             let handled = self.runtime.get().handle_island_detail_action(
                 &page_id,
                 &action.id,
@@ -696,10 +817,12 @@ impl DynamicIslandWindow {
         };
         let reset_label = loc::t("Reset");
         let sound_label = loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]);
+        let display_label = loc::t("DisplayOpenSettings");
         let focus_label = loc::t("FocusMode");
         let secondary_label = match registry::canonical_widget_id(&wid) {
             "stopwatch" | "countdown" | "focus" => Some(reset_label.as_str()),
             "audio" => Some(sound_label.as_str()),
+            "brightness" => Some(display_label.as_str()),
             "quicksettings" => Some(focus_label.as_str()),
             _ => None,
         };
@@ -777,6 +900,27 @@ impl DynamicIslandWindow {
                 crate::dock::spawn_settings_for_widget(&wid);
             }
             WidgetContextAction::Dock(_) | WidgetContextAction::None => {}
+        }
+    }
+
+    /// Middle-click quick action on a Dynamic Island chip (e.g. instant hardware mic mute on
+    /// Privacy Guard, output mute on Audio, play/pause on Media, manual refresh on Weather/Prayer).
+    pub(crate) fn handle_mbutton_up(&mut self, x_px: f32, y_px: f32) {
+        if self.current_presentation() != Presentation::Full {
+            return;
+        }
+        let (mx, my) = self.to_local_dips(x_px, y_px);
+        let target_wid = self
+            .hit_chip(mx, my)
+            .and_then(|(idx, _)| self.page_ids.get(idx).cloned())
+            .or_else(|| self.current_widget_id().map(str::to_owned));
+        let Some(wid) = target_wid else {
+            return;
+        };
+        if self.runtime.get().handle_middle_click(&wid, &self.settings) {
+            self.render_all();
+            self.sync_media_ambient();
+            self.update_fast_tick();
         }
     }
 }

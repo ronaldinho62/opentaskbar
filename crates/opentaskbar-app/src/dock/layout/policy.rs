@@ -20,6 +20,9 @@ pub(crate) enum ContentItem {
     Tray,
 }
 
+pub(crate) const KEYBOARD_FOCUS_MARGIN_DIPS: f32 = 2.0;
+pub(crate) const KEYBOARD_FOCUS_STROKE_DIPS: f32 = 2.0;
+
 /// Saved-order token of [`ContentItem::Tray`]. Distinct from the pinned
 /// `"tray"` shell token, which `apply_pinned_groups` strips and re-appends.
 pub(crate) const TRAY_GROUP_TOKEN: &str = "tray-group";
@@ -46,12 +49,41 @@ pub(crate) struct ContentCell {
     pub(crate) item: ContentItem,
     pub(crate) token: String,
     pub(crate) rect: crate::dock::DipRect,
+    pub(crate) axis: DockAxis,
 }
 
 impl ContentCell {
     pub(crate) fn center(&self) -> f32 {
-        (self.rect.0 + self.rect.2) * 0.5
+        let (start, end) = self.axis.main_span(self.rect);
+        (start + end) * 0.5
     }
+}
+
+/// Resolves the next focusable content cell by its stable layout token.
+/// Start and tray controls stay outside the content-strip keyboard sequence.
+pub(crate) fn next_keyboard_focus_cell_index(
+    cells: &[ContentCell],
+    current_token: Option<&str>,
+    reverse: bool,
+) -> Option<usize> {
+    let targets: Vec<usize> = cells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cell)| {
+            matches!(
+                cell.item,
+                ContentItem::App(_) | ContentItem::Stack(_) | ContentItem::Widget(_)
+            )
+            .then_some(index)
+        })
+        .collect();
+    let current = current_token.and_then(|token| {
+        targets
+            .iter()
+            .position(|&index| cells[index].token == token)
+    });
+    crate::dock::layout::keyboard_next_index(current, targets.len(), reverse)
+        .and_then(|next| targets.get(next).copied())
 }
 
 fn token_payload<'a>(token: &'a str, prefix: &str) -> Option<&'a str> {
@@ -109,7 +141,11 @@ fn resolve_content_order(mut cells: Vec<ContentCell>, saved: &[String]) -> Vec<C
                         .rposition(|cell| matches!(cell.item, ContentItem::App(_)))
                 })
                 .map_or(0, |index| index + 1),
-            ContentItem::Widget(_) | ContentItem::Start | ContentItem::Tray => ordered.len(),
+            ContentItem::Widget(_) => ordered
+                .iter()
+                .position(|cell| cell.item == ContentItem::Tray)
+                .unwrap_or(ordered.len()),
+            ContentItem::Start | ContentItem::Tray => ordered.len(),
         };
         ordered.insert(position, cell);
     }
@@ -125,10 +161,11 @@ pub(crate) fn ordered_content_cells(
     if cells.len() < 2 || saved.is_empty() {
         return cells;
     }
-    let mut left = cells[0].rect.0;
+    let axis = cells[0].axis;
+    let mut cursor = axis.main_span(cells[0].rect).0;
     let gaps: Vec<f32> = cells
         .windows(2)
-        .map(|pair| pair[1].rect.0 - pair[0].rect.2)
+        .map(|pair| axis.main_span(pair[1].rect).0 - axis.main_span(pair[0].rect).1)
         .collect();
     let start = cells
         .iter()
@@ -139,10 +176,11 @@ pub(crate) fn ordered_content_cells(
         cells.insert(index, cell);
     }
     for (index, cell) in cells.iter_mut().enumerate() {
-        let width = cell.rect.2 - cell.rect.0;
-        cell.rect.0 = left;
-        cell.rect.2 = left + width;
-        left = cell.rect.2 + gaps.get(index).copied().unwrap_or(0.0);
+        let (main_start, main_end) = axis.main_span(cell.rect);
+        let (cross_start, cross_end) = axis.cross_span(cell.rect);
+        let main_size = main_end - main_start;
+        cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
+        cursor += main_size + gaps.get(index).copied().unwrap_or(0.0);
     }
     cells
 }

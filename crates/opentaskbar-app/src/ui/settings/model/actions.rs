@@ -280,7 +280,17 @@ impl SettingsView {
         self.auto_save(cx);
     }
 
-    pub(crate) fn sync_text_buffers_from_settings(&mut self) {}
+    pub(crate) fn sync_text_buffers_from_settings(&mut self) {
+        self.plausible_site_id_buf = self.settings.plausible_site_id.clone();
+        let len = self.plausible_site_id_buf.encode_utf16().count();
+        self.plausible_site_id_selection = len..len;
+        let yt_id = self.settings.youtube_channel_id.clone();
+        let yt_len = yt_id.encode_utf16().count();
+        self.social_id_buffers
+            .insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_id);
+        self.social_id_selections
+            .insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_len..yt_len);
+    }
 
     // ---- Theme brush picker value helpers -----------------------------------
     // The visual picker edits HSV directly; these helpers keep the preview hex, the
@@ -452,7 +462,9 @@ impl SettingsView {
                     t,
                     "\u{00D7}",
                     ButtonVariant::DangerSubtle,
-                    cx.listener(move |this, _, _, cx| this.reset_shell_button_color(kind, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        this.reset_shell_button_color(kind, window, cx);
+                    }),
                 ))
             })
     }

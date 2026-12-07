@@ -203,7 +203,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         "checksumsFile": "checksums.txt", "assets": assets,
         "rustPort": {
             "manifest": "Cargo.toml", "crateVersion": env!("CARGO_PKG_VERSION"),
-            "locales": 14, "keyParity": true,
+            "locales": 15, "keyParity": true,
             "watchdog": { "embedded": true, "architectureValidatedBy": "crates/opentaskbar-shell/build.rs",
                 "runtimeExtraction": "shared app-data directory for crash recovery" }
         },

@@ -10,6 +10,10 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Store/MSIX builds never spawn external CLI processes (e.g. `gh auth token`).
+store = []
+
 [dependencies]
 opentaskbar-core = { path = "../opentaskbar-core" }
 

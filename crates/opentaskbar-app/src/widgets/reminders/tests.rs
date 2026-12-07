@@ -29,6 +29,24 @@ fn texts(due: &[DueReminder]) -> Vec<&str> {
 }
 
 #[test]
+fn parse_time_handles_24h_12h_and_rejects_invalid_inputs() {
+    assert_eq!(parse_time("00:00"), Some(0));
+    assert_eq!(parse_time("9:05"), Some(9 * 60 + 5));
+    assert_eq!(parse_time("23:59"), Some(23 * 60 + 59));
+    assert_eq!(parse_time("12:00 AM"), Some(0));
+    assert_eq!(parse_time("12:30 PM"), Some(12 * 60 + 30));
+    assert_eq!(parse_time("2:15 pm"), Some(14 * 60 + 15));
+    assert_eq!(parse_time(""), None);
+    assert_eq!(parse_time("24:00"), None);
+    assert_eq!(parse_time("12:60"), None);
+    assert_eq!(parse_time("13:00 PM"), None);
+    assert_eq!(parse_time("0:15 AM"), None);
+    assert_eq!(parse_time("9:5"), None);
+    assert_eq!(default_target(9 * 60 + 7), 9 * 60 + 30);
+    assert_eq!(default_target(23 * 60 + 50), LAST_MINUTE);
+}
+
+#[test]
 fn add_rejects_empty_text_and_past_times() {
     let mut book = ReminderBook::default();
     let now = at(DAY, 12, 0);
@@ -93,7 +111,7 @@ fn wait_until_counts_seconds_across_days() {
     let now = at(DAY, 23, 59);
     assert_eq!(
         wait_until(now, 0, at((2026, 12, 17), 0, 0)),
-        Duration::from_secs(60)
+        Duration::from_mins(1)
     );
     assert_eq!(
         wait_until(now, 30, at((2026, 12, 17), 0, 1)),
@@ -184,7 +202,7 @@ fn corrupt_file_is_set_aside_and_the_book_starts_empty() {
 }
 
 #[test]
-fn poll_catches_up_on_start_then_waits_for_the_next_reminder() {
+fn poll_catches_up_on_start_caps_sleep_for_dst_and_waits_for_next() {
     let path = temp_file("poll");
     let earlier = at(DAY, 8, 0);
     let mut first_run = ReminderService::with_path(path.clone());
@@ -205,10 +223,19 @@ fn poll_catches_up_on_start_then_waits_for_the_next_reminder() {
     assert_eq!(texts(&due), ["missed"]);
     assert!(due[0].missed);
 
-    // Before 13:00 the clock is not even read.
-    let early = wall + Duration::from_secs(3600 - 31);
-    assert_eq!(service.poll(early, || panic!("not due yet")), NOTHING);
+    // Within the 60 s cap, the clock is not even read.
+    assert_eq!(
+        service.poll(wall + Duration::from_secs(59), || panic!("still sleeping")),
+        NOTHING
+    );
 
+    // At 60 s, the DST-safe cap wakes up and checks local time (still not due).
+    assert_eq!(
+        service.poll(wall + Duration::from_mins(1), || (at(DAY, 12, 1), 30)),
+        NOTHING
+    );
+
+    // Once 13:00 arrives, "upcoming" fires.
     let due = service.poll(wall + Duration::from_secs(3600 - 30), || {
         (at(DAY, 13, 0), 0)
     });
@@ -216,7 +243,7 @@ fn poll_catches_up_on_start_then_waits_for_the_next_reminder() {
     assert!(!due[0].missed);
     // Nothing left: polls stay idle.
     assert_eq!(
-        service.poll(wall + Duration::from_secs(7200), || panic!("idle")),
+        service.poll(wall + Duration::from_hours(2), || panic!("idle")),
         NOTHING
     );
 
@@ -236,7 +263,7 @@ fn adding_a_reminder_reschedules_the_wake_up() {
     assert_eq!(service.poll(wall, || panic!("nothing scheduled")), NOTHING);
     service.add(at(DAY, 12, 1), "soon", now).unwrap().unwrap();
     assert_eq!(service.poll(wall, || (now, 0)), NOTHING);
-    let due = service.poll(wall + Duration::from_secs(60), || (at(DAY, 12, 1), 0));
+    let due = service.poll(wall + Duration::from_mins(1), || (at(DAY, 12, 1), 0));
     assert_eq!(texts(&due), ["soon"]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

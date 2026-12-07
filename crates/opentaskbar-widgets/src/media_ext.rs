@@ -550,20 +550,36 @@ impl MediaTimeline {
             self.reset();
             return;
         }
-        let rate = if rate.is_finite() && rate >= 0.0 {
-            rate
+        let rate = if rate == 0.0 {
+            0.0
+        } else if rate.is_finite() && rate > 0.0 {
+            apply_rate(rate)
         } else {
             1.0
         };
 
-        if self.drag_hold {
-            self.apply_drag_hold(sample, rate, timestamp);
-            return;
-        }
-
         let same_item = self.sample.as_ref().is_some_and(|prev| {
             prev.identity == sample.identity && (prev.end_secs - sample.end_secs).abs() < 1e-6
         });
+
+        if self.drag_hold {
+            if same_item || self.sample.is_none() {
+                self.apply_drag_hold(sample, rate, timestamp);
+                return;
+            }
+            // A different track/session means the drag no longer refers to this timeline;
+            // drop the drag hold and fall through to anchor the new track cleanly.
+            self.drag_hold = false;
+            self.seek_hold_until = None;
+            self.last_rejected_position = None;
+        }
+
+        if !same_item {
+            // A track or player switch must immediately clear any seek-hold window from the
+            // previous track so a seek on Track A never freezes Track B's timeline.
+            self.seek_hold_until = None;
+            self.last_rejected_position = None;
+        }
 
         // Out-of-order sample (a provider timestamp that is not newer than the stored one) reporting an
         // earlier position must not rewind the timeline, while still applying Play/Pause or rate
@@ -591,19 +607,18 @@ impl MediaTimeline {
         // Seek confirmation hold: a stale SMTC echo still reports the pre-seek position. Keep the
         // confirmed anchor, but still apply Play/Pause or playback-rate changes so transport state
         // never stalls during the hold window.
-        if let Some(until) = self.seek_hold_until
-            && timestamp < until
-            && same_item
-        {
-            let expected = self.position_at(timestamp);
-            if (sample.position_secs - expected).abs() > SEEK_STALE_TOLERANCE_SECS {
-                self.last_rejected_position = Some(sample.position_secs);
-                if !self.rate.eq(&rate) {
-                    self.anchor_position = expected;
-                    self.anchor_timestamp = timestamp;
-                    self.rate = rate;
+        if let Some(until) = self.seek_hold_until {
+            if timestamp < until && same_item {
+                let expected = self.position_at(timestamp);
+                if (sample.position_secs - expected).abs() > SEEK_STALE_TOLERANCE_SECS {
+                    self.last_rejected_position = Some(sample.position_secs);
+                    if !self.rate.eq(&rate) {
+                        self.anchor_position = expected;
+                        self.anchor_timestamp = timestamp;
+                        self.rate = rate;
+                    }
+                    return;
                 }
-                return;
             }
             self.last_rejected_position = None;
             self.seek_hold_until = None;
@@ -611,13 +626,30 @@ impl MediaTimeline {
 
         let same = self.sample.as_ref() == Some(&sample);
         if !same {
-            let reported = sample.position_secs - sample.start_secs;
             let duration = (sample.end_secs - sample.start_secs).max(0.0);
-            let age = sample.updated_at.map_or(-1.0, |at| now_secs - at);
+            let reported = (sample.position_secs - sample.start_secs).clamp(0.0, duration);
+            // When resuming from Pause, Spotify/Deezer/Chromium often emit `Playing` before
+            // bumping `LastUpdatedTime`; extrapolating from a pre-pause timestamp would jump
+            // forward by the entire paused interval.
+            let stale_resume_stamp = same_item
+                && self.rate == 0.0
+                && rate > 0.0
+                && sample
+                    .updated_at
+                    .is_some_and(|at| at <= self.anchor_timestamp + 1e-6);
+            let age = if stale_resume_stamp {
+                -1.0
+            } else {
+                sample.updated_at.map_or(-1.0, |at| now_secs - at)
+            };
             let advance = age * rate;
             let mut anchor = reported;
             // Unstamped (1601) and stale/future provider clocks must not jump to the end.
-            if sample.updated_at.is_some() && age >= 0.0 && advance <= duration - reported {
+            if sample.updated_at.is_some()
+                && age >= 0.0
+                && advance.is_finite()
+                && advance <= duration - reported
+            {
                 anchor += advance;
             }
             self.anchor_position = anchor.clamp(0.0, duration);
@@ -667,23 +699,8 @@ impl MediaTimeline {
 
     /// While the user drags, a provider sample must not re-anchor the displayed position
     /// (that is what made the thumb jump back under the pointer). Transport and playback-rate
-    /// changes are still honoured so pausing mid-drag freezes the extrapolated clock, and a
-    /// track/session change ends the hold instead of stranding it on a stale item.
+    /// changes are still honoured so pausing mid-drag freezes the extrapolated clock.
     fn apply_drag_hold(&mut self, sample: TimelineSample, rate: f64, timestamp: f64) {
-        if self.sample.is_some()
-            && !self.sample.as_ref().is_some_and(|prev| {
-                prev.identity == sample.identity && (prev.end_secs - sample.end_secs).abs() < 1e-6
-            })
-        {
-            // A different track/session means the drag no longer refers to this timeline.
-            self.sample = Some(sample);
-            self.drag_hold = false;
-            self.seek_hold_until = None;
-            self.last_rejected_position = None;
-            self.anchor_timestamp = timestamp;
-            self.rate = rate;
-            return;
-        }
         // Keep the held anchor; only refresh identity metadata and transport state.
         self.sample = Some(sample);
         if !self.rate.eq(&rate) {
@@ -858,11 +875,17 @@ pub fn get_details(snap: &MediaSessionSnapshot, volume: u32, muted: bool) -> Med
         .map(|p| p.accent)
         .or_else(|| cover_path.as_deref().map(tint_from_path))
         .unwrap_or((0x9f, 0x9f, 0xf2));
+    let app_name = if snap.source_app_id.trim().is_empty() {
+        String::new()
+    } else {
+        match_aumid_app_name(&snap.source_app_id)
+            .unwrap_or_else(|| friendly_source_app_name(&snap.source_app_id))
+    };
     MediaDetails {
         title: snap.title.clone(),
         artist: snap.artist.clone(),
         album: String::new(),
-        app_name: match_aumid_app_name(&snap.source_app_id).unwrap_or_default(),
+        app_name,
         position_secs: snap.position_secs,
         duration_secs: snap.duration_secs,
         position_secs_f64: snap.effective_position_secs_f64(),
@@ -1079,36 +1102,144 @@ pub fn select_media_source_id(source_id: Option<String>) {
     }
 }
 
+/// Returns `true` when `source_app_id` belongs to a dedicated music/media player rather than
+/// a general-purpose web browser (used as a tie-breaker in multi-session SMTC ranking).
+pub(crate) fn is_dedicated_media_player(source_app_id: &str) -> bool {
+    let lower = source_app_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let stem = normalized_source_stem(&lower);
+    if matches!(
+        stem,
+        "mpv" | "vlc" | "cider" | "deezer" | "tidal" | "spotify"
+    ) {
+        return true;
+    }
+    [
+        "spotify",
+        "ytmdesktop",
+        "youtubemusic",
+        "youtube music",
+        "youtube-music",
+        "ytmusic",
+        "peardesktop",
+        "pear-desktop",
+        "pear desktop",
+        "cinhimbnkkaeohfgghhklpknlkffjgod",
+        "deezer",
+        "tidal",
+        "applemusic",
+        "apple.music",
+        "apple music",
+        "itunes",
+        "cider",
+        "soundcloud",
+        "musicbee",
+        "foobar",
+        "vlc",
+        "mpv.exe",
+        "mpvnet",
+        "mpv.net",
+        "plexamp",
+        "qobuz",
+        "aimp",
+        "winamp",
+        "amazonmusic",
+        "amazon music",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn normalized_source_stem(lower: &str) -> &str {
+    let before_bang = lower.split('!').next().unwrap_or(lower);
+    let before_pkg = before_bang.split('_').next().unwrap_or(before_bang);
+    let stem = executable_stem(before_pkg);
+    stem.rsplit('.').next().unwrap_or(stem).trim()
+}
+
 /// Turns a raw SMTC `SourceAppUserModelId` (e.g. `Spotify.exe`, `chrome.exe`,
-/// `AppleInc.AppleMusicWin_...!...`) into a concise, human-readable player name.
+/// `AppleInc.AppleMusicWin_...!...`, YouTube Music PWAs, Deezer, Cider, Zen, Arc) into a
+/// concise, human-readable player name.
 pub fn friendly_source_app_name(source_app_id: &str) -> String {
     let trimmed = source_app_id.trim();
     if trimmed.is_empty() {
         return loc::t("DynamicIslandShortMedia");
     }
     let lower = trimmed.to_ascii_lowercase();
+    // Dedicated players and PWAs must be matched before generic browsers so Chromium/Edge
+    // PWA AUMIDs (e.g. `Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod`) resolve to their app name.
     for (needle, label) in [
-        ("spotify", "Spotify"),
-        ("librewolf", "LibreWolf"),
-        ("firefox", "Firefox"),
-        ("msedge", "Edge"),
-        ("chrome", "Chrome"),
-        ("brave", "Brave"),
-        ("opera", "Opera"),
-        ("vivaldi", "Vivaldi"),
-        ("applemusic", "Apple Music"),
-        ("itunes", "iTunes"),
-        ("vlc", "VLC"),
-        ("foobar", "foobar2000"),
-        ("musicbee", "MusicBee"),
-        ("tidal", "TIDAL"),
+        ("cinhimbnkkaeohfgghhklpknlkffjgod", "YouTube Music"),
         ("ytmdesktop", "YouTube Music"),
+        ("youtubemusic", "YouTube Music"),
+        ("youtube music", "YouTube Music"),
+        ("youtube-music", "YouTube Music"),
+        ("ytmusic", "YouTube Music"),
+        ("peardesktop", "YouTube Music"),
+        ("pear-desktop", "YouTube Music"),
+        ("pear desktop", "YouTube Music"),
+        ("spotify", "Spotify"),
+        ("deezer", "Deezer"),
+        ("tidal", "TIDAL"),
+        ("applemusic", "Apple Music"),
+        ("apple.music", "Apple Music"),
+        ("apple music", "Apple Music"),
+        ("itunes", "iTunes"),
+        ("cider", "Cider"),
+        ("soundcloud", "SoundCloud"),
+        ("musicbee", "MusicBee"),
+        ("foobar", "foobar2000"),
+        ("vlc", "VLC"),
+        ("plexamp", "Plexamp"),
+        ("qobuz", "Qobuz"),
+        ("aimp", "AIMP"),
+        ("winamp", "Winamp"),
+        ("amazonmusic", "Amazon Music"),
+        ("amazon music", "Amazon Music"),
         ("discord", "Discord"),
     ] {
         if lower.contains(needle) {
             return label.to_owned();
         }
     }
+
+    let stem_lower = normalized_source_stem(&lower);
+    if stem_lower == "mpv"
+        || lower.contains("mpv.exe")
+        || lower.contains("mpv.net")
+        || lower.contains("mpvnet")
+    {
+        return "mpv".to_owned();
+    }
+    if stem_lower == "zen"
+        || lower.contains("zen.exe")
+        || lower.contains("zen_browser")
+        || lower.contains("zen-browser")
+        || lower.contains("zenbrowser")
+    {
+        return "Zen".to_owned();
+    }
+    if stem_lower == "arc" || lower.contains("arc.exe") || lower.contains("thebrowsercompany.arc") {
+        return "Arc".to_owned();
+    }
+
+    for (needle, label) in [
+        ("librewolf", "LibreWolf"),
+        ("floorp", "Floorp"),
+        ("firefox", "Firefox"),
+        ("msedge", "Edge"),
+        ("brave", "Brave"),
+        ("opera", "Opera"),
+        ("vivaldi", "Vivaldi"),
+        ("chrome", "Chrome"),
+    ] {
+        if lower.contains(needle) {
+            return label.to_owned();
+        }
+    }
+
     let before_bang = trimmed.split('!').next().unwrap_or(trimmed);
     let before_pkg = before_bang.split('_').next().unwrap_or(before_bang);
     let stem = executable_stem(before_pkg);
@@ -1274,6 +1405,7 @@ pub fn cycle_media_session() -> bool {
             .is_some_and(|st| {
                 st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
                     || st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused
+                    || st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Changing
             });
         if !is_active_or_paused {
             continue;
@@ -1282,7 +1414,11 @@ pub fn cycle_media_session() -> bool {
             .SourceAppUserModelId()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        if !source_id.is_empty() {
+        if !source_id.is_empty()
+            && !candidates
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&source_id))
+        {
             candidates.push(source_id);
         }
     }

@@ -130,30 +130,41 @@ impl SettingsView {
             let hover_bg = t.surface_hover;
             let hover_bd = t.accent;
             preset_wrap = preset_wrap.child(
-                div()
-                    .id(SharedString::from(format!("theme-preset-{preset_id}")))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .bg(rgba(t.surface_muted))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgba(hover_bg)).border_color(rgba(hover_bd)))
-                    .active(|s| s.opacity(0.86))
-                    .on_click(cx.listener(move |this, _, win, cx| {
+                apply_focus_ring(
+                    div()
+                        .id(SharedString::from(format!("theme-preset-{preset_id}")))
+                        .tab_index(0)
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(4.0))
+                        .bg(rgba(t.surface_muted))
+                        .border_1()
+                        .border_color(rgba(t.border))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0)),
+                    t,
+                    FocusPolicy::FocusVisible,
+                )
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(hover_bg)).border_color(rgba(hover_bd)))
+                .active(|s| s.opacity(0.86))
+                .on_click(cx.listener(move |this, _, win, cx| {
+                    this.apply_theme_preset(pid, win, cx);
+                }))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                         this.apply_theme_preset(pid, win, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(t.text_primary))
-                            .child(loc::t(label_key)),
-                    ),
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgba(t.text_primary))
+                        .child(loc::t(label_key)),
+                ),
             );
         }
         body.push(
@@ -194,25 +205,61 @@ impl SettingsView {
             .min_h(px(24.0))
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap(px(7.0));
+        let active_accent_u32 = t.accent;
         for (slug, hex) in accents {
             let color_u32 = parse_hex_color(hex).unwrap_or(t.accent);
-            let hex_owned = hex.to_owned();
+            let is_selected = (color_u32 & 0xFFFF_FF00) == (active_accent_u32 & 0xFFFF_FF00);
+            let check_ink = if (color_u32 >> 24) as u16 * 3
+                + ((color_u32 >> 16) & 0xFF) as u16 * 6
+                + ((color_u32 >> 8) & 0xFF) as u16
+                > 1500
+            {
+                0x1111_11ff
+            } else {
+                0xffff_ffff
+            };
+            let hex_click = hex.to_owned();
+            let hex_key = hex.to_owned();
             swatch_bar = swatch_bar.child(
-                div()
-                    .id(SharedString::from(format!("studio-accent-{slug}")))
-                    .size(px(24.0))
-                    .flex_shrink_0()
-                    .rounded(px(3.0))
-                    .bg(rgba(color_u32))
-                    .border_2()
-                    .border_color(rgba(t.border))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
-                    .on_click(cx.listener(move |this, _, win, cx| {
-                        this.apply_accent_swatch(&hex_owned, win, cx);
-                    })),
+                apply_focus_ring(
+                    div()
+                        .id(SharedString::from(format!("studio-accent-{slug}")))
+                        .tab_index(0)
+                        .size(px(24.0))
+                        .flex_shrink_0()
+                        .rounded(px(6.0))
+                        .bg(rgba(color_u32))
+                        .border_2()
+                        .border_color(rgba(if is_selected {
+                            t.text_primary
+                        } else {
+                            t.border
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_center(),
+                    t,
+                    FocusPolicy::FocusVisible,
+                )
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.88))
+                .when(is_selected, |el| {
+                    el.child(icon_glyph("\u{E73E}", 11.0, check_ink))
+                })
+                .on_click(cx.listener(move |this, _, win, cx| {
+                    this.apply_accent_swatch(&hex_click, win, cx);
+                }))
+                .on_key_down(cx.listener(
+                    move |this, ev: &KeyDownEvent, win, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            this.apply_accent_swatch(&hex_key, win, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                )),
             );
         }
         body.push(

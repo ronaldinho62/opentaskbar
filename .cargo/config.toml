@@ -1,5 +1,8 @@
 [build]
 target-dir = "artifacts/cargo"
+# One-shot agent builds never reuse incremental state, and per-worktree
+# incremental caches otherwise grow without bound. Keep it off by default.
+incremental = false
 
 [alias]
 xtask = "run --locked --quiet -p opentaskbar-xtask --"

@@ -77,39 +77,69 @@ use opentaskbar_platform::http::parse_retry_after as parse_retry_after_header;
 
 mod ai;
 mod ai_key_format;
+mod analytics;
 mod app_traffic;
 mod audio;
 mod bluetooth;
+mod calendar;
+mod crypto;
+mod currency;
 mod detail;
 mod developer;
+mod email;
+mod finance;
+mod git_status;
+mod github_activity;
 mod gpu;
 mod http;
 mod hwinfo;
+mod kick;
+mod markets;
 mod model;
 mod network;
 mod night_light;
 mod prayer;
+mod privacy;
 mod seek;
 mod smtc;
+mod social;
+mod stock_market;
+mod uptime;
 mod weather;
+mod worldclock;
 
 pub use self::ai::*;
 pub use self::ai_key_format::*;
+pub use self::analytics::*;
 pub use self::app_traffic::*;
 pub use self::audio::*;
 pub use self::bluetooth::*;
+pub use self::calendar::*;
+pub use self::crypto::*;
+pub use self::currency::*;
 pub use self::detail::*;
 pub use self::developer::*;
+pub use self::email::*;
+pub use self::finance::*;
+pub use self::git_status::*;
+pub use self::github_activity::*;
 pub use self::gpu::*;
 pub use self::http::*;
 pub use self::hwinfo::*;
+pub use self::kick::*;
+pub use self::markets::*;
 pub use self::model::*;
 pub use self::network::*;
 pub use self::night_light::*;
 pub use self::prayer::*;
+pub use self::privacy::*;
 pub use self::seek::*;
 pub use self::smtc::*;
+pub use self::social::*;
+pub use self::stock_market::*;
+pub use self::uptime::*;
 pub use self::weather::*;
+pub use self::worldclock::*;
 
 #[cfg(test)]
 #[path = "../tests/unit/telemetry_night_light_tests.rs"]
@@ -124,6 +154,14 @@ mod tests;
 mod full_detail_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/telemetry_currency_tests.rs"]
+mod currency_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/telemetry_crypto_tests.rs"]
+mod crypto_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/telemetry_sweep_parity_tests.rs"]
 mod sweep_parity_tests;
 
@@ -132,5 +170,11 @@ mod sweep_parity_tests;
 mod media_snapshot_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/analytics_tests.rs"]
+mod analytics_tests;
+#[cfg(test)]
 #[path = "../tests/unit/telemetry_app_traffic_tests.rs"]
 mod app_traffic_tests;
+#[cfg(test)]
+#[path = "../tests/unit/worldclock_notes_tests.rs"]
+mod worldclock_notes_tests;

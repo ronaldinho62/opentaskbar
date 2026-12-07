@@ -92,6 +92,15 @@ pub mod testing {
     pub use crate::platform::notification_listener::{
         MAX_BODY_CHARS, MAX_NOTIFICATIONS, NotificationMirror,
     };
+
+    pub fn run_jump_list_worker_for_test(
+        exe: &std::path::Path,
+        window_hwnd: usize,
+        shortcut_path: &str,
+    ) -> Option<Vec<u8>> {
+        crate::platform::win32::run_jump_list_worker_for_test(exe, window_hwnd, shortcut_path)
+    }
+
     pub use crate::platform::theme_packs::{
         self, ThemePack, ThemePackManifest, preview_swatches, save_custom_theme, widgets_override,
     };
@@ -176,6 +185,10 @@ pub mod testing {
 
     pub fn widget_lazy_subsystems_allocated(runtime: &WidgetRuntime) -> usize {
         runtime.lazy_subsystems_allocated()
+    }
+
+    pub fn finance_setting_target_ids() -> Vec<&'static str> {
+        crate::ui::settings::finance_setting_target_ids()
     }
 }
 
@@ -273,6 +286,25 @@ fn apply_startup_context(
     design::windows_palette::install_listener()
 }
 
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+enum StartupAcquireError {
+    LogonReadinessUnavailable,
+    AlreadyRunning,
+}
+
+#[cfg(windows)]
+fn acquire_after_logon_readiness<T>(
+    is_logon_launch: bool,
+    ensure_ready: impl FnOnce() -> bool,
+    acquire: impl FnOnce() -> Option<T>,
+) -> Result<T, StartupAcquireError> {
+    if is_logon_launch && !ensure_ready() {
+        return Err(StartupAcquireError::LogonReadinessUnavailable);
+    }
+    acquire().ok_or(StartupAcquireError::AlreadyRunning)
+}
+
 /// Runs the elevated network monitor helper or its setup when `args` ask for
 /// either; returns the process exit code, or `None` for every other mode.
 #[cfg(windows)]
@@ -296,7 +328,49 @@ pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     #[cfg(windows)]
+    if let Some(code) = run_net_monitor_mode(&args) {
+        std::process::exit(code);
+    }
+
+    #[cfg(windows)]
     {
+        match opentaskbar_core::external_command::parse_cli_action(&args) {
+            opentaskbar_core::external_command::CliAction::ListCommands => {
+                platform::command_bridge::write_cli_stdout(
+                    &opentaskbar_core::external_command::commands_catalog_json(),
+                );
+                return;
+            }
+            opentaskbar_core::external_command::CliAction::Command(Ok(cmd)) => {
+                if platform::command_bridge::send_command_to_running_dock(&cmd) {
+                    return;
+                }
+                // If another dock instance holds the mutex, exit cleanly without launching
+                // a duplicate dock. If no dock is running, still honor `open-settings`
+                // directly and exit cleanly for dock-only commands.
+                if let opentaskbar_core::external_command::ExternalCommand::OpenSettings {
+                    section,
+                } = cmd
+                {
+                    ui::settings::spawn_settings_window_for_section(section);
+                } else {
+                    opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+                    opentaskbar_core::log::warn(format!(
+                        "External command '{}' was not delivered (no responsive dock window found)",
+                        cmd.to_wire_payload()
+                    ));
+                }
+                return;
+            }
+            opentaskbar_core::external_command::CliAction::Command(Err(error)) => {
+                opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+                opentaskbar_core::log::warn(format!(
+                    "Ignoring invalid external command argument: {error}"
+                ));
+                return;
+            }
+            opentaskbar_core::external_command::CliAction::None => {}
+        }
         platform::render_mode::apply_cli_args(&args);
         if let Some(arg) = args
             .iter()
@@ -307,6 +381,10 @@ pub fn run() {
         }
         if args.iter().any(|a| a == platform::icon_cache::WORKER_ARG) {
             platform::icon_cache::run_worker();
+            return;
+        }
+        if args.iter().any(|a| a == platform::jumplist::WORKER_ARG) {
+            platform::jumplist::run_worker();
             return;
         }
         if args.iter().any(|a| a == "--restore") {
@@ -324,13 +402,16 @@ pub fn run() {
             return;
         }
         enable_dpi_awareness();
-        if args
-            .iter()
-            .any(|a| a == ui::settings::SETTINGS_ARG || a == "--settings-widget")
-        {
+        if args.iter().any(|a| {
+            a == ui::settings::SETTINGS_ARG
+                || a == "--settings-widget"
+                || a == opentaskbar_core::external_command::CLI_SETTINGS_SECTION_ARG
+                || a.starts_with("--settings-section=")
+        }) {
             opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
             std::panic::set_hook(Box::new(|info| {
-                opentaskbar_core::log::error(format!("SETTINGS PANIC: {info}"));
+                let bt = std::backtrace::Backtrace::force_capture();
+                opentaskbar_core::log::error(format!("SETTINGS PANIC: {info}\n{bt}"));
             }));
             let settings =
                 opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
@@ -348,37 +429,62 @@ pub fn run() {
     // dock is still alive, which unregisters a live AppBar and clears the recovery journal. The main
     // thread handles restoration after `dock::run` unwinds; other threads are left to the watchdog.
     std::panic::set_hook(Box::new(|info| {
-        opentaskbar_core::log::error(format!("PANIC: {info}"));
+        let bt = std::backtrace::Backtrace::force_capture();
+        opentaskbar_core::log::error(format!("PANIC: {info}\n{bt}"));
     }));
 
     #[cfg(windows)]
     {
-        let Some(_lock) = opentaskbar_core::single_instance::SingleInstance::acquire(
-            opentaskbar_core::single_instance::MUTEX_NAME,
-        ) else {
-            opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
-            return;
+        // A logon-task launch can precede Explorer's taskbar. Wait before taking
+        // the process mutex so a user-started instance is not silently rejected
+        // while this background launch waits for Explorer.
+        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG);
+        let _lock = match acquire_after_logon_readiness(
+            is_logon_launch,
+            platform::logon_task::should_continue_logon_launch,
+            || {
+                opentaskbar_core::single_instance::SingleInstance::acquire(
+                    opentaskbar_core::single_instance::MUTEX_NAME,
+                )
+            },
+        ) {
+            Ok(lock) => lock,
+            Err(StartupAcquireError::LogonReadinessUnavailable) => return,
+            Err(StartupAcquireError::AlreadyRunning) => {
+                opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+                return;
+            }
         };
 
-        // A logon-task launch can precede Explorer's taskbar; it must not take
-        // over shell state until Explorer answers, and it yields to the Run
-        // key when startup is disabled or Explorer never becomes ready. Checked
-        // after the single-instance mutex so a redundant logon launch exits
-        // immediately instead of probing for up to two minutes.
-        if args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
-            && !platform::logon_task::should_continue_logon_launch()
-        {
-            return;
-        }
-
-        if opentaskbar_shell::journal::has_pending() {
+        let recovery_pending = opentaskbar_shell::journal::has_pending();
+        if recovery_pending {
             opentaskbar_shell::taskbar::restore_from_journal();
+            // Keep the out-of-process recovery active if Explorer could not yet
+            // verify the restore; ordinary sessions do not need a watchdog.
+            if opentaskbar_shell::journal::has_pending() {
+                opentaskbar_shell::watchdog::arm();
+            }
         }
 
-        let loaded = opentaskbar_core::settings::load_with_recovery(
-            &opentaskbar_core::paths::settings_path(),
-        );
+        let settings_path = opentaskbar_core::paths::settings_path();
+        let loaded = opentaskbar_core::settings::load_with_recovery(&settings_path);
+        let first_profile = !settings_path.exists() && loaded.unreadable.is_none();
         let mut settings = loaded.settings;
+        let getting_started_step = match settings.getting_started_state() {
+            opentaskbar_core::settings::GettingStartedState::InProgress { step } => Some(step),
+            opentaskbar_core::settings::GettingStartedState::NotStarted if first_profile => {
+                settings.set_getting_started_state(
+                    opentaskbar_core::settings::GettingStartedState::InProgress { step: 0 },
+                );
+                if let Err(error) = opentaskbar_core::settings::save_to(&settings_path, &settings) {
+                    opentaskbar_core::log::error(format!(
+                        "Could not persist first-run tutorial progress: {error}"
+                    ));
+                }
+                Some(0)
+            }
+            _ => None,
+        };
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
         let _palette_listener = apply_startup_context(&settings);
@@ -387,7 +493,6 @@ pub fn run() {
         // hung dock.
         taskbar_consent::resolve_at_startup(&mut settings);
         platform::startup_registration::sync_on_startup(false, false);
-        opentaskbar_shell::watchdog::arm();
         apply_native_flyout_reposition(&settings);
         // UNCLOAKED Start flyout: pin it above the dock Start button. If the
         // reposition thread cannot anchor it, `evaluate_auto_hide` hides the dock.
@@ -427,7 +532,8 @@ pub fn run() {
         // showing an Action Center toast otherwise.
         platform::update::start_background_watcher();
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
-        let panicked = std::panic::catch_unwind(|| dock::run(settings)).is_err();
+        let panicked =
+            std::panic::catch_unwind(|| dock::run(settings, getting_started_step)).is_err();
         // `end_replacement` restores the native taskbar first and only then
         // publishes the verified clean-exit signal to the watchdog.
         opentaskbar_shell::taskbar::end_replacement();
@@ -466,5 +572,75 @@ mod native_flyout_default_tests {
             settings.extra.insert(key.to_owned(), false.into());
             assert!(!native_flyout_reposition_enabled_for(&settings, false));
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod startup_order_tests {
+    use super::{StartupAcquireError, acquire_after_logon_readiness};
+
+    #[test]
+    fn logon_readiness_runs_before_single_instance_acquisition() {
+        let calls = std::cell::RefCell::new(Vec::new());
+
+        let acquired = acquire_after_logon_readiness(
+            true,
+            || {
+                calls.borrow_mut().push("readiness");
+                true
+            },
+            || {
+                calls.borrow_mut().push("mutex");
+                Some(())
+            },
+        );
+
+        assert!(acquired.is_ok());
+        assert_eq!(*calls.borrow(), ["readiness", "mutex"]);
+    }
+
+    #[test]
+    fn manual_launch_skips_logon_readiness_and_can_acquire_mutex() {
+        let mut mutex_attempted = false;
+
+        let acquired = acquire_after_logon_readiness(
+            false,
+            || panic!("manual launch must not wait for Explorer"),
+            || {
+                mutex_attempted = true;
+                Some(())
+            },
+        );
+
+        assert!(acquired.is_ok());
+        assert!(mutex_attempted);
+    }
+
+    #[test]
+    fn unavailable_explorer_stops_logon_before_mutex_acquisition() {
+        let mut mutex_attempted = false;
+
+        let acquired = acquire_after_logon_readiness(
+            true,
+            || false,
+            || {
+                mutex_attempted = true;
+                Some(())
+            },
+        );
+
+        assert_eq!(
+            acquired,
+            Err(StartupAcquireError::LogonReadinessUnavailable)
+        );
+        assert!(!mutex_attempted);
+    }
+
+    #[test]
+    fn mutex_contention_is_distinct_from_logon_readiness_failure() {
+        let result: Result<(), StartupAcquireError> =
+            acquire_after_logon_readiness(true, || true, || None);
+
+        assert_eq!(result, Err(StartupAcquireError::AlreadyRunning));
     }
 }

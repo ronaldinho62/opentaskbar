@@ -13,6 +13,20 @@ enum SaveMode {
 pub(crate) type StepperRead = dyn Fn(&DockSettings) -> i32;
 pub(crate) type StepperWrite = dyn Fn(&mut DockSettings, i32);
 
+fn valid_stepper_buffer(value: &str, negative_allowed: bool) -> bool {
+    value.len() <= 11
+        && value
+            .chars()
+            .enumerate()
+            .all(|(index, ch)| ch.is_ascii_digit() || (negative_allowed && ch == '-' && index == 0))
+        && (value.is_empty() || value == "-" || value.parse::<i32>().is_ok())
+}
+
+fn parse_stepper_value(value: &str, min: i32, max: i32) -> Option<i32> {
+    let value = value.parse::<i32>().ok()?;
+    Some(value.clamp(min.min(max), min.max(max)))
+}
+
 fn settings_for_save(
     path: &Path,
     baseline: &DockSettings,
@@ -44,12 +58,23 @@ fn write_settings_change(
 
 impl SettingsView {
     pub(crate) fn new(settings: DockSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_recovery(settings, None, window, cx)
+        Self::new_with_recovery(
+            settings,
+            None,
+            None,
+            size(px(WIN_W), px(WIN_H)),
+            size(px(GETTING_STARTED_W), px(GETTING_STARTED_H)),
+            window,
+            cx,
+        )
     }
 
     pub(crate) fn new_with_recovery(
         settings: DockSettings,
         settings_unreadable: Option<opentaskbar_core::settings::UnreadableSettings>,
+        tutorial_start: Option<GettingStartedSession>,
+        settings_window_size: gpui::Size<gpui::Pixels>,
+        getting_started_window_size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -57,6 +82,37 @@ impl SettingsView {
         sync_from_settings(&settings);
         let focus = cx.focus_handle();
         focus.focus(window);
+        let mut disabled_hint_focus = HashMap::new();
+        let mut hint_ids = Vec::new();
+        for (prefix, count) in [
+            ("hint-displays-", 8),
+            ("hint-island-", 25),
+            ("hint-page-", 8),
+            ("hint-drawer-", 4),
+            ("hint-animations-mag-", 4),
+            ("hint-animations-card-", 8),
+        ] {
+            hint_ids.extend((0..count).map(|index| format!("{prefix}{index}")));
+        }
+        hint_ids.push("hint-animations-1".to_owned());
+        for id in hint_ids {
+            let hint_focus = cx.focus_handle();
+            let focused_id = id.clone();
+            cx.on_focus(&hint_focus, window, move |view, _, cx| {
+                view.active_disabled_hint = Some(focused_id.clone());
+                cx.notify();
+            })
+            .detach();
+            let blurred_id = id.clone();
+            cx.on_blur(&hint_focus, window, move |view, _, cx| {
+                if view.active_disabled_hint.as_deref() == Some(blurred_id.as_str()) {
+                    view.active_disabled_hint = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+            disabled_hint_focus.insert(id, hint_focus);
+        }
         let window_id = window_id_u64(window);
         let _ = set_window_focus_modality(window_id, InputModality::Pointer, cx);
         cx.on_window_closed(move |app| {
@@ -114,19 +170,72 @@ impl SettingsView {
         let accent = crate::design::active_palette(is_dark).accent;
         let brush_color = crate::design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2);
         let (startup_enabled, startup_error) = startup_registration::read();
+        let uri_protocol_registered = crate::platform::uri_protocol::is_registered();
         let mut widget_input_focus = HashMap::new();
         for meta in widgets::telemetry::AI_PROVIDERS {
             widget_input_focus.insert(meta.id, cx.focus_handle());
         }
+        for key in finance_setting_target_ids() {
+            widget_input_focus
+                .entry(key)
+                .or_insert_with(|| cx.focus_handle());
+        }
+        // Site Uptime drawer URL input.
+        widget_input_focus.insert("uptime_url", cx.focus_handle());
         for key in widgets::telemetry::DeveloperWidget::ALL
             .into_iter()
             .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
             .chain(DEVELOPER_ACCOUNT_FIELDS)
+            .chain([CALENDAR_SOURCE_INPUT_KEY, widgets::KICK_CHANNELS_SETTING])
         {
             widget_input_focus
                 .entry(key)
                 .or_insert_with(|| cx.focus_handle());
         }
+        let stock_market_secret_focus = cx.focus_handle();
+        let github_activity_secret_focus = cx.focus_handle();
+        let tutorial_target_focus = cx.focus_handle();
+        let tutorial_practice_focus = cx.focus_handle();
+        let tutorial_skip_focus = cx.focus_handle();
+        let tutorial_back_focus = cx.focus_handle();
+        let tutorial_continue_focus = cx.focus_handle();
+        let tutorial_close_focus = cx.focus_handle();
+        let tutorial_keep_focus = cx.focus_handle();
+        let tutorial_confirm_skip_focus = cx.focus_handle();
+        let email_credentials_present = widgets::telemetry::outlook_credentials_present();
+        let email_client_id = settings.email_client_id();
+        let (email_accounts, email_client_id_changed, email_status) = if email_client_id.is_empty()
+        {
+            (Vec::new(), false, Some(loc::t("EmailClientIdMissing")))
+        } else {
+            match widgets::telemetry::outlook_connected_accounts(&email_client_id) {
+                Ok(accounts) => {
+                    let status = accounts.is_empty().then(|| loc::t("EmailNotConnected"));
+                    (accounts, false, status)
+                }
+                Err(state) => (
+                    Vec::new(),
+                    state == widgets::telemetry::EmailActivityState::ClientIdChanged,
+                    Some(loc::t(widgets::email_activity_state_key(state))),
+                ),
+            }
+        };
+        let mut analytics_secret_focus = HashMap::new();
+        for meta in widgets::telemetry::ANALYTICS_PROVIDERS {
+            analytics_secret_focus.insert(meta.id, cx.focus_handle());
+        }
+        let initial_plausible_site_id = settings.plausible_site_id.clone();
+        let initial_plausible_site_id_len = initial_plausible_site_id.encode_utf16().count();
+        let mut social_id_buffers = HashMap::new();
+        let mut social_id_selections = HashMap::new();
+        let mut social_id_focus = HashMap::new();
+        let mut social_secret_focus = HashMap::new();
+        let yt_initial = settings.youtube_channel_id.clone();
+        let yt_len = yt_initial.encode_utf16().count();
+        social_id_buffers.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_initial);
+        social_id_selections.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_len..yt_len);
+        social_id_focus.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, cx.focus_handle());
+        social_secret_focus.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, cx.focus_handle());
         let initial_theme_name = if !settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&settings.theme_pack)
         {
@@ -139,22 +248,52 @@ impl SettingsView {
         let initial_theme_name_len = initial_theme_name.encode_utf16().count();
         // `--settings-widget <id>` opens Settings straight on the Widgets page with that card
         // (and only that card) expanded, instead of dropping the user on the Dock page.
-        let deep_link_widget = settings_widget_deep_link(std::env::args().skip(1));
+        // `--settings-section <slug>` opens Settings straight on the requested section page.
+        let cli_args: Vec<String> = std::env::args().skip(1).collect();
+        let deep_link_widget = settings_widget_deep_link(cli_args.iter().cloned());
+        let deep_link_page =
+            opentaskbar_core::external_command::parse_settings_section_arg(cli_args.iter())
+                .map(settings_page_for_section);
+        let initial_page = if deep_link_widget.is_some() {
+            SettingsPage::Widgets
+        } else {
+            deep_link_page.unwrap_or(SettingsPage::Dock)
+        };
         let scroll_handle = ScrollHandle::new();
         let scroll_anchor =
             deep_link_widget.map(|_| ScrollAnchor::for_handle(scroll_handle.clone()));
         let mut view = Self {
             widget_tree_open: true,
             widget_category: "All",
-            page: if deep_link_widget.is_some() {
-                SettingsPage::Widgets
+            page: if tutorial_start.is_some_and(|session| session.replay) {
+                SettingsPage::Preferences
             } else {
-                SettingsPage::Dock
+                initial_page
             },
             focus,
+            getting_started: tutorial_start,
+            getting_started_preview: tutorial_start
+                .map(|session| preview_for_step(session.step))
+                .unwrap_or_default(),
+            getting_started_skip_confirmation: false,
+            getting_started_drag_active: false,
+            tutorial_target_focus,
+            tutorial_practice_focus,
+            tutorial_skip_focus,
+            tutorial_back_focus,
+            tutorial_continue_focus,
+            tutorial_close_focus,
+            tutorial_keep_focus,
+            tutorial_confirm_skip_focus,
+            settings_window_size,
+            getting_started_window_size,
+            disabled_hint_focus,
+            active_disabled_hint: None,
             search_text: String::new(),
             search_selection: 0..0,
             search_focus: cx.focus_handle(),
+            stepper_edit: None,
+            stepper_edit_focus: cx.focus_handle(),
             custom_theme_name: initial_theme_name,
             custom_theme_name_selection: initial_theme_name_len..initial_theme_name_len,
             custom_theme_name_focus: cx.focus_handle(),
@@ -162,10 +301,52 @@ impl SettingsView {
             widget_input_buffers: HashMap::new(),
             widget_input_selections: HashMap::new(),
             widget_input_focus,
+            stock_market_secret_buffer: String::new(),
+            stock_market_secret_selection: 0..0,
+            stock_market_secret_focus,
+            stock_market_key_status: None,
+            github_activity_secret_buffer: String::new(),
+            github_activity_secret_selection: 0..0,
+            github_activity_secret_focus,
+            github_activity_key_status: None,
+            github_activity_repository_status: None,
+            email_accounts,
+            email_credentials_present,
+            email_client_id_changed,
+            email_status,
+            email_connecting: false,
+            email_consent_open: false,
+            email_connect_focus: cx.focus_handle(),
+            email_consent_cancel_focus: cx.focus_handle(),
+            email_consent_continue_focus: cx.focus_handle(),
+            email_consent_body_focus: cx.focus_handle(),
+            email_consent_body_scroll: ScrollHandle::new(),
+            stock_market_symbol_status: None,
             ai_test_status: HashMap::new(),
             ai_testing: HashSet::new(),
+            analytics_secret_buffers: HashMap::new(),
+            analytics_secret_selections: HashMap::new(),
+            analytics_secret_focus,
+            analytics_test_status: HashMap::new(),
+            analytics_testing: HashSet::new(),
+            plausible_site_id_buf: initial_plausible_site_id,
+            plausible_site_id_selection: initial_plausible_site_id_len
+                ..initial_plausible_site_id_len,
+            plausible_site_id_focus: cx.focus_handle(),
+            social_id_buffers,
+            social_id_selections,
+            social_id_focus,
+            social_secret_buffers: HashMap::new(),
+            social_secret_selections: HashMap::new(),
+            social_secret_focus,
+            social_test_status: HashMap::new(),
+            social_testing: HashSet::new(),
             ai_revealed_emails: HashSet::new(),
             ai_identity_cache: HashMap::new(),
+            ai_auth_probe_cache: widgets::telemetry::AI_PROVIDERS
+                .iter()
+                .map(|meta| (meta.id, widgets::telemetry::ai_auth_probe(meta.id)))
+                .collect(),
             ai_identity_dirty: widgets::telemetry::AI_PROVIDERS
                 .iter()
                 .map(|meta| meta.id)
@@ -181,19 +362,18 @@ impl SettingsView {
             widget_card_animation_generation: 0,
             widget_card_animation_start: HashMap::new(),
             widget_card_drawer_heights: HashMap::new(),
-            last_rendered_page: if deep_link_widget.is_some() {
-                SettingsPage::Widgets
-            } else {
-                SettingsPage::Dock
-            },
+            last_rendered_page: initial_page,
             page_transition_generation: 0,
             page_slide_direction: 1.0,
             open_dropdown: None,
             startup_enabled,
             startup_status: startup_error.map(loc::t).unwrap_or_default(),
+            uri_protocol_registered,
+            uri_protocol_status: String::new(),
             scroll_handle,
             sidebar_scroll_handle: ScrollHandle::new(),
             scrollbar_drag: None,
+            sidebar_scrollbar_drag: None,
             highlight_row: deep_link_widget.map(|id| format!("widget-{id}")),
             scroll_anchor,
             save_error: None,
@@ -243,6 +423,9 @@ impl SettingsView {
             brush_picker_open: false,
             brush_picker_target: BrushPickerTarget::ThemeToken,
             brush_hex_focus: cx.focus_handle(),
+            widget_panel_focus: cx.focus_handle(),
+            brush_picker_focus: cx.focus_handle(),
+            overlay_return_focus: None,
             brush_mode: BrushMode::Solid,
             brush_hsv: Hsv::from(brush_color),
             brush_alpha: brush_color.a,
@@ -263,12 +446,21 @@ impl SettingsView {
             selected_display: None,
             island_drag_grab_offset: None,
         };
+        if tutorial_start.is_some() {
+            view.focus.focus(window);
+        }
         // Populate countries and the selected (or displayed default) country's
         // cities in the background; flags are bundled, so the picker needs no
         // network for images.
         view.refresh_weather_countries(cx);
         view.ensure_weather_cities_loaded(cx);
         view.ensure_prayer_cities_loaded(cx);
+        cx.on_blur(&view.stepper_edit_focus, window, |view, _, cx| {
+            if !view.commit_stepper_edit(cx) {
+                view.cancel_stepper_edit(cx);
+            }
+        })
+        .detach();
         // A dock context menu can switch profiles while this separate process is inactive.
         cx.observe_window_activation(window, Self::reload_on_activation)
             .detach();
@@ -315,6 +507,7 @@ impl SettingsView {
         }
         // Returning from an external CLI/OAuth sign-in is the only reliable moment to
         // re-read local account identity without polling. Refresh once per activation.
+        self.invalidate_ai_auth_probe_cache();
         if self.page == SettingsPage::AiAccounts {
             self.invalidate_ai_identity_cache();
             cx.notify();
@@ -358,8 +551,42 @@ impl SettingsView {
     }
 
     pub(crate) fn focused_text_field(&self, window: &Window) -> ActiveTextField {
+        if self.stepper_edit_focus.is_focused(window)
+            && let Some(edit) = self.stepper_edit.as_ref()
+        {
+            return ActiveTextField::Stepper(edit.id);
+        }
         if self.custom_theme_name_focus.is_focused(window) {
             return ActiveTextField::CustomThemeName;
+        }
+        if self.plausible_site_id_focus.is_focused(window) {
+            return ActiveTextField::PlausibleSiteId;
+        }
+        for (&provider_id, handle) in &self.widget_input_focus {
+            if handle.is_focused(window) {
+                return ActiveTextField::WidgetInput(provider_id);
+            }
+        }
+        if self.stock_market_secret_focus.is_focused(window) {
+            return ActiveTextField::StockMarketSecret;
+        }
+        if self.github_activity_secret_focus.is_focused(window) {
+            return ActiveTextField::GitHubActivitySecret;
+        }
+        for (&provider_id, handle) in &self.analytics_secret_focus {
+            if handle.is_focused(window) {
+                return ActiveTextField::AnalyticsSecret(provider_id);
+            }
+        }
+        for (&widget_id, handle) in &self.social_id_focus {
+            if handle.is_focused(window) {
+                return ActiveTextField::SocialId(widget_id);
+            }
+        }
+        for (&widget_id, handle) in &self.social_secret_focus {
+            if handle.is_focused(window) {
+                return ActiveTextField::SocialSecret(widget_id);
+            }
         }
         for (&provider_id, handle) in &self.widget_input_focus {
             if handle.is_focused(window) {
@@ -390,6 +617,67 @@ impl SettingsView {
                     .unwrap_or(len..len);
                 (text, sel)
             }
+            ActiveTextField::StockMarketSecret => (
+                self.stock_market_secret_buffer.as_str(),
+                self.stock_market_secret_selection.clone(),
+            ),
+            ActiveTextField::GitHubActivitySecret => (
+                self.github_activity_secret_buffer.as_str(),
+                self.github_activity_secret_selection.clone(),
+            ),
+            ActiveTextField::Stepper(id) => self
+                .stepper_edit
+                .as_ref()
+                .filter(|edit| edit.id == id)
+                .map_or(("", 0..0), |edit| {
+                    (edit.value.as_str(), edit.selection.clone())
+                }),
+            ActiveTextField::AnalyticsSecret(pid) => {
+                let text = self
+                    .analytics_secret_buffers
+                    .get(pid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let len = text.encode_utf16().count();
+                let sel = self
+                    .analytics_secret_selections
+                    .get(pid)
+                    .cloned()
+                    .unwrap_or(len..len);
+                (text, sel)
+            }
+            ActiveTextField::PlausibleSiteId => (
+                self.plausible_site_id_buf.as_str(),
+                self.plausible_site_id_selection.clone(),
+            ),
+            ActiveTextField::SocialId(wid) => {
+                let text = self
+                    .social_id_buffers
+                    .get(wid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let len = text.encode_utf16().count();
+                let sel = self
+                    .social_id_selections
+                    .get(wid)
+                    .cloned()
+                    .unwrap_or(len..len);
+                (text, sel)
+            }
+            ActiveTextField::SocialSecret(wid) => {
+                let text = self
+                    .social_secret_buffers
+                    .get(wid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let len = text.encode_utf16().count();
+                let sel = self
+                    .social_secret_selections
+                    .get(wid)
+                    .cloned()
+                    .unwrap_or(len..len);
+                (text, sel)
+            }
         }
     }
 
@@ -404,6 +692,26 @@ impl SettingsView {
             .chars()
             .filter(|ch| !matches!(ch, '\r' | '\n'))
             .collect();
+        if let ActiveTextField::Stepper(id) = field {
+            let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) else {
+                return;
+            };
+            let len = edit.value.encode_utf16().count();
+            let start = range.start.min(len);
+            let end = range.end.clamp(start, len);
+            let start_byte = Self::byte_index_for_utf16(&edit.value, start);
+            let end_byte = Self::byte_index_for_utf16(&edit.value, end);
+            let mut next = String::with_capacity(edit.value.len() + clean.len());
+            next.push_str(&edit.value[..start_byte]);
+            next.push_str(&clean);
+            next.push_str(&edit.value[end_byte..]);
+            if valid_stepper_buffer(&next, edit.min < 0) {
+                let cursor = start + clean.encode_utf16().count();
+                edit.value = next;
+                edit.selection = cursor..cursor;
+            }
+            return;
+        }
         let (buf, sel) = match field {
             ActiveTextField::Search => (&mut self.search_text, &mut self.search_selection),
             ActiveTextField::CustomThemeName => (
@@ -414,6 +722,40 @@ impl SettingsView {
                 let buf = self.widget_input_buffers.entry(pid).or_default();
                 let len = buf.encode_utf16().count();
                 let sel = self.widget_input_selections.entry(pid).or_insert(len..len);
+                (buf, sel)
+            }
+            ActiveTextField::StockMarketSecret => (
+                &mut self.stock_market_secret_buffer,
+                &mut self.stock_market_secret_selection,
+            ),
+            ActiveTextField::GitHubActivitySecret => (
+                &mut self.github_activity_secret_buffer,
+                &mut self.github_activity_secret_selection,
+            ),
+            ActiveTextField::Stepper(_) => return,
+            ActiveTextField::AnalyticsSecret(pid) => {
+                let buf = self.analytics_secret_buffers.entry(pid).or_default();
+                let len = buf.encode_utf16().count();
+                let sel = self
+                    .analytics_secret_selections
+                    .entry(pid)
+                    .or_insert(len..len);
+                (buf, sel)
+            }
+            ActiveTextField::PlausibleSiteId => (
+                &mut self.plausible_site_id_buf,
+                &mut self.plausible_site_id_selection,
+            ),
+            ActiveTextField::SocialId(wid) => {
+                let buf = self.social_id_buffers.entry(wid).or_default();
+                let len = buf.encode_utf16().count();
+                let sel = self.social_id_selections.entry(wid).or_insert(len..len);
+                (buf, sel)
+            }
+            ActiveTextField::SocialSecret(wid) => {
+                let buf = self.social_secret_buffers.entry(wid).or_default();
+                let len = buf.encode_utf16().count();
+                let sel = self.social_secret_selections.entry(wid).or_insert(len..len);
                 (buf, sel)
             }
         };
@@ -428,13 +770,81 @@ impl SettingsView {
         next.push_str(&clean);
         next.push_str(&buf[end_byte..]);
 
+        if field == ActiveTextField::StockMarketSecret && next.len() > 4096 {
+            self.stock_market_key_status = Some(loc::t("StockMarketApiKeyTooLong"));
+            return;
+        }
+        if field == ActiveTextField::GitHubActivitySecret && next.len() > 4096 {
+            self.github_activity_key_status = Some(loc::t("GitHubActivityTokenTooLong"));
+            return;
+        }
+
         let cursor = start + clean.encode_utf16().count();
         *buf = next;
         *sel = cursor..cursor;
+        if field == ActiveTextField::StockMarketSecret {
+            self.stock_market_key_status = None;
+        }
+        if field == ActiveTextField::GitHubActivitySecret {
+            self.github_activity_key_status = None;
+        }
         if field == ActiveTextField::Search {
             // Any edit means the user is searching again; the previous jump marker is stale.
             self.highlight_row = None;
             self.scroll_anchor = None;
+        }
+    }
+
+    pub(crate) fn begin_stepper_edit(
+        &mut self,
+        mut edit: StepperEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stepper_edit.is_some() && !self.commit_stepper_edit(cx) {
+            return;
+        }
+        let bounds = (edit.min.min(edit.max), edit.min.max(edit.max));
+        let len = edit.value.encode_utf16().count();
+        edit.selection = 0..len;
+        edit.min = bounds.0;
+        edit.max = bounds.1;
+        self.stepper_edit = Some(edit);
+        self.end_stepper_repeat(cx);
+        self.stepper_edit_focus.focus(window);
+        cx.notify();
+    }
+
+    pub(crate) fn commit_stepper_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.stepper_edit.take() else {
+            return true;
+        };
+        if edit.value.is_empty() || edit.value == "-" {
+            cx.notify();
+            return true;
+        }
+        let Some(value) = parse_stepper_value(&edit.value, edit.min, edit.max) else {
+            self.stepper_edit = Some(edit);
+            cx.notify();
+            return false;
+        };
+        let current = (edit.read)(&self.settings);
+        (edit.write)(&mut self.settings, value);
+        if value != current {
+            self.auto_save(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_stepper_edit(&mut self, cx: &mut Context<Self>) {
+        self.stepper_edit = None;
+        cx.notify();
+    }
+
+    pub(crate) fn finish_stepper_edit(&mut self, cx: &mut Context<Self>) {
+        if !self.commit_stepper_edit(cx) {
+            self.cancel_stepper_edit(cx);
         }
     }
 
@@ -463,10 +873,65 @@ impl SettingsView {
                     ActiveTextField::WidgetInput(pid) => {
                         self.widget_input_selections.insert(pid, 0..len);
                     }
+                    ActiveTextField::Stepper(id) => {
+                        if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id)
+                        {
+                            edit.selection = 0..len;
+                        }
+                    }
+                    ActiveTextField::StockMarketSecret => {
+                        self.stock_market_secret_selection = 0..len;
+                    }
+                    ActiveTextField::GitHubActivitySecret => {
+                        self.github_activity_secret_selection = 0..len;
+                    }
+                    ActiveTextField::AnalyticsSecret(pid) => {
+                        self.analytics_secret_selections.insert(pid, 0..len);
+                    }
+                    ActiveTextField::PlausibleSiteId => {
+                        self.plausible_site_id_selection = 0..len;
+                    }
+                    ActiveTextField::SocialId(wid) => {
+                        self.social_id_selections.insert(wid, 0..len);
+                    }
+                    ActiveTextField::SocialSecret(wid) => {
+                        self.social_secret_selections.insert(wid, 0..len);
+                    }
                 }
                 cx.notify();
                 return true;
             }
+        }
+        if let ActiveTextField::Stepper(id) = field
+            && matches!(key, "left" | "right" | "home" | "end")
+        {
+            if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) {
+                let len = edit.value.encode_utf16().count();
+                let selection = edit.selection.clone();
+                let cursor = match key {
+                    "left" if selection.start != selection.end => selection.start,
+                    "left" => selection.start.saturating_sub(1),
+                    "right" if selection.start != selection.end => selection.end,
+                    "right" => selection.end.saturating_add(1).min(len),
+                    "home" => 0,
+                    "end" => len,
+                    _ => selection.end,
+                };
+                edit.selection = if event.keystroke.modifiers.shift {
+                    let anchor = if selection.start == selection.end {
+                        selection.start
+                    } else if cursor < selection.start {
+                        selection.end
+                    } else {
+                        selection.start
+                    };
+                    anchor.min(cursor)..anchor.max(cursor)
+                } else {
+                    cursor..cursor
+                };
+            }
+            cx.notify();
+            return true;
         }
         match key {
             "backspace" => {
@@ -577,11 +1042,29 @@ impl SettingsView {
         }
     }
 
+    /// Restores keyboard focus to the control that opened an overlay, falling back
+    /// to the Settings root when no prior handle was captured.
+    pub(crate) fn restore_overlay_focus(&mut self, window: &mut Window) {
+        if let Some(previous) = self.overlay_return_focus.take() {
+            previous.focus(window);
+        } else {
+            self.focus.focus(window);
+        }
+    }
+
+    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.brush_picker_open {
+            self.brush_picker_open = false;
+            self.restore_overlay_focus(window);
+            cx.notify();
+        }
+    }
+
     /// `WidgetPanelHost`: Escape/focus return plus 300 ms suppress after close.
     pub(crate) fn close_widget_panel(&mut self, window: &mut Window) {
         if self.widget_panel.take().is_some() {
             self.panel_opened_at = Some(Instant::now());
-            self.focus.focus(window);
+            self.restore_overlay_focus(window);
         }
     }
 
@@ -621,6 +1104,9 @@ impl SettingsView {
         write: std::rc::Rc<StepperWrite>,
         cx: &mut Context<Self>,
     ) {
+        if self.stepper_edit.is_some() && !self.commit_stepper_edit(cx) {
+            return;
+        }
         let delta = crate::ui::components::step_amount(base_step, kind) * direction.signum();
         // Replacing the generation cancels any prior hold; dropping the task stops its timer.
         self.stepper_repeat_generation = self.stepper_repeat_generation.wrapping_add(1);
@@ -808,6 +1294,7 @@ impl SettingsView {
             || self.settings.language != saved.language;
         let prayer_changed = self.settings.prayer_country != saved.prayer_country
             || self.settings.active_profile != saved.active_profile;
+        let persisted_changed = self.saved_settings != saved;
         let settings_changed = self.settings != saved;
         self.saved_settings = saved.clone();
         self.settings = saved;
@@ -823,7 +1310,9 @@ impl SettingsView {
             self.ensure_prayer_cities_loaded(cx);
         }
         self.save_error = None;
-        notify_docks_reload();
+        if replaced || persisted_changed {
+            notify_docks_reload();
+        }
         cx.notify();
     }
 
@@ -863,6 +1352,7 @@ impl SettingsView {
                 },
                 FlyoutBlock::IconBar {
                     buttons: vec![(2, loc::t("Reset"), 0xE72C, false)],
+                    columns: 4,
                 },
             ],
         };
@@ -903,6 +1393,9 @@ impl SettingsView {
                 .bg(rgba(0x9900_0000))
                 .child(
                     div()
+                        .id("widget-panel-card")
+                        .track_focus(&self.widget_panel_focus)
+                        .tab_group()
                         .w(px(460.0))
                         .max_w_full()
                         .p(px(18.0))
@@ -954,6 +1447,21 @@ mod tests {
     use settings::DockAppGroup;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn stepper_editor_accepts_integer_input_and_clamps_on_commit() {
+        assert!(valid_stepper_buffer("", false));
+        assert!(valid_stepper_buffer("-", true));
+        assert!(valid_stepper_buffer("-2147483648", true));
+        assert!(!valid_stepper_buffer("-1", false));
+        assert!(!valid_stepper_buffer("1.5", false));
+        assert!(!valid_stepper_buffer("--1", true));
+        assert!(!valid_stepper_buffer("2147483648", false));
+        assert_eq!(parse_stepper_value("25", 1, 10), Some(10));
+        assert_eq!(parse_stepper_value("-5", 0, 10), Some(0));
+        assert_eq!(parse_stepper_value("-", 0, 10), None);
+        assert_eq!(parse_stepper_value("", 0, 10), None);
+    }
 
     #[test]
     fn opening_settings_with_empty_weather_city_does_not_request_location() {

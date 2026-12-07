@@ -1231,6 +1231,145 @@ impl DcompEngine {
                     }
                 };
 
+            if let (Some(stats), Some(stats_layout)) = (r.stats, layout.notch_stats.as_ref()) {
+                let fmt_metric_label =
+                    self.cached_text_format(design::fonts::scaled_size(12.0), false, 1)?;
+                let fmt_metric_value =
+                    self.cached_text_format(design::fonts::scaled_size(22.0), true, 1)?;
+                let fmt_process_name =
+                    self.cached_text_format(design::fonts::scaled_size(13.0), false, 1)?;
+                let fmt_process_value =
+                    self.cached_text_format(design::fonts::scaled_size(12.0), true, 2)?;
+                let tile_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.elevated.0, pal.elevated.1, pal.elevated.2, 0.96),
+                    None,
+                )?;
+                let track_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.hover.0, pal.hover.1, pal.hover.2, 0.92),
+                    None,
+                )?;
+
+                for (metric, metric_layout) in stats.metrics.iter().zip(&stats_layout.metrics) {
+                    let tile = local(metric_layout.tile);
+                    dc.FillRoundedRectangle(&rounded(tile, 8.0), &tile_brush);
+                    draw_text(
+                        &metric.label,
+                        &fmt_metric_label,
+                        local(metric_layout.label),
+                        &s_brush,
+                    );
+                    draw_text(
+                        &metric.value,
+                        &fmt_metric_value,
+                        local(metric_layout.value),
+                        &p_brush,
+                    );
+                    if let Some(bar_rect) = metric_layout.bar {
+                        let bar = local(bar_rect);
+                        let radius = ((bar.bottom - bar.top) * 0.5).max(1.0);
+                        dc.FillRoundedRectangle(&rounded(bar, radius), &track_brush);
+                        if let Some(ratio) = metric.ratio.filter(|value| value.is_finite()) {
+                            let color = match metric.kind {
+                                crate::widgets::IslandStatsMetricKind::Cpu
+                                | crate::widgets::IslandStatsMetricKind::Gpu => pal.widget_blue,
+                                crate::widgets::IslandStatsMetricKind::Memory => pal.widget_accent,
+                                crate::widgets::IslandStatsMetricKind::GpuTemperature => {
+                                    pal.widget_accent
+                                }
+                            };
+                            let fill_width = (bar.right - bar.left) * ratio.clamp(0.0, 1.0);
+                            if fill_width >= 1.0 {
+                                let fill = dc.CreateSolidColorBrush(
+                                    &color_rgba(color.0, color.1, color.2, 0.96),
+                                    None,
+                                )?;
+                                dc.FillRoundedRectangle(
+                                    &rounded(
+                                        D2D_RECT_F {
+                                            right: (bar.left + fill_width).min(bar.right),
+                                            ..bar
+                                        },
+                                        radius,
+                                    ),
+                                    &fill,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                draw_text(
+                    &stats.processes_title,
+                    &fmt_metric_label,
+                    local(stats_layout.processes_title),
+                    &s_brush,
+                );
+                draw_text(
+                    &stats.process_memory_label,
+                    &fmt_metric_label,
+                    local(stats_layout.process_memory_label),
+                    &s_brush,
+                );
+                if let crate::widgets::IslandStatsProcesses::Ready(processes) = &stats.processes {
+                    for (process, process_layout) in
+                        processes.iter().zip(&stats_layout.processes)
+                    {
+                        draw_text(
+                            &process.name,
+                            &fmt_process_name,
+                            local(process_layout.name),
+                            &p_brush,
+                        );
+                        draw_text(
+                            &process.value,
+                            &fmt_process_value,
+                            local(process_layout.value),
+                            &p_brush,
+                        );
+                        let bar = local(process_layout.bar);
+                        let radius = ((bar.bottom - bar.top) * 0.5).max(1.0);
+                        dc.FillRoundedRectangle(&rounded(bar, radius), &track_brush);
+                        if let Some(ratio) = process.ratio.filter(|value| value.is_finite()) {
+                            let fill_width = (bar.right - bar.left) * ratio.clamp(0.0, 1.0);
+                            if fill_width >= 1.0 {
+                                let fill = dc.CreateSolidColorBrush(
+                                    &color_rgba(pal.widget_blue.0, pal.widget_blue.1, pal.widget_blue.2, 0.96),
+                                    None,
+                                )?;
+                                dc.FillRoundedRectangle(
+                                    &rounded(
+                                        D2D_RECT_F {
+                                            right: (bar.left + fill_width).min(bar.right),
+                                            ..bar
+                                        },
+                                        radius,
+                                    ),
+                                    &fill,
+                                );
+                            }
+                        }
+                    }
+                } else if let Some(message) = stats.process_status_message.as_deref() {
+                    draw_text(
+                        message,
+                        &fmt_process_name,
+                        local(stats_layout.empty_message),
+                        &s_brush,
+                    );
+                }
+
+                if let Some(thumb) = stats_layout.scroll_thumb {
+                    let thumb = local(thumb);
+                    let brush = dc.CreateSolidColorBrush(
+                        &color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.92),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(&rounded(thumb, 1.5), &brush);
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
+
             if let (Some(media), Some(media_layout)) = (r.media, layout.media.as_ref()) {
                 // 1. Left rounded album artwork (SMTC cover pixels or cached art file).
                 let art_rc = local(media_layout.artwork);

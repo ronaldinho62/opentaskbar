@@ -73,6 +73,36 @@ pub(crate) const WM_APP_INPUT_REGION: u32 = WM_APP + 0x2B;
 pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
 /// The window picker activated another app; re-read the external foreground.
 pub(crate) const WM_APP_EXTERNAL_FOREGROUND: u32 = WM_APP + 0x2C;
+/// An external Command Palette / CLI invocation delivered a validated command via `WM_COPYDATA`.
+pub(crate) const WM_APP_EXTERNAL_COMMAND: u32 = WM_APP + 0x2D;
+
+const MAX_PENDING_EXTERNAL_COMMANDS: usize = 16;
+
+static PENDING_EXTERNAL_COMMANDS: Mutex<
+    std::collections::VecDeque<opentaskbar_core::external_command::ExternalCommand>,
+> = Mutex::new(std::collections::VecDeque::new());
+
+/// Enqueues a validated external command delivered over `WM_COPYDATA` (bounded to avoid flood).
+pub(crate) fn enqueue_external_command(
+    command: opentaskbar_core::external_command::ExternalCommand,
+) {
+    let mut queue = PENDING_EXTERNAL_COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if queue.len() >= MAX_PENDING_EXTERNAL_COMMANDS {
+        queue.pop_front();
+    }
+    queue.push_back(command);
+}
+
+/// Drains queued external commands on the dock UI thread in FIFO order.
+pub(crate) fn drain_external_commands() -> Vec<opentaskbar_core::external_command::ExternalCommand>
+{
+    let mut queue = PENDING_EXTERNAL_COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    queue.drain(..).collect()
+}
 pub(crate) const VOLUME_KEY_MUTE: usize = 0;
 pub(crate) const VOLUME_KEY_UP: usize = 1;
 pub(crate) const VOLUME_KEY_DOWN: usize = 2;
@@ -1095,7 +1125,7 @@ impl Drop for DockUiComGuard {
     }
 }
 
-pub fn run(mut settings: DockSettings) {
+pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
     let _com_guard = DockUiComGuard::init();
 
     let class_name = wide("OpenTaskBarDock");
@@ -1152,6 +1182,7 @@ pub fn run(mut settings: DockSettings) {
         let startup_t0 = Instant::now();
         super::autohide::reset_hidden_dock_count();
         window_picker::set_picker_enabled(settings.previews_enabled);
+        crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
         if tray::import_promoted_tray_icons(&mut settings) {
@@ -1231,11 +1262,16 @@ pub fn run(mut settings: DockSettings) {
             } else {
                 std::ptr::null()
             };
+            let window_title = if is_main {
+                wide("OpenTaskBar")
+            } else {
+                wide("OpenTaskBar (Secondary)")
+            };
             let hwnd = unsafe {
                 CreateWindowExW(
                     ex_style,
                     class_name.as_ptr(),
-                    wide("OpenTaskBar").as_ptr(),
+                    window_title.as_ptr(),
                     WS_POPUP,
                     rect.0,
                     rect.1,
@@ -1303,6 +1339,7 @@ pub fn run(mut settings: DockSettings) {
                 Ok(mut state) => {
                     state.settings_baseline.clone_from(&settings_baseline);
                     state.settings_unreadable = settings_unreadable;
+                    state.sync_clipboard_history_listener();
                     let strip_px = state.effective.reserved_strip_px(&settings, state.dpi);
                     let main_desired_total_px = if is_main { strip_px } else { 0 };
                     if light_strip && !auto_hide {
@@ -1348,26 +1385,34 @@ pub fn run(mut settings: DockSettings) {
                         let reason = "secondary-mirror-dock";
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
                         if registered != 0 {
-                            let edge =
-                                layout::appbar_position_flags(layout::effective_edge(&settings));
-                            // A bottom dock reserves only its visible bar: the
-                            // window is taller to fit tooltips and magnification.
-                            let top = if layout::effective_edge(&settings) == DockEdge::Bottom {
-                                (rect.1 + rect.3 - strip_px).max(rect.1)
+                            let edge_kind = layout::effective_edge(&settings);
+                            let edge = layout::appbar_position_flags(edge_kind);
+                            // A bottom mirror dock reserves the full bottom edge of
+                            // its monitor (matching `sync_monitor_appbar`), not just
+                            // the centered pill window width.
+                            let requested = if edge_kind == DockEdge::Bottom {
+                                RECT {
+                                    left: state.monitor.left,
+                                    top: (state.monitor.bottom - strip_px).max(state.monitor.top),
+                                    right: state.monitor.right,
+                                    bottom: state.monitor.bottom,
+                                }
                             } else {
-                                rect.1
+                                RECT {
+                                    left: rect.0,
+                                    top: rect.1,
+                                    right: rect.0 + rect.2,
+                                    bottom: rect.1 + rect.3,
+                                }
                             };
-                            let requested = RECT {
-                                left: rect.0,
-                                top,
-                                right: rect.0 + rect.2,
-                                bottom: rect.1 + rect.3,
-                            };
-                            opentaskbar_shell::appbar::set_position_pinned(
+                            let committed = opentaskbar_shell::appbar::set_position_pinned(
                                 hwnd_val, edge, requested, reason,
                             );
                             state.appbar_registered = true;
                             state.appbar_reason = reason;
+                            if committed.is_some() {
+                                state.last_monitor_appbar = Some((edge, requested));
+                            }
                         }
                     } else if is_main && !monitor_is_primary && !auto_hide {
                         // Main dock placed on a non-primary target display: reserve a
@@ -1398,11 +1443,14 @@ pub fn run(mut settings: DockSettings) {
                                     bottom: state.monitor.bottom,
                                 },
                             };
-                            opentaskbar_shell::appbar::set_position_pinned(
+                            let committed = opentaskbar_shell::appbar::set_position_pinned(
                                 hwnd_val, edge, requested, reason,
                             );
                             state.appbar_registered = true;
                             state.appbar_reason = reason;
+                            if committed.is_some() {
+                                state.last_monitor_appbar = Some((edge, requested));
+                            }
                         }
                     }
                     state.power_notify = power_notify;
@@ -1419,6 +1467,9 @@ pub fn run(mut settings: DockSettings) {
                             ));
                         })
                         .ok();
+                    }
+                    if is_main {
+                        state.sync_standalone_appbar(main_desired_total_px);
                     }
                     state.sync_window_close_timer();
                     let ptr = Box::into_raw(Box::new(state));
@@ -1472,6 +1523,10 @@ pub fn run(mut settings: DockSettings) {
         if created.is_empty() {
             opentaskbar_core::log::error("No dock windows could be created.");
             break;
+        }
+
+        if let Some(step) = getting_started_step.take() {
+            settings_ui::spawn_getting_started_window(step);
         }
 
         win32::trim_working_set();

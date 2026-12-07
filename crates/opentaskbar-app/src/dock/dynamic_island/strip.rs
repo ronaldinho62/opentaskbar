@@ -124,6 +124,16 @@ pub fn group_position(groups: &[Vec<usize>], widget_index: usize) -> Option<(usi
     })
 }
 
+/// Finds the packed page and slot for a widget id retained while details are expanded.
+pub fn widget_focus_position(
+    page_ids: &[String],
+    groups: &[Vec<usize>],
+    widget_id: &str,
+) -> Option<(usize, usize)> {
+    let index = page_ids.iter().position(|id| id == widget_id)?;
+    group_position(groups, index)
+}
+
 /// `Strip` layout: greedily packs widgets side by side into pages whose content
 /// (chip widths plus `gap` between neighbours) fits `max_content_dips`. A widget
 /// wider than the budget gets a page of its own. Never returns an empty page.

@@ -316,6 +316,42 @@ pub fn widget_fit_scale(pill_h_dips: f32) -> f32 {
     crate::dock::layout::small_dock_factor(pill_h_dips)
 }
 
+/// 5-level contribution/submission heatmap palette shared by Dock chips, Flyouts, and Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeatmapPalette {
+    /// GitHub contribution greens (dark `#0e4429` -> `#39d353`, light `#9be9a8` -> `#216e39`).
+    GitHubGreen,
+    /// LeetCode warm amber/orange (dark `#5c3411` -> `#ffb830`, light equivalents).
+    LeetCodeAmber,
+}
+
+impl HeatmapPalette {
+    /// Returns `(rgb, alpha)` for intensity level `0..=4` under the active dark/light mode.
+    #[must_use]
+    pub const fn level_rgba(self, level: u8, is_dark: bool) -> (Rgb, f32) {
+        match (self, is_dark, level) {
+            (_, true, 0) => ((0x21, 0x26, 0x2d), 0.72),
+            (_, false, 0) => ((0xeb, 0xed, 0xf0), 0.92),
+            (Self::GitHubGreen, true, 1) => ((0x0e, 0x44, 0x29), 1.0),
+            (Self::GitHubGreen, true, 2) => ((0x00, 0x6d, 0x32), 1.0),
+            (Self::GitHubGreen, true, 3) => ((0x26, 0xa6, 0x41), 1.0),
+            (Self::GitHubGreen, true, _) => ((0x39, 0xd3, 0x53), 1.0),
+            (Self::GitHubGreen, false, 1) => ((0x9b, 0xe9, 0xa8), 1.0),
+            (Self::GitHubGreen, false, 2) => ((0x40, 0xc4, 0x63), 1.0),
+            (Self::GitHubGreen, false, 3) => ((0x30, 0xa1, 0x4e), 1.0),
+            (Self::GitHubGreen, false, _) => ((0x21, 0x6e, 0x39), 1.0),
+            (Self::LeetCodeAmber, true, 1) => ((0x5c, 0x34, 0x11), 1.0),
+            (Self::LeetCodeAmber, true, 2) => ((0x94, 0x52, 0x18), 1.0),
+            (Self::LeetCodeAmber, true, 3) => ((0xd9, 0x82, 0x1f), 1.0),
+            (Self::LeetCodeAmber, true, _) => ((0xff, 0xb8, 0x30), 1.0),
+            (Self::LeetCodeAmber, false, 1) => ((0xfe, 0xe2, 0xb3), 1.0),
+            (Self::LeetCodeAmber, false, 2) => ((0xfd, 0xba, 0x4d), 1.0),
+            (Self::LeetCodeAmber, false, 3) => ((0xe8, 0x88, 0x12), 1.0),
+            (Self::LeetCodeAmber, false, _) => ((0xb4, 0x53, 0x09), 1.0),
+        }
+    }
+}
+
 /// Convert a provider's consumed quota into the remaining presentation ratio.
 pub fn remaining_quota_ratio(used: f32) -> f32 {
     opentaskbar_widgets::telemetry::remaining_quota_ratio(used)

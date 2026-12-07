@@ -3003,8 +3003,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentaskbar-app"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
+ "base64",
  "cc",
  "embed-resource",
  "gpui",
@@ -3025,16 +3026,17 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-core"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-normalization",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "opentaskbar-platform"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
  "image",
  "opentaskbar-core",
@@ -3044,12 +3046,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "windows 0.62.2",
+ "windows-future 0.3.2",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "opentaskbar-shell"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
  "cc",
  "opentaskbar-core",
@@ -3059,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-widgets"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
  "image",
  "opentaskbar-core",
@@ -3073,7 +3076,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-xtask"
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 dependencies = [
  "cc",
  "dunce",
@@ -4970,6 +4973,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-properties"

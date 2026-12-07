@@ -40,8 +40,8 @@ the dock.
 
 The base MSI uses English dialogs. Each release also contains small language
 transforms (`.mst`), one for every other app locale: `de-DE`, `es-ES`, `fr-FR`,
-`it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `tr-TR`, `uk-UA`
-and `zh-CN`. A transform is only a few tens of kilobytes; it changes the wizard
+`it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `tr-TR`, `uk-UA`,
+`zh-CN` and `zh-TW`. A transform is only a few tens of kilobytes; it changes the wizard
 text without duplicating the 24 MB executable.
 
 Apply one at install time, next to the MSI:

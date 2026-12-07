@@ -2,6 +2,43 @@
 #![allow(clippy::unreadable_literal)]
 use crate::ui::components::*;
 
+struct SidebarTooltip {
+    label: SharedString,
+    background: u32,
+    foreground: u32,
+    border: u32,
+}
+
+struct ButtonConfig {
+    variant: ButtonVariant,
+    enabled: bool,
+    size: ButtonSize,
+    focus_handle: Option<gpui::FocusHandle>,
+    focused: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SidebarNavState {
+    pub count_badge: Option<String>,
+    pub active: bool,
+    pub icon_only: bool,
+}
+
+impl Render for SidebarTooltip {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgba(self.border))
+            .bg(rgba(self.background))
+            .text_size(px(fonts::scaled_size(12.0)))
+            .text_color(rgba(self.foreground))
+            .child(self.label.clone())
+    }
+}
+
 /// Desktop toggle with a 36x20 track and a larger interactive target.
 pub fn ios_switch(
     id: impl Into<gpui::ElementId>,
@@ -92,32 +129,122 @@ pub fn button_with_state(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let metrics = ButtonSize::Default.metrics();
-    let colors = button_colors(theme, variant);
+    button_with_metrics(
+        id,
+        theme,
+        label,
+        ButtonConfig {
+            variant,
+            enabled,
+            size: ButtonSize::Default,
+            focus_handle: None,
+            focused: false,
+        },
+        on_click,
+    )
+}
+
+/// Standard-size button that tracks an external focus handle (dialogs and tours).
+pub fn button_with_focus(
+    id: impl Into<gpui::ElementId>,
+    theme: &UiTheme,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+    focus_handle: gpui::FocusHandle,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    button_with_metrics(
+        id,
+        theme,
+        label,
+        ButtonConfig {
+            variant,
+            enabled,
+            size: ButtonSize::Default,
+            focus_handle: Some(focus_handle),
+            focused: false,
+        },
+        on_click,
+    )
+}
+
+/// Full-width dialog button whose focus ring follows the owning dialog's keyboard focus.
+pub fn dialog_button(
+    id: impl Into<gpui::ElementId>,
+    theme: &UiTheme,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    focus_handle: gpui::FocusHandle,
+    focused: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    button_with_metrics(
+        id,
+        theme,
+        label,
+        ButtonConfig {
+            variant,
+            enabled: true,
+            size: ButtonSize::Dialog,
+            focus_handle: Some(focus_handle),
+            focused,
+        },
+        on_click,
+    )
+}
+
+fn button_with_metrics(
+    id: impl Into<gpui::ElementId>,
+    theme: &UiTheme,
+    label: impl Into<SharedString>,
+    config: ButtonConfig,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let metrics = config.size.metrics();
+    let colors = button_colors(theme, config.variant);
 
     let theme_copy = *theme;
-    div()
-        .id(id)
-        .min_h(px(CONTROL_HEIGHT))
+    let mut button = div().id(id).min_h(px(CONTROL_HEIGHT));
+    if let Some(focus_handle) = config.focus_handle {
+        button = button.track_focus(&focus_handle);
+    }
+    button
         .px(px(metrics.px))
         .py(px(metrics.py))
         .rounded(px(metrics.radius))
         .bg(rgba(colors.bg))
         .border_1()
-        .border_color(rgba(colors.border))
+        .border_color(rgba(if config.focused {
+            theme_copy.focus_indicator
+        } else {
+            colors.border
+        }))
+        .when(
+            config.size == ButtonSize::Dialog && config.focused,
+            gpui::Styled::border_2,
+        )
+        .when_some(metrics.min_height(), |button, height| {
+            button.min_h(px(height))
+        })
         .text_size(px(fonts::scaled_size(metrics.font_size)))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgba(colors.fg))
         .flex_shrink_0()
-        .when(!enabled, |b| b.opacity(DISABLED_OPACITY).cursor_default())
-        .when(enabled, move |b| {
+        .when(config.size == ButtonSize::Dialog, |button| {
+            button.w_full().flex().items_center().justify_center()
+        })
+        .when(!config.enabled, |b| {
+            b.opacity(DISABLED_OPACITY).cursor_default()
+        })
+        .when(config.enabled, move |b| {
             apply_focus_ring(
                 b.cursor_pointer().tab_index(0),
                 &theme_copy,
                 FocusPolicy::FocusVisible,
             )
             .hover(move |s| s.bg(rgba(colors.hover_bg)))
-            .active(move |s| match variant {
+            .active(move |s| match config.variant {
                 ButtonVariant::Primary => s.bg(rgba(colors.pressed_bg)),
                 _ => s.opacity(BUTTON_ACTIVE_OPACITY),
             })
@@ -586,6 +713,15 @@ fn stepper_shell(
     minus: impl IntoElement,
     plus: impl IntoElement,
 ) -> Div {
+    stepper_shell_content(theme, div().child(value_text.into()), minus, plus)
+}
+
+fn stepper_shell_content(
+    theme: &UiTheme,
+    value: impl IntoElement,
+    minus: impl IntoElement,
+    plus: impl IntoElement,
+) -> Div {
     div()
         .min_w(px(CONTROL_RAIL_WIDTH))
         .h(px(CONTROL_HEIGHT))
@@ -611,7 +747,7 @@ fn stepper_shell(
                 .text_size(px(fonts::scaled_size(11.5)))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgba(theme.text_primary))
-                .child(value_text.into()),
+                .child(value),
         )
         .child(plus)
 }
@@ -625,7 +761,7 @@ pub fn hold_stepper(
     id_minus: impl Into<gpui::ElementId>,
     id_plus: impl Into<gpui::ElementId>,
     theme: &UiTheme,
-    value_text: impl Into<SharedString>,
+    value_text: impl IntoElement,
     on_minus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
     on_plus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
     on_release: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -633,7 +769,7 @@ pub fn hold_stepper(
     let on_minus: std::rc::Rc<StepHandler> = std::rc::Rc::new(on_minus);
     let on_plus: std::rc::Rc<StepHandler> = std::rc::Rc::new(on_plus);
     let on_release: std::rc::Rc<StepReleaseHandler> = std::rc::Rc::new(on_release);
-    stepper_shell(
+    stepper_shell_content(
         theme,
         value_text,
         hold_stepper_button(
@@ -720,12 +856,17 @@ fn hold_stepper_button(
 pub fn sidebar_nav_item(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,
-    _glyph: &'static str,
+    glyph: &'static str,
     label: impl Into<SharedString>,
-    count_badge: Option<String>,
-    active: bool,
+    state: SidebarNavState,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
+    let label = label.into();
+    let SidebarNavState {
+        count_badge,
+        active,
+        icon_only,
+    } = state;
     let bg = if active {
         theme.surface_muted
     } else {
@@ -756,6 +897,13 @@ pub fn sidebar_nav_item(
             .border_1()
             .border_color(rgba(0))
             .bg(rgba(bg))
+            .when(icon_only, |item| {
+                item.w(px(40.0))
+                    .h(px(40.0))
+                    .min_h(px(40.0))
+                    .px(px(0.0))
+                    .justify_center()
+            })
             .tab_index(0),
         theme,
         FocusPolicy::FocusVisible,
@@ -768,29 +916,50 @@ pub fn sidebar_nav_item(
         div()
             .flex()
             .items_center()
-            .gap(px(9.0))
+            .gap(px(if icon_only { 0.0 } else { 9.0 }))
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(fonts::scaled_size(13.0)))
-                    .font_weight(if active {
-                        gpui::FontWeight::SEMIBOLD
-                    } else {
-                        gpui::FontWeight::MEDIUM
-                    })
-                    .text_color(rgba(fg))
-                    .child(label.into()),
-            ),
+            .child(icon_glyph(glyph, 16.0, fg))
+            .when(!icon_only, |item| {
+                item.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fonts::scaled_size(13.0)))
+                        .font_weight(if active {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::MEDIUM
+                        })
+                        .text_color(rgba(fg))
+                        .child(label.clone()),
+                )
+            }),
     );
 
-    if let Some(cnt) = count_badge {
+    // The full label stays reachable on hover in both layouts: localized names can
+    // be ellipsized in the expanded sidebar just as they are hidden in the icon rail.
+    {
+        let tooltip_label = label.clone();
+        let background = theme.surface;
+        let foreground = theme.text_primary;
+        let border = theme.border;
+        row = row.tooltip(move |_, cx| {
+            cx.new(|_| SidebarTooltip {
+                label: tooltip_label.clone(),
+                background,
+                foreground,
+                border,
+            })
+            .into()
+        });
+    }
+
+    if let Some(cnt) = count_badge.filter(|_| !icon_only) {
         row = row.child(badge(theme, cnt, active));
     }
     row

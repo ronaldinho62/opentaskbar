@@ -6,6 +6,33 @@
 #![allow(clippy::cast_lossless)]
 use crate::ui::flyout::*;
 
+/// Minimum and maximum logical width bounds (DIP) for adaptive flyout sizing.
+///
+/// Small flyouts (e.g. 280–360 DIP) keep their requested compact width while
+/// richer detail flyouts (440 DIP financial/developer/email views and custom
+/// widgets up to 640 DIP) expand without being needlessly squeezed to 380 DIP,
+/// always clamped inside the target monitor's usable work area.
+pub const FLYOUT_MIN_WIDTH_DIPS: f32 = 240.0;
+pub const FLYOUT_MAX_WIDTH_DIPS: f32 = 640.0;
+
+/// Resolves the physical width (px) for a flyout from its requested logical
+/// width, monitor work-area width (minus margins), and monitor DPI.
+#[must_use]
+pub fn resolve_flyout_width_px(preferred_dips: f32, work_w_px: i32, dpi: f32) -> i32 {
+    let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi.max(0.5)
+    } else {
+        1.0
+    };
+    let clamped_dips = if preferred_dips.is_finite() {
+        preferred_dips.clamp(FLYOUT_MIN_WIDTH_DIPS, FLYOUT_MAX_WIDTH_DIPS)
+    } else {
+        FLYOUT_MIN_WIDTH_DIPS
+    };
+    let wanted_px = (clamped_dips * safe_dpi).round() as i32;
+    wanted_px.min(work_w_px.max(1)).max(1)
+}
+
 /// Largest flyout height (physical px) that keeps the whole popup, including its
 /// bottom controls, inside the work area `work` (inset by `margin`). An anchored
 /// popup only gets the room on its own side of the anchor, but never less than a
@@ -219,6 +246,34 @@ pub fn show_flyout_interactive_with_options(
         spec,
         on_secondary,
         None,
+        border,
+        options,
+    )
+}
+
+/// Interactive flyout with live updates and explicit lifecycle options.
+#[allow(clippy::too_many_arguments)]
+pub fn show_flyout_interactive_live_with_options<'a>(
+    tag: &str,
+    owner_hwnd: usize,
+    is_dark: bool,
+    anchor_center_x_px: i32,
+    anchor_bottom_y_px: i32,
+    spec: FlyoutSpec,
+    on_secondary: Option<&'a mut dyn FnMut(u32) -> bool>,
+    border: BorderStyle,
+    options: FlyoutOptions,
+    on_live: &'a mut dyn FnMut(LiveEvent) -> LiveOutcome,
+) -> Option<FlyoutAction> {
+    show_flyout_impl(
+        tag,
+        owner_hwnd,
+        is_dark,
+        anchor_center_x_px,
+        anchor_bottom_y_px,
+        spec,
+        on_secondary,
+        Some(on_live),
         border,
         options,
     )

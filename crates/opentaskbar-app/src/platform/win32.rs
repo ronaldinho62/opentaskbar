@@ -21,8 +21,14 @@
 #![allow(clippy::fn_params_excessive_bools)]
 
 use super::win32_helpers::set_window_long_ptr;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -35,6 +41,12 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
     HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+};
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -53,7 +65,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetAncestor, GetCaretBlinkTime, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HTCAPTION, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed, MF_DISABLED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, PostMessageW, SC_MOVE, SM_CXSCREEN, SM_CYSCREEN,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SC_MOVE, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
@@ -175,17 +187,489 @@ const APP_NATIVE_MENU_ID_MAX: u32 = 2599;
 /// spawning threads when a shell icon lookup is temporarily blocked.
 static JUMPLIST_ICON_WORKER_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// One Jump List metadata worker at a time. A shell call stuck past the metadata
-/// wait must not let every subsequent right-click spawn another 250 ms worker.
-static JUMPLIST_READ_ACTIVE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+const JUMPLIST_CACHE_CAPACITY: usize = 8;
+const JUMPLIST_READ_TIMEOUT: Duration = Duration::from_secs(3);
+const JUMPLIST_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
+static JUMPLIST_PIPE_THREADS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
-struct JumpListReadGuard;
+struct JumpListCacheEntry {
+    list: std::sync::Arc<CachedJumpList>,
+    expires_at: Instant,
+    last_used: Instant,
+    taskbar_generation: usize,
+}
 
-impl Drop for JumpListReadGuard {
+struct CachedJumpList {
+    list: crate::platform::jumplist::ApplicationJumpList,
+}
+
+impl Drop for CachedJumpList {
     fn drop(&mut self) {
-        JUMPLIST_READ_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+        crate::platform::jumplist::release_session(self.list.session_id);
     }
+}
+
+struct JumpListReadRequest {
+    key: String,
+    window_hwnd: usize,
+    shortcut_path: String,
+    taskbar_generation: usize,
+}
+
+static JUMPLIST_CACHE: OnceLock<Mutex<HashMap<String, JumpListCacheEntry>>> = OnceLock::new();
+static JUMPLIST_READ_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static JUMPLIST_READ_BROKER: OnceLock<Mutex<Option<SyncSender<JumpListReadRequest>>>> =
+    OnceLock::new();
+
+fn jump_list_cache() -> &'static Mutex<HashMap<String, JumpListCacheEntry>> {
+    JUMPLIST_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn jump_list_pending() -> &'static Mutex<HashSet<String>> {
+    JUMPLIST_READ_PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn jump_list_key(window_hwnd: usize, shortcut_path: &str, taskbar_generation: usize) -> String {
+    format!(
+        "{taskbar_generation}:{window_hwnd:016x}:{}",
+        shortcut_path.trim().to_lowercase()
+    )
+}
+
+fn cached_jump_list(key: &str) -> Option<std::sync::Arc<CachedJumpList>> {
+    let now = Instant::now();
+    let mut cache = jump_list_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    invalidate_stale_jump_lists(&mut cache, crate::platform::live_tray::taskbar_generation());
+    prune_expired_jump_lists(&mut cache, now);
+    cache.get_mut(key).map(|entry| {
+        entry.last_used = now;
+        entry.list.clone()
+    })
+}
+
+fn reserve_jump_list_cache_slot(key: &str) {
+    let now = Instant::now();
+    let mut cache = jump_list_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    invalidate_stale_jump_lists(&mut cache, crate::platform::live_tray::taskbar_generation());
+    prune_expired_jump_lists(&mut cache, now);
+    if cache
+        .get(key)
+        .is_some_and(|entry| std::sync::Arc::strong_count(&entry.list) == 1)
+        && let Some(entry) = cache.remove(key)
+    {
+        drop(entry);
+    }
+    while cache.len() >= JUMPLIST_CACHE_CAPACITY {
+        let oldest = cache
+            .iter()
+            .filter(|(_, entry)| std::sync::Arc::strong_count(&entry.list) == 1)
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone());
+        let Some(oldest) = oldest else {
+            break;
+        };
+        if let Some(entry) = cache.remove(&oldest) {
+            drop(entry);
+        }
+    }
+}
+
+fn prune_expired_jump_lists(cache: &mut HashMap<String, JumpListCacheEntry>, now: Instant) {
+    cache.retain(|_, entry| entry.expires_at > now);
+}
+
+fn invalidate_stale_jump_lists(
+    cache: &mut HashMap<String, JumpListCacheEntry>,
+    taskbar_generation: usize,
+) {
+    cache.retain(|_, entry| entry.taskbar_generation == taskbar_generation);
+}
+
+fn cache_jump_list(
+    key: String,
+    taskbar_generation: usize,
+    list: crate::platform::jumplist::ApplicationJumpList,
+) {
+    let now = Instant::now();
+    let lifetime = match list.status {
+        crate::platform::jumplist::JumpListStatus::Ready
+        | crate::platform::jumplist::JumpListStatus::Empty => Duration::from_secs(30),
+        crate::platform::jumplist::JumpListStatus::IdentityUnavailable
+        | crate::platform::jumplist::JumpListStatus::Unsupported
+        | crate::platform::jumplist::JumpListStatus::Unavailable => Duration::from_secs(5),
+    };
+    let mut cache = jump_list_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    invalidate_stale_jump_lists(&mut cache, taskbar_generation);
+    prune_expired_jump_lists(&mut cache, now);
+    if let Some(previous) = cache.insert(
+        key,
+        JumpListCacheEntry {
+            list: std::sync::Arc::new(CachedJumpList { list }),
+            expires_at: now + lifetime,
+            last_used: now,
+            taskbar_generation,
+        },
+    ) {
+        drop(previous);
+    }
+}
+
+fn spawn_jump_list_broker() -> Option<SyncSender<JumpListReadRequest>> {
+    let (tx, rx) = mpsc::sync_channel::<JumpListReadRequest>(1);
+    std::thread::Builder::new()
+        .name("opentaskbar-jumplist-broker".into())
+        .spawn(move || {
+            while let Ok(request) = rx.recv() {
+                let _pending = JumpListPendingGuard(request.key.clone());
+                let Some(response) = run_jump_list_worker(&request) else {
+                    continue;
+                };
+                if crate::platform::live_tray::taskbar_generation() != request.taskbar_generation {
+                    continue;
+                }
+                if !crate::platform::jumplist::worker_result_is_valid(&response) {
+                    continue;
+                }
+                let mut list = crate::platform::jumplist::adopt_worker_result(&response);
+                while list.is_none() {
+                    let before = jump_list_cache()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .len();
+                    reserve_jump_list_cache_slot(&request.key);
+                    let after = jump_list_cache()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .len();
+                    if after >= before {
+                        break;
+                    }
+                    list = crate::platform::jumplist::adopt_worker_result(&response);
+                }
+                if let Some(list) = list {
+                    reserve_jump_list_cache_slot(&request.key);
+                    cache_jump_list(request.key.clone(), request.taskbar_generation, list);
+                }
+            }
+        })
+        .ok()
+        .map(|_| tx)
+}
+
+fn submit_jump_list_request(request: JumpListReadRequest) -> bool {
+    let state = JUMPLIST_READ_BROKER.get_or_init(|| Mutex::new(None));
+    let mut broker = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut request = request;
+    for _ in 0..2 {
+        if broker.is_none() {
+            *broker = spawn_jump_list_broker();
+        }
+        let Some(sender) = broker.as_ref() else {
+            return false;
+        };
+        match sender.try_send(request) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Full(_)) => return false,
+            Err(mpsc::TrySendError::Disconnected(returned)) => {
+                request = returned;
+                *broker = None;
+            }
+        }
+    }
+    false
+}
+
+struct JumpListPendingGuard(String);
+
+impl Drop for JumpListPendingGuard {
+    fn drop(&mut self) {
+        jump_list_pending()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+fn request_jump_list(
+    key: String,
+    window_hwnd: usize,
+    shortcut_path: &str,
+    taskbar_generation: usize,
+) {
+    if shortcut_path.trim().is_empty() || cached_jump_list(&key).is_some() {
+        return;
+    }
+    {
+        let mut pending = jump_list_pending()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !pending.insert(key.clone()) {
+            return;
+        }
+    }
+    if !submit_jump_list_request(JumpListReadRequest {
+        key: key.clone(),
+        window_hwnd,
+        shortcut_path: shortcut_path.to_owned(),
+        taskbar_generation,
+    }) {
+        jump_list_pending()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key);
+    }
+}
+
+struct KillOnCloseJob(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        // SAFETY: this job handle was returned by CreateJobObjectW and is owned here.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn attach_kill_on_close_job(child: &Child) -> Option<KillOnCloseJob> {
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return None;
+    }
+    let job = KillOnCloseJob(job);
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let set = unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set == 0 {
+        return None;
+    }
+    let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle().cast()) };
+    (assigned != 0).then_some(job)
+}
+
+fn stop_child(child: &mut Child, job: KillOnCloseJob) {
+    // SAFETY: the job owns this one internal helper process; terminating it does
+    // not affect the application or any external process.
+    let terminated = unsafe { TerminateJobObject(job.0, 1) } != 0;
+    let exited = wait_for_child_exit(child, Duration::from_millis(500));
+    // Closing the kill-on-close job terminates any remaining worker descendants,
+    // which closes their inherited anonymous-pipe handles before pipe threads stop.
+    drop(job);
+    if !exited && !wait_for_child_exit(child, Duration::from_millis(500)) {
+        opentaskbar_core::log::warn(format!(
+            "Jump List helper did not exit after job termination (TerminateJobObject={terminated})"
+        ));
+    }
+}
+
+fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Err(_) => return false,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => return false,
+        }
+    }
+}
+
+fn finish_pipe_thread(thread: std::thread::JoinHandle<()>) {
+    if thread.is_finished() {
+        let _ = thread.join();
+        return;
+    }
+    // SAFETY: the handle is a live Windows thread handle owned by JoinHandle.
+    let cancelled = unsafe { CancelSynchronousIo(thread.as_raw_handle().cast()) } != 0;
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while !thread.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if thread.is_finished() {
+        let _ = thread.join();
+    } else {
+        opentaskbar_core::log::warn(format!(
+            "Jump List pipe worker did not stop after cancellation (CancelSynchronousIo={cancelled})"
+        ));
+        drop(thread);
+    }
+}
+
+struct JumpListPipeThreadGuard;
+
+impl Drop for JumpListPipeThreadGuard {
+    fn drop(&mut self) {
+        JUMPLIST_PIPE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn run_jump_list_worker(request: &JumpListReadRequest) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + JUMPLIST_READ_TIMEOUT;
+    let exe = std::env::current_exe().ok()?;
+    run_jump_list_worker_at(&exe, request, deadline)
+}
+
+fn run_jump_list_worker_at(
+    exe: &std::path::Path,
+    request: &JumpListReadRequest,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+
+    let mut child = Command::new(exe)
+        .arg(crate::platform::jumplist::WORKER_ARG)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    // The worker blocks reading stdin before dispatching shell work, so it
+    // cannot create shell descendants before this job assignment completes.
+    let Some(job) = attach_kill_on_close_job(&child) else {
+        let killed = child.kill().is_ok();
+        let reaped = wait_for_child_exit(&mut child, Duration::from_millis(500));
+        if !reaped {
+            opentaskbar_core::log::warn(format!(
+                "Jump List helper could not be assigned to a kill-on-close job (direct kill={killed})"
+            ));
+        }
+        return None;
+    };
+    let input = if let Ok(input) = serde_json::to_vec(&serde_json::json!({
+        "window_hwnd": request.window_hwnd,
+        "shortcut_path": request.shortcut_path,
+    })) {
+        input
+    } else {
+        stop_child(&mut child, job);
+        return None;
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        stop_child(&mut child, job);
+        return None;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        stop_child(&mut child, job);
+        return None;
+    };
+    if JUMPLIST_PIPE_THREADS
+        .compare_exchange(
+            0,
+            2,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        stop_child(&mut child, job);
+        return None;
+    }
+    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
+    let reader = std::thread::Builder::new()
+        .name("opentaskbar-jumplist-reader".into())
+        .spawn(move || {
+            let _guard = JumpListPipeThreadGuard;
+            let mut bytes = Vec::new();
+            let result = stdout
+                .take((JUMPLIST_RESPONSE_MAX_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            let _ = stdout_tx.send(result);
+        });
+    let Ok(reader) = reader else {
+        JUMPLIST_PIPE_THREADS.store(0, std::sync::atomic::Ordering::Release);
+        stop_child(&mut child, job);
+        return None;
+    };
+    let (stdin_tx, stdin_rx) = mpsc::sync_channel(1);
+    let writer = std::thread::Builder::new()
+        .name("opentaskbar-jumplist-writer".into())
+        .spawn(move || {
+            let _guard = JumpListPipeThreadGuard;
+            let result = stdin.write_all(&input).and_then(|()| stdin.flush());
+            drop(stdin);
+            let _ = stdin_tx.send(result);
+        });
+    let Ok(writer) = writer else {
+        JUMPLIST_PIPE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        stop_child(&mut child, job);
+        finish_pipe_thread(reader);
+        return None;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let response = match stdout_rx.recv_timeout(remaining) {
+        Ok(Ok(bytes)) if bytes.len() <= JUMPLIST_RESPONSE_MAX_BYTES => Some(bytes),
+        _ => None,
+    };
+    let mut job = Some(job);
+    if response.is_none()
+        && let Some(job) = job.take()
+    {
+        stop_child(&mut child, job);
+    }
+    let mut succeeded = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                succeeded = status.success();
+                break;
+            }
+            Err(_) => {
+                if let Some(job) = job.take() {
+                    stop_child(&mut child, job);
+                }
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                if let Some(job) = job.take() {
+                    stop_child(&mut child, job);
+                }
+                break;
+            }
+        }
+    }
+    drop(job);
+    finish_pipe_thread(writer);
+    let writer_ok = matches!(stdin_rx.try_recv(), Ok(Ok(())));
+    finish_pipe_thread(reader);
+    response.filter(|_| succeeded && writer_ok)
+}
+
+pub(crate) fn run_jump_list_worker_for_test(
+    exe: &std::path::Path,
+    window_hwnd: usize,
+    shortcut_path: &str,
+) -> Option<Vec<u8>> {
+    run_jump_list_worker_at(
+        exe,
+        &JumpListReadRequest {
+            key: String::new(),
+            window_hwnd,
+            shortcut_path: shortcut_path.to_owned(),
+            taskbar_generation: 0,
+        },
+        Instant::now() + JUMPLIST_READ_TIMEOUT,
+    )
 }
 
 struct JumpListIconWorkerGuard;
@@ -810,18 +1294,74 @@ pub(crate) const fn fullscreen_suppresses_dock(
         && (foreground_pid == fullscreen_pid || foreground_is_screen_capture)
 }
 
-/// True when the top-most application window on `monitor` is fullscreen **and**
-/// belongs to the foreground process, so a fullscreen app left running behind
-/// another window no longer hides the dock.
-pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
-    if monitor.handle == 0 {
-        return false;
+/// Per-monitor result of one top-down z-order walk: `(monitor handle, pid)` where
+/// `pid` owns the fullscreen window topping that monitor, or 0 when a normal
+/// window sits above any fullscreen one. Monitors without an entry hold no
+/// eligible application window.
+pub(crate) type FullscreenTops = Vec<(usize, u32)>;
+
+/// Records one eligible window of the single-pass walk. Only the first decisive
+/// window of each monitor counts, exactly as the per-monitor walk stopped there;
+/// a non-fullscreen always-on-top window leaves the monitor undecided.
+pub(crate) fn record_fullscreen_step(
+    tops: &mut FullscreenTops,
+    monitor: usize,
+    fullscreen: bool,
+    topmost: bool,
+    pid: u32,
+) {
+    if tops.iter().any(|&(handle, _)| handle == monitor) {
+        return;
     }
+    if let Some(found) = fullscreen_scan_verdict(fullscreen, topmost) {
+        tops.push((monitor, if found { pid } else { 0 }));
+    }
+}
+
+/// Pid of the fullscreen window topping `monitor` in `tops`, or 0.
+pub(crate) fn fullscreen_pid_on_monitor(tops: &[(usize, u32)], monitor: usize) -> u32 {
+    tops.iter()
+        .find(|&&(handle, _)| handle == monitor)
+        .map_or(0, |&(_, pid)| pid)
+}
+
+/// One `EnumWindows` pass over the z-order that resolves every monitor at once,
+/// instead of one full walk per monitor.
+fn scan_fullscreen_tops() -> FullscreenTops {
     struct FullscreenScan {
-        monitor: MonitorInfo,
         own_pid: u32,
-        found: bool,
-        found_pid: u32,
+        monitor_count: usize,
+        rects: Vec<(usize, Option<MonitorInfo>)>,
+        tops: FullscreenTops,
+    }
+    impl FullscreenScan {
+        fn monitor_rect(&mut self, hmon: HMONITOR) -> Option<&MonitorInfo> {
+            let handle = hmon as usize;
+            let index = if let Some(index) = self.rects.iter().position(|(h, _)| *h == handle) {
+                index
+            } else {
+                // SAFETY: `info` is a correctly sized, zeroed MONITORINFOEXW out-param.
+                let rect = unsafe {
+                    let mut info: MONITORINFOEXW = std::mem::zeroed();
+                    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+                    (GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()) != 0).then(
+                        || {
+                            let rc = info.monitorInfo.rcMonitor;
+                            monitor_from_raw(
+                                handle,
+                                String::new(),
+                                (rc.left, rc.top, rc.right, rc.bottom),
+                                0,
+                                false,
+                            )
+                        },
+                    )
+                };
+                self.rects.push((handle, rect));
+                self.rects.len() - 1
+            };
+            self.rects[index].1.as_ref()
+        }
     }
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
@@ -832,6 +1372,11 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
             if pid == scan.own_pid {
+                return 1;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if scan.tops.iter().any(|&(handle, _)| handle == hmon as usize) {
+                // This monitor's top-most application window was already decided.
                 return 1;
             }
             let mut cloaked_val: u32 = 0;
@@ -857,22 +1402,20 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
             if !has_taskbar_btn {
                 return 1;
             }
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if (hmon as usize) != scan.monitor.handle {
-                return 1;
-            }
             let mut cls = [0u16; 64];
             let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
             if len > 0 {
-                let name = String::from_utf16_lossy(&cls[..len as usize]);
-                if matches!(
-                    name.as_str(),
-                    "Progman"
-                        | "WorkerW"
-                        | "Shell_TrayWnd"
-                        | "Shell_SecondaryTrayWnd"
-                        | "Windows.UI.Core.CoreWindow"
-                ) {
+                let name = &cls[..len as usize];
+                if [
+                    "Progman",
+                    "WorkerW",
+                    "Shell_TrayWnd",
+                    "Shell_SecondaryTrayWnd",
+                    "Windows.UI.Core.CoreWindow",
+                ]
+                .iter()
+                .any(|shell| name.iter().copied().eq(shell.encode_utf16()))
+                {
                     return 1;
                 }
             }
@@ -888,36 +1431,50 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
             if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
                 return 1;
             }
+            let Some(monitor) = scan.monitor_rect(hmon) else {
+                return 1;
+            };
             let fullscreen = is_borderless_fullscreen_candidate(
                 style,
                 is_zoomed,
                 cloaked,
                 (rc.left, rc.top, rc.right, rc.bottom),
-                &scan.monitor,
+                monitor,
             );
-            match fullscreen_scan_verdict(fullscreen, (ex & WS_EX_TOPMOST) != 0) {
-                Some(found) => {
-                    scan.found = found;
-                    if found {
-                        scan.found_pid = pid;
-                    }
-                    0
-                }
-                None => 1,
+            record_fullscreen_step(
+                &mut scan.tops,
+                hmon as usize,
+                fullscreen,
+                (ex & WS_EX_TOPMOST) != 0,
+                pid,
+            );
+            // Every monitor resolved: the rest of the z-order cannot change anything.
+            if scan.tops.len() >= scan.monitor_count {
+                0
+            } else {
+                1
             }
         }
     }
 
+    let monitor_count = usize::try_from(unsafe { GetSystemMetrics(SM_CMONITORS) })
+        .unwrap_or(0)
+        .max(1);
     let mut scan = FullscreenScan {
-        monitor: monitor.clone(),
         own_pid: unsafe { GetCurrentProcessId() },
-        found: false,
-        found_pid: 0,
+        monitor_count,
+        rects: Vec::with_capacity(monitor_count),
+        tops: Vec::with_capacity(monitor_count),
     };
     unsafe {
         EnumWindows(Some(enum_cb), (&mut scan as *mut FullscreenScan) as LPARAM);
     }
-    if !scan.found {
+    scan.tops
+}
+
+/// Applies the foreground rule to a fullscreen pid found by the z-order walk.
+fn fullscreen_pid_suppresses_dock(found_pid: u32) -> bool {
+    if found_pid == 0 {
         return false;
     }
     let mut foreground_pid = 0u32;
@@ -927,23 +1484,91 @@ pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
         unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
     }
     let foreground_is_screen_capture =
-        foreground_pid != scan.found_pid && pid_is_screen_capture_exe(foreground_pid);
-    fullscreen_suppresses_dock(scan.found_pid, foreground_pid, foreground_is_screen_capture)
+        foreground_pid != found_pid && pid_is_screen_capture_exe(foreground_pid);
+    fullscreen_suppresses_dock(found_pid, foreground_pid, foreground_is_screen_capture)
 }
 
-/// True when `exe_path` belongs to a Windows screen-capture overlay host
-/// (`ScreenClippingHost.exe` for `Win+Shift+S`, the Snipping Tool surface, or
-/// the legacy ScreenSketch app).
+/// True when the top-most application window on `monitor` is fullscreen **and**
+/// belongs to the foreground process, so a fullscreen app left running behind
+/// another window no longer hides the dock. Always runs a fresh walk; UI-thread
+/// callers use [`is_any_fullscreen_on_monitor_cached`].
+pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
+    if monitor.handle == 0 {
+        return false;
+    }
+    fullscreen_pid_suppresses_dock(fullscreen_pid_on_monitor(
+        &scan_fullscreen_tops(),
+        monitor.handle,
+    ))
+}
+
+/// How long one single-pass fullscreen walk answers every dock and the Dynamic
+/// Island on the UI thread.
+pub(crate) const FULLSCREEN_SCAN_CACHE_TTL: Duration = Duration::from_secs(1);
+
+/// The last single-pass fullscreen walk, shared by every caller on one thread.
+#[derive(Default)]
+pub(crate) struct FullscreenScanCache {
+    taken: Option<Instant>,
+    tops: FullscreenTops,
+}
+
+impl FullscreenScanCache {
+    /// Returns the cached per-monitor tops, re-running `scan` when `force` is set
+    /// or the cached walk is older than [`FULLSCREEN_SCAN_CACHE_TTL`].
+    pub(crate) fn tops_with(
+        &mut self,
+        now: Instant,
+        force: bool,
+        scan: impl FnOnce() -> FullscreenTops,
+    ) -> &[(usize, u32)] {
+        let stale = force
+            || self.taken.is_none_or(|taken| {
+                now.saturating_duration_since(taken) >= FULLSCREEN_SCAN_CACHE_TTL
+            });
+        if stale {
+            self.tops = scan();
+            self.taken = Some(now);
+        }
+        &self.tops
+    }
+}
+
+thread_local! {
+    static FULLSCREEN_SCAN_CACHE: RefCell<FullscreenScanCache> =
+        RefCell::new(FullscreenScanCache::default());
+}
+
+/// [`is_any_fullscreen_on_monitor`] answered from one walk shared by every
+/// monitor's dock and the Dynamic Island for up to 1 s. `force_rescan` refreshes
+/// the shared walk first (explicit rechecks after a fullscreen change notice).
+/// The foreground rule is always evaluated live.
+pub fn is_any_fullscreen_on_monitor_cached(monitor: &MonitorInfo, force_rescan: bool) -> bool {
+    if monitor.handle == 0 {
+        return false;
+    }
+    let found_pid = FULLSCREEN_SCAN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        fullscreen_pid_on_monitor(
+            cache.tops_with(Instant::now(), force_rescan, scan_fullscreen_tops),
+            monitor.handle,
+        )
+    });
+    fullscreen_pid_suppresses_dock(found_pid)
+}
+
+/// True when `exe_path` belongs to the Windows screen-capture **overlay** host
+/// (`ScreenClippingHost.exe` for `Win+Shift+S`).
+///
+/// `SnippingTool.exe` and `ScreenSketch.exe` are the capture applications, not
+/// their overlay surface. After a capture their editor window stays in the
+/// foreground; matching the process name would keep Dock menus, flyouts and
+/// island input in capture mode after the screenshot is finished. Their
+/// overlays continue to match through [`is_topmost_fullscreen_overlay`].
 #[must_use]
 pub fn is_screen_capture_exe(exe_path: &str) -> bool {
     let file = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);
-    [
-        "ScreenClippingHost.exe",
-        "SnippingTool.exe",
-        "ScreenSketch.exe",
-    ]
-    .iter()
-    .any(|known| file.eq_ignore_ascii_case(known))
+    file.eq_ignore_ascii_case("ScreenClippingHost.exe")
 }
 
 /// True when a foreground window is a topmost borderless overlay covering `monitor`
@@ -1006,6 +1631,18 @@ pub(crate) fn pid_is_screen_capture_exe(pid: u32) -> bool {
     is_cap
 }
 
+thread_local! {
+    /// `(foreground HWND, monitor handle, result)` of the last capture probe.
+    ///
+    /// The island polls `is_screen_capture_overlay_active` on every visibility
+    /// tick and `WM_NCHITTEST`. Both the process query and `DwmGetWindowAttribute`
+    /// are synchronous cross-process calls; while Windows is busy compositing a
+    /// capture overlay they can stall the dock UI thread. The probe is pure for
+    /// an unchanged foreground window on the same monitor, so cache the answer
+    /// and recompute only when either key changes.
+    static CAPTURE_OVERLAY_CACHE: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
+}
+
 /// True while a screen-capture overlay (`Win+Shift+S` / Snipping Tool or a topmost
 /// borderless fullscreen capture overlay) owns the foreground on `monitor`.
 /// Dynamic Island uses this to enable `WS_EX_TRANSPARENT` click-through while
@@ -1014,10 +1651,27 @@ pub fn is_screen_capture_overlay_active(monitor: &MonitorInfo) -> bool {
     if monitor.handle == 0 {
         return false;
     }
+    // SAFETY: read-only foreground query.
+    let hwnd = unsafe { GetForegroundWindow() } as usize;
+    CAPTURE_OVERLAY_CACHE.with(|cache| {
+        let (cached_hwnd, cached_monitor, cached_result) = cache.get();
+        if cached_hwnd == hwnd && cached_monitor == monitor.handle {
+            return cached_result;
+        }
+        let result = capture_overlay_active(hwnd, monitor);
+        cache.set((hwnd, monitor.handle, result));
+        result
+    })
+}
+
+fn capture_overlay_active(hwnd_val: usize, monitor: &MonitorInfo) -> bool {
+    if hwnd_val == 0 {
+        return false;
+    }
+    let hwnd = hwnd_val as HWND;
     // SAFETY: read-only Win32 queries on the current foreground HWND.
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
             return false;
         }
         let mut pid = 0u32;
@@ -1122,6 +1776,11 @@ pub fn is_ctrl_down() -> bool {
 
 /// Extracts all file paths from a `WM_DROPFILES` `HDROP` handle and releases it.
 pub fn extract_dropped_files(hdrop_val: usize) -> Vec<String> {
+    extract_dropped_files_bounded(hdrop_val, usize::MAX)
+}
+
+/// Extracts at most `max_files` paths from a `WM_DROPFILES` handle and releases it.
+pub fn extract_dropped_files_bounded(hdrop_val: usize, max_files: usize) -> Vec<String> {
     let hdrop = hdrop_val as HDROP;
     if hdrop.is_null() {
         return Vec::new();
@@ -1130,9 +1789,10 @@ pub fn extract_dropped_files(hdrop_val: usize) -> Vec<String> {
     // SAFETY: querying dropped file count and paths before calling `DragFinish`.
     unsafe {
         let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
-        for i in 0..count {
+        let count_limit = max_files.min(u32::MAX as usize) as u32;
+        for i in 0..count.min(count_limit) {
             let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
-            if len > 0 {
+            if len > 0 && len as usize <= opentaskbar_core::local_widget_data::MAX_FILE_PATH_CHARS {
                 let mut buf = vec![0u16; (len + 1) as usize];
                 let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
                 if copied > 0 {
@@ -1648,29 +2308,28 @@ pub fn show_app_jump_list_menu_at(
     let mut outcome = JumpListMenuOutcome::default();
     let window = app_window.unwrap_or(0);
     let launch_path = app_launch_path.to_owned();
-    // `read_jump_list` is documented to run on a worker STA. The dock UI thread
-    // can be initialized with a different apartment, which makes the private
-    // shell interfaces silently return an empty list; read off-thread instead.
-    let list = std::thread::spawn(move || jumplist::read_jump_list(window, Some(&launch_path)))
-        .join()
-        .ok()
-        .flatten();
-    let Some(list) = list else {
+    let taskbar_generation = crate::platform::live_tray::taskbar_generation();
+    let key = jump_list_key(window, &launch_path, taskbar_generation);
+    let Some(list) = cached_jump_list(&key) else {
+        request_jump_list(key, window, &launch_path, taskbar_generation);
         return outcome;
     };
-    if list.groups.iter().all(|group| group.entries.is_empty()) {
-        jumplist::release_session(list.session_id);
+    if list
+        .list
+        .groups
+        .iter()
+        .all(|group| group.entries.is_empty())
+    {
         return outcome;
     }
     // SAFETY: standard Win32 menu construction; the handle is destroyed below.
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
-        jumplist::release_session(list.session_id);
         return outcome;
     }
     let mut commands: Vec<(u32, i32)> = Vec::new();
     let mut next_id = 1u32;
-    for group in &list.groups {
+    for group in &list.list.groups {
         let header: Vec<u16> = group.title.encode_utf16().chain(Some(0)).collect();
         // Grey, disabled section label, like the shell's Pinned/Recent headings.
         // SAFETY: `header` is NUL-terminated and outlives the call.
@@ -1760,12 +2419,11 @@ pub fn show_app_jump_list_menu_at(
         JUMP_MENU_CLOSE => outcome.close_window = true,
         id if id != 0 => {
             if let Some((_, command)) = commands.iter().find(|(cmd, _)| *cmd == id) {
-                jumplist::invoke_command(list.session_id, *command, owner_hwnd);
+                jumplist::invoke_command(list.list.session_id, *command, owner_hwnd);
             }
         }
         _ => {}
     }
-    jumplist::release_session(list.session_id);
     outcome.shown = true;
     outcome
 }
@@ -1898,60 +2556,38 @@ pub fn show_app_context_menu(
     let mut jump_entries = Vec::new();
     let mut jump_commands = HashMap::new();
     let mut jump_session = None;
+    let mut jump_list_lease = None;
     let mut pending_jump_icons: Vec<(u32, crate::platform::jumplist::JumpListIconSource)> =
         Vec::new();
     // A closed pinned app must resolve its shortcut, not the dock's own HWND.
     let identity_hwnd = app_window.unwrap_or(0);
-    // Read Jump List metadata on a clean worker STA thread with a bounded wait
-    // so COM apartment mismatches never drop entries and a slow shell never hangs
-    // the dock UI thread.
-    let jump_list = if JUMPLIST_READ_ACTIVE
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_err()
-    {
-        // A previous read is still stuck inside the shell; open the menu now
-        // without Jump List data instead of blocking again.
-        None
-    } else {
-        let launch_path = app_launch_path.to_owned();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("opentaskbar-jumplist-read".into())
-            .spawn(move || {
-                let _guard = JumpListReadGuard;
-                let list =
-                    crate::platform::jumplist::read_jump_list(identity_hwnd, Some(&launch_path));
-                if let Err(std::sync::mpsc::SendError(Some(list))) = tx.send(list) {
-                    crate::platform::jumplist::release_session(list.session_id);
-                }
-            });
-        if spawned.is_err() {
-            JUMPLIST_READ_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
-            None
-        } else {
-            rx.recv_timeout(std::time::Duration::from_millis(250))
-                .ok()
-                .flatten()
-        }
-    };
+    let taskbar_generation = crate::platform::live_tray::taskbar_generation();
+    let jump_list_key = jump_list_key(identity_hwnd, app_launch_path, taskbar_generation);
+    let jump_list = cached_jump_list(&jump_list_key);
+    if jump_list.is_none() {
+        request_jump_list(
+            jump_list_key,
+            identity_hwnd,
+            app_launch_path,
+            taskbar_generation,
+        );
+    }
     let initial_icon_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(dpi_scale(hwnd));
     if let Some(list) = jump_list {
         use crate::platform::jumplist::JumpListGroupKind;
 
-        jump_session = Some(list.session_id);
+        jump_list_lease = Some(list.clone());
+        jump_session = Some(list.list.session_id);
         let mut next_id = JUMPLIST_ID_BASE;
         // Prioritize tasks over document destinations when the command budget is full.
         for group in list
+            .list
             .groups
             .iter()
             .filter(|group| group.kind == JumpListGroupKind::Tasks)
             .chain(
-                list.groups
+                list.list
+                    .groups
                     .iter()
                     .filter(|group| group.kind != JumpListGroupKind::Tasks),
             )
@@ -2083,7 +2719,8 @@ pub fn show_app_context_menu(
         icon_loader,
     )
     .unwrap_or(0);
-    let action = match chosen {
+    let _jump_list_lease = jump_list_lease;
+    match chosen {
         APP_MENU_NEW_WINDOW => AppContextAction::NewWindow,
         APP_MENU_ADMIN => AppContextAction::RunAsAdmin,
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
@@ -2109,11 +2746,7 @@ pub fn show_app_context_menu(
             ContextAction::None => AppContextAction::None,
             act => AppContextAction::Dock(act),
         },
-    };
-    if let Some(session) = jump_session {
-        crate::platform::jumplist::release_session(session);
     }
-    action
 }
 
 pub fn show_taskview_context_menu(

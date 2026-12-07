@@ -210,6 +210,34 @@ impl DcompEngine {
         })
     }
 
+    pub(crate) fn create_keyboard_focus_surface(
+        &self,
+        width: u32,
+        height: u32,
+        margin_px: f32,
+        stroke_px: f32,
+        radius_px: f32,
+        color: crate::design::Rgb,
+    ) -> Result<IDCompositionSurface> {
+        self.draw_surface(width, height, |dc, w, h| unsafe {
+            let brush =
+                dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, 1.0), None)?;
+            let inset = margin_px + stroke_px * 0.5;
+            let shape = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: inset,
+                    top: inset,
+                    right: (w - inset).max(inset),
+                    bottom: (h - inset).max(inset),
+                },
+                radiusX: radius_px.min(w * 0.5),
+                radiusY: radius_px.min(h * 0.5),
+            };
+            dc.DrawRoundedRectangle(&shape, &brush, stroke_px, None);
+            Ok(())
+        })
+    }
+
     pub fn create_icon_bubble_surface(
         &self,
         size_px: u32,

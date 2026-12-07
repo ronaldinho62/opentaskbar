@@ -2,11 +2,12 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::ui::components::DisabledReasons;
 use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 
 impl SettingsView {
-    /// Shared Dynamic Island placement dropdown used by both widget drawers and the Displays page.
+    /// Widget placement control used by the central Widgets page.
     pub(crate) fn render_widget_placement_dropdown(
         &self,
         id: String,
@@ -20,14 +21,15 @@ impl SettingsView {
             .iter()
             .find(|(k, _)| dynamic_island::same_widget_id(k, wid))
             .map(|(_, v)| v.clone());
-        let choices =
+        let mut choices =
             widget_placement_choices(&self.display_monitors, &self.display_friendly_names);
+        preserve_unavailable_widget_placement(&mut choices, current_placement.as_deref());
         let place_opts: Vec<DropdownOption> = choices
             .into_iter()
             .map(|(target, label)| {
                 let selected = match (&current_placement, &target) {
                     (None, None) => true,
-                    (Some(cur), Some(tgt)) => cur.eq_ignore_ascii_case(tgt),
+                    (Some(cur), Some(tgt)) => widget_placement_matches(cur, tgt),
                     _ => false,
                 };
                 let entity = cx.entity().downgrade();
@@ -56,6 +58,35 @@ impl SettingsView {
         self.make_dropdown(id, t, place_opts, cx).into_any_element()
     }
 
+    /// Per-widget density control used by the central Widgets page when the density scope is
+    /// per-widget. `Auto` follows the current global density.
+    pub(crate) fn render_widget_density_dropdown(
+        &self,
+        wid: &'static str,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let canonical = settings::canonical_widget_setting_id(wid);
+        let current = read_density_override(&self.settings, &canonical);
+        let canonical_for_write = canonical;
+        self.enum_dropdown(
+            format!("widget-density-{wid}"),
+            t,
+            vec![
+                (loc::t("WidgetDensityFollowGlobal"), WidgetDensityMode::Auto),
+                (loc::t("WidgetDensityCompact"), WidgetDensityMode::Compact),
+                (loc::t("WidgetDensityFull"), WidgetDensityMode::Full),
+            ],
+            current,
+            move |this, value, cx| {
+                write_density_override(&mut this.settings, &canonical_for_write, value);
+                this.auto_save(cx);
+            },
+            cx,
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_widget_shared_drawer_rows(
         &self,
         wid: &'static str,
@@ -63,6 +94,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = Vec::new();
+        if !self.settings.widget_density_per_widget() {
+            return rows;
+        }
         let canonical_id = settings::canonical_widget_setting_id(wid);
         let current_density = read_density_override(&self.settings, &canonical_id);
         let canonical_for_write = canonical_id.clone();
@@ -106,17 +140,6 @@ impl SettingsView {
             .into_any_element()
         });
 
-        rows.push(
-            setting_row_desc(
-                t,
-                Some("\u{E8A1}"),
-                loc::t("DynamicIslandWidgetLocation"),
-                loc::t("SettingDescDynamicIslandWidgetLocation"),
-                self.render_widget_placement_dropdown(format!("w-di-place-{wid}"), wid, t, cx),
-            )
-            .into_any_element(),
-        );
-
         rows
     }
 
@@ -134,7 +157,60 @@ impl SettingsView {
             id if let Some(widget) = widgets::telemetry::DeveloperWidget::from_id(id) => {
                 self.render_developer_drawer(widget, t, window, cx)
             }
+            "dev_plausible" | "dev_datafast" | "dev_dub" => {
+                self.render_analytics_provider_drawer(wid, t, window, cx)
+            }
+            "social_youtube" => self.render_social_widget_drawer(wid, t, window, cx),
+            id if let Some(widget) = widgets::telemetry::FinanceWidget::from_id(id) => {
+                self.render_finance_drawer(widget, t, window, cx)
+            }
+            "calendar" => self.render_calendar_drawer(t, window, cx),
             "prayer" => self.render_prayer_picker(t, cx),
+            "email" => self.render_email_drawer(t, window, cx),
+            "worldclock" => self.render_worldclock_watchlist(t, cx),
+            "markets" => {
+                let current =
+                    widgets::telemetry::MarketSymbol::parse(&self.settings.markets_primary_symbol);
+                let choices: Vec<(String, widgets::telemetry::MarketSymbol)> =
+                    widgets::telemetry::MarketSymbol::ALL
+                        .into_iter()
+                        .map(|sym| (sym.display_name(), sym))
+                        .collect();
+                vec![
+                    self.target_row(
+                        "MarketsPrimarySymbol",
+                        t,
+                        Some("\u{EB05}"),
+                        loc::t("MarketsPrimarySymbol"),
+                        self.enum_dropdown(
+                            "markets-primary-symbol",
+                            t,
+                            choices,
+                            current,
+                            |this, sym, cx| {
+                                sym.code()
+                                    .clone_into(&mut this.settings.markets_primary_symbol);
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                    ),
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .text_size(px(fonts::scaled_size(11.0)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t("MarketsRefreshNote"))
+                        .into_any_element(),
+                ]
+            }
+            "privacy" => vec![self.target_row(
+                "PrivacyGuardCompactMode",
+                t,
+                Some("\u{E720}"),
+                loc::t("PrivacyGuardCompactMode"),
+                self.widget_bool_switch("sw-privacy-compact", t, "PrivacyCompactMode", cx),
+            )],
             "clock" => vec![
                 self.target_row(
                     "ClockFormat24Hour",
@@ -393,6 +469,7 @@ impl SettingsView {
                 loc::t("StorageCompactMode"),
                 self.widget_bool_switch("sw-storage-compact", t, "StorageCompactMode", cx),
             )],
+            "uptime" => self.render_uptime_drawer(t, window, cx),
             "media" => {
                 let adaptive_on = self.settings.media_adaptive_background_enabled();
                 let animated_on = self.settings.media_animated_gradient_enabled();
@@ -478,23 +555,32 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-drawer-1"),
                         t,
                         !adaptive_on || !animated_on,
-                        if !adaptive_on {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("MediaAdaptiveBackground")],
-                            )
-                        } else {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("MediaAnimatedGradient")],
-                            )
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                (!adaptive_on).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("MediaAdaptiveBackground")],
+                                    )
+                                }),
+                                (!animated_on).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("MediaAnimatedGradient")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row_desc(
                             "MediaAnimationSpeed",
                             t,
@@ -523,6 +609,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -559,23 +647,32 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-drawer-3"),
                         t,
                         !adaptive_on || !animated_on,
-                        if !adaptive_on {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("MediaAdaptiveBackground")],
-                            )
-                        } else {
-                            loc::t_fmt(
-                                "DisabledReasonEnableAbove",
-                                &[&loc::t("MediaAnimatedGradient")],
-                            )
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                (!adaptive_on).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("MediaAdaptiveBackground")],
+                                    )
+                                }),
+                                (!animated_on).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("MediaAnimatedGradient")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row_desc(
                             "MediaPauseWhenIdle",
                             t,
@@ -598,6 +695,8 @@ impl SettingsView {
                                 }),
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     self.target_row(
@@ -779,6 +878,82 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ],
+            "brightness" => vec![
+                self.target_row_desc(
+                    "BrightnessUnison",
+                    t,
+                    Some("\u{E71B}"),
+                    loc::t("BrightnessUnison"),
+                    loc::t("BrightnessUnisonDescription"),
+                    ios_switch(
+                        "sw-brightness-unison",
+                        t,
+                        self.settings.brightness_unison(),
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.settings.brightness_unison();
+                            this.settings.set_brightness_unison(next);
+                            this.auto_save(cx);
+                        }),
+                    ),
+                ),
+                self.target_row_desc(
+                    "BrightnessShowPercent",
+                    t,
+                    Some("\u{E706}"),
+                    loc::t("BrightnessShowPercent"),
+                    loc::t("BrightnessShowPercentDescription"),
+                    ios_switch(
+                        "sw-brightness-show-percent",
+                        t,
+                        self.settings.brightness_show_percent(),
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.settings.brightness_show_percent();
+                            this.settings.set_brightness_show_percent(next);
+                            this.auto_save(cx);
+                        }),
+                    ),
+                ),
+                self.target_row_desc(
+                    "BrightnessWheelEnabled",
+                    t,
+                    Some("\u{E962}"),
+                    loc::t("BrightnessWheel"),
+                    loc::t("BrightnessWheelDescription"),
+                    ios_switch(
+                        "sw-brightness-wheel-enabled",
+                        t,
+                        self.settings.brightness_wheel_enabled(),
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.settings.brightness_wheel_enabled();
+                            this.settings.set_brightness_wheel_enabled(next);
+                            this.auto_save(cx);
+                        }),
+                    ),
+                ),
+                self.target_row(
+                    "BrightnessWheelStep",
+                    t,
+                    Some("\u{E706}"),
+                    loc::t("BrightnessWheelStep"),
+                    self.number_stepper_with_suffix(
+                        "brightness-wheel-step",
+                        t,
+                        self.settings.brightness_wheel_step() as i32,
+                        "%",
+                        DockSettings::BRIGHTNESS_WHEEL_STEP_MIN as i32,
+                        DockSettings::BRIGHTNESS_WHEEL_STEP_MAX as i32,
+                        1,
+                        |s| s.brightness_wheel_step() as i32,
+                        |s, value| {
+                            s.set_brightness_wheel_step(
+                                u32::try_from(value)
+                                    .unwrap_or(DockSettings::BRIGHTNESS_WHEEL_STEP_DEFAULT),
+                            );
+                        },
+                        cx,
+                    ),
+                ),
+            ],
             "focus" => vec![
                 self.target_row(
                     "FocusMinutes",
@@ -829,6 +1004,542 @@ impl SettingsView {
                     ),
                 ),
             ],
+            "quicknotes" => vec![
+                setting_row_desc(
+                    t,
+                    Some("\u{E8A5}"),
+                    loc::t("QuickNotesShowTitle"),
+                    loc::t("QuickNotesShowTitleDescription"),
+                    self.extra_bool_switch(
+                        "sw-quicknotes-show-title",
+                        t,
+                        "QuickNotesShowTitle",
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            ],
+            "filedrop" => vec![
+                setting_row_desc(
+                    t,
+                    Some("\u{E9E9}"),
+                    loc::t("ShelfMaxItems"),
+                    loc::t("FileDropMaxItemsDescription"),
+                    self.number_stepper(
+                        "filedrop-max-items",
+                        t,
+                        self.settings.shelf_max_items() as i32,
+                        4,
+                        32,
+                        |s| s.shelf_max_items() as i32,
+                        |s, value| s.set_shelf_max_items(value.clamp(4, 32) as usize),
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+                setting_row_desc(
+                    t,
+                    Some("\u{E73A}"),
+                    loc::t("FileDropConfirmClear"),
+                    loc::t("FileDropConfirmClearDescription"),
+                    self.extra_bool_switch(
+                        "sw-filedrop-confirm-clear",
+                        t,
+                        "ShelfConfirmClear",
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            ],
+            "clipboardhistory" => {
+                let excluded_apps = self.settings.clipboard_excluded_apps();
+                let excluded_summary = if excluded_apps.is_empty() {
+                    loc::t("ClipboardExcludedAppsDescription")
+                } else {
+                    format!(
+                        "{}: {}",
+                        loc::t("ClipboardExcludedAppsDescription"),
+                        excluded_apps.join(", ")
+                    )
+                };
+                vec![
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8C8}"),
+                        loc::t("ClipboardCollection"),
+                        loc::t("ClipboardConsentBody"),
+                        self.extra_bool_switch(
+                            "sw-clipboard-history-collection",
+                            t,
+                            "ClipboardHistoryEnabled",
+                            false,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8D7}"),
+                        loc::t("ClipboardRetention"),
+                        loc::t("ClipboardRetentionDescription"),
+                        self.number_stepper_with_suffix(
+                            "clipboard-retention-days",
+                            t,
+                            self.settings.clipboard_retention_days() as i32,
+                            &loc::t("ClipboardDaysSuffix"),
+                            1,
+                            30,
+                            1,
+                            |s| s.clipboard_retention_days() as i32,
+                            |s, value| s.set_clipboard_retention_days(value.clamp(1, 30) as u32),
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E9D2}"),
+                        loc::t("ClipboardMaxItems"),
+                        loc::t("ClipboardMaxItemsDescription"),
+                        self.number_stepper(
+                            "clipboard-max-items",
+                            t,
+                            self.settings.clipboard_max_items() as i32,
+                            5,
+                            50,
+                            |s| s.clipboard_max_items() as i32,
+                            |s, value| s.set_clipboard_max_items(value.clamp(5, 50) as usize),
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8D7}"),
+                        loc::t("ClipboardExcludedApps"),
+                        excluded_summary,
+                        button(
+                            "clipboard-excluded-apps-manage",
+                            t,
+                            loc::t("ClipboardManageExcludedApps"),
+                            ButtonVariant::Secondary,
+                            cx.listener(|_this, _, _, cx| {
+                                let title = loc::t("ClipboardSelectExcludedApp");
+                                let filter_name = loc::t("Application");
+                                run_modal_then(
+                                    cx,
+                                    move || prompt::open_file(&title, &filter_name, "*.exe"),
+                                    |this, picked, cx| {
+                                        let Some(name) = picked
+                                            .and_then(|path| {
+                                                path.file_name().map(|name| name.to_owned())
+                                            })
+                                            .and_then(|name| name.to_str().map(str::to_owned))
+                                        else {
+                                            return;
+                                        };
+                                        let mut excluded = this.settings.clipboard_excluded_apps();
+                                        if let Some(index) = excluded
+                                            .iter()
+                                            .position(|app| app.eq_ignore_ascii_case(&name))
+                                        {
+                                            excluded.remove(index);
+                                        } else {
+                                            excluded.push(name);
+                                        }
+                                        this.settings.set_clipboard_excluded_apps(excluded);
+                                        this.auto_save(cx);
+                                    },
+                                );
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                ]
+            }
+            "currency" => {
+                let currencies = widgets::telemetry::ECB_REFERENCE_CURRENCIES;
+                let base = self.settings.currency_base();
+                let quote = self.settings.currency_quote();
+                let base_index = currencies
+                    .iter()
+                    .position(|code| *code == base && *code != quote)
+                    .or_else(|| currencies.iter().position(|code| *code != quote))
+                    .unwrap_or(0);
+                let quote_index = currencies
+                    .iter()
+                    .position(|code| *code == quote && *code != base)
+                    .or_else(|| currencies.iter().position(|code| *code != base))
+                    .unwrap_or(0);
+                let currency_options = |except: &str| {
+                    currencies
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, code)| **code != except)
+                        .map(|(index, code)| ((*code).to_owned(), index))
+                        .collect::<Vec<_>>()
+                };
+                vec![
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8C7}"),
+                        loc::t("CurrencyBase"),
+                        loc::t("CurrencyPairDescription"),
+                        self.enum_dropdown(
+                            "currency-base",
+                            t,
+                            currency_options(&quote),
+                            base_index,
+                            move |this, index, cx| {
+                                if let Some(code) = currencies.get(index) {
+                                    this.settings.set_currency_base((*code).to_owned());
+                                    this.auto_save(cx);
+                                }
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8C7}"),
+                        loc::t("CurrencyQuote"),
+                        loc::t("CurrencyPairDescription"),
+                        self.enum_dropdown(
+                            "currency-quote",
+                            t,
+                            currency_options(&base),
+                            quote_index,
+                            move |this, index, cx| {
+                                if let Some(code) = currencies.get(index) {
+                                    this.settings.set_currency_quote((*code).to_owned());
+                                    this.auto_save(cx);
+                                }
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E895}"),
+                        loc::t("CurrencyRefresh"),
+                        loc::t("CurrencyRefreshDescription"),
+                        self.enum_dropdown(
+                            "currency-refresh",
+                            t,
+                            [15_u32, 30, 60, 120]
+                                .into_iter()
+                                .map(|minutes| {
+                                    (
+                                        loc::t_fmt("CurrencyRefreshEvery", &[&minutes.to_string()]),
+                                        minutes,
+                                    )
+                                })
+                                .collect(),
+                            self.settings.currency_refresh_minutes(),
+                            |this, minutes, cx| {
+                                this.settings.set_currency_refresh_minutes(minutes);
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E73E}"),
+                        loc::t("CurrencyShowChange"),
+                        loc::t("CurrencyShowChangeDescription"),
+                        self.extra_bool_switch(
+                            "sw-currency-show-change",
+                            t,
+                            "CurrencyShowChange",
+                            true,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                ]
+            }
+            "crypto" => {
+                let watchlist = self.settings.crypto_watchlist();
+                let watchlist_summary = if watchlist.len() > 2 {
+                    loc::t_fmt("CryptoWatchlistSelected", &[&watchlist.len().to_string()])
+                } else {
+                    watchlist.join(", ")
+                };
+                let entity = cx.entity().downgrade();
+                let watchlist_options = opentaskbar_core::settings::CRYPTO_ASSET_SYMBOLS
+                    .iter()
+                    .map(|symbol| {
+                        let symbol = (*symbol).to_owned();
+                        let selected = watchlist.iter().any(|item| item == &symbol);
+                        let entity = entity.clone();
+                        let selected_symbol = symbol.clone();
+                        DropdownOption {
+                            label: SharedString::from(symbol),
+                            flag_path: None,
+                            glyph: None,
+                            selected,
+                            on_select: std::rc::Rc::new(move |_win, app| {
+                                let selected_symbol = selected_symbol.clone();
+                                let _ = entity.update(app, |this, cx| {
+                                    this.open_dropdown = None;
+                                    let mut watchlist = this.settings.crypto_watchlist();
+                                    let changed = if let Some(index) =
+                                        watchlist.iter().position(|item| item == &selected_symbol)
+                                    {
+                                        if watchlist.len() > 1 {
+                                            watchlist.remove(index);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        watchlist.push(selected_symbol);
+                                        true
+                                    };
+                                    if changed {
+                                        this.settings.set_crypto_watchlist(watchlist);
+                                        this.auto_save(cx);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        }
+                    })
+                    .collect();
+                let quotes: Vec<String> = opentaskbar_core::settings::CRYPTO_QUOTE_SYMBOLS
+                    .iter()
+                    .map(|quote| (*quote).to_owned())
+                    .collect();
+                let quote = self.settings.crypto_quote();
+                let quote_index = quotes
+                    .iter()
+                    .position(|option| option == &quote)
+                    .unwrap_or(0);
+                vec![
+                    setting_row_desc(
+                        t,
+                        Some("\u{E945}"),
+                        loc::t("CryptoWatchlist"),
+                        loc::t("CryptoWatchlistDescription"),
+                        self.make_dropdown_labeled(
+                            "crypto-watchlist",
+                            SharedString::from(watchlist_summary),
+                            t,
+                            watchlist_options,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8C7}"),
+                        loc::t("CryptoQuote"),
+                        loc::t("CryptoQuoteDescription"),
+                        self.enum_dropdown(
+                            "crypto-quote",
+                            t,
+                            quotes
+                                .iter()
+                                .cloned()
+                                .enumerate()
+                                .map(|(index, value)| (value, index))
+                                .collect(),
+                            quote_index,
+                            move |this, index, cx| {
+                                if let Some(quote) = quotes.get(index) {
+                                    this.settings.set_crypto_quote(quote.clone());
+                                    this.auto_save(cx);
+                                }
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E895}"),
+                        loc::t("CryptoRefresh"),
+                        loc::t("CryptoRefreshDescription"),
+                        self.enum_dropdown(
+                            "crypto-refresh",
+                            t,
+                            [5_u32, 15, 30, 60]
+                                .into_iter()
+                                .map(|minutes| {
+                                    (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes)
+                                })
+                                .collect(),
+                            self.settings.crypto_refresh_minutes(),
+                            |this, minutes, cx| {
+                                this.settings.set_crypto_refresh_minutes(minutes);
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    setting_row_desc(
+                        t,
+                        Some("\u{E823}"),
+                        loc::t("CryptoPeriod"),
+                        loc::t("CryptoPeriodDescription"),
+                        self.enum_dropdown(
+                            "crypto-period",
+                            t,
+                            [
+                                (loc::t("CryptoPeriodHour"), 1_u32),
+                                (loc::t("CryptoPeriodDay"), 24),
+                                (loc::t("CryptoPeriodWeek"), 168),
+                            ]
+                            .to_vec(),
+                            self.settings.crypto_period_hours(),
+                            |this, period, cx| {
+                                this.settings.set_crypto_period_hours(period);
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                ]
+            }
+            "gitstatus" => self.render_git_status_drawer(t, cx),
+            "githubactivity" => self.render_github_activity_drawer(t, window, cx),
+            "stockmarket" => self.render_stock_market_drawer(t, window, cx),
+            "awake" => {
+                let options = opentaskbar_core::settings::AWAKE_DURATION_PRESETS
+                    .iter()
+                    .map(|&minutes| {
+                        let label = if minutes == 0 {
+                            loc::t("AwakeIndefinite")
+                        } else {
+                            widgets::awake::duration_label(u64::from(minutes))
+                        };
+                        (label, minutes)
+                    })
+                    .collect();
+                vec![
+                    self.target_row(
+                        "AwakeKeepDisplay",
+                        t,
+                        Some("\u{E7F4}"),
+                        loc::t("AwakeKeepDisplay"),
+                        self.bool_switch(
+                            "sw-awake-display",
+                            t,
+                            self.settings.awake_keep_display,
+                            |s| &mut s.awake_keep_display,
+                            cx,
+                        ),
+                    ),
+                    self.target_row(
+                        "AwakeDefaultMinutes",
+                        t,
+                        Some(widgets::awake::AWAKE_GLYPH_STR),
+                        loc::t("AwakeDefaultDuration"),
+                        self.enum_dropdown(
+                            "awake-default-minutes",
+                            t,
+                            options,
+                            self.settings.awake_default_minutes,
+                            |view, minutes, cx| {
+                                view.settings.awake_default_minutes = minutes;
+                                view.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                    ),
+                ]
+            }
+            "kick" => {
+                let current = widgets::kick_channels(&self.settings);
+                let placeholder = if current.is_empty() {
+                    loc::t("KickChannelsPlaceholder")
+                } else {
+                    current.join(", ")
+                };
+                let can_save = !self
+                    .text_field_ref(ActiveTextField::WidgetInput(widgets::KICK_CHANNELS_SETTING))
+                    .0
+                    .trim()
+                    .is_empty();
+                let can_clear = !current.is_empty();
+                let controls = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(self.render_widget_text_field(
+                        widgets::KICK_CHANNELS_SETTING,
+                        placeholder,
+                        false,
+                        t,
+                        window,
+                        cx,
+                    ))
+                    .child(button_with_state(
+                        SharedString::from("kick-save"),
+                        t,
+                        loc::t("KickSave"),
+                        ButtonVariant::Primary,
+                        can_save,
+                        cx.listener(|this, _, _, cx| {
+                            let raw = this
+                                .text_field_ref(ActiveTextField::WidgetInput(
+                                    widgets::KICK_CHANNELS_SETTING,
+                                ))
+                                .0
+                                .to_owned();
+                            let channels = widgets::telemetry::kick_channels_from_value(Some(
+                                &serde_json::json!(raw),
+                            ));
+                            widgets::set_setting(
+                                &mut this.settings,
+                                widgets::KICK_CHANNELS_SETTING,
+                                serde_json::json!(channels),
+                            );
+                            this.widget_input_buffers
+                                .remove(widgets::KICK_CHANNELS_SETTING);
+                            this.widget_input_selections
+                                .remove(widgets::KICK_CHANNELS_SETTING);
+                            this.auto_save(cx);
+                        }),
+                    ))
+                    .child(button_with_state(
+                        SharedString::from("kick-clear"),
+                        t,
+                        loc::t("KickClear"),
+                        ButtonVariant::Secondary,
+                        can_clear,
+                        cx.listener(|this, _, _, cx| {
+                            widgets::set_setting(
+                                &mut this.settings,
+                                widgets::KICK_CHANNELS_SETTING,
+                                serde_json::json!([]),
+                            );
+                            this.widget_input_buffers
+                                .remove(widgets::KICK_CHANNELS_SETTING);
+                            this.widget_input_selections
+                                .remove(widgets::KICK_CHANNELS_SETTING);
+                            this.auto_save(cx);
+                        }),
+                    ));
+                vec![self.target_row_desc(
+                    "KickChannels",
+                    t,
+                    Some("\u{E7C4}"),
+                    loc::t("KickChannelsLabel"),
+                    loc::t("SettingDescKickChannels"),
+                    controls,
+                )]
+            }
             "countdown" => vec![self.target_row(
                 "CountdownDefaultMinutes",
                 t,
@@ -850,6 +1561,581 @@ impl SettingsView {
             _ => Vec::new(),
         };
         rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
+        rows
+    }
+
+    fn render_worldclock_watchlist(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let tracked = widgets::telemetry::tracked_world_cities(&self.settings);
+        let tracked_ids: Vec<&'static str> = tracked.iter().map(|c| c.id).collect();
+        let reset_btn = button(
+            "btn-worldclock-reset",
+            t,
+            loc::t("WorldClockResetDefaults"),
+            ButtonVariant::Secondary,
+            cx.listener(|this, _, _, cx| {
+                this.settings.worldclock_cities.clear();
+                this.auto_save(cx);
+            }),
+        );
+        let header = self.target_row(
+            "WorldClockWatchlist",
+            t,
+            Some("\u{E774}"),
+            loc::t("WorldClockWatchlist"),
+            reset_btn,
+        );
+        let mut grid = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .pt(px(2.0))
+            .pb(px(4.0));
+        for city in widgets::telemetry::WORLD_CITIES {
+            let active = tracked_ids.contains(&city.id);
+            let city_id = city.id;
+            let pill = div()
+                .id(SharedString::from(format!("wc-city-{city_id}")))
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(rgba(if active { t.accent } else { t.border }))
+                .bg(rgba(if active {
+                    t.accent_soft
+                } else {
+                    t.surface_muted
+                }))
+                .text_size(px(fonts::scaled_size(11.0)))
+                .font_weight(if active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .text_color(rgba(if active { t.accent } else { t.text_primary }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(t.surface_hover)))
+                .child(format!("{} · {}", city.code, city.name))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut list: Vec<String> =
+                        widgets::telemetry::tracked_world_cities(&this.settings)
+                            .into_iter()
+                            .map(|c| c.id.to_owned())
+                            .collect();
+                    if let Some(pos) = list.iter().position(|id| id == city_id) {
+                        if list.len() > 1 {
+                            list.remove(pos);
+                        }
+                    } else {
+                        list.push(city_id.to_owned());
+                    }
+                    this.settings.worldclock_cities = list;
+                    this.auto_save(cx);
+                }));
+            grid = grid.child(pill);
+        }
+        vec![header, grid.into_any_element()]
+    }
+}
+
+impl SettingsView {
+    pub(crate) fn render_social_widget_drawer(
+        &self,
+        wid: &'static str,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let secret_key = widgets::telemetry::SOCIAL_YOUTUBE_SECRET_KEY;
+        let id_placeholder_key = "SocialYoutubeChannelPlaceholder";
+        let secret_placeholder_key = "SocialYoutubeApiKeyPlaceholder";
+        let saved_target = self.settings.youtube_channel_id.trim();
+        let has_secret = widgets::telemetry::has_dpapi_secret(secret_key);
+        let configured = !saved_target.is_empty() && has_secret;
+        let is_testing = self.social_testing.contains(wid);
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        let status_label = if configured {
+            loc::t("SocialStatusConnected")
+        } else {
+            loc::t("SocialStatusConfigure")
+        };
+        let status_controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0))
+            .child(badge(t, status_label, configured))
+            .child(button_with_state(
+                SharedString::from(format!("social-test-{wid}")),
+                t,
+                loc::t("AiUsageTestConnection"),
+                ButtonVariant::Secondary,
+                configured && !is_testing,
+                cx.listener(move |this, _, _, cx| {
+                    if this.social_testing.contains(wid) {
+                        return;
+                    }
+                    let target = this.settings.youtube_channel_id.trim().to_owned();
+                    this.social_testing.insert(wid);
+                    this.social_test_status.remove(wid);
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                widgets::telemetry::test_social_connection(wid, &target)
+                            })
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.social_testing.remove(wid);
+                            view.social_test_status.insert(wid, result);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }),
+            ));
+        rows.push(
+            setting_row(
+                t,
+                Some("\u{E774}"),
+                loc::t("WidgetDetailStatus"),
+                status_controls,
+            )
+            .into_any_element(),
+        );
+
+        if let Some((ok, msg)) = self.social_test_status.get(wid) {
+            rows.push(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(rgba(if *ok {
+                                t.accent_soft
+                            } else {
+                                t.destructive_soft
+                            }))
+                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_color(rgba(if *ok { t.accent } else { t.destructive }))
+                            .child(msg.clone()),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(id_focus) = self.social_id_focus.get(wid).cloned() {
+            let raw_id = self
+                .social_id_buffers
+                .get(wid)
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_focused = id_focus.is_focused(window);
+            let dirty = raw_id.trim() != saved_target;
+
+            let id_display = if !raw_id.is_empty() {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_color(rgba(t.text_primary))
+                            .child(raw_id.to_owned()),
+                    )
+                    .when(is_focused, |line| {
+                        line.child(crate::ui::text_input::blinking_caret(
+                            SharedString::from(format!("social-id-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
+                    })
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(fonts::scaled_size(11.5)))
+                    .text_color(rgba(t.text_secondary))
+                    .child(loc::t(id_placeholder_key))
+            };
+
+            let focus_for_click = id_focus.clone();
+            let focus_for_keys = id_focus.clone();
+            let id_inner = apply_focus_ring(
+                div()
+                    .id(SharedString::from(format!("social-id-input-{wid}")))
+                    .track_focus(&id_focus)
+                    .tab_index(0)
+                    .w(px(190.0))
+                    .min_w(px(140.0))
+                    .max_w(px(220.0))
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(rgba(t.surface))
+                    .border_1()
+                    .border_color(rgba(if is_focused {
+                        t.focus_indicator
+                    } else {
+                        t.border
+                    }))
+                    .cursor_text(),
+                t,
+                FocusPolicy::Always,
+            )
+            .on_click(cx.listener(move |_, _, window, cx| {
+                focus_for_click.focus(window);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !focus_for_keys.is_focused(window) {
+                    return;
+                }
+                if this.handle_text_field_key_down(ActiveTextField::SocialId(wid), event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(id_display);
+
+            let id_input = TextInput::new(id_inner, id_focus, cx.entity());
+            let id_controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
+                .child(id_input)
+                .child(button_with_state(
+                    SharedString::from(format!("social-id-save-{wid}")),
+                    t,
+                    loc::t("AiUsageApiKeySave"),
+                    ButtonVariant::Primary,
+                    dirty,
+                    cx.listener(move |this, _, _, cx| {
+                        let next: String = this
+                            .social_id_buffers
+                            .get(wid)
+                            .map(|s| s.trim().chars().take(128).collect())
+                            .unwrap_or_default();
+                        this.settings.youtube_channel_id.clone_from(&next);
+                        let len = next.encode_utf16().count();
+                        this.social_id_buffers.insert(wid, next);
+                        this.social_id_selections.insert(wid, len..len);
+                        this.social_test_status.remove(wid);
+                        this.auto_save(cx);
+                    }),
+                ));
+
+            rows.push(self.target_row(
+                "SocialYoutubeChannelLabel",
+                t,
+                Some("\u{E77B}"),
+                loc::t("SocialYoutubeChannelLabel"),
+                id_controls,
+            ));
+        }
+
+        if let Some(secret_focus) = self.social_secret_focus.get(wid).cloned() {
+            let raw_secret = self
+                .social_secret_buffers
+                .get(wid)
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_focused = secret_focus.is_focused(window);
+            let has_input = !raw_secret.trim().is_empty();
+
+            let secret_display = if !raw_secret.is_empty() {
+                let masked = "•".repeat(raw_secret.chars().count());
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_color(rgba(t.text_primary))
+                            .child(masked),
+                    )
+                    .when(is_focused, |line| {
+                        line.child(crate::ui::text_input::blinking_caret(
+                            SharedString::from(format!("social-secret-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
+                    })
+            } else {
+                let placeholder = if has_secret {
+                    loc::t("AiUsageApiKeySaved")
+                } else {
+                    loc::t(secret_placeholder_key)
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(fonts::scaled_size(11.5)))
+                    .text_color(rgba(t.text_secondary))
+                    .child(placeholder)
+            };
+
+            let focus_for_click = secret_focus.clone();
+            let focus_for_keys = secret_focus.clone();
+            let secret_inner = apply_focus_ring(
+                div()
+                    .id(SharedString::from(format!("social-secret-input-{wid}")))
+                    .track_focus(&secret_focus)
+                    .tab_index(0)
+                    .w(px(190.0))
+                    .min_w(px(140.0))
+                    .max_w(px(220.0))
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(rgba(t.surface))
+                    .border_1()
+                    .border_color(rgba(if is_focused {
+                        t.focus_indicator
+                    } else {
+                        t.border
+                    }))
+                    .cursor_text(),
+                t,
+                FocusPolicy::Always,
+            )
+            .on_click(cx.listener(move |_, _, window, cx| {
+                focus_for_click.focus(window);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !focus_for_keys.is_focused(window) {
+                    return;
+                }
+                if this.handle_text_field_key_down(ActiveTextField::SocialSecret(wid), event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(secret_display);
+
+            let secret_input = TextInput::new(secret_inner, secret_focus, cx.entity());
+            let secret_controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
+                .child(secret_input)
+                .child(button_with_state(
+                    SharedString::from(format!("social-secret-save-{wid}")),
+                    t,
+                    loc::t("AiUsageApiKeySave"),
+                    ButtonVariant::Primary,
+                    has_input && !is_testing,
+                    cx.listener(move |this, _, _, cx| {
+                        let trimmed = this
+                            .social_secret_buffers
+                            .get(wid)
+                            .map(|s| s.trim().to_owned())
+                            .unwrap_or_default();
+                        if trimmed.is_empty() {
+                            return;
+                        }
+                        if widgets::telemetry::save_dpapi_secret(secret_key, &trimmed) {
+                            this.social_secret_buffers.remove(wid);
+                            this.social_secret_selections.remove(wid);
+                            this.social_test_status.remove(wid);
+                            notify_docks_reload();
+                            let target = this.settings.youtube_channel_id.trim().to_owned();
+                            if !target.is_empty() {
+                                this.social_testing.insert(wid);
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let result = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            widgets::telemetry::test_social_connection(wid, &target)
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |view, cx| {
+                                        view.social_testing.remove(wid);
+                                        view.social_test_status.insert(wid, result);
+                                        notify_docks_reload();
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            } else {
+                                cx.notify();
+                            }
+                        } else {
+                            this.social_test_status
+                                .insert(wid, (false, loc::t("ErrorAiUsageApiKey")));
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(button_with_state(
+                    SharedString::from(format!("social-secret-clear-{wid}")),
+                    t,
+                    loc::t("AiUsageApiKeyClear"),
+                    ButtonVariant::DangerSubtle,
+                    has_secret || !raw_secret.is_empty(),
+                    cx.listener(move |this, _, _, cx| {
+                        widgets::telemetry::clear_dpapi_secret(secret_key);
+                        this.social_secret_buffers.remove(wid);
+                        this.social_secret_selections.remove(wid);
+                        this.social_test_status.remove(wid);
+                        notify_docks_reload();
+                        cx.notify();
+                    }),
+                ));
+
+            rows.push(self.target_row(
+                "SocialYoutubeApiKeyLabel",
+                t,
+                Some("\u{E8D7}"),
+                loc::t("SocialYoutubeApiKeyLabel"),
+                secret_controls,
+            ));
+        }
+
+        rows
+    }
+
+    /// Site Uptime drawer: URL input + Add, one Remove row per monitored endpoint.
+    /// No URL is stored until it passes the shared `http(s)` endpoint validation,
+    /// and the list is capped at `UPTIME_MAX_URLS` entries.
+    pub(super) fn render_uptime_drawer(
+        &self,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use crate::ui::components::setting_row_desc;
+        const UPTIME_URL_INPUT: &str = "uptime_url";
+        let draft = self
+            .text_field_ref(ActiveTextField::WidgetInput(UPTIME_URL_INPUT))
+            .0
+            .trim()
+            .to_owned();
+        let valid_draft = opentaskbar_core::settings::is_valid_uptime_url(&draft);
+        let already_configured = self
+            .settings
+            .uptime_urls
+            .iter()
+            .any(|kept| kept.eq_ignore_ascii_case(&draft));
+        let at_capacity =
+            self.settings.uptime_urls.len() >= opentaskbar_core::settings::UPTIME_MAX_URLS;
+        let can_add = valid_draft && !already_configured && !at_capacity;
+        let mut rows = Vec::new();
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0))
+            .child(self.render_widget_text_field(
+                UPTIME_URL_INPUT,
+                loc::t("UptimeAddUrl"),
+                false,
+                t,
+                window,
+                cx,
+            ))
+            .child(button_with_state(
+                SharedString::from("uptime-add-url"),
+                t,
+                loc::t("UptimeAddUrl"),
+                ButtonVariant::Primary,
+                can_add,
+                cx.listener(move |this, _, _, cx| {
+                    let value = this
+                        .text_field_ref(ActiveTextField::WidgetInput(UPTIME_URL_INPUT))
+                        .0
+                        .trim()
+                        .to_owned();
+                    if opentaskbar_core::settings::is_valid_uptime_url(&value)
+                        && !this
+                            .settings
+                            .uptime_urls
+                            .iter()
+                            .any(|kept| kept.eq_ignore_ascii_case(&value))
+                        && this.settings.uptime_urls.len()
+                            < opentaskbar_core::settings::UPTIME_MAX_URLS
+                    {
+                        this.settings.uptime_urls.push(value);
+                        this.settings.normalize_uptime_urls();
+                        this.auto_save(cx);
+                    }
+                    this.widget_input_buffers.remove(UPTIME_URL_INPUT);
+                    this.widget_input_selections.remove(UPTIME_URL_INPUT);
+                    cx.notify();
+                }),
+            ));
+        let description = loc::t(if already_configured {
+            "UptimeDuplicateUrl"
+        } else if at_capacity {
+            "UptimeUrlsFull"
+        } else if !draft.is_empty() && !valid_draft {
+            "UptimeInvalidUrl"
+        } else {
+            "UptimeDrawerHelp"
+        });
+        let controls_row = setting_row_desc(
+            t,
+            Some("\u{E95E}"),
+            loc::t("UptimeUrlLabel"),
+            description,
+            controls,
+        );
+        rows.push(
+            self.mark_target("UptimeUrlLabel", t, controls_row)
+                .into_any_element(),
+        );
+        for (index, url) in self.settings.uptime_urls.iter().enumerate() {
+            let row = setting_row_desc(
+                t,
+                Some("\u{E7F4}"),
+                url.clone(),
+                loc::t("UptimeRemoveUrl"),
+                button_with_state(
+                    SharedString::from(format!("uptime-remove-{index}")),
+                    t,
+                    loc::t("UptimeRemoveUrl"),
+                    ButtonVariant::DangerSubtle,
+                    true,
+                    cx.listener({
+                        let url = url.clone();
+                        move |this, _, _, cx| {
+                            this.settings
+                                .uptime_urls
+                                .retain(|kept| !kept.eq_ignore_ascii_case(&url));
+                            this.auto_save(cx);
+                            cx.notify();
+                        }
+                    }),
+                ),
+            );
+            rows.push(row.into_any_element());
+        }
         rows
     }
 }

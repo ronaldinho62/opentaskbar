@@ -568,8 +568,9 @@ pub fn is_retired_ai_provider_widget(id: &str) -> bool {
 }
 
 /// All `DockWidgetService` IDs, including the hidden legacy aliases `Date` and `ShowDesktop`.
-pub const SUPPORTED_WIDGET_IDS: [&str; 36] = [
+pub const SUPPORTED_WIDGET_IDS: [&str; 67] = [
     "Clock",
+    "WorldClock",
     "Prayer",
     "Weather",
     "DayProgress",
@@ -589,12 +590,39 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 36] = [
     "AiUsageKimi",
     "AiUsageOpenRouter",
     "AiUsageCursor",
+    "FinTotalRevenue",
+    "FinStripe",
+    "FinPolar",
+    "FinLemonSqueezy",
+    "FinPaddle",
+    "FinGumroad",
+    "FinDodo",
+    "FinShopify",
     "Media",
     "Audio",
+    "Brightness",
+    "Privacy",
     "QuickSettings",
     "KeyboardLayout",
     "Focus",
+    "Awake",
     "Screenshot",
+    "QuickNotes",
+    "StickyNotes",
+    "Todo",
+    "FileDrop",
+    "ClipboardHistory",
+    "Currency",
+    "Crypto",
+    "StockMarket",
+    "Markets",
+    "GitStatus",
+    "GitHubActivity",
+    "Email",
+    "Calendar",
+    "Kick",
+    "Uptime",
+    "ColorPicker",
     "DevResend",
     "DevLinear",
     "DevSupabase",
@@ -602,7 +630,10 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 36] = [
     "DevGitHubActivity",
     "DevGitHubOverview",
     "DevLeetCode",
-    "StickyNotes",
+    "DevPlausible",
+    "DevDataFast",
+    "DevDub",
+    "SocialYouTube",
     "Date",
     "ShowDesktop",
 ];
@@ -615,11 +646,11 @@ pub const CATALOG_WIDGET_COUNT: usize = SUPPORTED_WIDGET_IDS.len() - 2;
 /// Safety caps for persisted Dynamic Island maps. They bound memory/disk usage and are
 /// intentionally larger than the catalog count: `custom:` IDs and the hidden legacy widgets are
 /// valid placements/order entries as well.
-pub const MAX_ISLAND_PLACEMENTS: usize = 64;
-pub const MAX_ISLAND_ORDER_IDS: usize = 64;
+pub const MAX_ISLAND_PLACEMENTS: usize = 128;
+pub const MAX_ISLAND_ORDER_IDS: usize = 128;
 pub const MAX_ISLAND_MONITOR_ORDERS: usize = 32;
 
-pub const RETIRED_WIDGET_IDS: [&str; 10] = [
+pub const RETIRED_WIDGET_IDS: [&str; 9] = [
     "Memory",
     "Search",
     "Desktops",
@@ -627,7 +658,6 @@ pub const RETIRED_WIDGET_IDS: [&str; 10] = [
     "Clipboard",
     "FileShelf",
     "Shelf",
-    "Todo",
     "Tasks",
     "AiAgents",
 ];
@@ -720,6 +750,18 @@ pub fn canonical_builtin_widget_id(id: &str) -> Option<&'static str> {
     }
     if eq_compact_ascii(id, "keyboard") {
         return Some("KeyboardLayout");
+    }
+    if eq_compact_ascii(id, "plausible") {
+        return Some("DevPlausible");
+    }
+    if eq_compact_ascii(id, "datafast") {
+        return Some("DevDataFast");
+    }
+    if eq_compact_ascii(id, "dub") {
+        return Some("DevDub");
+    }
+    if eq_compact_ascii(id, "youtube") {
+        return Some("SocialYouTube");
     }
     None
 }
@@ -847,6 +889,11 @@ pub struct DockSettings {
     /// native taskbar visible and runs the dock alongside it.
     #[serde(default = "default_true")]
     pub replace_windows_taskbar: bool,
+    /// Whether OpenTaskBar yields topmost Z-order, avoids aggressive edge/hover
+    /// reveal, and auto-dismisses open flyouts/menus when an external Command
+    /// Palette or launcher window is foreground.
+    #[serde(default = "default_true")]
+    pub command_palette_compat_enabled: bool,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -943,6 +990,13 @@ pub struct DockSettings {
     pub supabase_project_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub leetcode_username: String,
+    // ---- Calendar & Next Meeting widget (HTTPS URL stored via DPAPI; local `.ics` path here) ----
+    /// Optional local `.ics` calendar file path (empty when using a DPAPI-stored HTTPS URL or unset).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub calendar_ics_path: String,
+    /// Whether all-day events appear in the Calendar flyout timeline (default `true`).
+    #[serde(default = "default_true")]
+    pub calendar_show_all_day: bool,
     // ---- Prayer Times widget (opt-in; empty location until the user picks one) ----
     /// ISO 3166-1 alpha-2 country code of the prayer location.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -959,8 +1013,39 @@ pub struct DockSettings {
     /// Minutes before the event a reminder fires (`0` = at prayer time).
     #[serde(default)]
     pub prayer_reminder_lead_minutes: u8,
+    // ---- Analytics widgets (opt-in; API keys live exclusively in DPAPI) ----
+    /// Plausible Analytics site domain (`site_id`, e.g. `example.com`).
+    #[serde(
+        default,
+        alias = "plausible_site_id",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub plausible_site_id: String,
+    /// Tracked World Clock city IDs (empty falls back to the 4 default cities).
+    #[serde(
+        default,
+        alias = "worldclock_cities",
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub worldclock_cities: Vec<String>,
+    // ---- Social widgets (opt-in; credentials live strictly in the DPAPI secret store) ----
+    /// Non-secret YouTube channel ID (`UC...`) or `@handle`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub youtube_channel_id: String,
+    /// Primary pinned ticker for the Markets widget (`"BTC"`, `"ETH"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`).
+    #[serde(default = "default_markets_primary_symbol")]
+    pub markets_primary_symbol: String,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub stack_folders: Vec<String>,
+    /// Site Uptime Monitor endpoints (`http://`/`https://` URLs, at most 8).
+    /// Zero network traffic happens until the widget is enabled and this is non-empty.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub uptime_urls: Vec<String>,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub app_groups: Vec<DockAppGroup>,
     #[serde(deserialize_with = "deserialize_null_default")]
@@ -995,6 +1080,11 @@ pub struct DockSettings {
     pub focus_minutes: i32,
     pub focus_break_minutes: i32,
     pub focus_sessions: i32,
+    /// Keep Awake: also hold the display on (`ES_DISPLAY_REQUIRED`) while a session runs.
+    pub awake_keep_display: bool,
+    /// Keep Awake duration used by the chip middle-click and the primary flyout action.
+    /// `0` means indefinite; any other value must be one of [`AWAKE_DURATION_PRESETS`].
+    pub awake_default_minutes: u32,
     pub start_action: StartButtonAction,
     pub start_placement: StartButtonPlacement,
     pub start_widget_index: i32,
@@ -1116,6 +1206,14 @@ pub struct DockSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_shell_preset: Option<String>,
 
+    // ---- Finance / Revenue widgets (opt-in; API keys live only in Windows DPAPI) ----
+    /// Monthly revenue goal in USD used by `fin_total_revenue` (`1.0..=100_000_000.0`, default `15000.0`).
+    #[serde(default = "default_finance_monthly_goal_usd")]
+    pub finance_monthly_goal_usd: f64,
+    /// Non-secret Shopify store hostname (`<shop>.myshopify.com`, HTTPS-only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shopify_store_domain: String,
+
     /// Unknown keys from other OpenTaskbar builds preserved on round-trip save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1156,6 +1254,7 @@ impl Default for DockSettings {
             current_desktop_only: false,
             taskbar_replacement_consented: false,
             replace_windows_taskbar: true,
+            command_palette_compat_enabled: true,
 
             language: default_language(),
             ui_font_family: String::new(),
@@ -1203,12 +1302,19 @@ impl Default for DockSettings {
             weather_city: String::new(),
             supabase_project_ref: String::new(),
             leetcode_username: String::new(),
+            calendar_ics_path: String::new(),
+            calendar_show_all_day: true,
             prayer_country: String::new(),
             prayer_city: String::new(),
             prayer_method: None,
             prayer_reminder_enabled: false,
             prayer_reminder_lead_minutes: 0,
+            plausible_site_id: String::new(),
+            worldclock_cities: Vec::new(),
+            youtube_channel_id: String::new(),
+            markets_primary_symbol: default_markets_primary_symbol(),
             stack_folders: Vec::new(),
+            uptime_urls: Vec::new(),
             app_groups: Vec::new(),
             profiles: Vec::new(),
             active_profile: None,
@@ -1231,6 +1337,8 @@ impl Default for DockSettings {
             focus_minutes: 25,
             focus_break_minutes: 5,
             focus_sessions: 4,
+            awake_keep_display: true,
+            awake_default_minutes: AWAKE_DEFAULT_MINUTES,
             start_action: StartButtonAction::WindowsStart,
             start_placement: StartButtonPlacement::Start,
             start_widget_index: 0,
@@ -1294,6 +1402,9 @@ impl Default for DockSettings {
             glass_noise: 0.0,
             glass_readability: default_glass_readability(),
             active_shell_preset: None,
+
+            finance_monthly_goal_usd: default_finance_monthly_goal_usd(),
+            shopify_store_domain: String::new(),
 
             extra: Map::new(),
         }

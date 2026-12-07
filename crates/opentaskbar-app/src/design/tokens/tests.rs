@@ -100,6 +100,34 @@ fn gradient_angle_convention_has_one_source() {
 }
 
 #[test]
+fn typography_roles_match_the_figma_foundation_metrics() {
+    let metrics = [
+        (TypeRole::PageTitle, 24.0, 32.0, 600),
+        (TypeRole::SectionTitle, 18.0, 26.0, 600),
+        (TypeRole::CardTitle, 16.0, 24.0, 600),
+        (TypeRole::Body, 14.0, 20.0, 400),
+        (TypeRole::Control, 13.0, 18.0, 500),
+        (TypeRole::Compact, 12.0, 16.0, 500),
+        (TypeRole::Caption, 12.0, 16.0, 400),
+        (TypeRole::Metadata, 11.0, 16.0, 400),
+        (TypeRole::ChipPrimary, 13.0, 18.0, 600),
+        (TypeRole::ChipSecondary, 11.0, 16.0, 400),
+        (TypeRole::ChipNumeric, 14.0, 18.0, 600),
+    ];
+
+    for (role, size, line, weight) in metrics {
+        assert_eq!(
+            role.spec(),
+            TypeSpec {
+                size_dip: size,
+                line_dip: line,
+                weight,
+            }
+        );
+    }
+}
+
+#[test]
 fn wcag_luminance_picks_foreground() {
     assert_eq!(
         Rgba::from_rgb(0, 0, 0).contrast_foreground(),

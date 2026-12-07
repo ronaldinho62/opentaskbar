@@ -1,0 +1,944 @@
+use crate::telemetry::*;
+use opentaskbar_core::settings::StockMarketPeriod;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MARKET_DATA_HOST: &str = "api.marketdata.app";
+const SEC_TICKERS_HOST: &str = "www.sec.gov";
+const SEC_TICKERS_PATH: &str = "/files/company_tickers.json";
+const SEC_USER_AGENT: &str = concat!(
+    "OpenTaskbar/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/alztrk/opentaskbar)"
+);
+const MAX_STOCK_CATALOG_ENTRIES: usize = 150;
+const MARKET_DATA_USER_AGENT: &str = concat!("OpenTaskbar/", env!("CARGO_PKG_VERSION"));
+pub const STOCK_MARKET_API_KEY_SECRET: &str = "api-key:marketdata";
+const MAX_MARKET_DATA_RESPONSE_BYTES: usize = 1_048_576;
+const MAX_STOCK_CANDLES: usize = 400;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StockMarketStatus {
+    #[default]
+    Idle,
+    Unconfigured,
+    Loading,
+    Available,
+    Stale,
+    InvalidSymbol,
+    KeyRejected,
+    EntitlementDenied,
+    RateLimited,
+    NoData,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StockCandle {
+    pub timestamp_unix: u64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StockMarketSnapshot {
+    pub symbol: String,
+    pub smart_mid: f64,
+    pub smart_mid_change_percent: Option<f64>,
+    pub previous_close: Option<f64>,
+    pub smart_mid_updated_unix: u64,
+    pub last_trade: Option<f64>,
+    pub last_trade_updated_unix: Option<u64>,
+    pub candles: Vec<StockCandle>,
+    pub retrieved_at_unix: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct StockMarketCache {
+    pub symbol: String,
+    pub period: StockMarketPeriod,
+    pub snapshot: Option<StockMarketSnapshot>,
+    pub status: StockMarketStatus,
+    pub loading: bool,
+    last_success: Option<Instant>,
+    retry_at: Option<Instant>,
+    failures: u8,
+    generation: u64,
+    credential_revision: u32,
+}
+
+impl Default for StockMarketCache {
+    fn default() -> Self {
+        Self {
+            symbol: String::new(),
+            period: StockMarketPeriod::Day,
+            snapshot: None,
+            status: StockMarketStatus::Idle,
+            loading: false,
+            last_success: None,
+            retry_at: None,
+            failures: 0,
+            generation: 0,
+            credential_revision: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StockMarketFetchError {
+    Unconfigured,
+    InvalidKey,
+    EntitlementDenied,
+    RateLimited(Option<u32>),
+    NoData,
+    Failed,
+}
+
+struct StockMarketRefreshRequest<'a> {
+    symbol: &'a str,
+    credential_revision: u32,
+    refresh_minutes: u32,
+    period: StockMarketPeriod,
+    force: bool,
+}
+
+/// Reads Market Data only when the widget is enabled and refresh is due. The API key is
+/// decrypted on the worker and sent only in the Authorization header.
+pub fn refresh_stock_market(
+    cache: &Arc<Mutex<StockMarketCache>>,
+    symbol: &str,
+    credential_revision: u32,
+    refresh_minutes: u32,
+    period: StockMarketPeriod,
+    force: bool,
+) {
+    refresh_stock_market_with(
+        cache,
+        StockMarketRefreshRequest {
+            symbol,
+            credential_revision,
+            refresh_minutes,
+            period,
+            force,
+        },
+        fetch_stock_market_snapshot,
+        |name, work| {
+            std::thread::Builder::new()
+                .name(name)
+                .spawn(work)
+                .map(|_| ())
+        },
+    );
+}
+
+fn refresh_stock_market_with<F, S>(
+    cache: &Arc<Mutex<StockMarketCache>>,
+    request: StockMarketRefreshRequest<'_>,
+    fetch: F,
+    spawn: S,
+) where
+    F: FnOnce(String, StockMarketPeriod) -> Result<StockMarketSnapshot, StockMarketFetchError>
+        + Send
+        + 'static,
+    S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
+{
+    let Some(symbol) = normalize_stock_symbol(request.symbol) else {
+        if let Ok(mut guard) = cache.lock() {
+            clear_stock_market_cache(&mut guard);
+            guard.status = StockMarketStatus::InvalidSymbol;
+        }
+        return;
+    };
+
+    let now = Instant::now();
+    let generation = {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        if guard.symbol != symbol
+            || guard.period != request.period
+            || guard.credential_revision != request.credential_revision
+        {
+            clear_stock_market_cache(&mut guard);
+            guard.symbol.clone_from(&symbol);
+            guard.period = request.period;
+            guard.credential_revision = request.credential_revision;
+        }
+        let interval = Duration::from_secs(u64::from(request.refresh_minutes.clamp(15, 60)) * 60);
+        let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
+        let retry_blocked = guard.retry_at.is_some_and(|retry_at| now < retry_at);
+        let refresh_due = guard.retry_at.is_none()
+            && guard
+                .last_success
+                .is_none_or(|last_success| now.duration_since(last_success) >= interval);
+        if guard.loading || retry_blocked || (!request.force && !retry_due && !refresh_due) {
+            return;
+        }
+        guard.loading = true;
+        if guard.snapshot.is_none() {
+            guard.status = StockMarketStatus::Loading;
+        }
+        guard.generation
+    };
+
+    let worker_cache = Arc::clone(cache);
+    let worker_symbol = symbol.clone();
+    let worker_period = request.period;
+    let work = Box::new(move || {
+        let result = fetch(worker_symbol.clone(), worker_period);
+        complete_stock_market_fetch(
+            &worker_cache,
+            generation,
+            &worker_symbol,
+            worker_period,
+            result,
+            Instant::now(),
+        );
+    });
+    if spawn("opentaskbar-stock-market".to_owned(), work).is_err() {
+        complete_stock_market_fetch(
+            cache,
+            generation,
+            &symbol,
+            request.period,
+            Err(StockMarketFetchError::Failed),
+            Instant::now(),
+        );
+    }
+}
+
+pub fn clear_stock_market_cache(cache: &mut StockMarketCache) {
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.symbol.clear();
+    cache.period = StockMarketPeriod::Day;
+    cache.snapshot = None;
+    cache.status = StockMarketStatus::Idle;
+    cache.loading = false;
+    cache.last_success = None;
+    cache.retry_at = None;
+    cache.failures = 0;
+}
+
+fn complete_stock_market_fetch(
+    cache: &Arc<Mutex<StockMarketCache>>,
+    generation: u64,
+    symbol: &str,
+    period: StockMarketPeriod,
+    result: Result<StockMarketSnapshot, StockMarketFetchError>,
+    now: Instant,
+) {
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.generation != generation || guard.symbol != symbol || guard.period != period {
+        return;
+    }
+    guard.loading = false;
+    match result {
+        Ok(snapshot) => {
+            let has_prices = snapshot.smart_mid.is_finite()
+                && snapshot.smart_mid > 0.0
+                && snapshot.smart_mid_updated_unix > 0;
+            if !has_prices {
+                record_stock_market_failure(&mut guard, StockMarketFetchError::NoData, now);
+                return;
+            }
+            guard.status = StockMarketStatus::Available;
+            guard.snapshot = Some(snapshot);
+            guard.last_success = Some(now);
+            guard.retry_at = None;
+            guard.failures = 0;
+        }
+        Err(error) => record_stock_market_failure(&mut guard, error, now),
+    }
+}
+
+fn record_stock_market_failure(
+    cache: &mut StockMarketCache,
+    error: StockMarketFetchError,
+    now: Instant,
+) {
+    cache.failures = cache.failures.saturating_add(1);
+    let backoff = 2_u64
+        .saturating_pow(u32::from(cache.failures.saturating_sub(1)))
+        .min(15);
+    let has_snapshot = cache.snapshot.is_some();
+    match error {
+        StockMarketFetchError::Unconfigured => {
+            cache.snapshot = None;
+            cache.status = StockMarketStatus::Unconfigured;
+            cache.retry_at = Some(now + Duration::from_mins(5));
+        }
+        StockMarketFetchError::InvalidKey => {
+            cache.snapshot = None;
+            cache.status = StockMarketStatus::KeyRejected;
+            cache.retry_at = Some(now + Duration::from_hours(1));
+        }
+        StockMarketFetchError::EntitlementDenied => {
+            cache.snapshot = None;
+            cache.status = StockMarketStatus::EntitlementDenied;
+            cache.retry_at = Some(now + Duration::from_hours(1));
+        }
+        StockMarketFetchError::NoData => {
+            cache.snapshot = None;
+            cache.status = StockMarketStatus::NoData;
+            cache.retry_at = Some(now + Duration::from_secs(backoff * 60));
+        }
+        StockMarketFetchError::RateLimited(retry_after) => {
+            cache.status = StockMarketStatus::RateLimited;
+            cache.retry_at = Some(
+                now + Duration::from_secs(u64::from(retry_after.unwrap_or(300).clamp(60, 3600))),
+            );
+        }
+        StockMarketFetchError::Failed => {
+            cache.status = if has_snapshot {
+                StockMarketStatus::Stale
+            } else {
+                StockMarketStatus::Failed
+            };
+            cache.retry_at = Some(now + Duration::from_secs(backoff * 60));
+        }
+    }
+}
+
+fn fetch_stock_market_snapshot(
+    symbol: String,
+    period: StockMarketPeriod,
+) -> Result<StockMarketSnapshot, StockMarketFetchError> {
+    let api_key = read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET)
+        .filter(|key| !key.trim().is_empty())
+        .ok_or(StockMarketFetchError::Unconfigured)?;
+    let prices = request_market_data(&format!("/v1/stocks/prices/{symbol}/"), &api_key)?;
+    let smart_mid = parse_stock_price(&prices, &symbol)?;
+    let quotes = request_market_data(&format!("/v1/stocks/quotes/{symbol}/"), &api_key)?;
+    let quote = parse_stock_quote(&quotes, &symbol)?;
+    let candle_path = stock_candle_path(&symbol, period);
+    let candle_response = request_market_data(&candle_path, &api_key)?;
+    let candles = parse_stock_candles(&candle_response)?;
+    let previous_close = smart_mid
+        .change
+        .map(|change| smart_mid.mid - change)
+        .filter(|close| close.is_finite() && *close > 0.0);
+    Ok(StockMarketSnapshot {
+        symbol,
+        smart_mid: smart_mid.mid,
+        smart_mid_change_percent: smart_mid.change_percent,
+        previous_close,
+        smart_mid_updated_unix: smart_mid.updated_unix,
+        last_trade: quote.last,
+        last_trade_updated_unix: quote.updated_unix,
+        candles,
+        retrieved_at_unix: current_unix_seconds(),
+    })
+}
+
+fn request_market_data(path: &str, api_key: &str) -> Result<Value, StockMarketFetchError> {
+    let authorization = format!("Bearer {api_key}");
+    let (status, body, retry_after) = winhttp_json(
+        "GET",
+        MARKET_DATA_HOST,
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("User-Agent", MARKET_DATA_USER_AGENT),
+        ],
+        None,
+    )
+    .ok_or(StockMarketFetchError::Failed)?;
+    if body.len() > MAX_MARKET_DATA_RESPONSE_BYTES {
+        return Err(StockMarketFetchError::Failed);
+    }
+    classify_market_data_status(status, retry_after)?;
+    serde_json::from_str(&body).map_err(|_| StockMarketFetchError::Failed)
+}
+
+fn classify_market_data_status(
+    status: u32,
+    retry_after: Option<u32>,
+) -> Result<(), StockMarketFetchError> {
+    match status {
+        200 | 203 => Ok(()),
+        204 | 404 => Err(StockMarketFetchError::NoData),
+        401 => Err(StockMarketFetchError::InvalidKey),
+        402 | 403 => Err(StockMarketFetchError::EntitlementDenied),
+        429 => Err(StockMarketFetchError::RateLimited(retry_after)),
+        _ => Err(StockMarketFetchError::Failed),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct StockPriceFields {
+    mid: f64,
+    change: Option<f64>,
+    change_percent: Option<f64>,
+    updated_unix: u64,
+}
+
+fn parse_stock_price(
+    value: &Value,
+    expected_symbol: &str,
+) -> Result<StockPriceFields, StockMarketFetchError> {
+    let index = response_symbol_index(value, expected_symbol)?;
+    let mid = number_at(value, "mid", index).filter(|price| *price > 0.0 && price.is_finite());
+    let updated_unix = integer_at(value, "updated", index).filter(|time| *time > 0);
+    let (Some(mid), Some(updated_unix)) = (mid, updated_unix) else {
+        return Err(StockMarketFetchError::NoData);
+    };
+    Ok(StockPriceFields {
+        mid,
+        change: number_at(value, "change", index).filter(|change| change.is_finite()),
+        change_percent: number_at(value, "changepct", index)
+            .filter(|change| change.is_finite())
+            .map(|change| change * 100.0),
+        updated_unix,
+    })
+}
+
+struct StockQuoteFields {
+    last: Option<f64>,
+    updated_unix: Option<u64>,
+}
+
+fn parse_stock_quote(
+    value: &Value,
+    expected_symbol: &str,
+) -> Result<StockQuoteFields, StockMarketFetchError> {
+    let index = response_symbol_index(value, expected_symbol)?;
+    let last = number_at(value, "last", index).filter(|price| *price > 0.0 && price.is_finite());
+    let updated_unix = integer_at(value, "updated", index).filter(|time| *time > 0);
+    Ok(StockQuoteFields {
+        last,
+        updated_unix: last.and(updated_unix),
+    })
+}
+
+fn parse_stock_candles(value: &Value) -> Result<Vec<StockCandle>, StockMarketFetchError> {
+    match value.get("s").and_then(Value::as_str) {
+        Some("no_data") => return Ok(Vec::new()),
+        Some("ok") => {}
+        _ => return Err(StockMarketFetchError::NoData),
+    }
+    let timestamps = value
+        .get("t")
+        .and_then(Value::as_array)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let opens = value
+        .get("o")
+        .and_then(Value::as_array)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let highs = value
+        .get("h")
+        .and_then(Value::as_array)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let lows = value
+        .get("l")
+        .and_then(Value::as_array)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let closes = value
+        .get("c")
+        .and_then(Value::as_array)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let count = timestamps
+        .len()
+        .min(opens.len())
+        .min(highs.len())
+        .min(lows.len())
+        .min(closes.len())
+        .min(MAX_STOCK_CANDLES);
+    let mut candles = Vec::with_capacity(count);
+    for index in 0..count {
+        let Some(timestamp_unix) = json_u64(&timestamps[index]) else {
+            continue;
+        };
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            json_f64(&opens[index]),
+            json_f64(&highs[index]),
+            json_f64(&lows[index]),
+            json_f64(&closes[index]),
+        ) else {
+            continue;
+        };
+        if timestamp_unix == 0
+            || ![open, high, low, close].into_iter().all(f64::is_finite)
+            || low <= 0.0
+            || high < low
+            || open < low
+            || open > high
+            || close < low
+            || close > high
+        {
+            continue;
+        }
+        candles.push(StockCandle {
+            timestamp_unix,
+            open,
+            high,
+            low,
+            close,
+        });
+    }
+    if candles.is_empty() {
+        return Err(StockMarketFetchError::NoData);
+    }
+    Ok(candles)
+}
+
+fn response_symbol_index(
+    value: &Value,
+    expected_symbol: &str,
+) -> Result<usize, StockMarketFetchError> {
+    match value.get("s").and_then(Value::as_str) {
+        Some("no_data") => return Err(StockMarketFetchError::NoData),
+        Some("ok") => {}
+        _ => return Err(StockMarketFetchError::NoData),
+    }
+    value
+        .get("symbol")
+        .and_then(Value::as_array)
+        .and_then(|symbols| {
+            symbols.iter().position(|symbol| {
+                symbol
+                    .as_str()
+                    .is_some_and(|symbol| symbol.eq_ignore_ascii_case(expected_symbol))
+            })
+        })
+        .ok_or(StockMarketFetchError::NoData)
+}
+
+fn number_at(value: &Value, key: &str, index: usize) -> Option<f64> {
+    value.get(key)?.as_array()?.get(index).and_then(json_f64)
+}
+
+fn integer_at(value: &Value, key: &str, index: usize) -> Option<u64> {
+    value.get(key)?.as_array()?.get(index).and_then(json_u64)
+}
+
+fn json_f64(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn json_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|number| u64::try_from(number).ok()))
+        .or_else(|| value.as_str()?.parse().ok())
+}
+
+fn stock_candle_path(symbol: &str, period: StockMarketPeriod) -> String {
+    let now = current_unix_seconds();
+    let (range_seconds, resolution, adjustment) = match period {
+        StockMarketPeriod::Day => (86_400, "15", ""),
+        StockMarketPeriod::Week => (7 * 86_400, "60", ""),
+        StockMarketPeriod::Month => (30 * 86_400, "D", "&adjustdividends=false"),
+        StockMarketPeriod::Year => (365 * 86_400, "D", "&adjustdividends=false"),
+    };
+    let from = now.saturating_sub(range_seconds);
+    format!("/v1/stocks/candles/{resolution}/{symbol}/?from={from}&to={now}{adjustment}")
+}
+
+fn normalize_stock_symbol(value: &str) -> Option<String> {
+    let symbol = value.trim().to_ascii_uppercase();
+    (!symbol.is_empty()
+        && symbol.len() <= 10
+        && symbol
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
+    .then_some(symbol)
+}
+
+fn current_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockSymbolEntry {
+    pub symbol: String,
+    pub name: String,
+}
+
+#[derive(Default)]
+struct StockSymbolCatalogState {
+    entries: Vec<StockSymbolEntry>,
+    fetch_started: bool,
+}
+
+static STOCK_SYMBOL_CATALOG: std::sync::OnceLock<Mutex<StockSymbolCatalogState>> =
+    std::sync::OnceLock::new();
+
+const DEFAULT_STOCK_SYMBOLS: &[(&str, &str)] = &[
+    ("AAPL", "Apple Inc."),
+    ("MSFT", "Microsoft Corp."),
+    ("NVDA", "NVIDIA Corp."),
+    ("AMZN", "Amazon.com Inc."),
+    ("GOOGL", "Alphabet Inc."),
+    ("META", "Meta Platforms Inc."),
+    ("TSLA", "Tesla Inc."),
+    ("AVGO", "Broadcom Inc."),
+    ("AMD", "Advanced Micro Devices"),
+    ("NFLX", "Netflix Inc."),
+    ("ORCL", "Oracle Corp."),
+    ("CRM", "Salesforce Inc."),
+    ("ADBE", "Adobe Inc."),
+    ("INTC", "Intel Corp."),
+    ("PYPL", "PayPal Holdings"),
+    ("SHOP", "Shopify Inc."),
+    ("UBER", "Uber Technologies"),
+    ("SPOT", "Spotify Technology"),
+    ("COIN", "Coinbase Global"),
+    ("PLTR", "Palantir Technologies"),
+    ("JPM", "JPMorgan Chase"),
+    ("V", "Visa Inc."),
+    ("MA", "Mastercard Inc."),
+    ("WMT", "Walmart Inc."),
+    ("COST", "Costco Wholesale"),
+    ("DIS", "Walt Disney Co."),
+    ("KO", "Coca-Cola Co."),
+    ("PEP", "PepsiCo Inc."),
+    ("NKE", "Nike Inc."),
+    ("SPY", "SPDR S&P 500 ETF"),
+    ("QQQ", "Invesco QQQ Trust"),
+    ("VOO", "Vanguard S&P 500 ETF"),
+];
+
+/// Returns the cached live stock ticker list (fetched from SEC EDGAR when the
+/// Stock Market settings drawer is opened), or the built-in major US tickers
+/// while loading or offline.
+#[must_use]
+pub fn stock_symbol_catalog_snapshot() -> Vec<StockSymbolEntry> {
+    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
+    {
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.entries.is_empty() {
+            return guard.entries.clone();
+        }
+    }
+    DEFAULT_STOCK_SYMBOLS
+        .iter()
+        .map(|(symbol, name)| StockSymbolEntry {
+            symbol: (*symbol).to_owned(),
+            name: (*name).to_owned(),
+        })
+        .collect()
+}
+
+/// Starts a one-shot background HTTPS fetch of the SEC US public company ticker
+/// catalog the first time the Stock Market settings drawer opens.
+pub fn ensure_stock_symbol_catalog_loaded() {
+    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.fetch_started || !guard.entries.is_empty() {
+            return;
+        }
+        guard.fetch_started = true;
+    }
+    let _ = std::thread::Builder::new()
+        .name("otb-stock-catalog".to_owned())
+        .spawn(move || {
+            let Some((status, body, _)) = winhttp_json(
+                "GET",
+                SEC_TICKERS_HOST,
+                SEC_TICKERS_PATH,
+                &[("User-Agent", SEC_USER_AGENT)],
+                None,
+            ) else {
+                return;
+            };
+            if status != 200 {
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(&body) else {
+                return;
+            };
+            let entries = parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES);
+            if entries.is_empty() {
+                return;
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.entries = entries;
+        });
+}
+
+fn parse_sec_company_tickers(value: &Value, limit: usize) -> Vec<StockSymbolEntry> {
+    let Some(map) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut numbered: Vec<(usize, StockSymbolEntry)> = Vec::new();
+    for (key, row) in map {
+        let Ok(rank) = key.parse::<usize>() else {
+            continue;
+        };
+        let Some(raw_ticker) = row.get("ticker").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(symbol) = opentaskbar_core::settings::normalized_stock_symbol(raw_ticker) else {
+            continue;
+        };
+        let name = row
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&symbol)
+            .to_owned();
+        numbered.push((rank, StockSymbolEntry { symbol, name }));
+    }
+    numbered.sort_by_key(|(rank, _)| *rank);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(limit.min(numbered.len()));
+    for (_, entry) in numbered {
+        if seen.insert(entry.symbol.clone()) {
+            out.push(entry);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn snapshot() -> StockMarketSnapshot {
+        StockMarketSnapshot {
+            symbol: "MSFT".to_owned(),
+            smart_mid: 425.18,
+            smart_mid_change_percent: Some(0.84),
+            previous_close: Some(421.64),
+            smart_mid_updated_unix: 1_700_000_000,
+            last_trade: Some(425.2),
+            last_trade_updated_unix: Some(1_700_000_001),
+            candles: Vec::new(),
+            retrieved_at_unix: 1_700_000_002,
+        }
+    }
+
+    #[test]
+    fn price_parser_matches_symbol_and_converts_provider_change_ratio() {
+        let response = json!({
+            "s": "ok",
+            "symbol": ["AAPL", "MSFT"],
+            "mid": [200.0, 425.18],
+            "change": [1.0, 3.54],
+            "changepct": [0.005, 0.0084],
+            "updated": [1_700_000_000, 1_700_000_100]
+        });
+        let parsed = parse_stock_price(&response, "msft").unwrap();
+        assert_eq!(parsed.mid, 425.18);
+        assert_eq!(parsed.change, Some(3.54));
+        assert_eq!(parsed.change_percent, Some(0.84));
+        assert_eq!(parsed.updated_unix, 1_700_000_100);
+        assert_eq!(
+            parse_stock_price(&response, "NVDA"),
+            Err(StockMarketFetchError::NoData)
+        );
+    }
+
+    #[test]
+    fn quote_parser_keeps_last_trade_separate_from_smart_mid() {
+        let response = json!({
+            "s": "ok",
+            "symbol": ["MSFT"],
+            "mid": [425.18],
+            "last": [425.20],
+            "updated": [1_700_000_100]
+        });
+        let parsed = parse_stock_quote(&response, "MSFT").unwrap();
+        assert_eq!(parsed.last, Some(425.20));
+        assert_eq!(parsed.updated_unix, Some(1_700_000_100));
+    }
+
+    #[test]
+    fn candle_parser_bounds_and_validates_ohlc_rows() {
+        let response = json!({
+            "s": "ok",
+            "t": [1_700_000_000, 1_700_000_900],
+            "o": [100.0, 10.0],
+            "h": [105.0, 9.0],
+            "l": [98.0, 8.0],
+            "c": [103.0, 8.5]
+        });
+        let candles = parse_stock_candles(&response).unwrap();
+        assert_eq!(candles.len(), 1);
+        assert_eq!(candles[0].timestamp_unix, 1_700_000_000);
+        assert_eq!(
+            (
+                candles[0].open,
+                candles[0].high,
+                candles[0].low,
+                candles[0].close
+            ),
+            (100.0, 105.0, 98.0, 103.0)
+        );
+        assert!(
+            parse_stock_candles(&json!({ "s": "no_data" }))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            parse_stock_candles(&json!({ "s": "ok" })),
+            Err(StockMarketFetchError::NoData)
+        );
+    }
+
+    #[test]
+    fn provider_statuses_keep_auth_entitlement_and_retry_paths_distinct() {
+        assert_eq!(classify_market_data_status(200, None), Ok(()));
+        assert_eq!(
+            classify_market_data_status(404, None),
+            Err(StockMarketFetchError::NoData)
+        );
+        assert_eq!(
+            classify_market_data_status(401, None),
+            Err(StockMarketFetchError::InvalidKey)
+        );
+        assert_eq!(
+            classify_market_data_status(402, None),
+            Err(StockMarketFetchError::EntitlementDenied)
+        );
+        assert_eq!(
+            classify_market_data_status(403, None),
+            Err(StockMarketFetchError::EntitlementDenied)
+        );
+        assert_eq!(
+            classify_market_data_status(429, Some(120)),
+            Err(StockMarketFetchError::RateLimited(Some(120)))
+        );
+        assert_eq!(
+            classify_market_data_status(503, None),
+            Err(StockMarketFetchError::Failed)
+        );
+    }
+
+    #[test]
+    fn rate_limit_preserves_snapshot_but_marks_it_stale() {
+        let now = Instant::now();
+        let mut cache = StockMarketCache {
+            symbol: "MSFT".to_owned(),
+            snapshot: Some(snapshot()),
+            status: StockMarketStatus::Available,
+            ..StockMarketCache::default()
+        };
+        record_stock_market_failure(
+            &mut cache,
+            StockMarketFetchError::RateLimited(Some(120)),
+            now,
+        );
+        assert_eq!(cache.status, StockMarketStatus::RateLimited);
+        assert!(cache.snapshot.is_some());
+        assert_eq!(cache.retry_at, Some(now + Duration::from_mins(2)));
+    }
+
+    #[test]
+    fn manual_refresh_cannot_bypass_provider_retry_after() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fetch_calls = Arc::clone(&calls);
+        let now = Instant::now();
+        let cache = Arc::new(Mutex::new(StockMarketCache {
+            symbol: "MSFT".to_owned(),
+            status: StockMarketStatus::RateLimited,
+            retry_at: Some(now + Duration::from_mins(2)),
+            credential_revision: 1,
+            ..StockMarketCache::default()
+        }));
+
+        refresh_stock_market_with(
+            &cache,
+            StockMarketRefreshRequest {
+                symbol: "MSFT",
+                credential_revision: 1,
+                refresh_minutes: 15,
+                period: StockMarketPeriod::Day,
+                force: true,
+            },
+            move |_, _| {
+                fetch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(snapshot())
+            },
+            |_, work| {
+                work();
+                Ok(())
+            },
+        );
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(cache.lock().unwrap().status, StockMarketStatus::RateLimited);
+    }
+
+    #[test]
+    fn rejected_key_clears_snapshot_and_worker_results_after_clear_are_ignored() {
+        let mut cache = StockMarketCache {
+            symbol: "MSFT".to_owned(),
+            snapshot: Some(snapshot()),
+            status: StockMarketStatus::Available,
+            ..StockMarketCache::default()
+        };
+        record_stock_market_failure(
+            &mut cache,
+            StockMarketFetchError::InvalidKey,
+            Instant::now(),
+        );
+        assert_eq!(cache.status, StockMarketStatus::KeyRejected);
+        assert!(cache.snapshot.is_none());
+
+        cache.symbol = "MSFT".to_owned();
+        cache.loading = true;
+        let generation = cache.generation;
+        let shared = Arc::new(Mutex::new(cache));
+        clear_stock_market_cache(&mut shared.lock().unwrap());
+        complete_stock_market_fetch(
+            &shared,
+            generation,
+            "MSFT",
+            StockMarketPeriod::Day,
+            Ok(snapshot()),
+            Instant::now(),
+        );
+        let guard = shared.lock().unwrap();
+        assert_eq!(guard.status, StockMarketStatus::Idle);
+        assert!(guard.snapshot.is_none());
+        assert!(!guard.loading);
+        drop(guard);
+    }
+
+    #[test]
+    fn parse_sec_company_tickers_orders_by_rank_and_deduplicates() {
+        let json: Value = serde_json::json!({
+            "1": { "cik_str": 789_019, "ticker": "msft", "title": "MICROSOFT CORP" },
+            "0": { "cik_str": 320_193, "ticker": "AAPL", "title": "Apple Inc." },
+            "2": { "cik_str": 320_193, "ticker": "AAPL", "title": "Duplicate" },
+            "3": { "cik_str": 0, "ticker": "BAD SYMBOL!", "title": "Invalid" }
+        });
+        let entries = parse_sec_company_tickers(&json, 10);
+        assert_eq!(
+            entries,
+            vec![
+                StockSymbolEntry {
+                    symbol: "AAPL".to_owned(),
+                    name: "Apple Inc.".to_owned(),
+                },
+                StockSymbolEntry {
+                    symbol: "MSFT".to_owned(),
+                    name: "MICROSOFT CORP".to_owned(),
+                },
+            ]
+        );
+    }
+}

@@ -356,6 +356,46 @@ pub fn has_scroll_overflow(max_scroll: f32) -> bool {
     max_scroll > OVERFLOW_THRESHOLD_DIPS
 }
 
+/// Returns the scroll offset that reveals an item rect in a shared viewport.
+/// Item and viewport coordinates are measured at `current_offset`.
+pub fn scroll_offset_for_visible_rect(
+    current_offset: f32,
+    max_scroll: f32,
+    item_start: f32,
+    item_end: f32,
+    viewport_start: f32,
+    viewport_end: f32,
+) -> f32 {
+    let max_scroll = if max_scroll.is_finite() {
+        max_scroll.max(0.0)
+    } else {
+        0.0
+    };
+    let current_offset = if current_offset.is_finite() {
+        current_offset.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    if !item_start.is_finite()
+        || !item_end.is_finite()
+        || !viewport_start.is_finite()
+        || !viewport_end.is_finite()
+        || item_end < item_start
+        || viewport_end <= viewport_start
+    {
+        return current_offset;
+    }
+
+    let offset_delta = if item_start < viewport_start {
+        item_start - viewport_start
+    } else if item_end > viewport_end {
+        item_end - viewport_end
+    } else {
+        0.0
+    };
+    (current_offset + offset_delta).clamp(0.0, max_scroll)
+}
+
 // `DockFisheyeLayout` constants.
 pub const SLOT_EXPANSION_FACTOR: f32 = 0.95;
 pub const MAX_LIFT_DIPS: f32 = 4.0;
@@ -430,6 +470,54 @@ pub fn secondary_layout(settings: &DockSettings, is_primary: bool) -> SecondaryL
 pub enum DockAxis {
     Horizontal,
     Vertical,
+}
+
+impl DockAxis {
+    /// Coordinate of the dock strip's main axis in client DIPs.
+    pub(crate) fn main_coordinate(self, x: f32, y: f32) -> f32 {
+        match self {
+            Self::Horizontal => x,
+            Self::Vertical => y,
+        }
+    }
+
+    /// Maps a main/cross point to client x/y coordinates.
+    pub(crate) fn point(self, main: f32, cross: f32) -> (f32, f32) {
+        match self {
+            Self::Horizontal => (main, cross),
+            Self::Vertical => (cross, main),
+        }
+    }
+
+    /// Maps a main/cross-axis rectangle to physical client coordinates.
+    pub(crate) fn rect(
+        self,
+        main_start: f32,
+        cross_start: f32,
+        main_end: f32,
+        cross_end: f32,
+    ) -> crate::dock::DipRect {
+        match self {
+            Self::Horizontal => (main_start, cross_start, main_end, cross_end),
+            Self::Vertical => (cross_start, main_start, cross_end, main_end),
+        }
+    }
+
+    /// Main-axis span of a physical client rectangle.
+    pub(crate) fn main_span(self, rect: crate::dock::DipRect) -> (f32, f32) {
+        match self {
+            Self::Horizontal => (rect.0, rect.2),
+            Self::Vertical => (rect.1, rect.3),
+        }
+    }
+
+    /// Cross-axis span of a physical client rectangle.
+    pub(crate) fn cross_span(self, rect: crate::dock::DipRect) -> (f32, f32) {
+        match self {
+            Self::Horizontal => (rect.1, rect.3),
+            Self::Vertical => (rect.0, rect.2),
+        }
+    }
 }
 
 pub fn axis_for_edge(edge: DockEdge) -> DockAxis {

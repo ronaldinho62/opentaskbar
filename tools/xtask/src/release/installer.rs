@@ -588,8 +588,8 @@ pub(super) fn cultures(root: &Path) -> Result<Vec<String>, String> {
         }
     }
     names.sort();
-    if names.len() != 14 || !names.iter().any(|name| name == "en-US") {
-        return Err("expected 14 locale catalogs including en-US".to_owned());
+    if names.len() != 15 || !names.iter().any(|name| name == "en-US") {
+        return Err("expected 15 locale catalogs including en-US".to_owned());
     }
     Ok(names)
 }

@@ -27,7 +27,10 @@ use crate::tray_host;
 #[cfg(not(feature = "store"))]
 mod spy;
 #[cfg(not(feature = "store"))]
-pub use spy::{is_running, snapshot, start, stop};
+pub use spy::{
+    ReassertBudget, is_reassert_trigger, is_running, snapshot, spy_needs_raise, start, stop,
+    taskbar_generation,
+};
 
 /// Store builds never observe `Shell_NotifyIcon` traffic, so there is no live
 /// registration table: callers fall back to `NotifyIconSettings` rows and the
@@ -36,6 +39,13 @@ pub use spy::{is_running, snapshot, start, stop};
 #[must_use]
 pub fn snapshot() -> Vec<LiveTrayIcon> {
     Vec::new()
+}
+
+/// Store builds do not run the `Shell_TrayWnd` spy, so the generation counter is constant.
+#[cfg(feature = "store")]
+#[must_use]
+pub fn taskbar_generation() -> usize {
+    0
 }
 
 /// Signature in `SHELLTRAYDATA.dwHz` sent by `shell32!Shell_NotifyIconW`.

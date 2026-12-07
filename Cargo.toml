@@ -13,17 +13,18 @@ members = [
 # Use X.Y.Z-dev for development or X.Y.Z-stable for stable releases.
 # Development release tags are derived from Git HEAD, not a manually bumped counter.
 # Bump the numeric base here and in packaging/msix/AppxManifest.Rust.xml together.
-version = "0.3.5-dev"
+version = "0.3.5-stable"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/alztrk/opentaskbar"
 
 [workspace.dependencies]
+base64 = "0.22"
 cc = "1.11"
 # Windows application manifest is embedded via crates/opentaskbar-app/resources/opentaskbar.rc.
 gpui = { version = "0.2.2", default-features = false }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
@@ -39,6 +40,7 @@ windows = "0.62"
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows-sys = "0.61"
+unicode-normalization = "0.1.25"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

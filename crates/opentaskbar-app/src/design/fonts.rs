@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::tokens::TypeRole;
 use opentaskbar_core::settings::DockSettings;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
@@ -272,6 +273,15 @@ pub fn set_font_size(size: f32) {
     FONT_SIZE_CENTI.store((size.clamp(9.0, 24.0) * 100.0) as u32, Ordering::Release);
 }
 
+#[cfg(test)]
+/// Serializes tests that mutate the process-global font size.
+pub(crate) fn lock_font_size() -> std::sync::MutexGuard<'static, ()> {
+    static FONT_SIZE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FONT_SIZE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub fn font_size() -> f32 {
     FONT_SIZE_CENTI.load(Ordering::Acquire) as f32 / 100.0
 }
@@ -279,6 +289,14 @@ pub fn font_size() -> f32 {
 /// Scales a design base size (authored for 13 px) by the user's font size choice.
 pub fn scaled_size(base: f32) -> f32 {
     base * font_size() / DEFAULT_FONT_SIZE
+}
+
+pub fn scaled_role_size(role: TypeRole) -> f32 {
+    scaled_size(role.spec().size_dip)
+}
+
+pub fn scaled_role_line_height(role: TypeRole) -> f32 {
+    scaled_size(role.spec().line_dip)
 }
 
 /// Minimum control height in logical DIPs so text scaled to the user's font size (9..=24 DIP)
@@ -338,9 +356,9 @@ pub fn load_bundled_fonts(cx: &mut App) -> gpui::Result<()> {
     cx.text_system().add_fonts(fonts)
 }
 
-pub const FLAG_LOCALES: [&str; 14] = [
+pub const FLAG_LOCALES: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
-    "ru-RU", "tr-TR", "uk-UA", "zh-CN",
+    "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
 
 /// Looks up an embedded flag by locale name (e.g. `tr-TR`). Case-insensitive.
@@ -401,6 +419,7 @@ pub static EMBEDDED_ASSETS: &[(&str, &[u8])] = embedded_assets![
     ("flags/uk-UA.png", "assets/flags/uk-UA.png"),
     ("flags/vi-VN.png", "assets/flags/vi-VN.png"),
     ("flags/zh-CN.png", "assets/flags/zh-CN.png"),
+    ("flags/zh-TW.png", "assets/flags/TW.png"),
     ("flags/TR.png", "assets/flags/TR.png"),
     ("flags/AF.png", "assets/flags/AF.png"),
     ("flags/AX.png", "assets/flags/AX.png"),

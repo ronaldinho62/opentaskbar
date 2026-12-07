@@ -99,8 +99,117 @@ pub fn contains_blank(values: &[String]) -> bool {
 pub const PRAYER_METHOD_IDS: [u8; 9] = [3, 2, 5, 1, 4, 11, 12, 13, 14];
 /// Reminder lead minutes offered by the drawer selector (`0` = at prayer time).
 pub const PRAYER_REMINDER_LEADS: [u8; 4] = [0, 5, 10, 15];
+/// Keep Awake duration presets in minutes, in display order (`0` = indefinite).
+pub const AWAKE_DURATION_PRESETS: [u32; 5] = [15, 30, 60, 180, 0];
+/// Keep Awake default duration used for fresh settings and unknown imported values.
+pub const AWAKE_DEFAULT_MINUTES: u32 = 60;
+
+/// Normalizes a user-entered Shopify store domain (`https://shop.myshopify.com/` -> `shop.myshopify.com`).
+/// Non-HTTPS schemes are preserved so [`is_valid_shopify_store_domain`] rejects them explicitly.
+pub fn normalize_shopify_store_domain(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let without_scheme = if let Some(rest) = lowered.strip_prefix("https://") {
+        rest
+    } else if lowered.contains("://") {
+        return lowered;
+    } else {
+        lowered.as_str()
+    };
+    without_scheme.trim_end_matches('/').to_owned()
+}
+
+/// Validates a Shopify store hostname: single subdomain `<shop>.myshopify.com` with no
+/// scheme, port, path, credentials, or extra dot segments (HTTPS-only).
+pub fn is_valid_shopify_store_domain(domain: &str) -> bool {
+    let trimmed = domain.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    if !trimmed.is_ascii()
+        || trimmed.contains("://")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('@')
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(shop) = lower.strip_suffix(".myshopify.com") else {
+        return false;
+    };
+    if shop.is_empty() || shop.len() > 63 {
+        return false;
+    }
+    let bytes = shop.as_bytes();
+    bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// Maximum monitored Site Uptime endpoints (`SiteUptimeWidget.MaxEndpoints`).
+pub const UPTIME_MAX_URLS: usize = 8;
+
+/// `true` for a valid `http://` or `https://` uptime endpoint: non-empty dotted
+/// host, optional explicit port, no userinfo credentials, no whitespace.
+pub fn is_valid_uptime_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return false;
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or_default();
+    if rest.is_empty() {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().is_ok()),
+        None => (authority, true),
+    };
+    port && !host.is_empty()
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !trimmed.chars().any(char::is_whitespace)
+}
 
 impl DockSettings {
+    /// Trims, validates, de-duplicates (case-insensitively) and caps the monitored
+    /// uptime URL list, mirroring the reference behaviour where an invalid import
+    /// value never rejects the whole settings file.
+    pub fn normalize_uptime_urls(&mut self) {
+        let mut urls: Vec<String> = Vec::with_capacity(self.uptime_urls.len().min(UPTIME_MAX_URLS));
+        for url in &self.uptime_urls {
+            let trimmed = url.trim();
+            if is_valid_uptime_url(trimmed)
+                && !urls.iter().any(|kept| kept.eq_ignore_ascii_case(trimmed))
+            {
+                urls.push(trimmed.to_owned());
+            }
+            if urls.len() == UPTIME_MAX_URLS {
+                break;
+            }
+        }
+        self.uptime_urls = urls;
+    }
+
     /// Normalizes imported prayer fields: upper-cased two-letter ISO country, trimmed
     /// city, unknown calculation method reset to auto, unknown lead reset to zero.
     /// Matches the reference behaviour where an invalid import value never rejects the
@@ -119,6 +228,9 @@ impl DockSettings {
         self.leetcode_username = self.leetcode_username.trim().to_owned();
         self.leetcode_username
             .truncate(self.leetcode_username.floor_char_boundary(64));
+        self.calendar_ics_path = self.calendar_ics_path.trim().trim_matches('"').to_owned();
+        self.calendar_ics_path
+            .truncate(self.calendar_ics_path.floor_char_boundary(512));
         self.prayer_city = self.prayer_city.trim().chars().take(80).collect();
         if self
             .prayer_method
@@ -129,6 +241,45 @@ impl DockSettings {
         if !PRAYER_REMINDER_LEADS.contains(&self.prayer_reminder_lead_minutes) {
             self.prayer_reminder_lead_minutes = 0;
         }
+        let mut seen_wc = std::collections::HashSet::new();
+        self.worldclock_cities = self
+            .worldclock_cities
+            .iter()
+            .filter_map(|raw| {
+                let id = raw.trim().to_ascii_lowercase();
+                let valid = !id.is_empty()
+                    && id.len() <= 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                (valid && seen_wc.insert(id.clone())).then_some(id)
+            })
+            .take(32)
+            .collect();
+        self.normalize_awake_fields();
+    }
+
+    /// Resets an unknown imported Keep Awake duration to the default preset instead of
+    /// rejecting the whole settings file.
+    pub fn normalize_awake_fields(&mut self) {
+        if !AWAKE_DURATION_PRESETS.contains(&self.awake_default_minutes) {
+            self.awake_default_minutes = AWAKE_DEFAULT_MINUTES;
+        }
+    }
+
+    /// Normalizes `markets_primary_symbol` to one of the five supported canonical tickers.
+    pub fn normalize_markets_fields(&mut self) {
+        let compact: String = self
+            .markets_primary_symbol
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        self.markets_primary_symbol = if MARKETS_PRIMARY_SYMBOLS.contains(&compact.as_str()) {
+            compact
+        } else {
+            default_markets_primary_symbol()
+        };
     }
 
     /// The validated Aladhan calculation method, or `None` while auto is selected.
@@ -141,6 +292,46 @@ impl DockSettings {
         let country = self.prayer_country.trim();
         let city = self.prayer_city.trim();
         (!country.is_empty() && !city.is_empty()).then_some((country, city))
+    }
+
+    /// Normalizes a Plausible site domain (`site_id`, e.g. `https://Example.COM/` -> `example.com`).
+    pub fn normalize_plausible_site_id(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let without_scheme = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .or_else(|| {
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.starts_with("https://") {
+                    Some(&trimmed[8..])
+                } else if lower.starts_with("http://") {
+                    Some(&trimmed[7..])
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(trimmed);
+        let host = without_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.');
+        if host.is_empty()
+            || host.chars().any(|c| c.is_control() || c.is_whitespace())
+            || host.len() > 128
+        {
+            return String::new();
+        }
+        host.to_ascii_lowercase()
+    }
+
+    /// Normalizes analytics widget non-secret settings on import/load.
+    pub fn normalize_analytics_fields(&mut self) {
+        self.plausible_site_id = Self::normalize_plausible_site_id(&self.plausible_site_id);
     }
 
     pub(crate) fn extra_f64(&self, key: &str, default: f64) -> f64 {
@@ -488,8 +679,33 @@ impl DockSettings {
         if !PRAYER_REMINDER_LEADS.contains(&self.prayer_reminder_lead_minutes) {
             errors.push("PrayerReminderLeadInvalid");
         }
+        if !AWAKE_DURATION_PRESETS.contains(&self.awake_default_minutes) {
+            errors.push("AwakeDefaultMinutesInvalid");
+        }
         if self.prayer_city.len() > 80 || self.prayer_country.len() > 2 {
             errors.push("PrayerLocationTooLong");
+        }
+        if self.plausible_site_id.len() > 128
+            || self
+                .plausible_site_id
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            errors.push("PlausibleSiteIdInvalid");
+        }
+        if self.youtube_channel_id.len() > 128 {
+            errors.push("YouTubeChannelIdTooLong");
+        }
+        if !is_finite(self.finance_monthly_goal_usd)
+            || !(FINANCE_MONTHLY_GOAL_MIN_USD..=FINANCE_MONTHLY_GOAL_MAX_USD)
+                .contains(&self.finance_monthly_goal_usd)
+        {
+            errors.push("FinanceMonthlyGoalOutOfRange");
+        }
+        if !self.shopify_store_domain.trim().is_empty()
+            && !is_valid_shopify_store_domain(&self.shopify_store_domain)
+        {
+            errors.push("ShopifyStoreDomainInvalid");
         }
         if !(15..=300).contains(&self.wireless_battery_poll_seconds) {
             errors.push("WirelessPollOutOfRange");

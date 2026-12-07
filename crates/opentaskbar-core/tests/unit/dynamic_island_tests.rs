@@ -138,6 +138,9 @@ fn canonical_widget_matching_covers_aliases_and_all_ai_usage_providers() {
         ("aiusage_kimi", "AiUsageKimi"),
         ("aiusage_openrouter", "AiUsageOpenRouter"),
         ("aiusage_cursor", "AiUsageCursor"),
+        ("dev_plausible", "DevPlausible"),
+        ("dev_datafast", "DevDataFast"),
+        ("dev_dub", "DevDub"),
     ];
 
     let mut placements = HashMap::new();
@@ -213,7 +216,11 @@ fn canonical_widget_matching_covers_aliases_and_all_ai_usage_providers() {
 
 #[test]
 fn canonical_widget_matching_covers_new_catalog_aliases() {
-    let pairs = [("stats", "SystemStats"), ("keyboard", "KeyboardLayout")];
+    let pairs = [
+        ("stats", "SystemStats"),
+        ("keyboard", "KeyboardLayout"),
+        ("social_youtube", "SocialYouTube"),
+    ];
 
     let mut placements = HashMap::new();
     for (alias, canonical) in pairs {
@@ -239,20 +246,27 @@ fn canonical_widget_matching_covers_new_catalog_aliases() {
         );
     }
 
-    let available = vec!["stats".to_owned(), "keyboard".to_owned()];
+    let available = vec![
+        "stats".to_owned(),
+        "keyboard".to_owned(),
+        "social_youtube".to_owned(),
+    ];
     let matched = widgets_for_display(&available, &placements, "DISPLAY1");
-    assert_eq!(matched.len(), 2);
+    assert_eq!(matched.len(), 3);
 
     let ordered = order_widgets(
         &available,
         Some(&["KeyboardLayout".to_owned()]),
-        Some(&["SystemStats".to_owned()]),
+        Some(&["SocialYouTube".to_owned(), "SystemStats".to_owned()]),
         &[],
     );
-    assert_eq!(ordered, vec!["keyboard", "stats"]);
+    assert_eq!(ordered, vec!["keyboard", "social_youtube", "stats"]);
 
     let moved = move_widget(&available, "KeyboardLayout", -1);
-    assert_eq!(moved, vec!["KeyboardLayout", "SystemStats"]);
+    assert_eq!(
+        moved,
+        vec!["KeyboardLayout", "SystemStats", "SocialYouTube"]
+    );
 }
 
 #[test]
@@ -380,4 +394,25 @@ fn dock_display_placement_keeps_the_widget_on_one_taskbar() {
         "clock",
         r"\\.\DISPLAY2"
     ));
+}
+
+#[test]
+fn awake_widget_places_and_orders_like_other_island_widgets() {
+    let mut placements = HashMap::new();
+    placements.insert("awake".to_owned(), "DISPLAY2".to_owned());
+    assert!(is_assigned_to_display(&placements, "Awake", "display2"));
+    assert!(!is_assigned_to_display(&placements, "Awake", "DISPLAY1"));
+
+    let available = vec!["Clock".to_owned(), "Awake".to_owned(), "Media".to_owned()];
+    let ordered = order_widgets(
+        &available,
+        None,
+        Some(&["awake".to_owned()]),
+        &["Media", "Clock", "Awake"],
+    );
+    assert_eq!(ordered, vec!["Awake", "Media", "Clock"]);
+    assert_eq!(
+        move_widget(&ordered, "Awake", 1),
+        vec!["Media", "Awake", "Clock"]
+    );
 }

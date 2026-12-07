@@ -143,3 +143,38 @@ fn open_taskbar_binary_extract_icons_worker_handles_empty_spec_request() {
         "empty icon spec request must return a single 0-byte miss marker"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn open_taskbar_binary_jump_list_worker_handles_invalid_request_without_startup() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_OpenTaskBar"))
+        .arg("--read-jumplist")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .expect("spawn OpenTaskBar --read-jumplist");
+
+    assert!(
+        output.status.success(),
+        "invalid worker input must exit cleanly: status={:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"null");
+}
+
+#[cfg(windows)]
+#[test]
+fn jump_list_broker_worker_round_trips_without_shell_identity() {
+    let exe = Path::new(env!("CARGO_BIN_EXE_OpenTaskBar"));
+    let response = opentaskbar_app::testing::run_jump_list_worker_for_test(exe, 0, "")
+        .expect("worker process starts, responds and is reaped");
+    assert_eq!(response, b"null");
+}

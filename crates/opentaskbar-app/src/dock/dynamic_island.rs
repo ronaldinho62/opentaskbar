@@ -55,9 +55,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, MA_NOACTIVATE, RegisterClassExW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos,
     ShowWindow, WM_CAPTURECHANGED, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::dcomp::{
@@ -95,6 +95,7 @@ thread_local! {
 }
 
 mod atmosphere;
+mod builtin_atmosphere;
 mod geometry;
 mod input;
 mod model;
@@ -102,6 +103,7 @@ mod render;
 mod strip;
 
 pub use self::atmosphere::*;
+pub use self::builtin_atmosphere::*;
 pub use self::geometry::*;
 pub use self::input::*;
 pub use self::model::*;

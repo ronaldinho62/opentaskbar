@@ -21,6 +21,155 @@ pub struct SmtcSessionSummary {
     pub playing: bool,
 }
 
+/// Platform-independent mirror of WinRT `GlobalSystemMediaTransportControlsSessionPlaybackStatus`
+/// used by the multi-player session ranker and unit tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SmtcPlaybackStatus {
+    #[default]
+    Unknown,
+    Closed,
+    Opened,
+    Changing,
+    Stopped,
+    Playing,
+    Paused,
+}
+
+impl SmtcPlaybackStatus {
+    pub const fn is_playing(self) -> bool {
+        matches!(self, Self::Playing)
+    }
+
+    pub const fn is_alive(self) -> bool {
+        matches!(self, Self::Playing | Self::Paused | Self::Changing)
+    }
+}
+
+/// Pure candidate metadata fed to [`select_best_session_index`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionCandidate {
+    pub source_app_id: String,
+    pub title: String,
+    pub artist: String,
+    pub status: SmtcPlaybackStatus,
+    pub is_windows_current: bool,
+}
+
+impl SessionCandidate {
+    pub fn has_metadata(&self) -> bool {
+        !self.title.trim().is_empty() || !self.artist.trim().is_empty()
+    }
+}
+
+/// Tracks the last actively playing SMTC source so brief `< 1.5 s` `Changing`/`Paused`
+/// track-skip transitions do not flap back to an unrelated paused player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveSessionSticky {
+    pub source_app_id: String,
+    pub last_playing_at: Instant,
+}
+
+/// Hysteresis window guarding an actively playing player during brief track-skip buffering.
+pub const SESSION_SWITCH_HYSTERESIS: Duration = Duration::from_millis(1500);
+
+/// Returns `true` for Spotify/player advertisement placeholders (e.g. `"Advertisement"` with
+/// empty artist) so lyrics fetches never waste requests or corrupt previous-track caches.
+pub fn is_advertisement_track(title: &str, artist: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    let a = artist.trim().to_lowercase();
+    let empty_or_player_artist =
+        a.is_empty() || matches!(a.as_str(), "spotify" | "deezer" | "tidal");
+    empty_or_player_artist
+        && matches!(
+            t.as_str(),
+            "advertisement" | "reklam" | "ad" | "spotify" | "spotify free"
+        )
+}
+
+fn candidate_rank_key(
+    cand: &SessionCandidate,
+    sticky: Option<&ActiveSessionSticky>,
+    now: Instant,
+) -> (u8, bool, bool, bool, bool) {
+    let has_metadata = cand.has_metadata();
+    let is_ad = is_advertisement_track(&cand.title, &cand.artist);
+    let is_sticky = sticky.is_some_and(|s| {
+        !s.source_app_id.is_empty() && s.source_app_id.eq_ignore_ascii_case(&cand.source_app_id)
+    });
+    let within_hysteresis = is_sticky
+        && sticky.is_some_and(|s| {
+            now.saturating_duration_since(s.last_playing_at) < SESSION_SWITCH_HYSTERESIS
+        });
+
+    let tier = match cand.status {
+        SmtcPlaybackStatus::Playing if has_metadata => 6,
+        SmtcPlaybackStatus::Changing | SmtcPlaybackStatus::Paused | SmtcPlaybackStatus::Playing
+            if within_hysteresis =>
+        {
+            5
+        }
+        SmtcPlaybackStatus::Paused if has_metadata => 4,
+        SmtcPlaybackStatus::Changing if has_metadata => 3,
+        SmtcPlaybackStatus::Playing => 2,
+        _ if has_metadata => 1,
+        _ => 0,
+    };
+    let dedicated = crate::media_ext::is_dedicated_media_player(&cand.source_app_id);
+    // Prefer non-ad real tracks over ads within the same tier, then Windows current, sticky, dedicated.
+    (tier, !is_ad, cand.is_windows_current, is_sticky, dedicated)
+}
+
+/// Pure, deterministic multi-player session selector:
+/// 1. Honors an explicit user selection (`selected_source_id`) when that player still has a
+///    live or metadata-bearing session, preferring its actively playing tab/instance.
+/// 2. Otherwise ranks actively `Playing` sessions with valid metadata cleanly ahead of
+///    `Paused`/ghost/empty sessions, preserving the sticky active player during brief
+///    (`< 1.5 s`) `Changing`/`Paused` track-skip buffering so the widget never flaps to a
+///    stale paused session.
+pub fn select_best_session_index(
+    candidates: &[SessionCandidate],
+    selected_source_id: Option<&str>,
+    sticky: Option<&ActiveSessionSticky>,
+    now: Instant,
+) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+
+    if let Some(selected) = selected_source_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let best_selected = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.source_app_id.eq_ignore_ascii_case(selected)
+                    && (c.status.is_alive() || c.has_metadata())
+            })
+            .max_by(|(idx_a, a), (idx_b, b)| {
+                candidate_rank_key(a, sticky, now)
+                    .cmp(&candidate_rank_key(b, sticky, now))
+                    .then_with(|| idx_b.cmp(idx_a))
+            })
+            .map(|(idx, _)| idx);
+        if best_selected.is_some() {
+            return best_selected;
+        }
+    }
+
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.status.is_alive() || c.has_metadata() || c.is_windows_current)
+        .max_by(|(idx_a, a), (idx_b, b)| {
+            candidate_rank_key(a, sticky, now)
+                .cmp(&candidate_rank_key(b, sticky, now))
+                .then_with(|| idx_b.cmp(idx_a))
+        })
+        .map(|(idx, _)| idx)
+}
+
 /// Explicit timeline availability state distinguishing ready timelines, live streams,
 /// pending initial startup, transient WinRT errors, and genuinely duration-less media.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,7 +406,7 @@ pub(crate) fn is_librewolf_source(source_app_id: &str) -> bool {
 pub struct ArtworkState {
     pub(crate) session: Option<Arc<SmtcSession>>,
     pub(crate) checked_at: Option<Instant>,
-    pub(crate) thumbnail_hash: Option<u64>,
+    pub(crate) thumbnail_fingerprint: Option<crate::artwork::ArtworkFingerprint>,
 }
 
 pub fn now_filetime_100ns() -> Option<i64> {
@@ -274,13 +423,21 @@ pub fn smtc_updated_instant(
     now_ft_100ns: i64,
     now_mono: Instant,
 ) -> Option<Instant> {
+    // 2000-01-01T00:00:00Z in Windows FILETIME (100ns ticks since 1601-01-01 UTC).
+    // Rejects zero/1601/sentinel provider timestamps cleanly regardless of OS uptime.
+    const MIN_VALID_FILETIME_100NS: i64 = 125_911_584_000_000_000;
     const SMALL_FUTURE_SKEW_100NS: i64 = 20_000_000; // 2 seconds
-    let ticks = last_updated_100ns.filter(|&t| t > 0)?;
+    const MAX_VALID_AGE_100NS: i64 = 86_400 * 10_000_000; // 24 hours
+
+    let ticks = last_updated_100ns.filter(|&t| t >= MIN_VALID_FILETIME_100NS)?;
     let age_100ns = now_ft_100ns.checked_sub(ticks)?;
     if age_100ns < 0 {
         // Minor clock skew between WinRT and SystemTime::now() should clamp to now
         // rather than discarding the timestamp and dropping extrapolation back to 0.
         return (age_100ns >= -SMALL_FUTURE_SKEW_100NS).then_some(now_mono);
+    }
+    if age_100ns > MAX_VALID_AGE_100NS {
+        return None;
     }
     let age_nanos = (age_100ns as u64).checked_mul(100)?;
     now_mono.checked_sub(Duration::from_nanos(age_nanos))
@@ -401,6 +558,39 @@ impl MediaSessionSnapshot {
             && same_session;
 
         self.session_query_failure_since = None;
+
+        // Track-change race guard: Spotify, YouTube Music, and Deezer often publish new
+        // `MediaProperties` (title/artist) before updating `TimelineProperties`. When the same
+        // player switches tracks while reporting the exact previous `LastUpdatedTime`:
+        // - If duration and position also still match Track A, mark Track B `Pending` so Track A's
+        //   timeline never flashes onto Track B and bounded retries grab Track B's real timeline.
+        // - If duration already updated for Track B (provider forgot to bump `LastUpdatedTime`),
+        //   anchor Track B at `now` instead of extrapolating from Track A's stale timestamp.
+        let same_player_track_switch = !same_track
+            && had_session
+            && !self.title.is_empty()
+            && !self.source_app_id.is_empty()
+            && self.source_app_id.eq_ignore_ascii_case(&next.source_app_id);
+        let carried_stale_stamp = same_player_track_switch
+            && next.timeline_updated_100ns.is_some()
+            && next.timeline_updated_100ns == self.timeline_updated_100ns;
+        if carried_stale_stamp {
+            let identical_bounds =
+                (next.duration_secs_f64 - self.effective_duration_secs_f64()).abs() < 1e-6
+                    && (next.position_secs_f64 - self.effective_position_secs_f64()).abs() < 1e-6
+                    && self.effective_duration_secs_f64() > 0.0;
+            if identical_bounds {
+                next.timeline_status = TimelineStatus::Pending;
+                next.position_secs = 0;
+                next.duration_secs = 0;
+                next.position_secs_f64 = 0.0;
+                next.duration_secs_f64 = 0.0;
+                next.timeline_updated_at = None;
+            } else {
+                next.timeline_updated_at = Some(now);
+            }
+        }
+
         // Missing bounds do not prove that a previously finite track became live.
         if same_track
             && self.last_valid_timeline_at.is_some()
@@ -409,9 +599,18 @@ impl MediaSessionSnapshot {
             next.timeline_status = TimelineStatus::TransientError;
         }
 
+        // An unchanged `0.0 -> 0.0` sample with the same timestamp (including unstamped `None`
+        // browser sessions such as YouTube Music / Deezer / SoundCloud) is simply a repeated poll
+        // of a frozen-zero provider, NOT a mid-track rewind to zero.
+        let unchanged_zero_sample = same_track
+            && self.effective_position_secs_f64() == 0.0
+            && next.position_secs_f64 == 0.0
+            && self.timeline_updated_100ns == next.timeline_updated_100ns;
+
         // A provider timestamp that did not advance cannot validate a rewind to zero.
         let current_pos = self.estimated_position_at(now);
         let is_zero_rewind = same_track
+            && !unchanged_zero_sample
             && next.timeline_status == TimelineStatus::Ready
             && self.timeline_status == TimelineStatus::Ready
             && (next.duration_secs_f64 - self.effective_duration_secs_f64()).abs() < 1e-6
@@ -533,9 +732,19 @@ impl MediaSessionSnapshot {
             }
             if !same_timeline {
                 self.timeline_updated_100ns = next.timeline_updated_100ns;
-                self.timeline_updated_at = next.timeline_updated_at.or_else(|| {
+                let resolved_updated_at = next.timeline_updated_at.or_else(|| {
                     now_filetime_100ns()
                         .and_then(|ft| smtc_updated_instant(next.timeline_updated_100ns, ft, now))
+                });
+                // Guard against stale provider timestamps that already overshoot the entire
+                // track duration upon arrival (common on Chromium/Deezer/Spotify resume or skip).
+                let rate = self.effective_playback_rate();
+                self.timeline_updated_at = resolved_updated_at.filter(|&at| {
+                    if self.duration_secs_f64 <= 0.0 || rate <= 0.0 {
+                        return true;
+                    }
+                    let age_advance = now.saturating_duration_since(at).as_secs_f64() * rate;
+                    self.position_secs_f64 + age_advance <= self.duration_secs_f64 + 2.0
                 });
             }
         }
@@ -582,11 +791,15 @@ impl MediaSessionSnapshot {
 
 pub fn clear_media_session(cache: &Mutex<MediaSessionSnapshot>) {
     unsubscribe_smtc_events();
-    TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
     let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
     if !snapshot.in_flight && snapshot.fetched_at.is_none() && snapshot.cover_pixels.is_none() {
         return;
     }
+    crate::artwork::clear_artwork_cache();
+    if let Ok(mut sticky) = ACTIVE_SESSION_STICKY.lock() {
+        *sticky = None;
+    }
+    TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
     let empty = MediaSessionSnapshot {
         artwork_revision: snapshot
             .artwork_revision
@@ -882,131 +1095,168 @@ fn schedule_timeline_retry(
         });
 }
 
-/// Resolves the user-selected SMTC session (when chosen via the multi-session switcher)
-/// or falls back to Windows' current SMTC session.
-pub fn select_smtc_session(
+static ACTIVE_SESSION_STICKY: LazyLock<Mutex<Option<ActiveSessionSticky>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn map_winrt_playback_status(
+    status: windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+) -> SmtcPlaybackStatus {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    match status {
+        Status::Closed => SmtcPlaybackStatus::Closed,
+        Status::Opened => SmtcPlaybackStatus::Opened,
+        Status::Changing => SmtcPlaybackStatus::Changing,
+        Status::Stopped => SmtcPlaybackStatus::Stopped,
+        Status::Playing => SmtcPlaybackStatus::Playing,
+        Status::Paused => SmtcPlaybackStatus::Paused,
+        _ => SmtcPlaybackStatus::Unknown,
+    }
+}
+
+struct CollectedSmtcSession {
+    session: SmtcSession,
+    candidate: SessionCandidate,
+    props:
+        Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties>,
+}
+
+/// Collects all SMTC sessions once per poll with playback status and optional media properties.
+/// Transport control selection passes `want_props = false` to avoid blocking WinRT IPC per
+/// session before Play/Pause/Next/Prev/Seek, while snapshot refreshes pass `true`.
+fn collect_smtc_sessions(
     manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
-) -> Option<SmtcSession> {
-    if let Some(selected_id) = crate::media_ext::selected_media_source_id()
-        && let Ok(sessions) = manager.GetSessions()
+    want_props: bool,
+) -> Vec<CollectedSmtcSession> {
+    let current = manager.GetCurrentSession().ok();
+    let current_aumid = current
+        .as_ref()
+        .and_then(|s| s.SourceAppUserModelId().ok())
+        .map(|s| s.to_string());
+    let mut collected = Vec::new();
+    if let Ok(sessions) = manager.GetSessions()
         && let Ok(count) = sessions.Size()
     {
         for i in 0..count {
-            if let Ok(session) = sessions.GetAt(i)
-                && let Ok(id) = session.SourceAppUserModelId()
-                && id.to_string().eq_ignore_ascii_case(&selected_id)
-            {
-                return Some(session);
-            }
+            let Ok(session) = sessions.GetAt(i) else {
+                continue;
+            };
+            let source_app_id = session
+                .SourceAppUserModelId()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let status = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|info| info.PlaybackStatus().ok())
+                .map_or(SmtcPlaybackStatus::Unknown, map_winrt_playback_status);
+            let is_windows_current = current.as_ref().is_some_and(|cur| {
+                cur == &session
+                    || (!source_app_id.is_empty()
+                        && current_aumid
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(&source_app_id)))
+            });
+            let props = if want_props && (status.is_alive() || is_windows_current) {
+                session
+                    .TryGetMediaPropertiesAsync()
+                    .ok()
+                    .and_then(|op| op.join().ok())
+            } else {
+                None
+            };
+            let (title, artist) = props
+                .as_ref()
+                .map(|p| {
+                    (
+                        p.Title().map(|s| s.to_string()).unwrap_or_default(),
+                        p.Artist().map(|s| s.to_string()).unwrap_or_default(),
+                    )
+                })
+                .unwrap_or_default();
+            collected.push(CollectedSmtcSession {
+                session,
+                candidate: SessionCandidate {
+                    source_app_id,
+                    title,
+                    artist,
+                    status,
+                    is_windows_current,
+                },
+                props,
+            });
         }
     }
-    let current = manager.GetCurrentSession().ok();
-    if current.as_ref().is_some_and(smtc_session_playing) {
-        return current;
-    }
-    // Windows' "current" session can be a paused browser tab while another player is playing;
-    // follow the audible one until the user picks a source explicitly.
-    manager
-        .GetSessions()
-        .ok()
-        .and_then(|sessions| sessions.into_iter().find(smtc_session_playing))
-        .or(current)
-}
-
-fn smtc_session_playing(session: &SmtcSession) -> bool {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
-    session
-        .GetPlaybackInfo()
-        .and_then(|info| info.PlaybackStatus())
-        .is_ok_and(|status| status == Status::Playing)
-}
-
-/// Collects lightweight metadata for all active/paused SMTC sessions so the Media flyout
-/// can list and switch between multiple players (e.g. Spotify + YouTube in browser).
-fn enumerate_smtc_sessions(
-    manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
-) -> Vec<SmtcSessionSummary> {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
-    let Ok(sessions) = manager.GetSessions() else {
-        return Vec::new();
-    };
-    let Ok(count) = sessions.Size() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for i in 0..count {
-        let Ok(session) = sessions.GetAt(i) else {
-            continue;
-        };
-        let status = session
-            .GetPlaybackInfo()
-            .ok()
-            .and_then(|info| info.PlaybackStatus().ok());
-        let playing =
-            status == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-        let active_or_paused = playing
-            || status == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused);
-        if !active_or_paused {
-            continue;
-        }
+    if collected.is_empty()
+        && let Some(session) = current
+    {
         let source_app_id = session
             .SourceAppUserModelId()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        if source_app_id.is_empty() {
-            continue;
-        }
-        let props = session
-            .TryGetMediaPropertiesAsync()
+        let status = session
+            .GetPlaybackInfo()
             .ok()
-            .and_then(|op| op.join().ok());
+            .and_then(|info| info.PlaybackStatus().ok())
+            .map_or(SmtcPlaybackStatus::Unknown, map_winrt_playback_status);
+        let props = if want_props {
+            session
+                .TryGetMediaPropertiesAsync()
+                .ok()
+                .and_then(|op| op.join().ok())
+        } else {
+            None
+        };
         let (title, artist) = props
             .as_ref()
-            .map(|props| {
+            .map(|p| {
                 (
-                    props.Title().map(|s| s.to_string()).unwrap_or_default(),
-                    props.Artist().map(|s| s.to_string()).unwrap_or_default(),
+                    p.Title().map(|s| s.to_string()).unwrap_or_default(),
+                    p.Artist().map(|s| s.to_string()).unwrap_or_default(),
                 )
             })
             .unwrap_or_default();
-        if title.is_empty() && artist.is_empty() {
-            continue;
-        }
-        // With several players listed, read each one's cover once per track so picking it
-        // in the switcher can show the artwork at once.
-        if count >= 2
-            && let Some(props) = props.as_ref()
-        {
-            let key = SourceCoverKey::new(&source_app_id, &title, &artist);
-            if cached_source_cover(&key).is_none() {
-                let bytes = read_smtc_thumbnail(props);
-                let thumbnail_hash = bytes.as_deref().map(hash_thumbnail);
-                let cover = bytes
-                    .as_deref()
-                    .and_then(crate::artwork::decode_artwork_bounded);
-                let artwork = ArtworkState {
-                    session: Some(Arc::new(session.clone())),
-                    checked_at: Some(Instant::now()),
-                    thumbnail_hash,
-                };
-                remember_source_cover(key, cover, artwork);
-            }
-        }
-        if out
-            .iter()
-            .any(|s: &SmtcSessionSummary| s.source_app_id.eq_ignore_ascii_case(&source_app_id))
-        {
-            continue;
-        }
-        let app_name = crate::media_ext::friendly_source_app_name(&source_app_id);
-        out.push(SmtcSessionSummary {
-            source_app_id,
-            app_name,
-            title,
-            artist,
-            playing,
+        collected.push(CollectedSmtcSession {
+            session,
+            candidate: SessionCandidate {
+                source_app_id,
+                title,
+                artist,
+                status,
+                is_windows_current: true,
+            },
+            props,
         });
     }
+    collected
+}
+
+/// Builds deduplicated, playing-first session summaries for the multi-session switcher.
+pub(crate) fn build_session_summaries(candidates: &[SessionCandidate]) -> Vec<SmtcSessionSummary> {
+    let mut out: Vec<SmtcSessionSummary> = Vec::new();
+    for cand in candidates {
+        if !cand.status.is_alive() || cand.source_app_id.is_empty() || !cand.has_metadata() {
+            continue;
+        }
+        let playing = cand.status.is_playing();
+        let summary = SmtcSessionSummary {
+            source_app_id: cand.source_app_id.clone(),
+            app_name: crate::media_ext::friendly_source_app_name(&cand.source_app_id),
+            title: cand.title.clone(),
+            artist: cand.artist.clone(),
+            playing,
+        };
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|s| s.source_app_id.eq_ignore_ascii_case(&cand.source_app_id))
+        {
+            if playing && !existing.playing {
+                *existing = summary;
+            }
+            continue;
+        }
+        out.push(summary);
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.playing));
     out
 }
 
@@ -1084,8 +1334,8 @@ type CachedCover = (Option<SmtcCoverPixels>, ArtworkState);
 
 /// Last decoded cover of each player's current track (one entry per player), so switching
 /// sources in the media flyout shows the picked player's artwork without waiting for SMTC.
-static SOURCE_COVERS: LazyLock<Mutex<Vec<(SourceCoverKey, CachedCover)>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+static SOURCE_COVERS: std::sync::LazyLock<Mutex<Vec<(SourceCoverKey, CachedCover)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Players whose covers are kept; older entries are dropped first.
 const SOURCE_COVER_LIMIT: usize = 8;
@@ -1112,11 +1362,41 @@ pub(crate) fn remember_source_cover(
     covers.push((key, (cover, artwork)));
 }
 
-fn hash_thumbnail(bytes: &[u8]) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+fn current_sticky_session() -> Option<ActiveSessionSticky> {
+    ACTIVE_SESSION_STICKY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn record_sticky_session(candidate: &SessionCandidate, now: Instant) {
+    if candidate.status.is_playing()
+        && candidate.has_metadata()
+        && !candidate.source_app_id.is_empty()
+    {
+        let mut guard = ACTIVE_SESSION_STICKY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(ActiveSessionSticky {
+            source_app_id: candidate.source_app_id.clone(),
+            last_playing_at: now,
+        });
+    }
+}
+
+/// Resolves the user-selected SMTC session (when chosen via the multi-session switcher)
+/// or selects the highest-ranked active session with brief track-skip hysteresis.
+pub fn select_smtc_session(
+    manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+) -> Option<SmtcSession> {
+    let collected = collect_smtc_sessions(manager, false);
+    let candidates: Vec<SessionCandidate> = collected.iter().map(|c| c.candidate.clone()).collect();
+    let selected_id = crate::media_ext::selected_media_source_id();
+    let sticky = current_sticky_session();
+    let now = Instant::now();
+    let idx = select_best_session_index(&candidates, selected_id.as_deref(), sticky.as_ref(), now)?;
+    record_sticky_session(&candidates[idx], now);
+    collected.into_iter().nth(idx).map(|c| c.session)
 }
 
 /// Clears the poll throttle and schedules fast coalesced follow-up SMTC refreshes (~200 ms and
@@ -1183,29 +1463,48 @@ pub fn refresh_media_session(cache: &Arc<Mutex<MediaSessionSnapshot>>, force: bo
         .spawn(move || {
             let guard = guard;
             use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+            let selected_before = crate::media_ext::selected_media_source_id();
             let next = if let Ok(manager) =
                 GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                     .and_then(|op| op.join())
             {
-                let active_sessions = enumerate_smtc_sessions(&manager);
-                let session = select_smtc_session(&manager);
+                let mut collected = collect_smtc_sessions(&manager, true);
+                let candidates: Vec<SessionCandidate> =
+                    collected.iter().map(|c| c.candidate.clone()).collect();
+                let active_sessions = build_session_summaries(&candidates);
+                let sticky = current_sticky_session();
+                let now = Instant::now();
+                let selected_idx = select_best_session_index(
+                    &candidates,
+                    selected_before.as_deref(),
+                    sticky.as_ref(),
+                    now,
+                );
+                let chosen = selected_idx.map(|idx| collected.swap_remove(idx));
+                if let Some(ref item) = chosen {
+                    record_sticky_session(&item.candidate, now);
+                }
+                let session = chosen.as_ref().map(|item| item.session.clone());
                 sync_smtc_event_subscriptions(
                     &manager,
                     session.as_ref(),
                     &guard.0,
                     previous.refresh_generation,
                 );
-                let mut next = if let Some(active) = session.as_ref() {
-                    if let Some(queried) = query_smtc_session(active, &previous) {
+                let mut next = if let Some(item) = chosen {
+                    if let Some(queried) =
+                        query_smtc_session_with_props(&item.session, item.props, &previous)
+                    {
                         queried
                     } else {
                         // A live SMTC session transiently failed TryGetMediaPropertiesAsync
                         // or briefly returned empty strings during an update. Preserve the
                         // previous snapshot within TTL rather than wiping the timeline to 0.
-                        let same_source = active
-                            .SourceAppUserModelId()
-                            .map(|s| s.to_string())
-                            .is_ok_and(|src| !src.is_empty() && src == previous.source_app_id);
+                        let same_source = !item.candidate.source_app_id.is_empty()
+                            && item
+                                .candidate
+                                .source_app_id
+                                .eq_ignore_ascii_case(&previous.source_app_id);
                         if same_source && !previous.title.is_empty() {
                             let mut snapshot = guard.0.lock().unwrap_or_else(|e| e.into_inner());
                             if snapshot.refresh_generation == previous.refresh_generation {
@@ -1241,7 +1540,7 @@ pub fn refresh_media_session(cache: &Arc<Mutex<MediaSessionSnapshot>>, force: bo
                     next.timeline_updated_100ns = None;
                     next.timeline_updated_at = None;
                 }
-                if select_smtc_session(&manager) != session {
+                if crate::media_ext::selected_media_source_id() != selected_before {
                     return;
                 }
                 next
@@ -1276,7 +1575,7 @@ pub fn read_smtc_thumbnail(
     use windows::Storage::Streams::DataReader;
     let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
     let size = stream.Size().ok()?;
-    if size == 0 || size > 5 * 1024 * 1024 {
+    if size == 0 || size > crate::artwork::ARTWORK_MAX_ENCODED_BYTES as u64 {
         return None;
     }
     let input = stream.GetInputStreamAt(0).ok()?;
@@ -1294,8 +1593,21 @@ pub fn query_smtc_session(
     session: &SmtcSession,
     previous: &MediaSessionSnapshot,
 ) -> Option<MediaSessionSnapshot> {
+    query_smtc_session_with_props(session, None, previous)
+}
+
+fn query_smtc_session_with_props(
+    session: &SmtcSession,
+    prefetched_props: Option<
+        windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+    >,
+    previous: &MediaSessionSnapshot,
+) -> Option<MediaSessionSnapshot> {
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
-    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let props = match prefetched_props {
+        Some(p) => p,
+        None => session.TryGetMediaPropertiesAsync().ok()?.join().ok()?,
+    };
     let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
     let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
     if title.is_empty() && artist.is_empty() {
@@ -1308,7 +1620,7 @@ pub fn query_smtc_session(
     let same_track = title == previous.title
         && artist == previous.artist
         && source_app_id == previous.source_app_id;
-    let recheck = if previous.artwork.thumbnail_hash.is_some() {
+    let recheck = if previous.artwork.thumbnail_fingerprint.is_some() {
         ARTWORK_RECHECK_INTERVAL
     } else {
         ARTWORK_MISSING_RETRY
@@ -1322,13 +1634,20 @@ pub fn query_smtc_session(
         (previous.artwork.clone(), previous.cover_pixels.clone())
     } else {
         let bytes = read_smtc_thumbnail(&props);
-        let thumbnail_hash = bytes.as_deref().map(hash_thumbnail);
-        let cover = if same_track && thumbnail_hash == previous.artwork.thumbnail_hash {
-            previous.cover_pixels.clone()
+        let (thumbnail_fingerprint, cover) = if let Some(raw) = bytes.as_deref() {
+            let fp = crate::artwork::artwork_fingerprint(raw);
+            if previous.artwork.thumbnail_fingerprint == Some(fp) && previous.cover_pixels.is_some()
+            {
+                // Same album cover across polls or consecutive album tracks: reuse the exact
+                // `Arc` without re-decoding, bumping `artwork_revision`, or re-extracting palette.
+                (Some(fp), previous.cover_pixels.clone())
+            } else if let Some((cached_fp, decoded)) = crate::artwork::decode_artwork_cached(raw) {
+                (Some(cached_fp), Some(decoded))
+            } else {
+                (None, None)
+            }
         } else {
-            bytes
-                .as_deref()
-                .and_then(crate::artwork::decode_artwork_bounded)
+            (None, None)
         };
         let session = if same_track {
             previous.artwork.session.clone()
@@ -1339,7 +1658,7 @@ pub fn query_smtc_session(
             ArtworkState {
                 session,
                 checked_at: Some(Instant::now()),
-                thumbnail_hash,
+                thumbnail_fingerprint,
             },
             cover,
         )
@@ -2058,5 +2377,309 @@ mod smtc_policy_tests {
         assert_eq!(snap.refresh_generation, 8);
         drop(snap);
         assert!(!smtc_events_active());
+    }
+
+    fn candidate(
+        source: &str,
+        title: &str,
+        artist: &str,
+        status: SmtcPlaybackStatus,
+        is_windows_current: bool,
+    ) -> SessionCandidate {
+        SessionCandidate {
+            source_app_id: source.into(),
+            title: title.into(),
+            artist: artist.into(),
+            status,
+            is_windows_current,
+        }
+    }
+
+    #[test]
+    fn multi_player_ranking_prefers_playing_with_metadata_over_paused_and_ghost_sessions() {
+        let now = Instant::now();
+        // Spotify paused (even if Windows considers it current), YouTube Music actively playing.
+        let candidates = vec![
+            candidate(
+                "Spotify.exe",
+                "Old Song",
+                "Artist A",
+                SmtcPlaybackStatus::Paused,
+                true,
+            ),
+            candidate(
+                "Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod",
+                "New Song",
+                "Artist B",
+                SmtcPlaybackStatus::Playing,
+                false,
+            ),
+            candidate(
+                "Deezer.exe",
+                "Other Song",
+                "Artist C",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+        ];
+        assert_eq!(
+            select_best_session_index(&candidates, None, None, now),
+            Some(1)
+        );
+
+        // Ghost empty playing session must NOT hijack a valid paused Spotify/Deezer session.
+        let ghost_and_valid = vec![
+            candidate("chrome.exe", "", "", SmtcPlaybackStatus::Playing, true),
+            candidate(
+                "Deezer.exe",
+                "Instant Crush",
+                "Daft Punk",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+        ];
+        assert_eq!(
+            select_best_session_index(&ghost_and_valid, None, None, now),
+            Some(1)
+        );
+
+        // User-selected source with multiple browser tabs picks the playing tab; missing
+        // selected source gracefully falls back to the active playing player.
+        let multi_chrome = vec![
+            candidate(
+                "chrome.exe",
+                "Paused Tab",
+                "YouTube",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+            candidate(
+                "chrome.exe",
+                "Playing Tab",
+                "SoundCloud",
+                SmtcPlaybackStatus::Playing,
+                false,
+            ),
+            candidate(
+                "Spotify.exe",
+                "Spotify Song",
+                "Artist",
+                SmtcPlaybackStatus::Playing,
+                true,
+            ),
+        ];
+        assert_eq!(
+            select_best_session_index(&multi_chrome, Some("chrome.exe"), None, now),
+            Some(1)
+        );
+        assert_eq!(
+            select_best_session_index(&multi_chrome, Some("ClosedApp.exe"), None, now),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn track_skip_hysteresis_prevents_flapping_to_paused_session_but_allows_new_playing_player() {
+        let t0 = Instant::now();
+        let sticky = ActiveSessionSticky {
+            source_app_id: "Spotify.exe".into(),
+            last_playing_at: t0,
+        };
+
+        // 500ms after Spotify was playing, Spotify reports Changing while Deezer is Paused
+        // (even if Windows temporarily reports Deezer as current): keep Spotify.
+        let skipping = vec![
+            candidate(
+                "Deezer.exe",
+                "Paused Track",
+                "Artist",
+                SmtcPlaybackStatus::Paused,
+                true,
+            ),
+            candidate("Spotify.exe", "", "", SmtcPlaybackStatus::Changing, false),
+        ];
+        assert_eq!(
+            select_best_session_index(
+                &skipping,
+                None,
+                Some(&sticky),
+                t0 + Duration::from_millis(500)
+            ),
+            Some(1)
+        );
+
+        // Once hysteresis (> 1.5s) expires, valid paused Deezer cleanly takes over.
+        assert_eq!(
+            select_best_session_index(
+                &skipping,
+                None,
+                Some(&sticky),
+                t0 + SESSION_SWITCH_HYSTERESIS + Duration::from_millis(100)
+            ),
+            Some(0)
+        );
+
+        // If YouTube Music actively starts Playing while Spotify is Paused/Changing, switch
+        // immediately without waiting for hysteresis.
+        let switched = vec![
+            candidate(
+                "Spotify.exe",
+                "Song A",
+                "Artist A",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+            candidate(
+                "ytmdesktop.exe",
+                "Song B",
+                "Artist B",
+                SmtcPlaybackStatus::Playing,
+                true,
+            ),
+        ];
+        assert_eq!(
+            select_best_session_index(
+                &switched,
+                None,
+                Some(&sticky),
+                t0 + Duration::from_millis(300)
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn advertisement_detection_and_session_summary_deduplication() {
+        assert!(is_advertisement_track("Advertisement", ""));
+        assert!(is_advertisement_track("advertisement", "Spotify"));
+        assert!(is_advertisement_track("Reklam", ""));
+        assert!(!is_advertisement_track("Advertisement", "Real Band"));
+        assert!(!is_advertisement_track("Bohemian Rhapsody", "Queen"));
+
+        let summaries = build_session_summaries(&[
+            candidate(
+                "chrome.exe",
+                "Paused Video",
+                "YT",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+            candidate(
+                "chrome.exe",
+                "Playing Song",
+                "YouTube Music",
+                SmtcPlaybackStatus::Playing,
+                false,
+            ),
+            candidate(
+                "Deezer.exe",
+                "Buffering Track",
+                "Artist",
+                SmtcPlaybackStatus::Changing,
+                false,
+            ),
+        ]);
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].source_app_id, "chrome.exe");
+        assert!(summaries[0].playing);
+        assert_eq!(summaries[0].title, "Playing Song");
+        assert_eq!(summaries[1].source_app_id, "Deezer.exe");
+    }
+
+    #[test]
+    fn track_change_stale_last_updated_time_is_guarded_and_unstamped_zero_is_stable() {
+        let t0 = Instant::now();
+        let mut snap = MediaSessionSnapshot::default();
+        snap.publish_at(
+            MediaSessionSnapshot {
+                title: "Track A".into(),
+                artist: "Artist".into(),
+                source_app_id: "Spotify.exe".into(),
+                session_id: "Spotify.exe".into(),
+                playing: true,
+                position_secs_f64: 45.0,
+                duration_secs_f64: 180.0,
+                can_seek: true,
+                timeline_status: TimelineStatus::Ready,
+                timeline_updated_100ns: Some(133_500_000_000_000_000),
+                timeline_updated_at: Some(t0),
+                ..Default::default()
+            },
+            t0,
+        );
+
+        // Track B arrives 20s later carrying Track A's exact duration, position & LastUpdatedTime:
+        // must become Pending (0/0) instead of flashing Track A's 45s/180s onto Track B.
+        snap.publish_at(
+            MediaSessionSnapshot {
+                title: "Track B".into(),
+                artist: "Artist".into(),
+                source_app_id: "Spotify.exe".into(),
+                session_id: "Spotify.exe".into(),
+                playing: true,
+                position_secs_f64: 45.0,
+                duration_secs_f64: 180.0,
+                can_seek: true,
+                timeline_status: TimelineStatus::Ready,
+                timeline_updated_100ns: Some(133_500_000_000_000_000),
+                ..Default::default()
+            },
+            t0 + Duration::from_secs(20),
+        );
+        assert_eq!(snap.timeline_status, TimelineStatus::Pending);
+        assert_eq!(snap.duration_secs_f64, 0.0);
+
+        // Unstamped browser session (Position=0.0, LastUpdatedTime=None) stays Ready without
+        // triggering false zero-rewind recovery retries across polls.
+        let mut browser = MediaSessionSnapshot::default();
+        browser.publish_at(
+            MediaSessionSnapshot {
+                title: "YTM Track".into(),
+                artist: "Artist".into(),
+                source_app_id: "chrome.exe".into(),
+                session_id: "chrome.exe".into(),
+                playing: true,
+                position_secs_f64: 0.0,
+                duration_secs_f64: 240.0,
+                can_seek: true,
+                timeline_status: TimelineStatus::Ready,
+                ..Default::default()
+            },
+            t0,
+        );
+        browser.publish_at(
+            MediaSessionSnapshot {
+                title: "YTM Track".into(),
+                artist: "Artist".into(),
+                source_app_id: "chrome.exe".into(),
+                session_id: "chrome.exe".into(),
+                playing: true,
+                position_secs_f64: 0.0,
+                duration_secs_f64: 240.0,
+                can_seek: true,
+                timeline_status: TimelineStatus::Ready,
+                ..Default::default()
+            },
+            t0 + Duration::from_secs(5),
+        );
+        assert_eq!(browser.timeline_status, TimelineStatus::Ready);
+        assert!(!browser.timeline_needs_recovery);
+        assert!(browser.pending_zero_confirm_at.is_none());
+    }
+
+    #[test]
+    fn smtc_updated_instant_rejects_sentinel_and_ancient_timestamps() {
+        let now_mono = Instant::now();
+        let now_ft = 133_500_000_000_000_000i64;
+        assert_eq!(smtc_updated_instant(None, now_ft, now_mono), None);
+        assert_eq!(smtc_updated_instant(Some(0), now_ft, now_mono), None);
+        // 1601 sentinel (+100 ticks) rejected cleanly.
+        assert_eq!(smtc_updated_instant(Some(100), now_ft, now_mono), None);
+        // > 24h old timestamp rejected cleanly.
+        let two_days_ago = now_ft - 2 * 86_400 * 10_000_000;
+        assert_eq!(
+            smtc_updated_instant(Some(two_days_ago), now_ft, now_mono),
+            None
+        );
     }
 }

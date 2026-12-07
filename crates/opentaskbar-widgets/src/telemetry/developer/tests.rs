@@ -6,7 +6,7 @@ fn page_info() -> Value {
 
 #[test]
 fn resend_uses_rolling_seven_days_and_delivery_events() {
-    let now = parse_resend_timestamp("2026-12-06T15:00:00Z").unwrap();
+    let now = parse_utc_timestamp("2026-12-06T15:00:00Z").unwrap();
     let body = json!({ "data": [
         { "id": "a", "created_at": "2026-12-06 10:00:00.100+00", "last_event": "opened" },
         { "id": "b", "created_at": "2026-11-29T15:00:00Z", "last_event": "bounced" },
@@ -28,7 +28,7 @@ fn resend_uses_rolling_seven_days_and_delivery_events() {
 fn linear_counts_past_the_first_page_and_limits_detail_rows() {
     let node = json!({"identifier": "OT-1", "title": "Fix task", "priority": 2,
         "state": {"name": "Underway", "type": "started"}});
-    let (mut total, mut started, mut details) = (0, 0, Vec::new());
+    let (mut total, mut started, mut high, mut details) = (0, 0, 0, Vec::new());
     let first = json!({"nodes": vec![node; 50], "pageInfo": {
         "hasNextPage": true, "endCursor": "cursor"
     }});
@@ -39,6 +39,7 @@ fn linear_counts_past_the_first_page_and_limits_detail_rows() {
             parse(&first).unwrap(),
             &mut total,
             &mut started,
+            &mut high,
             &mut details
         )
         .unwrap()
@@ -50,23 +51,28 @@ fn linear_counts_past_the_first_page_and_limits_detail_rows() {
             parse(&second).unwrap(),
             &mut total,
             &mut started,
+            &mut high,
             &mut details
         ),
         Ok(None)
     );
-    assert_eq!((total, started, details.len()), (51, 50, DETAILS_LIMIT));
+    assert_eq!(
+        (total, started, high, details.len()),
+        (51, 50, 50, DETAILS_LIMIT)
+    );
     let empty = json!({"nodes": [], "pageInfo": page_info()});
-    let (mut total, mut started, mut details) = (0, 0, Vec::new());
+    let (mut total, mut started, mut high, mut details) = (0, 0, 0, Vec::new());
     assert_eq!(
         add_linear_page(
             parse(&empty).unwrap(),
             &mut total,
             &mut started,
+            &mut high,
             &mut details
         ),
         Ok(None)
     );
-    assert_eq!((total, started), (0, 0));
+    assert_eq!((total, started, high), (0, 0, 0));
     assert!(parse::<Connection<LinearIssue>>(&json!({"nodes": null})).is_err());
 }
 
@@ -103,72 +109,114 @@ fn supabase_metrics_sum_buckets_and_respect_analytics_permissions() {
 }
 
 #[test]
-fn github_notifications_count_only_unread_and_bound_the_list() {
-    let notice = json!({"unread": true, "reason": "mention",
-        "repository":{"full_name":"owner/repo"}, "subject":{"title":"Work item"}});
-    let mut read = notice.clone();
-    read["unread"] = json!(false);
-    let mut notifications = NotificationMetrics::default();
-    assert!(notifications.add_page(&json!([read])).unwrap());
-    assert_eq!(notifications.unread, 0);
-    assert!(
-        !notifications
-            .add_page(&json!(vec![notice.clone(); 100]))
-            .unwrap()
-    );
-    assert!(notifications.add_page(&json!([notice])).unwrap());
-    assert_eq!(notifications.unread, 101);
-    assert_eq!(notifications.recent.len(), DETAILS_LIMIT);
-    assert_eq!(notifications.recent[0].repository.full_name, "owner/repo");
-    assert!(notifications.add_page(&json!([])).unwrap());
-    assert_eq!(
-        notifications.add_page(&json!([{}])),
-        Err(Error::InvalidResponse)
-    );
+fn github_pr_issues_extracts_open_counts_and_clickable_items() {
+    let payload = json!({
+        "viewer": {
+            "login": "octocat",
+            "pullRequests": {
+                "totalCount": 3,
+                "nodes": [
+                    {
+                        "number": 365,
+                        "title": "Add developer widgets",
+                        "url": "https://github.com/org/repo/pull/365",
+                        "updatedAt": "2026-12-06T12:00:00Z",
+                        "repository": { "nameWithOwner": "org/repo" }
+                    },
+                    null
+                ]
+            },
+            "issues": {
+                "totalCount": 12,
+                "nodes": [
+                    {
+                        "number": 99,
+                        "title": "Track star growth",
+                        "url": "https://github.com/org/repo/issues/99",
+                        "updatedAt": "2026-12-05T18:30:00Z",
+                        "repository": { "nameWithOwner": "org/repo" }
+                    }
+                ]
+            }
+        }
+    });
+    let DeveloperData::GitHubNotifications {
+        login,
+        open_prs,
+        open_issues,
+        prs,
+        issues,
+    } = github_pr_issues(&payload).unwrap()
+    else {
+        panic!("Wrong variant");
+    };
+    assert_eq!(login, "octocat");
+    assert_eq!((open_prs, open_issues), (3, 12));
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0].number, 365);
+    assert_eq!(prs[0].repo, "org/repo");
+    assert_eq!(prs[0].url, "https://github.com/org/repo/pull/365");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].number, 99);
+    assert_eq!(github_pr_issues(&json!({})), Err(Error::InvalidResponse));
 }
 
-fn calendar(days: &Value) -> Value {
+fn calendar(days: &Value, total: u64) -> Value {
     json!({"viewer": {"login": "octocat", "contributionsCollection": {"contributionCalendar": {
-        "totalContributions": 99, "weeks": [{"contributionDays": days}]
+        "totalContributions": total, "weeks": [{"contributionDays": days}]
     }}}})
 }
 
 #[test]
-fn github_activity_counts_only_the_last_week_and_breaks_at_gaps() {
+fn github_activity_computes_periods_streak_and_heatmap_grids() {
     let today = parse_day("2026-12-06").unwrap();
-    let data = calendar(&json!([
-        {"date":"2026-11-29", "contributionCount":99},
-        {"date":"2026-11-30", "contributionCount":5},
-        {"date":"2026-12-03", "contributionCount":0},
-        {"date":"2026-12-04", "contributionCount":3},
-        {"date":"2026-12-05", "contributionCount":6},
-        {"date":"2026-12-06", "contributionCount":0},
-        {"date":"2026-12-07", "contributionCount":99}
-    ]));
+    let data = calendar(
+        &json!([
+            {"date":"2026-11-10", "contributionCount":10, "contributionLevel":"FOURTH_QUARTILE"},
+            {"date":"2026-11-29", "contributionCount":99, "contributionLevel":"FOURTH_QUARTILE"},
+            {"date":"2026-11-30", "contributionCount":5,  "contributionLevel":"SECOND_QUARTILE"},
+            {"date":"2026-12-03", "contributionCount":0,  "contributionLevel":"NONE"},
+            {"date":"2026-12-04", "contributionCount":3,  "contributionLevel":"FIRST_QUARTILE"},
+            {"date":"2026-12-05", "contributionCount":6,  "contributionLevel":"THIRD_QUARTILE"},
+            {"date":"2026-12-06", "contributionCount":0,  "contributionLevel":"NONE"},
+            {"date":"2026-12-07", "contributionCount":99, "contributionLevel":"FOURTH_QUARTILE"}
+        ]),
+        345,
+    );
     let DeveloperData::GitHubActivity {
         today: count,
         week,
+        month,
+        year,
         streak,
-        recent,
+        dock_cells,
+        flyout_cells,
         ..
     } = activity(&data, today).unwrap()
     else {
         panic!("Wrong variant");
     };
-    assert_eq!((count, week, streak), (0, 14, 2));
-    assert_eq!(recent[0], ("2026-12-06".to_owned(), 0));
+    assert_eq!((count, week, month, year, streak), (0, 14, 123, 345, 2));
+    assert_eq!(flyout_cells.len(), HEATMAP_FLYOUT_DAYS);
+    assert_eq!(dock_cells.len(), HEATMAP_DOCK_DAYS);
+    // Last 3 days: Dec 4 (level 1), Dec 5 (level 3), Dec 6 (level 0).
+    assert_eq!(dock_cells[27], 1);
+    assert_eq!(dock_cells[28], 3);
+    assert_eq!(dock_cells[29], 0);
     assert!(matches!(
-        activity(&calendar(&json!([])), today),
+        activity(&calendar(&json!([]), 0), today),
         Ok(DeveloperData::GitHubActivity {
             today: 0,
             week: 0,
+            month: 0,
+            year: 0,
             streak: 0,
             ..
         })
     ));
     assert_eq!(
         activity(
-            &calendar(&json!([{"date":"2026-02-30", "contributionCount":1}])),
+            &calendar(&json!([{"date":"2026-02-30", "contributionCount":1}]), 1),
             today
         ),
         Err(Error::InvalidResponse)
@@ -176,81 +224,157 @@ fn github_activity_counts_only_the_last_week_and_breaks_at_gaps() {
 }
 
 #[test]
-fn github_overview_combines_notifications_pull_requests_and_paginated_stars() {
-    let first = json!({"viewer": {"login": "octocat", "repositories": {
-        "nodes":[{"stargazerCount":3},{"stargazerCount":9}],
-        "pageInfo":{"hasNextPage":true,"endCursor":"next"}
-    }}, "search": {"issueCount":2}});
-    let last = json!({"viewer": {"login":"octocat", "repositories": {
-        "nodes":[{"stargazerCount":8}], "pageInfo":page_info()
-    }}, "search":{"issueCount":2}});
-    let mut stars = 0;
+fn github_stars_computes_growth_windows_series_and_top_repos() {
+    let now = parse_utc_timestamp("2026-12-06T12:00:00Z").unwrap();
+    let first = json!({
+        "viewer": {
+            "login": "octocat",
+            "repositories": {
+                "nodes": [
+                    {
+                        "nameWithOwner": "octocat/steady",
+                        "url": "https://github.com/octocat/steady",
+                        "stargazerCount": 50,
+                        "stargazers": {
+                            "edges": [
+                                { "starredAt": "2026-06-01T10:00:00Z" }
+                            ]
+                        }
+                    },
+                    {
+                        "nameWithOwner": "octocat/rising",
+                        "url": "https://github.com/octocat/rising",
+                        "stargazerCount": 25,
+                        "stargazers": {
+                            "edges": [
+                                { "starredAt": "2026-11-20T12:00:00Z" },
+                                { "starredAt": "2026-12-04T12:00:00Z" },
+                                { "starredAt": "2026-12-06T08:00:00Z" },
+                                { "starredAt": "2026-12-06T11:30:00Z" }
+                            ]
+                        }
+                    }
+                ],
+                "pageInfo": { "hasNextPage": true, "endCursor": "next" }
+            }
+        }
+    });
+    let second = json!({
+        "viewer": {
+            "repositories": {
+                "nodes": [ { "stargazerCount": 15 } ],
+                "pageInfo": page_info()
+            }
+        }
+    });
+    let mut acc = StarsAccumulator::default();
     assert_eq!(
-        overview_page(&first, &mut stars).unwrap().as_deref(),
+        acc.add_first_page(&first, now).unwrap().as_deref(),
         Some("next")
     );
-    assert_eq!(overview_page(&last, &mut stars), Ok(None));
+    assert_eq!(acc.add_count_page(&second), Ok(None));
+    let DeveloperData::GitHubOverview {
+        login,
+        stars,
+        day_growth,
+        week_growth,
+        month_growth,
+        year_growth,
+        day_series,
+        week_series,
+        month_series,
+        year_series,
+        top_repos,
+    } = acc.finish(now)
+    else {
+        panic!("Wrong variant");
+    };
+    assert_eq!(login, "octocat");
+    assert_eq!(stars, 90);
     assert_eq!(
-        overview(&last, 4, stars).unwrap(),
-        DeveloperData::GitHubOverview {
-            login: "octocat".to_owned(),
-            unread: 4,
-            pulls: 2,
-            stars: 20
-        }
+        (day_growth, week_growth, month_growth, year_growth),
+        (2, 3, 4, 5)
     );
-    let zero = json!({"viewer":{"login":"no-stars", "repositories":{
-        "nodes":[], "pageInfo":page_info()
-    }},"search":{"issueCount":0}});
-    let mut stars = 0;
-    assert_eq!(overview_page(&zero, &mut stars), Ok(None));
-    assert!(matches!(
-        overview(&zero, 0, stars),
-        Ok(DeveloperData::GitHubOverview {
-            unread: 0,
-            pulls: 0,
-            stars: 0,
-            ..
-        })
-    ));
-    assert_eq!(overview(&json!({}), 0, 0), Err(Error::InvalidResponse));
+    assert_eq!(day_series.last().copied(), Some(2));
+    assert_eq!(week_series.last().copied(), Some(3));
+    assert_eq!(month_series.last().copied(), Some(4));
+    assert_eq!(year_series.last().copied(), Some(5));
+    // Rising repo sorts ahead of higher-total steady repo because recent_growth is higher.
+    assert_eq!(top_repos[0].name, "octocat/rising");
+    assert_eq!(top_repos[0].recent_growth, 4);
+    assert_eq!(top_repos[1].name, "octocat/steady");
 }
 
 #[test]
-fn leetcode_extracts_difficulty_counts_and_distinguishes_missing_user() {
-    let mut data = json!({"matchedUser":{"username":"coder",
-        "userCalendar":{"streak":3,"totalActiveDays":84},
-        "submitStatsGlobal":{"acSubmissionNum":[
-            {"difficulty":"All","count":12},{"difficulty":"Easy","count":4},
-            {"difficulty":"Medium","count":5},{"difficulty":"Hard","count":3}
-        ]}
-    }});
-    assert_eq!(
-        leetcode(&data).unwrap(),
-        DeveloperData::LeetCode {
-            username: "coder".to_owned(),
-            solved: 12,
-            easy: 4,
-            medium: 5,
-            hard: 3,
-            streak: 3,
-            active: 84,
+fn leetcode_extracts_stats_ranking_and_submission_heatmap() {
+    let today = parse_day("2026-12-06").unwrap();
+    let ts_today = today * SECONDS_PER_DAY;
+    let ts_yesterday = (today - 1) * SECONDS_PER_DAY;
+    let cal_str = format!("{{\"{ts_yesterday}\": 2, \"{ts_today}\": 8}}");
+    let mut data = json!({
+        "matchedUser": {
+            "username": "coder",
+            "profile": { "ranking": 14280 },
+            "userCalendar": {
+                "streak": 3,
+                "totalActiveDays": 84,
+                "submissionCalendar": cal_str
+            },
+            "submitStatsGlobal": {
+                "acSubmissionNum": [
+                    {"difficulty":"All","count":12},
+                    {"difficulty":"Easy","count":4},
+                    {"difficulty":"Medium","count":5},
+                    {"difficulty":"Hard","count":3}
+                ]
+            }
         }
+    });
+    let DeveloperData::LeetCode {
+        username,
+        solved,
+        easy,
+        medium,
+        hard,
+        streak,
+        active,
+        ranking,
+        dock_cells,
+        flyout_cells,
+    } = leetcode(&data, today).unwrap()
+    else {
+        panic!("Wrong variant");
+    };
+    assert_eq!(username, "coder");
+    assert_eq!(
+        (solved, easy, medium, hard, streak, active),
+        (12, 4, 5, 3, 3, 84)
     );
+    assert_eq!(ranking, Some(14_280));
+    assert_eq!(flyout_cells.len(), HEATMAP_FLYOUT_DAYS);
+    assert_eq!(dock_cells[28], 1); // 2 out of max 8 -> level 1
+    assert_eq!(dock_cells[29], 4); // 8 out of max 8 -> level 4
+
     data["matchedUser"]["submitStatsGlobal"]["acSubmissionNum"] = json!([]);
-    data["matchedUser"]["userCalendar"] = json!({"streak":0,"totalActiveDays":0});
+    data["matchedUser"]["profile"] = json!({"ranking": 0});
+    data["matchedUser"]["userCalendar"] =
+        json!({"streak":0,"totalActiveDays":0,"submissionCalendar":"{}"});
     assert!(matches!(
-        leetcode(&data),
+        leetcode(&data, today),
         Ok(DeveloperData::LeetCode {
             solved: 0,
             streak: 0,
             active: 0,
+            ranking: None,
             ..
         })
     ));
-    assert_eq!(leetcode(&json!({"matchedUser":null})), Err(Error::NotFound));
     assert_eq!(
-        leetcode(&json!({"matchedUser":{}})),
+        leetcode(&json!({"matchedUser":null}), today),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        leetcode(&json!({"matchedUser":{}}), today),
         Err(Error::InvalidResponse)
     );
 }
@@ -293,4 +417,83 @@ fn github_credentials_are_shared_and_inputs_cannot_inject_headers_or_paths() {
     assert!(!DeveloperWidget::Supabase.valid_account("../projects"));
     assert!(DeveloperWidget::LeetCode.valid_account("coder_42"));
     assert!(!DeveloperWidget::LeetCode.valid_account(""));
+}
+
+#[test]
+fn linear_flags_only_urgent_and_high_priority_issues() {
+    let issues: Connection<LinearIssue> = parse(&json!({ "nodes": [
+        {"identifier":"OT-1","title":"Urgent","priority":1,"state":{"name":"Todo","type":"unstarted"}},
+        {"identifier":"OT-2","title":"High","priority":2,"state":{"name":"Todo","type":"unstarted"}},
+        {"identifier":"OT-3","title":"Normal","priority":3,"state":{"name":"Todo","type":"unstarted"}},
+        {"identifier":"OT-4","title":"None","state":{"name":"Todo","type":"unstarted"}}
+    ], "pageInfo": page_info() }))
+    .unwrap();
+    let (mut total, mut started, mut high, mut details) = (0, 0, 0, Vec::new());
+    assert_eq!(
+        add_linear_page(issues, &mut total, &mut started, &mut high, &mut details),
+        Ok(None)
+    );
+    assert_eq!((total, started, high), (4, 0, 2));
+    assert_eq!(details[3].priority, None);
+}
+
+#[test]
+fn supabase_project_keeps_the_region_and_resend_domains_stay_optional() {
+    let project = json!({
+        "name": "Project",
+        "status": "ACTIVE_HEALTHY",
+        "region": "eu-central-1"
+    });
+    assert!(matches!(
+        supabase_project(&project, "abcdefghijklmnopqrst", None),
+        Ok(DeveloperData::Supabase { region: Some(region), .. }) if region == "eu-central-1"
+    ));
+    let paused = json!({"name": "Project", "status": "INACTIVE", "region": ""});
+    assert!(matches!(
+        supabase_project(&paused, "abcdefghijklmnopqrst", None),
+        Ok(DeveloperData::Supabase { region: None, .. })
+    ));
+    assert_eq!(
+        optional_domains(Ok(json!({"data": [{"name": "a.dev"}, {"name": "b.dev"}]}))),
+        Some(2)
+    );
+    assert_eq!(optional_domains(Ok(json!({"data": []}))), Some(0));
+    assert_eq!(optional_domains(Ok(json!({"message": "no"}))), None);
+    assert_eq!(optional_domains(Err(Error::Forbidden)), None);
+}
+
+#[test]
+fn saved_pat_wins_over_the_github_cli_token() {
+    let credential = pick_developer_credential(Some("ghp_saved".to_owned()), || {
+        Some("gho_from_cli".to_owned())
+    })
+    .expect("a saved PAT is always accepted");
+    assert_eq!(credential.token(), "ghp_saved");
+    assert_eq!(credential.source(), DeveloperAuthSource::SavedSecret);
+    assert!(!credential.via_github_cli());
+}
+
+#[test]
+fn github_cli_token_is_used_when_no_pat_is_saved() {
+    let credential = pick_developer_credential(None, || Some("gho_from_cli".to_owned()))
+        .expect("the CLI login covers the GitHub widgets");
+    assert_eq!(credential.token(), "gho_from_cli");
+    assert_eq!(credential.source(), DeveloperAuthSource::GitHubCli);
+    assert!(credential.via_github_cli());
+    // An invalid saved value never wins over a usable CLI login.
+    let credential = pick_developer_credential(Some("bad\r\ntoken".to_owned()), || {
+        Some("gho_from_cli".to_owned())
+    });
+    assert!(credential.is_some_and(|credential| credential.via_github_cli()));
+}
+
+#[test]
+fn missing_empty_or_malformed_tokens_stay_unconfigured() {
+    // `DeveloperCredential` deliberately has no `Debug`, so assert on presence only.
+    // No saved PAT and no CLI login: the widget keeps asking for configuration.
+    assert!(pick_developer_credential(None, || None).is_none());
+    // A blank CLI stdout (signed out) and an invalid value are both rejected.
+    assert!(pick_developer_credential(None, || Some(String::new())).is_none());
+    assert!(pick_developer_credential(None, || Some("bad token".to_owned())).is_none());
+    assert!(pick_developer_credential(Some("bad\ntoken".to_owned()), || None).is_none());
 }

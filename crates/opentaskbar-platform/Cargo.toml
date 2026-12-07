@@ -30,11 +30,14 @@ windows = { workspace = true, features = [
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
   "Devices_Geolocation",
+  "Devices_WiFi",
   "Foundation",
   "Media_Control",
+  "Networking_Connectivity",
   "Storage_Streams",
   "UI_Notifications",
   "UI_Notifications_Management",
+  "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
@@ -44,11 +47,13 @@ windows = { workspace = true, features = [
   "Win32_System_TaskScheduler",
   "Win32_System_Variant",
   "Win32_System_WinRT",
+  "Win32_System_Wmi",
   "Win32_UI_Accessibility",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_Shell_PropertiesSystem",
 ] }
+windows-future = "0.3"
 windows-sys = { workspace = true, features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Foundation",

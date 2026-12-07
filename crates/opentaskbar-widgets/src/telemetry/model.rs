@@ -512,40 +512,37 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
         ClockDateStyle::ShortDateOnly => info.short_date.clone(),
         ClockDateStyle::DayAndShortDate => format!("{} {}", info.weekday_short, info.short_date),
         ClockDateStyle::NumericDate => {
-            let m = info.month;
-            let d = info.day;
-            let y = info.year;
-            // Every enum style has a distinct reference-matching layout (`FormatDate` in ClockWidget).
-            match settings.date_format {
-                ClockDateFormat::DdMmYyyy => format!("{d:02}/{m:02}/{y:04}"),
-                ClockDateFormat::DdMmYy => format!("{d:02}/{m:02}/{:02}", y % 100),
-                ClockDateFormat::MmDdYyyy => format!("{m:02}/{d:02}/{y:04}"),
-                ClockDateFormat::YyyyMmDd => format!("{y:04}-{m:02}-{d:02}"),
-                ClockDateFormat::DdMmYyyyDots => format!("{d:02}.{m:02}.{y:04}"),
-                ClockDateFormat::System => {
-                    let lang = loc::language().to_ascii_lowercase();
-                    if lang.starts_with("en-us") {
-                        format!("{m:02}/{d:02}/{y:04}")
-                    } else if lang.starts_with("ja")
-                        || lang.starts_with("ko")
-                        || lang.starts_with("zh")
-                    {
-                        format!("{y:04}-{m:02}-{d:02}")
-                    } else if lang.starts_with("tr")
-                        || lang.starts_with("de")
-                        || lang.starts_with("ru")
-                        || lang.starts_with("uk")
-                        || lang.starts_with("pl")
-                    {
-                        format!("{d:02}.{m:02}.{y:04}")
-                    } else {
-                        format!("{d:02}/{m:02}/{y:04}")
-                    }
-                }
-            }
+            format_date_parts(info.year, info.month, info.day, settings.date_format)
         }
     };
     (time, date)
+}
+
+pub fn format_date_parts(year: i32, month: u32, day: u32, format: ClockDateFormat) -> String {
+    match format {
+        ClockDateFormat::DdMmYyyy => format!("{day:02}/{month:02}/{year:04}"),
+        ClockDateFormat::DdMmYy => format!("{day:02}/{month:02}/{:02}", year % 100),
+        ClockDateFormat::MmDdYyyy => format!("{month:02}/{day:02}/{year:04}"),
+        ClockDateFormat::YyyyMmDd => format!("{year:04}-{month:02}-{day:02}"),
+        ClockDateFormat::DdMmYyyyDots => format!("{day:02}.{month:02}.{year:04}"),
+        ClockDateFormat::System => {
+            let lang = loc::language().to_ascii_lowercase();
+            if lang.starts_with("en-us") {
+                format!("{month:02}/{day:02}/{year:04}")
+            } else if lang.starts_with("ja") || lang.starts_with("ko") || lang.starts_with("zh") {
+                format!("{year:04}-{month:02}-{day:02}")
+            } else if lang.starts_with("tr")
+                || lang.starts_with("de")
+                || lang.starts_with("ru")
+                || lang.starts_with("uk")
+                || lang.starts_with("pl")
+            {
+                format!("{day:02}.{month:02}.{year:04}")
+            } else {
+                format!("{day:02}/{month:02}/{year:04}")
+            }
+        }
+    }
 }
 
 /// Formatted uptime keyed by whole uptime minutes: the days/hours/minutes string only

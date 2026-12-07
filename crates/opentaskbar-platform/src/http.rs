@@ -21,11 +21,12 @@ use std::time::Duration;
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
 };
 
 use super::win32_helpers::wide;
@@ -135,8 +136,32 @@ pub fn request_with_meta<F: FnMut(&[u8]) -> bool>(
     path: &str,
     method: &str,
     read_retry_after: bool,
-    mut sink: F,
+    sink: F,
 ) -> Option<(u32, Option<u32>)> {
+    request_with_headers(cfg, host, path, method, read_retry_after, false, sink)
+        .map(|(status, retry_after, _)| (status, retry_after))
+}
+
+/// Synchronous WinHTTP request returning `(status, retry_after, etag)` with early-stop streaming.
+pub fn request_with_etag<F: FnMut(&[u8]) -> bool>(
+    cfg: &HttpCfg,
+    host: &str,
+    path: &str,
+    method: &str,
+    sink: F,
+) -> Option<(u32, Option<u32>, Option<String>)> {
+    request_with_headers(cfg, host, path, method, true, true, sink)
+}
+
+fn request_with_headers<F: FnMut(&[u8]) -> bool>(
+    cfg: &HttpCfg,
+    host: &str,
+    path: &str,
+    method: &str,
+    read_retry_after: bool,
+    read_etag: bool,
+    mut sink: F,
+) -> Option<(u32, Option<u32>, Option<String>)> {
     let handles = open_request(cfg, host, path, method)?;
     let request = handles.request;
     unsafe {
@@ -183,7 +208,7 @@ pub fn request_with_meta<F: FnMut(&[u8]) -> bool>(
                     Some(retry)
                 } else {
                     let mut text = [0u16; 32];
-                    let mut text_sz = text.len() as u32;
+                    let mut text_sz = std::mem::size_of_val(&text) as u32;
                     (WinHttpQueryHeaders(
                         request,
                         WINHTTP_QUERY_RETRY_AFTER,
@@ -193,11 +218,30 @@ pub fn request_with_meta<F: FnMut(&[u8]) -> bool>(
                         std::ptr::null_mut(),
                     ) != 0)
                         .then(|| {
-                            let len = (text_sz as usize).min(text.len());
+                            let len = ((text_sz as usize) / size_of::<u16>()).min(text.len());
                             String::from_utf16_lossy(&text[..len])
                         })
                         .and_then(|value| parse_retry_after(&value))
                 }
+            } else {
+                None
+            };
+            let etag = if read_etag {
+                let mut text = [0u16; 128];
+                let mut text_sz = (text.len() * size_of::<u16>()) as u32;
+                (WinHttpQueryHeaders(
+                    request,
+                    WINHTTP_QUERY_ETAG,
+                    std::ptr::null(),
+                    text.as_mut_ptr().cast(),
+                    &mut text_sz,
+                    std::ptr::null_mut(),
+                ) != 0)
+                    .then(|| {
+                        let len = ((text_sz as usize) / size_of::<u16>()).min(text.len());
+                        String::from_utf16_lossy(&text[..len]).trim().to_owned()
+                    })
+                    .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
             } else {
                 None
             };
@@ -231,7 +275,7 @@ pub fn request_with_meta<F: FnMut(&[u8]) -> bool>(
                     break 'read;
                 }
             }
-            Some((status, retry_after))
+            Some((status, retry_after, etag))
         } else {
             None
         }
@@ -307,8 +351,12 @@ fn open_request(cfg: &HttpCfg, host: &str, path: &str, method: &str) -> Option<R
         if handles.request.is_null() {
             return None;
         }
-        if !cfg.follow_redirects {
-            let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if !cfg.follow_redirects || cfg.secure {
+            let policy = if !cfg.follow_redirects {
+                WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+            } else {
+                WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+            };
             // SAFETY: the open request and DWORD policy buffer stay live for this call.
             if WinHttpSetOption(
                 handles.request,

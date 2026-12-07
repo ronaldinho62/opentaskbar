@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="zh-TW">
+  <String Id="ProductLanguage" Value="1028" />
+  <String Id="DowngradeError" Value="已安裝較新版本的 OpenTaskbar。" />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar 僅供目前使用者安裝。請移除 ALLUSERS 選項後，再執行安裝程式。" />
+  <String Id="LaunchAfterInstall" Value="安裝完成後啟動 OpenTaskbar" />
+</WixLocalization>

@@ -3,7 +3,9 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones)]
 use crate::ui::components::hold_stepper;
+use crate::ui::components::{FocusPolicy, apply_focus_ring};
 use crate::ui::settings::*;
+use crate::ui::text_input::{TextInput, blinking_caret};
 
 impl SettingsView {
     /// Same treatment as [`Self::target_row`] for blocks that aren't setting rows
@@ -49,6 +51,37 @@ impl SettingsView {
                 cx.notify();
             });
         })
+    }
+
+    pub(crate) fn make_dropdown_labeled(
+        &self,
+        id: impl Into<String>,
+        label: impl Into<SharedString>,
+        t: &UiTheme,
+        options: Vec<DropdownOption>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = id.into();
+        let is_open = self.open_dropdown.as_deref() == Some(id.as_str());
+        let entity = cx.entity().downgrade();
+        let toggle_id = id.clone();
+        crate::ui::components::dropdown_labeled(
+            id,
+            t,
+            is_open,
+            Some(label.into()),
+            options,
+            move |_win, app| {
+                let _ = entity.update(app, |this, cx| {
+                    if this.open_dropdown.as_deref() == Some(toggle_id.as_str()) {
+                        this.open_dropdown = None;
+                    } else {
+                        this.open_dropdown = Some(toggle_id.clone());
+                    }
+                    cx.notify();
+                });
+            },
+        )
     }
 
     /// Builds a dropdown for a copyable enum without repeating entity/closure boilerplate,
@@ -248,17 +281,103 @@ impl SettingsView {
         let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(write);
         let minus_read = read.clone();
         let minus_write = write.clone();
-        let plus_read = read;
-        let plus_write = write;
+        let plus_read = read.clone();
+        let plus_write = write.clone();
+        let edit_write = write;
         let entity = cx.entity().downgrade();
         let end_repeat = move |_window: &mut Window, app: &mut App| {
             let _ = entity.update(app, SettingsView::end_stepper_repeat);
+        };
+        let readout = if let Some(edit) = self.stepper_edit.as_ref().filter(|edit| edit.id == id) {
+            let edit_value = edit.value.clone();
+            let edit_suffix = edit.suffix.clone();
+            let selected = edit.selection.start != edit.selection.end;
+            let focus = self.stepper_edit_focus.clone();
+            let key_entity = cx.entity().downgrade();
+            let input = apply_focus_ring(
+                div()
+                    .id(SharedString::from(format!("{id}-value-input")))
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(rgba(t.border)),
+                t,
+                FocusPolicy::Always,
+            )
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_key_down(move |event: &KeyDownEvent, window, app| {
+                let key = event.keystroke.key.as_str();
+                let _ = key_entity.update(app, |this, cx| match key {
+                    "enter" => {
+                        if this.commit_stepper_edit(cx) {
+                            this.focus.focus(window);
+                        }
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        this.cancel_stepper_edit(cx);
+                        this.focus.focus(window);
+                        cx.stop_propagation();
+                    }
+                    _ if this.handle_text_field_key_down(
+                        ActiveTextField::Stepper(id),
+                        event,
+                        cx,
+                    ) =>
+                    {
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                });
+            })
+            .child(
+                div()
+                    .bg(rgba(if selected { t.accent_soft } else { 0 }))
+                    .child(edit_value),
+            )
+            .child(blinking_caret(
+                SharedString::from(format!("{id}-value-caret")),
+                t.text_primary,
+                !selected,
+            ))
+            .child(edit_suffix);
+            TextInput::new(input, focus, cx.entity()).into_any_element()
+        } else {
+            let display_value = SharedString::from(format!("{value}{suffix}"));
+            let edit_suffix = suffix.to_owned();
+            let writer = edit_write.clone();
+            div()
+                .id(SharedString::from(format!("{id}-value")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_text()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.begin_stepper_edit(
+                        StepperEdit {
+                            id,
+                            value: value.to_string(),
+                            selection: 0..0,
+                            min,
+                            max,
+                            suffix: edit_suffix.clone(),
+                            read: read.clone(),
+                            write: writer.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                }))
+                .child(display_value)
+                .into_any_element()
         };
         hold_stepper(
             SharedString::from(format!("{id}-minus")),
             SharedString::from(format!("{id}-plus")),
             t,
-            SharedString::from(format!("{value}{suffix}")),
+            readout,
             cx.listener(move |this, kind, _, cx| {
                 this.begin_stepper_repeat(
                     min,
@@ -451,7 +570,11 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(crate) fn apply_brush_picker_selection(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_brush_picker_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.brush_picker_target {
             BrushPickerTarget::ShellButton(kind) => {
                 let color = self.brush_active_color();
@@ -464,9 +587,8 @@ impl SettingsView {
                     )
                 };
                 *shell_color_slot(&mut self.settings, kind) = Some(hex);
-                self.brush_picker_open = false;
+                self.close_brush_picker(window, cx);
                 self.auto_save(cx);
-                cx.notify();
             }
             BrushPickerTarget::BorderSurface(index) => {
                 let color = self.brush_active_color();
@@ -481,7 +603,7 @@ impl SettingsView {
                     _ => &mut self.settings.settings_border_color,
                 };
                 *slot = Some(hex);
-                self.brush_picker_open = false;
+                self.close_brush_picker(window, cx);
                 self.apply_theme_change(Some(window), false, cx);
             }
             BrushPickerTarget::DynamicIslandBackground => {
@@ -489,7 +611,7 @@ impl SettingsView {
                 let hex = format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b);
                 self.settings.dynamic_island_background_color = Some(hex);
                 self.settings.dynamic_island_use_theme = false;
-                self.brush_picker_open = false;
+                self.close_brush_picker(window, cx);
                 self.apply_theme_change(Some(window), false, cx);
             }
             BrushPickerTarget::ThemeToken => {
@@ -515,8 +637,7 @@ impl SettingsView {
                     self.sync_settings_glass(window);
                     self.auto_save(cx);
                 }
-                self.brush_picker_open = false;
-                cx.notify();
+                self.close_brush_picker(window, cx);
             }
         }
     }
@@ -525,18 +646,18 @@ impl SettingsView {
     pub(crate) fn reset_shell_button_color(
         &mut self,
         kind: crate::dock::ShellButton,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         *shell_color_slot(&mut self.settings, kind) = None;
-        self.brush_picker_open = false;
+        self.close_brush_picker(window, cx);
         self.auto_save(cx);
-        cx.notify();
     }
 
     pub(crate) fn reset_border_picker_color(
         &mut self,
         index: usize,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let slot = match index {
@@ -546,7 +667,7 @@ impl SettingsView {
             _ => &mut self.settings.settings_border_color,
         };
         *slot = None;
-        self.brush_picker_open = false;
+        self.close_brush_picker(window, cx);
         self.apply_theme_change(Some(window), false, cx);
     }
 

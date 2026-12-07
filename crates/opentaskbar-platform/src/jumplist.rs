@@ -49,6 +49,8 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
+
 use opentaskbar_core::i18n as loc;
 use windows::Win32::UI::Shell::{
     IShellItem, IShellLinkW, SHCreateItemFromIDList, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING,
@@ -173,7 +175,7 @@ const KEY_LINK_TARGET_PARSING_PATH: PropertyKey = PropertyKey::new(
 // ---------------------------------------------------------------------------
 
 /// Outcome of a jump list read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum JumpListStatus {
     /// At least one group with entries was read.
     Ready,
@@ -212,7 +214,7 @@ impl JumpListIcon {
 /// No COM objects or GDI handles are retained here; icons can be looked up from
 /// the in-memory cache immediately on the UI thread or resolved asynchronously on
 /// a background STA worker thread.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Hash, Serialize)]
 pub struct JumpListIconSource {
     /// Explicit icon resource path from `IShellLinkW::GetIconLocation` (env-expanded).
     pub icon_path: String,
@@ -304,7 +306,7 @@ pub struct JumpListEntry {
 }
 
 /// Source category, independent of its localized display title.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum JumpListGroupKind {
     Tasks,
     Pinned,
@@ -466,10 +468,190 @@ struct Launch {
 struct Session {
     commands: HashMap<i32, Launch>,
     activation_hwnd: usize,
+    retained: bool,
 }
 
 static SESSIONS: std::sync::OnceLock<Mutex<HashMap<i64, Session>>> = std::sync::OnceLock::new();
 static NEXT_SESSION: AtomicI64 = AtomicI64::new(1);
+
+/// Internal worker argument handled before normal application startup.
+pub const WORKER_ARG: &str = "--read-jumplist";
+
+const WORKER_REQUEST_MAX_BYTES: u64 = 64 * 1024;
+const WORKER_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Deserialize, Serialize)]
+struct WorkerRequest {
+    window_hwnd: usize,
+    shortcut_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct WorkerCommand {
+    id: i32,
+    target: String,
+    args: String,
+    working_dir: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct WorkerEntry {
+    command_id: i32,
+    title: String,
+    icon_source: Option<JumpListIconSource>,
+    is_separator: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct WorkerGroup {
+    kind: JumpListGroupKind,
+    title: String,
+    entries: Vec<WorkerEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct WorkerResponse {
+    status: JumpListStatus,
+    activation_hwnd: usize,
+    groups: Vec<WorkerGroup>,
+    commands: Vec<WorkerCommand>,
+}
+
+/// Reads one bounded request and writes an owned Jump List snapshot for the parent process.
+/// The child's process-local command session is transferred as plain launch descriptors.
+/// This waits for stdin before doing shell work so the broker can assign a kill-on-close job.
+pub fn run_worker() {
+    use std::io::{Read, Write};
+
+    let mut input = Vec::new();
+    let read_ok = std::io::stdin()
+        .take(WORKER_REQUEST_MAX_BYTES + 1)
+        .read_to_end(&mut input)
+        .is_ok();
+    let response = if read_ok && input.len() as u64 <= WORKER_REQUEST_MAX_BYTES {
+        serde_json::from_slice::<WorkerRequest>(&input)
+            .ok()
+            .and_then(|request| worker_read(request.window_hwnd, request.shortcut_path.as_deref()))
+    } else {
+        None
+    };
+    if let Ok(bytes) = serde_json::to_vec(&response)
+        && bytes.len() <= WORKER_RESPONSE_MAX_BYTES
+    {
+        let mut output = std::io::stdout().lock();
+        let _ = output.write_all(&bytes);
+        let _ = output.flush();
+    }
+}
+
+fn worker_read(window_hwnd: usize, shortcut_path: Option<&str>) -> Option<WorkerResponse> {
+    if shortcut_path.is_some_and(|path| path.encode_utf16().count() > 32_760) {
+        return None;
+    }
+    let jump_list = read_jump_list(window_hwnd, shortcut_path)?;
+    let session = lock_sessions().remove(&jump_list.session_id)?;
+    let groups = jump_list
+        .groups
+        .into_iter()
+        .map(|group| WorkerGroup {
+            kind: group.kind,
+            title: group.title,
+            entries: group
+                .entries
+                .into_iter()
+                .map(|entry| WorkerEntry {
+                    command_id: entry.command_id,
+                    title: entry.title,
+                    icon_source: entry.icon_source,
+                    is_separator: entry.is_separator,
+                })
+                .collect(),
+        })
+        .collect();
+    let commands = session
+        .commands
+        .into_iter()
+        .map(|(id, launch)| WorkerCommand {
+            id,
+            target: launch.target,
+            args: launch.args,
+            working_dir: launch.working_dir,
+        })
+        .collect();
+    Some(WorkerResponse {
+        status: jump_list.status,
+        activation_hwnd: session.activation_hwnd,
+        groups,
+        commands,
+    })
+}
+
+/// Adopts a worker snapshot into this process's bounded command-session registry.
+pub fn adopt_worker_result(bytes: &[u8]) -> Option<ApplicationJumpList> {
+    let response = parse_worker_result(bytes)?;
+    let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    let commands = response
+        .commands
+        .into_iter()
+        .map(|command| {
+            (
+                command.id,
+                Launch {
+                    target: command.target,
+                    args: command.args,
+                    working_dir: command.working_dir,
+                },
+            )
+        })
+        .collect();
+    if !register_session(
+        session_id,
+        Session {
+            commands,
+            activation_hwnd: response.activation_hwnd,
+            retained: true,
+        },
+    ) {
+        return None;
+    }
+    Some(ApplicationJumpList {
+        session_id,
+        status: response.status,
+        groups: response
+            .groups
+            .into_iter()
+            .map(|group| JumpListGroup {
+                kind: group.kind,
+                title: group.title,
+                entries: group
+                    .entries
+                    .into_iter()
+                    .map(|entry| JumpListEntry {
+                        command_id: entry.command_id,
+                        title: entry.title,
+                        icon: None,
+                        icon_source: entry.icon_source,
+                        is_separator: entry.is_separator,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+/// Validates a worker snapshot before the caller evicts an existing cache entry.
+pub fn worker_result_is_valid(bytes: &[u8]) -> bool {
+    parse_worker_result(bytes).is_some()
+}
+
+fn parse_worker_result(bytes: &[u8]) -> Option<WorkerResponse> {
+    if bytes.len() > WORKER_RESPONSE_MAX_BYTES {
+        return None;
+    }
+    serde_json::from_slice::<Option<WorkerResponse>>(bytes)
+        .ok()
+        .flatten()
+}
 
 fn lock_sessions() -> std::sync::MutexGuard<'static, HashMap<i64, Session>> {
     SESSIONS
@@ -478,16 +660,23 @@ fn lock_sessions() -> std::sync::MutexGuard<'static, HashMap<i64, Session>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn register_session(id: i64, session: Session) {
+fn register_session(id: i64, session: Session) -> bool {
     let mut sessions = lock_sessions();
-    // Keep a small window of valid sessions; older ones cannot be invoked any
-    // more but would otherwise accumulate indefinitely.
-    while sessions.len() >= MAX_SESSIONS
-        && let Some(oldest) = sessions.keys().copied().min()
-    {
+    // Retained sessions are referenced by a live menu or the application cache;
+    // never evict their commands while a menu can still invoke them.
+    while sessions.len() >= MAX_SESSIONS {
+        let oldest = sessions
+            .iter()
+            .filter(|(_, session)| !session.retained)
+            .map(|(id, _)| *id)
+            .min();
+        let Some(oldest) = oldest else {
+            return false;
+        };
         sessions.remove(&oldest);
     }
     sessions.insert(id, session);
+    true
 }
 
 fn finish(
@@ -497,17 +686,100 @@ fn finish(
     commands: HashMap<i32, Launch>,
     activation_hwnd: usize,
 ) -> ApplicationJumpList {
-    register_session(
+    let registered = register_session(
         session_id,
         Session {
             commands,
             activation_hwnd,
+            retained: false,
         },
     );
     ApplicationJumpList {
         session_id,
-        status,
-        groups,
+        status: if registered {
+            status
+        } else {
+            JumpListStatus::Unavailable
+        },
+        groups: if registered { groups } else { Vec::new() },
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn worker_snapshot_adoption_rebuilds_parent_local_command_session() {
+        let response = WorkerResponse {
+            status: JumpListStatus::Ready,
+            activation_hwnd: 42,
+            groups: vec![WorkerGroup {
+                kind: JumpListGroupKind::Tasks,
+                title: "Tasks".to_owned(),
+                entries: vec![WorkerEntry {
+                    command_id: 7,
+                    title: "Open private window".to_owned(),
+                    icon_source: Some(JumpListIconSource {
+                        icon_path: "browser.exe".to_owned(),
+                        icon_index: -2,
+                        target_path: "browser.exe".to_owned(),
+                        app_user_model_id: String::new(),
+                        is_task: true,
+                        fallback_app_id: "browser.exe".to_owned(),
+                    }),
+                    is_separator: false,
+                }],
+            }],
+            commands: vec![WorkerCommand {
+                id: 7,
+                target: "browser.exe".to_owned(),
+                args: "--private-window".to_owned(),
+                working_dir: "C:\\Apps".to_owned(),
+            }],
+        };
+        let bytes = serde_json::to_vec(&Some(response)).expect("worker response serializes");
+        assert!(worker_result_is_valid(&bytes));
+        let snapshot = adopt_worker_result(&bytes).expect("worker response is adopted");
+
+        assert_eq!(snapshot.status, JumpListStatus::Ready);
+        assert_eq!(snapshot.groups[0].kind, JumpListGroupKind::Tasks);
+        assert_eq!(snapshot.groups[0].entries[0].title, "Open private window");
+        assert_eq!(
+            snapshot.groups[0].entries[0]
+                .icon_source
+                .as_ref()
+                .map(|source| source.icon_index),
+            Some(-2)
+        );
+        let sessions = lock_sessions();
+        let session = sessions
+            .get(&snapshot.session_id)
+            .expect("adopted session is registered in this process");
+        assert_eq!(session.activation_hwnd, 42);
+        assert_eq!(
+            session.commands.get(&7).map(|launch| (
+                launch.target.as_str(),
+                launch.args.as_str(),
+                launch.working_dir.as_str(),
+            )),
+            Some(("browser.exe", "--private-window", "C:\\Apps"))
+        );
+        drop(sessions);
+        release_session(snapshot.session_id);
+    }
+
+    #[test]
+    fn worker_snapshot_rejects_oversized_responses() {
+        let bytes = vec![b' '; WORKER_RESPONSE_MAX_BYTES + 1];
+        assert!(!worker_result_is_valid(&bytes));
+        assert!(adopt_worker_result(&bytes).is_none());
+    }
+
+    #[test]
+    fn worker_snapshot_rejects_empty_or_malformed_responses() {
+        assert!(!worker_result_is_valid(b"null"));
+        assert!(!worker_result_is_valid(b"not json"));
     }
 }
 

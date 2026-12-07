@@ -1,0 +1,178 @@
+use super::currency::{
+    CurrencyCache, CurrencyFetchOutcome, CurrencyStatus, build_currency_snapshot,
+    normalize_currency_pair, parse_ecb_rates_csv, refresh_currency_with,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const ECB_CSV: &str = concat!(
+    "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n",
+    "EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-06-01,1.1\n",
+    "EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-06-03,1.2\n",
+    "EXR.D.TRY.EUR.SP00.A,D,TRY,EUR,SP00,A,2026-06-01,44\n",
+    "EXR.D.TRY.EUR.SP00.A,D,TRY,EUR,SP00,A,2026-06-02,45\n",
+    "EXR.D.TRY.EUR.SP00.A,D,TRY,EUR,SP00,A,2026-06-03,51.6\n",
+    "EXR.D.GBP.EUR.SP00.A,D,GBP,EUR,SP00,A,2026-06-01,1.4\n",
+    "EXR.D.GBP.EUR.SP00.A,D,GBP,EUR,SP00,A,2026-06-03,1.5\n",
+);
+
+#[test]
+fn ecb_csv_builds_cross_rates_from_the_same_published_date_and_keeps_gaps() {
+    let rates = parse_ecb_rates_csv(ECB_CSV).expect("valid ECB CSV should parse");
+    let quote = build_currency_snapshot(&rates, "USD", "TRY")
+        .expect("USD/TRY should have common observations");
+
+    assert_eq!(quote.published_on, "2026-06-03");
+    assert_eq!(quote.latest_reference_date, "2026-06-03");
+    assert!((quote.rate - 43.0).abs() < 0.000_001);
+    assert!((quote.change_percent.expect("a previous common date exists") - 7.5).abs() < 0.000_001);
+    assert_eq!(
+        quote
+            .history
+            .iter()
+            .map(|point| point.value.is_some())
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert_eq!(
+        quote.history[1].date, "2026-06-02",
+        "a missing base observation remains a visible gap"
+    );
+    assert!((quote.eur_to_quote.expect("TRY/EUR exists") - 51.6).abs() < 0.000_001);
+    assert!((quote.gbp_to_quote.expect("GBP/TRY shares the quote date") - 34.4).abs() < 0.000_001);
+}
+
+#[test]
+fn ecb_snapshot_supports_euro_as_the_unit_base_and_quote() {
+    let rates = parse_ecb_rates_csv(ECB_CSV).expect("valid ECB CSV should parse");
+    let euro_to_try = build_currency_snapshot(&rates, "EUR", "TRY")
+        .expect("EUR/TRY should use the ECB TRY series");
+    let try_to_euro = build_currency_snapshot(&rates, "TRY", "EUR")
+        .expect("TRY/EUR should invert the ECB TRY series");
+
+    assert!((euro_to_try.rate - 51.6).abs() < 0.000_001);
+    assert!((try_to_euro.rate - (1.0 / 51.6)).abs() < 0.000_001);
+}
+
+#[test]
+fn ecb_parser_rejects_invalid_rows_and_currency_pairs() {
+    assert!(parse_ecb_rates_csv(&ECB_CSV.replace("2026-06-03", "2026-99-03")).is_err());
+    assert!(parse_ecb_rates_csv(&ECB_CSV.replace("1.2", "1e999")).is_err());
+    assert!(
+        parse_ecb_rates_csv(&format!(
+            "{ECB_CSV}{}",
+            "EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-06-03,1.2\n"
+        ))
+        .is_err()
+    );
+    assert_eq!(
+        normalize_currency_pair(" usd ", "try"),
+        Some(("USD".to_owned(), "TRY".to_owned()))
+    );
+    assert_eq!(normalize_currency_pair("USD", "USD"), None);
+    assert_eq!(normalize_currency_pair("ARS", "TRY"), None);
+}
+
+#[test]
+fn ecb_snapshot_rejects_non_finite_derived_exchange_rates() {
+    for (base_rate, quote_rate) in [("1e-308", "1e308"), ("1e308", "1e-308")] {
+        let csv = format!(
+            "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n\
+             EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-06-03,{base_rate}\n\
+             EXR.D.TRY.EUR.SP00.A,D,TRY,EUR,SP00,A,2026-06-03,{quote_rate}\n"
+        );
+        let rates = parse_ecb_rates_csv(&csv).expect("finite ECB inputs should parse");
+        assert_eq!(build_currency_snapshot(&rates, "USD", "TRY"), None);
+    }
+}
+
+#[test]
+fn successful_but_missing_rate_data_is_unavailable() {
+    let cache = Arc::new(Mutex::new(CurrencyCache::default()));
+    refresh_currency_with(
+        &cache,
+        "USD",
+        "TRY",
+        30,
+        false,
+        |_, _| Ok(CurrencyFetchOutcome::Unavailable),
+        |_, work| {
+            work();
+            Ok(())
+        },
+    );
+
+    let guard = cache.lock().expect("currency cache lock should succeed");
+    assert_eq!(guard.status, CurrencyStatus::Unavailable);
+    assert!(guard.snapshot.is_none());
+    assert!(!guard.loading);
+    drop(guard);
+}
+
+#[test]
+fn failed_requests_keep_old_data_stale_and_apply_retry_backoff() {
+    let rates = parse_ecb_rates_csv(ECB_CSV).expect("valid ECB CSV should parse");
+    let mut snapshot = build_currency_snapshot(&rates, "USD", "TRY")
+        .expect("USD/TRY should have common observations");
+    snapshot.latest_reference_date = "2026-06-04".to_owned();
+    let cache = Arc::new(Mutex::new(CurrencyCache::default()));
+    refresh_currency_with(
+        &cache,
+        "USD",
+        "TRY",
+        30,
+        false,
+        move |_, _| Ok(CurrencyFetchOutcome::Available(snapshot)),
+        |_, work| {
+            work();
+            Ok(())
+        },
+    );
+    assert_eq!(
+        cache
+            .lock()
+            .expect("currency cache lock should succeed")
+            .status,
+        CurrencyStatus::Stale
+    );
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let first_requests = Arc::clone(&requests);
+    refresh_currency_with(
+        &cache,
+        "USD",
+        "TRY",
+        30,
+        true,
+        move |_, _| {
+            first_requests.fetch_add(1, Ordering::Relaxed);
+            Err("request failed".to_owned())
+        },
+        |_, work| {
+            work();
+            Ok(())
+        },
+    );
+    let guard = cache.lock().expect("currency cache lock should succeed");
+    assert_eq!(guard.status, CurrencyStatus::Stale);
+    assert!(guard.snapshot.is_some());
+    drop(guard);
+
+    let second_requests = Arc::clone(&requests);
+    refresh_currency_with(
+        &cache,
+        "USD",
+        "TRY",
+        30,
+        false,
+        move |_, _| {
+            second_requests.fetch_add(1, Ordering::Relaxed);
+            Err("retry should be delayed".to_owned())
+        },
+        |_, work| {
+            work();
+            Ok(())
+        },
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}

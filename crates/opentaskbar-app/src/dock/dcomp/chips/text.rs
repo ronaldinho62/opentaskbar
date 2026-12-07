@@ -142,7 +142,11 @@ pub unsafe fn draw_chip_card(
             0.06
         };
         let (r, g, b) = border_rgb.unwrap_or((255, 255, 255));
-        let radius = GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5);
+        let radius = if style.orientation == ChipCardOrientation::Vertical {
+            style.radius(height_dips)
+        } else {
+            GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5)
+        };
         // SAFETY: the caller supplies the live D2D context for the chip surface.
         unsafe {
             let fill = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, alpha), None)?;
@@ -184,14 +188,25 @@ pub unsafe fn draw_chip_card(
         };
         unsafe {
             let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
-            dc.FillRoundedRectangle(&rounded(island_geo::CHIP_RADIUS_DIPS, 0.0), &brush);
-            if let Some(rgb) = border_rgb
+            let radius = style.radius(height_dips);
+            dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
+            let border = if style.orientation == ChipCardOrientation::Vertical {
+                Some(border_rgb.unwrap_or(design::active_palette(is_dark).border_rgb))
+            } else {
+                border_rgb
+            };
+            if let Some(rgb) = border
                 && border_width_dips > 0.0
             {
+                let alpha = if style.orientation == ChipCardOrientation::Vertical {
+                    1.0
+                } else {
+                    0.85
+                };
                 let border =
-                    dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 0.85), None)?;
+                    dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, alpha), None)?;
                 dc.DrawRoundedRectangle(
-                    &rounded(island_geo::CHIP_RADIUS_DIPS, border_width_dips * 0.5),
+                    &rounded(radius, border_width_dips * 0.5),
                     &border,
                     border_width_dips,
                     None,
@@ -204,6 +219,7 @@ pub unsafe fn draw_chip_card(
     // Theme pack / editor overrides: tint the card from `ThemeManager` tokens.
     if let Some(theme) = style.themed {
         let radius = style.radius(height_dips);
+        let palette = design::active_palette_with_border(is_dark, border_rgb);
         let solid = |color: design::tokens::Rgba, alpha_scale: f32| {
             color_rgba(
                 color.r,
@@ -216,6 +232,17 @@ pub unsafe fn draw_chip_card(
             if let Some(fill) = theme.fill {
                 let brush =
                     dc.CreateSolidColorBrush(&solid(fill, style.surface.opacity as f32), None)?;
+                dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
+            } else if style.orientation == ChipCardOrientation::Vertical {
+                let brush = dc.CreateSolidColorBrush(
+                    &color_rgba(
+                        palette.surface.0,
+                        palette.surface.1,
+                        palette.surface.2,
+                        style.surface.opacity as f32,
+                    ),
+                    None,
+                )?;
                 dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
             } else {
                 let base_alpha = if is_dark { 0.08 } else { 0.06 };
@@ -242,14 +269,86 @@ pub unsafe fn draw_chip_card(
             }
             let stroke = match (border_rgb, theme.stroke) {
                 (Some(rgb), _) if border_width_dips > 0.0 => {
-                    Some((color_rgba(rgb.0, rgb.1, rgb.2, 0.85), border_width_dips))
+                    let alpha = if style.orientation == ChipCardOrientation::Vertical {
+                        1.0
+                    } else {
+                        0.85
+                    };
+                    Some((color_rgba(rgb.0, rgb.1, rgb.2, alpha), border_width_dips))
                 }
                 (_, Some(token)) => Some((solid(token, 1.0), 1.0)),
+                (None, None)
+                    if style.orientation == ChipCardOrientation::Vertical
+                        && border_width_dips > 0.0 =>
+                {
+                    Some((
+                        color_rgba(
+                            palette.border_rgb.0,
+                            palette.border_rgb.1,
+                            palette.border_rgb.2,
+                            1.0,
+                        ),
+                        border_width_dips,
+                    ))
+                }
                 _ => None,
             };
             if let Some((color, width)) = stroke {
                 let brush = dc.CreateSolidColorBrush(&color, None)?;
                 dc.DrawRoundedRectangle(&rounded(radius, width * 0.5), &brush, width, None);
+            }
+        }
+        return Ok(());
+    }
+
+    if style.orientation == ChipCardOrientation::Vertical
+        && style.surface.background == opentaskbar_core::settings::SurfaceBackground::Glass
+    {
+        let palette = design::active_palette_with_border(is_dark, border_rgb);
+        let radius = style.radius(height_dips);
+        let hover_alpha = match interaction {
+            WidgetInteraction::Idle => 0.0,
+            WidgetInteraction::Hovered(_) => {
+                if is_dark {
+                    0.10
+                } else {
+                    0.07
+                }
+            }
+            WidgetInteraction::Pressed(_) => {
+                if is_dark {
+                    0.16
+                } else {
+                    0.12
+                }
+            }
+        };
+        unsafe {
+            let fill = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.surface.0,
+                    palette.surface.1,
+                    palette.surface.2,
+                    style.surface.opacity as f32,
+                ),
+                None,
+            )?;
+            dc.FillRoundedRectangle(&rounded(radius, 0.0), &fill);
+            if hover_alpha > 0.0 {
+                let overlay =
+                    dc.CreateSolidColorBrush(&color_rgba(ink, ink, ink, hover_alpha), None)?;
+                dc.FillRoundedRectangle(&rounded(radius, 0.0), &overlay);
+            }
+            if border_width_dips > 0.0 {
+                let rgb = border_rgb.unwrap_or(palette.border_rgb);
+                let border =
+                    dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 1.0), None)?;
+                dc.DrawRoundedRectangle(
+                    &rounded(radius, border_width_dips * 0.5),
+                    &border,
+                    border_width_dips,
+                    None,
+                );
             }
         }
         return Ok(());
@@ -283,15 +382,16 @@ pub unsafe fn draw_chip_card(
         }
     };
     unsafe {
-        let fill_rr = rrect(
-            0.0,
-            0.0,
-            width_dips,
-            height_dips,
-            island_geo::CHIP_RADIUS_DIPS,
-        );
+        let radius = style.radius(height_dips);
+        let fill_rr = rrect(0.0, 0.0, width_dips, height_dips, radius);
         dc.FillRoundedRectangle(&fill_rr, &gradient(fill_top, fill_bottom, base)?);
-        let rim_rr = rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, 11.5);
+        let rim_rr = rrect(
+            0.5,
+            0.5,
+            width_dips - 0.5,
+            height_dips - 0.5,
+            (radius - 0.5).max(0.0),
+        );
         dc.DrawRoundedRectangle(
             &rim_rr,
             &gradient(rim_top, rim_bottom, rim_base)?,

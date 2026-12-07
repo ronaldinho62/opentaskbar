@@ -229,6 +229,8 @@ impl SettingsView {
                 off,
                 loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
                 row,
+                self.disabled_hint_state(),
+                cx,
             )
             .into_any_element()
         }));
@@ -507,6 +509,8 @@ impl SettingsView {
                             cx,
                         ),
                     ),
+                    self.disabled_hint_state(),
+                    cx,
                 )
                 .into_any_element(),
                 self.target_row(
@@ -545,6 +549,8 @@ impl SettingsView {
                     !enabled,
                     loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
                     card,
+                    self.disabled_hint_state(),
+                    cx,
                 )
                 .into_any_element()
             }))

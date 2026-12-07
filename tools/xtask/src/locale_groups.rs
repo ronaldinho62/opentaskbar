@@ -34,6 +34,8 @@ const RULES: &[(&str, &[&str])] = &[
             "Clock",
             "DateStyle",
             "Language",
+            "CommandPalette",
+            "UriProtocol",
         ],
     ),
     (
@@ -77,7 +79,30 @@ const RULES: &[(&str, &[&str])] = &[
             "Hud",
             "Notification",
             "Prayer",
+            "QuickNotes",
+            "Currency",
+            "Crypto",
+            "StockMarket",
+            "GitStatus",
+            "Email",
+            "LocalWidget",
+            "TodoProgress",
+            "TodoEmpty",
+            "TodoSelected",
+            "TodoCompleted",
+            "TodoMarkComplete",
+            "TodoMarkIncomplete",
+            "TodoDeleteConfirm",
+            "FileDrop",
+            "Markets",
+            "PrivacyGuard",
             "Developer",
+            "Analytics",
+            "Brightness",
+            "Social",
+            "Awake",
+            "Finance",
+            "Calendar",
         ],
     ),
     (
@@ -141,6 +166,11 @@ const RULES: &[(&str, &[&str])] = &[
 ];
 
 pub fn category_for(key: &str) -> &'static str {
+    // Frozen reference catalog stores the standalone "Calendar" label under `other`;
+    // all Calendar widget keys (`Calendar*`) live under `widgets`.
+    if key == "Calendar" {
+        return "other";
+    }
     for (category, prefixes) in RULES {
         if prefixes.iter().any(|prefix| key.starts_with(prefix)) {
             return category;
@@ -165,9 +195,29 @@ mod tests {
         assert_eq!(path_for("WeatherCity"), "telemetry.WeatherCity");
         assert_eq!(category_for("PrayerFajr"), "widgets");
         assert_eq!(path_for("PrayerMethodLabel"), "widgets.PrayerMethodLabel");
+        assert_eq!(path_for("QuickNotesEmpty"), "widgets.QuickNotesEmpty");
+        assert_eq!(path_for("CurrencyFetchedAt"), "widgets.CurrencyFetchedAt");
+        assert_eq!(path_for("CryptoFetchedAt"), "widgets.CryptoFetchedAt");
+        assert_eq!(path_for("TodoProgress"), "widgets.TodoProgress");
+        assert_eq!(path_for("LocalWidgetRetry"), "widgets.LocalWidgetRetry");
+        assert_eq!(path_for("EmailConsentTitle"), "widgets.EmailConsentTitle");
+        assert_eq!(category_for("PrivacyGuardHeroMuted"), "widgets");
         assert_eq!(category_for("DeveloperConfigure"), "widgets");
+        assert_eq!(category_for("AnalyticsVisitors"), "widgets");
+        assert_eq!(path_for("AnalyticsTrend"), "widgets.AnalyticsTrend");
+        assert_eq!(category_for("SocialSubscribers"), "widgets");
+        assert_eq!(
+            path_for("SocialYoutubeChannelLabel"),
+            "widgets.SocialYoutubeChannelLabel"
+        );
+        assert_eq!(path_for("AwakeKeepDisplay"), "widgets.AwakeKeepDisplay");
+        assert_eq!(category_for("FinanceConfigure"), "widgets");
+        assert_eq!(path_for("FinanceNet30d"), "widgets.FinanceNet30d");
+        assert_eq!(category_for("Calendar"), "other");
+        assert_eq!(category_for("CalendarJoinProvider"), "widgets");
         assert_eq!(category_for("MiddleClickClose"), "dock");
         assert_eq!(category_for("ThemeFieldName"), "themes");
+        assert_eq!(path_for("BrightnessLinkAll"), "widgets.BrightnessLinkAll");
         assert_eq!(category_for("CompletelyUnknown"), "other");
     }
 }

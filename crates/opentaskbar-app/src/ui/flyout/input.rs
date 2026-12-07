@@ -29,6 +29,13 @@ fn screen_capture_window(hwnd: HWND) -> bool {
     if target.is_null() {
         return false;
     }
+    if crate::platform::launcher_compat::should_dismiss_popups_on_foreground(
+        crate::platform::launcher_compat::is_enabled(),
+        crate::platform::launcher_compat::is_launcher_hwnd(target)
+            || crate::platform::launcher_compat::is_launcher_foreground(),
+    ) {
+        return false;
+    }
     CAPTURE_WINDOW.with(|cache| {
         let (cached, result) = cache.get();
         if cached == target as usize {
@@ -100,6 +107,23 @@ impl Drop for FlyoutDispatchGuard {
             }
         }
     }
+}
+
+/// Resolves whether a mouse-wheel event over `hit` should dispatch `LiveEvent::Wheel`
+/// for a slider instead of scrolling the flyout.
+#[must_use]
+pub fn wheel_slider_dispatch(
+    hit: Option<HitTarget>,
+    wheel_slider: Option<(u32, f32)>,
+    wheel_any_slider_step: Option<f32>,
+) -> Option<(u32, f32)> {
+    let target = hit.filter(|t| t.is_slider)?;
+    if let Some((slider_id, step)) = wheel_slider
+        && target.id == slider_id
+    {
+        return Some((slider_id, step));
+    }
+    wheel_any_slider_step.map(|step| (target.id, step))
 }
 
 impl FlyoutState<'_> {
@@ -254,14 +278,26 @@ impl FlyoutState<'_> {
     pub(crate) fn apply_live_spec(&mut self, next: FlyoutSpec) {
         if let Some((editing, _)) = &self.editing {
             for block in &next.blocks {
-                if let FlyoutBlock::TextInput { id, value, .. } = block
-                    && *id == *editing
-                    && let Some(previous) = self.spec.blocks.iter_mut().find_map(|b| match b {
-                        FlyoutBlock::TextInput { id: old, value, .. } if old == editing => {
-                            Some(value)
-                        }
-                        _ => None,
-                    })
+                let next_value = match block {
+                    FlyoutBlock::TextInput { id, value, .. }
+                    | FlyoutBlock::TextArea { id, value, .. }
+                        if *id == *editing =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                };
+                if let Some(value) = next_value
+                    && let Some(previous) =
+                        self.spec.blocks.iter_mut().find_map(|block| match block {
+                            FlyoutBlock::TextInput { id, value, .. }
+                            | FlyoutBlock::TextArea { id, value, .. }
+                                if id == editing =>
+                            {
+                                Some(value)
+                            }
+                            _ => None,
+                        })
                     && previous != value
                 {
                     previous.clone_from(value);
@@ -276,13 +312,12 @@ impl FlyoutState<'_> {
             .keyboard_index
             .and_then(|index| self.targets.get(index))
             .copied();
-        let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client) };
-        let width_px = client.right.max(self.width_px).max(1);
-        let (ct, ch, targets) = layout_flyout(&next, width_px, self.dpi);
         let s = |v: f32| (v * self.dpi).round() as i32;
         let pad = s(FLYOUT_PAD_DIPS);
         let margin = s(10.0);
+        let work_w = (self.screen.right - self.screen.left - 2 * margin).max(1);
+        let width_px = resolve_flyout_width_px(next.width_dips, work_w, self.dpi);
+        let (ct, ch, targets) = layout_flyout(&next, width_px, self.dpi);
         let available_h = flyout_available_height(
             self.edge,
             self.use_anchor_position,
@@ -298,7 +333,8 @@ impl FlyoutState<'_> {
         self.viewport_h_px = (new_height_px - ct - pad).max(1);
         self.targets = targets;
         self.keyboard_index = focused.and_then(|old| matching_target_index(&self.targets, old));
-        if new_height_px != self.height_px {
+        if width_px != self.width_px || new_height_px != self.height_px {
+            self.width_px = width_px;
             self.height_px = new_height_px;
             if self.use_anchor_position {
                 let (nx, ny) = flyout_origin(
@@ -313,6 +349,9 @@ impl FlyoutState<'_> {
                 self.x_px = nx;
                 self.target_y_px = ny;
             } else {
+                let left = self.screen.left + margin;
+                let max_x = (self.screen.right - width_px - margin).max(left);
+                self.x_px = self.x_px.clamp(left, max_x);
                 let top = self.screen.top + margin;
                 let max_y = (self.screen.bottom - new_height_px - margin).max(top);
                 self.target_y_px = self.target_y_px.clamp(top, max_y);
@@ -396,6 +435,7 @@ impl FlyoutState<'_> {
     pub(crate) fn begin_editing(&mut self, id: u32) {
         let initial = self.spec.blocks.iter().find_map(|block| match block {
             FlyoutBlock::TextInput { id: bid, value, .. } if *bid == id => Some(value.clone()),
+            FlyoutBlock::TextArea { id: bid, value, .. } if *bid == id => Some(value.clone()),
             _ => None,
         });
         if let Some(value) = initial {
@@ -422,13 +462,69 @@ impl FlyoutState<'_> {
                 FlyoutBlock::TextInput { id: bid, numeric: true, .. } if *bid == id
             )
         });
+        let max_chars = self
+            .spec
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                FlyoutBlock::TextArea {
+                    id: bid, max_chars, ..
+                } if *bid == id => Some(*max_chars),
+                _ => None,
+            })
+            .unwrap_or(MAX_TEXT_CHARS);
         let changed = self
             .editing
             .as_mut()
-            .is_some_and(|(_, buf)| push_char(buf, ch, numeric, MAX_TEXT_CHARS));
+            .is_some_and(|(_, buf)| push_char(buf, ch, numeric, max_chars));
         if changed {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            self.notify_text_area_change();
         }
+    }
+
+    pub(crate) fn editing_newline(&mut self) {
+        let Some(id) = self.editing.as_ref().map(|(id, _)| *id) else {
+            return;
+        };
+        let max_chars = self.spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::TextArea {
+                id: bid, max_chars, ..
+            } if *bid == id => Some(*max_chars),
+            _ => None,
+        });
+        if let Some(max_chars) = max_chars
+            && let Some((_, buffer)) = self.editing.as_mut()
+            && buffer.chars().count() < max_chars
+        {
+            buffer.push('\n');
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            self.notify_text_area_change();
+        }
+    }
+
+    fn notify_text_area_change(&mut self) {
+        let Some((id, text)) = self.editing.as_ref() else {
+            return;
+        };
+        if !self.spec.blocks.iter().any(
+            |block| matches!(block, FlyoutBlock::TextArea { id: area_id, .. } if area_id == id),
+        ) {
+            return;
+        }
+        let id = *id;
+        let text = text.clone();
+        self.dispatch_live(LiveEvent::TextChange { id, text });
+    }
+
+    fn editing_is_multiline(&self) -> bool {
+        let Some(id) = self.editing.as_ref().map(|(id, _)| *id) else {
+            return false;
+        };
+        self.spec
+            .blocks
+            .iter()
+            .any(|block| matches!(block, FlyoutBlock::TextArea { id: bid, .. } if *bid == id))
     }
 
     /// Backspace in the active C2 `TextInput` editor.
@@ -437,6 +533,7 @@ impl FlyoutState<'_> {
             && buf.pop().is_some()
         {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            self.notify_text_area_change();
         }
     }
 
@@ -447,6 +544,7 @@ impl FlyoutState<'_> {
         {
             buf.clear();
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            self.notify_text_area_change();
         }
     }
 
@@ -672,6 +770,19 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             state.paint();
             0
         }
+        WM_DROPFILES => {
+            let paths = win32::extract_dropped_files_bounded(
+                wparam,
+                opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS,
+            );
+            if let Some(id) = state.spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::DropZone { id, .. } => Some(*id),
+                _ => None,
+            }) {
+                state.dispatch_live(LiveEvent::DropFiles { id, paths });
+            }
+            0
+        }
         WM_SETCURSOR => {
             let cid = if state.hovered_id.is_some() || state.dragging_slider.is_some() {
                 IDC_HAND
@@ -754,7 +865,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16;
-            if let Some((slider_id, step)) = state.wheel_slider
+            if (state.wheel_slider.is_some() || state.wheel_any_slider_step.is_some())
                 && state.on_live.is_some()
             {
                 // Wheel coordinates are in screen space.
@@ -765,10 +876,11 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 unsafe {
                     windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                 }
-                if state
-                    .hit_at(pt.x, pt.y)
-                    .is_some_and(|target| target.is_slider && target.id == slider_id)
-                {
+                if let Some((slider_id, step)) = wheel_slider_dispatch(
+                    state.hit_at(pt.x, pt.y),
+                    state.wheel_slider,
+                    state.wheel_any_slider_step,
+                ) {
                     state.dispatch_live(LiveEvent::Wheel {
                         id: slider_id,
                         step,
@@ -1084,6 +1196,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_KEYDOWN if state.editing.is_some() && !state.closing => {
             match wparam as u16 {
+                VK_RETURN
+                    if state.editing_is_multiline()
+                        && unsafe { GetKeyState(VK_CONTROL as i32) } >= 0 =>
+                {
+                    state.editing_newline();
+                }
                 VK_RETURN => state.commit_editing(),
                 VK_ESCAPE => state.cancel_editing(),
                 VK_BACK => state.editing_backspace(),
@@ -1154,6 +1272,14 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_KILLFOCUS => {
             state.commit_editing();
+            if crate::platform::launcher_compat::should_dismiss_popups_now(
+                crate::platform::launcher_compat::is_enabled(),
+                crate::platform::launcher_compat::is_launcher_hwnd(wparam as HWND)
+                    || crate::platform::launcher_compat::is_launcher_foreground(),
+            ) {
+                state.begin_close();
+                return 0;
+            }
             if !state.suppress_blur
                 && !state.stays_open
                 && !external_context_menu_active()
@@ -1170,6 +1296,14 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_ACTIVATE if (wparam & 0xffff) == 0 => {
             state.commit_editing();
+            if crate::platform::launcher_compat::should_dismiss_popups_now(
+                crate::platform::launcher_compat::is_enabled(),
+                crate::platform::launcher_compat::is_launcher_hwnd(lparam as HWND)
+                    || crate::platform::launcher_compat::is_launcher_foreground(),
+            ) {
+                state.begin_close();
+                return 0;
+            }
             if !state.suppress_blur
                 && !state.stays_open
                 && !external_context_menu_active()

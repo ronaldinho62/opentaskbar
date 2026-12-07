@@ -5,11 +5,15 @@
 //! changes, never per frame or per poll tick, and preserves monochrome artwork without inventing
 //! artificial hues.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use opentaskbar_core::settings::DockSettings;
 
 use crate::Rgb;
+
+/// Maximum number of extracted ambient palettes retained in memory via LRU eviction.
+pub const AMBIENT_PALETTE_CACHE_MAX_ENTRIES: usize = 16;
 
 /// Base organic mesh-gradient cycle period at `1.0x` animation speed (14 seconds).
 /// At the default `3.0x` speed, one full cycle takes `14.0 / 3.0 ≈ 4.67` seconds.
@@ -97,14 +101,51 @@ pub fn resolve_ambient_mode(settings: &DockSettings, input: AmbientModeInput) ->
     }
 }
 
-/// Single-entry palette cache keyed strictly by `artwork_revision`, ensuring album pixels are
-/// analyzed at most once per distinct cover.
+/// Fast 128-bit fingerprint over the exact deterministic sampling grid read by
+/// [`extract_ambient_palette`]. Returns `None` for invalid/undersized buffers.
+fn ambient_pixel_fingerprint(width: u32, height: u32, bgra: &[u8]) -> Option<(u64, u64)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if bgra.len() < expected {
+        return None;
+    }
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ (u64::from(width) << 32) ^ u64::from(height);
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4 ^ (u64::from(height) << 32) ^ u64::from(width);
+    let step_x = (width as usize / 32).max(1);
+    let step_y = (height as usize / 32).max(1);
+    let mut y = 0usize;
+    while y < height as usize {
+        let mut x = 0usize;
+        while x < width as usize {
+            let idx = (y * width as usize + x) * 4;
+            let px = u32::from_le_bytes([bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]);
+            h1 ^= u64::from(px);
+            h1 = h1.wrapping_mul(0x0100_0000_01b3);
+            h2 = h2.rotate_left(13) ^ u64::from(px);
+            h2 = h2.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            x += step_x;
+        }
+        y += step_y;
+    }
+    Some((h1, h2))
+}
+
+/// Revision-keyed ambient palette cache backed by a strictly bounded LRU
+/// ([`AMBIENT_PALETTE_CACHE_MAX_ENTRIES`]) keyed by sampled-pixel fingerprint, ensuring album
+/// covers are extracted at most once per distinct artwork even across track skips and player
+/// switches while keeping RAM flat over long listening sessions.
 #[derive(Clone, Debug, Default)]
 pub struct AmbientPaletteCache {
     revision: u64,
     initialized: bool,
     palette: Option<AmbientPalette>,
+    lru: VecDeque<((u64, u64), Option<AmbientPalette>)>,
     extraction_count: u64,
+    cache_hit_count: u64,
 }
 
 impl AmbientPaletteCache {
@@ -118,20 +159,54 @@ impl AmbientPaletteCache {
         }
         self.revision = artwork_revision;
         self.initialized = true;
+        let Some((w, h, pixels)) = cover_pixels else {
+            self.extraction_count = self.extraction_count.saturating_add(1);
+            self.palette = None;
+            return None;
+        };
+        if let Some(fp) = ambient_pixel_fingerprint(*w, *h, pixels) {
+            if let Some(pos) = self.lru.iter().position(|(key, _)| *key == fp) {
+                if pos > 0
+                    && let Some(entry) = self.lru.remove(pos)
+                {
+                    self.lru.push_front(entry);
+                }
+                self.cache_hit_count = self.cache_hit_count.saturating_add(1);
+                self.palette = self.lru.front().and_then(|(_, pal)| *pal);
+                return self.palette;
+            }
+            self.extraction_count = self.extraction_count.saturating_add(1);
+            let extracted = extract_ambient_palette(*w, *h, pixels);
+            if self.lru.len() >= AMBIENT_PALETTE_CACHE_MAX_ENTRIES {
+                self.lru.pop_back();
+            }
+            self.lru.push_front((fp, extracted));
+            self.palette = extracted;
+            return self.palette;
+        }
         self.extraction_count = self.extraction_count.saturating_add(1);
-        self.palette =
-            cover_pixels.and_then(|(w, h, pixels)| extract_ambient_palette(*w, *h, pixels));
-        self.palette
+        self.palette = None;
+        None
     }
 
     pub fn clear(&mut self) {
         self.revision = 0;
         self.initialized = false;
         self.palette = None;
+        self.lru.clear();
+        self.lru.shrink_to_fit();
     }
 
     pub const fn extraction_count(&self) -> u64 {
         self.extraction_count
+    }
+
+    pub const fn cache_hit_count(&self) -> u64 {
+        self.cache_hit_count
+    }
+
+    pub fn cached_palette_len(&self) -> usize {
+        self.lru.len()
     }
 }
 
@@ -607,6 +682,36 @@ mod tests {
         let fourth = cache.resolve(2, Some(&art_b));
         assert_eq!(third, fourth);
         assert_eq!(cache.extraction_count(), 3);
+    }
+
+    #[test]
+    fn palette_cache_reuses_identical_pixels_across_revisions_and_evicts_lru() {
+        let mut cache = AmbientPaletteCache::default();
+        let art_a = (8, 8, solid_bgra(8, 8, 220, 50, 70, 255));
+        let art_b = (8, 8, solid_bgra(8, 8, 40, 180, 210, 255));
+
+        let pal_a1 = cache.resolve(1, Some(&art_a));
+        let _pal_b = cache.resolve(2, Some(&art_b));
+        // Switching back to art_a with a new revision must hit the bounded LRU without re-extracting.
+        let pal_a2 = cache.resolve(3, Some(&art_a));
+        assert_eq!(pal_a1, pal_a2);
+        assert_eq!(cache.extraction_count(), 2);
+        assert_eq!(cache.cache_hit_count(), 1);
+
+        // 48 distinct covers stay strictly bounded to AMBIENT_PALETTE_CACHE_MAX_ENTRIES.
+        for i in 0u8..48 {
+            let cover = (
+                8,
+                8,
+                solid_bgra(8, 8, i.wrapping_mul(5), i.wrapping_mul(11), 180, 255),
+            );
+            let _ = cache.resolve(10 + u64::from(i), Some(&cover));
+            assert!(cache.cached_palette_len() <= AMBIENT_PALETTE_CACHE_MAX_ENTRIES);
+        }
+        assert_eq!(
+            cache.cached_palette_len(),
+            AMBIENT_PALETTE_CACHE_MAX_ENTRIES
+        );
     }
 
     #[test]

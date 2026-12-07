@@ -218,6 +218,7 @@ impl SettingsView {
             });
 
         // Header
+        modal = modal.track_focus(&self.brush_picker_focus).tab_group();
         let hover_bg = t.surface_hover;
         modal = modal.child(
             div()
@@ -245,9 +246,8 @@ impl SettingsView {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgba(hover_bg)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.brush_picker_open = false;
-                            cx.notify();
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_brush_picker(window, cx);
                         }))
                         .child(icon_glyph("\u{E8BB}", 11.0, t.text_secondary)),
                 ),
@@ -624,7 +624,9 @@ impl SettingsView {
                     t,
                     loc::t("Reset"),
                     ButtonVariant::Secondary,
-                    cx.listener(move |this, _, _, cx| this.reset_shell_button_color(kind, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        this.reset_shell_button_color(kind, window, cx);
+                    }),
                 ));
             }
             BrushPickerTarget::DynamicIslandBackground => {
@@ -636,7 +638,7 @@ impl SettingsView {
                     cx.listener(|this, _, window, cx| {
                         this.settings.dynamic_island_background_color = None;
                         this.settings.dynamic_island_use_theme = true;
-                        this.brush_picker_open = false;
+                        this.close_brush_picker(window, cx);
                         this.apply_theme_change(Some(window), false, cx);
                     }),
                 ));
@@ -653,9 +655,8 @@ impl SettingsView {
                     t,
                     loc::t("Close"),
                     ButtonVariant::Secondary,
-                    cx.listener(|this, _, _, cx| {
-                        this.brush_picker_open = false;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_brush_picker(window, cx);
                     }),
                 ))
                 .child(button(
@@ -683,9 +684,8 @@ impl SettingsView {
                 .bg(rgba(0x7800_0000))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.brush_picker_open = false;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_brush_picker(window, cx);
                     }),
                 )
                 .child(modal)

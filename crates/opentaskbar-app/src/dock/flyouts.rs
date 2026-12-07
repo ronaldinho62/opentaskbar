@@ -18,12 +18,17 @@ fn position_shell_bubble(
     size_px: f32,
     box_px: (f32, f32, f32),
     scale: f32,
-    shift_y_px: f32,
+    shift_px: (f32, f32),
 ) {
     let (left, top, cell) = box_px;
     let inset = (cell - size_px * scale) * 0.5;
     node.set_content(Some(surface));
-    node.set_transform(scale, scale, left + inset, top + inset + shift_y_px);
+    node.set_transform(
+        scale,
+        scale,
+        left + inset + shift_px.0,
+        top + inset + shift_px.1,
+    );
 }
 
 const CHIP_HOVER_FADE: Duration = Duration::from_millis(120);
@@ -111,9 +116,12 @@ impl DockState {
         // Auto-hide slide translation on root visual (zero child recalculation).
         let edge = effective_edge(&self.settings);
         let vertical = layout::is_vertical(edge);
-        let hide_shift_px =
-            (self.hide_progress * hide_offset(edge, pill_h + VERTICAL_EDGE_GAP + 10.0) * dpi)
-                .round();
+        let axis = layout::axis_for_edge(edge);
+        let pill_thickness = if vertical { pill_w } else { pill_h };
+        let hide_shift_px = (self.hide_progress
+            * hide_offset(edge, pill_thickness + VERTICAL_EDGE_GAP + 10.0)
+            * dpi)
+            .round();
         let (hide_x_px, hide_y_px) = if vertical {
             (hide_shift_px, 0.0)
         } else {
@@ -138,20 +146,25 @@ impl DockState {
             self.hide_opacity_applied = hide_opacity;
         }
 
-        let sm = self.scroll_metrics_for_pill_at(pill_left, pill_w, now);
+        let sm = self.scroll_metrics_for_pill_at(
+            (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h),
+            now,
+            false,
+        );
         let apps_w = self.app_strip_width_at(now, false);
-        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_left, pill_w, apps_w);
-        let pill_left_px = (pill_left * dpi).round();
-        let pill_top_px = (pill_top * dpi).round();
-        let pill_w_px = (pill_w * dpi).round();
-        let pill_h_px = (pill_h * dpi).round().max(1.0);
-        let to_pixels = |(left, right): (f32, f32)| {
-            let x_px = (left * dpi).round();
+        let pill_rect = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
+        let (main_start, main_end) = axis.main_span(pill_rect);
+        let (cross_start, cross_end) = axis.cross_span(pill_rect);
+        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, apps_w);
+        let to_pixels = |(start, end): (f32, f32)| {
+            let rect = axis.rect(start, cross_start, end, cross_end);
+            let x_px = (rect.0 * dpi).round();
+            let y_px = (rect.1 * dpi).round();
             GlassRect {
                 x_px,
-                y_px: pill_top_px,
-                w_px: ((right * dpi).round() - x_px).max(1.0),
-                h_px: pill_h_px,
+                y_px,
+                w_px: ((rect.2 * dpi).round() - x_px).max(1.0),
+                h_px: ((rect.3 * dpi).round() - y_px).max(1.0),
                 radius_px: self.pill_radius_dips * dpi,
             }
         };
@@ -169,13 +182,24 @@ impl DockState {
         }
         if self.settings.dock_shell_style == DockShellStyle::Bare {
             self.pill.hide();
+        } else if vertical {
+            self.pill.position_vertical(
+                apps_rect.x_px,
+                apps_rect.y_px,
+                apps_rect.w_px,
+                apps_rect.h_px,
+            );
         } else {
             self.pill
                 .position(apps_rect.x_px, apps_rect.y_px, apps_rect.w_px);
         }
         if let Some(pill) = &self.pill_tray {
             if let Some(rect) = tray_rect {
-                pill.position(rect.x_px, rect.y_px, rect.w_px);
+                if vertical {
+                    pill.position_vertical(rect.x_px, rect.y_px, rect.w_px, rect.h_px);
+                } else {
+                    pill.position(rect.x_px, rect.y_px, rect.w_px);
+                }
             } else {
                 pill.hide();
             }
@@ -183,11 +207,13 @@ impl DockState {
 
         let (_, icon_base_bottom, dot_top) = app_icon_vertical_metrics(pill_top, pill_h, icon_size);
 
-        // 2. Shell buttons + divider share the horizontally clipped content coordinate space.
-        let shell_top = pill_top + (pill_h - base) * 0.5;
+        // Shell buttons stay upright while following the strip's active axis.
+        let (pill_cross_start, pill_cross_end) = axis.cross_span(pill_rect);
+        let shell_cross_start = pill_cross_start + (pill_cross_end - pill_cross_start - base) * 0.5;
+        let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let box_sz_px = (base * dpi).ceil();
-        let small = layout::small_dock_factor(pill_h);
-        let glyph_surf_px = (shell_glyph_size_dips(base, pill_h) * dpi).ceil();
+        let small = layout::small_dock_factor(pill_thickness);
+        let glyph_surf_px = (shell_glyph_size_dips(base, pill_thickness) * dpi).ceil();
         let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil();
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
@@ -203,9 +229,15 @@ impl DockState {
                 continue;
             }
             // Single source of truth with hit testing and Start anchoring.
-            let x = self.shell_center_x_in(kind, &sm) - base * 0.5;
-            let box_x_px = (x * dpi).round();
-            let box_y_px = (shell_top * dpi).round();
+            let main_start = self.shell_center_x_in(kind, &sm) - base * 0.5;
+            let (box_x, box_y, _, _) = axis.rect(
+                main_start,
+                shell_cross_start,
+                main_start + base,
+                shell_cross_start + base,
+            );
+            let box_x_px = (box_x * dpi).round();
+            let box_y_px = (box_y * dpi).round();
             let hovered = self.hovered_shell == Some(kind);
             let pressed = self.pressed_shell == Some(kind);
             let hover_t = ((self.shell_scales[i] - 1.0) / 0.07).clamp(0.0, 1.0);
@@ -217,6 +249,16 @@ impl DockState {
             } else {
                 -1.8 * hover_t * dpi
             };
+            let cross_shift_px = if vertical {
+                let cross_shift = if pressed {
+                    -bounce_direction(edge) * 0.6
+                } else {
+                    bounce_direction(edge) * 1.8 * hover_t
+                };
+                (cross_shift - bounce_direction(edge) * (1.0 - press_scale) * 10.0) * dpi
+            } else {
+                lift_px
+            };
             if let Some(bubble) = &self.icon_bubble {
                 position_shell_bubble(
                     &self.shell_bgs[i],
@@ -224,13 +266,22 @@ impl DockState {
                     bubble_px,
                     (box_x_px, box_y_px, box_sz_px),
                     scale,
-                    lift_px + press_dip_px,
+                    if vertical {
+                        (cross_shift_px, 0.0)
+                    } else {
+                        (0.0, lift_px + press_dip_px)
+                    },
                 );
             } else if pressed {
                 let bg_s = 0.94_f32;
                 let bg_off = box_sz_px * (1.0 - bg_s) * 0.5;
                 self.shell_bgs[i].set_content(Some(&self.shell_bg_press));
-                self.shell_bgs[i].set_transform(bg_s, bg_s, box_x_px + bg_off, box_y_px + bg_off);
+                self.shell_bgs[i].set_transform(
+                    bg_s,
+                    bg_s,
+                    box_x_px + bg_off + if vertical { cross_shift_px } else { 0.0 },
+                    box_y_px + bg_off,
+                );
             } else if hovered || hover_t > 0.04 {
                 let bg_s = if hovered && hover_t <= 0.04 {
                     1.0
@@ -239,51 +290,89 @@ impl DockState {
                 };
                 let bg_off = box_sz_px * (1.0 - bg_s) * 0.5;
                 self.shell_bgs[i].set_content(Some(&self.shell_bg_hover));
-                self.shell_bgs[i].set_transform(bg_s, bg_s, box_x_px + bg_off, box_y_px + bg_off);
+                self.shell_bgs[i].set_transform(
+                    bg_s,
+                    bg_s,
+                    box_x_px + bg_off + if vertical { cross_shift_px } else { 0.0 },
+                    box_y_px + bg_off,
+                );
             } else {
                 self.shell_bgs[i].hide();
             }
 
             let scale = scale * glyph_scale;
             let drawn_px = glyph_surf_px * scale;
-            let gx_px = box_x_px + (box_sz_px - drawn_px) * 0.5;
-            let gy_px = box_y_px + (box_sz_px - drawn_px) * 0.5 + lift_px + press_dip_px;
+            let gx_px = box_x_px
+                + (box_sz_px - drawn_px) * 0.5
+                + if vertical { cross_shift_px } else { 0.0 };
+            let gy_px = box_y_px
+                + (box_sz_px - drawn_px) * 0.5
+                + if vertical {
+                    0.0
+                } else {
+                    lift_px + press_dip_px
+                };
             self.shell_icons[i].set_transform(scale, scale, gx_px, gy_px);
         }
 
-        let div_y = pill_top + (pill_h - layout::divider_height_dips(pill_h)) * 0.5;
+        let divider_cross = pill_cross_center;
         let lead_count = lead_shell_count(&self.settings);
         if !show_dividers || lead_count == 0 {
             self.divider.hide();
         } else {
-            let div_x =
+            let div_main =
                 sm.shell_start_x + section_width(base, shell_gap(&self.settings), lead_count) + 8.0;
-            self.divider
-                .set_transform(1.0, 1.0, (div_x * dpi).round(), (div_y * dpi).round());
+            if vertical {
+                let surface_w = 1.5 * dpi;
+                let surface_h = layout::divider_height_dips(pill_thickness) * dpi;
+                let center = (divider_cross * dpi, div_main * dpi);
+                self.divider.set_rotated_transform(
+                    1.0,
+                    1.0,
+                    center.0 - surface_w * 0.5,
+                    center.1 - surface_h * 0.5,
+                    90.0,
+                    center,
+                );
+            } else {
+                let cross = pill_top + (pill_h - layout::divider_height_dips(pill_thickness)) * 0.5;
+                self.divider.set_transform(
+                    1.0,
+                    1.0,
+                    (div_main * dpi).round(),
+                    (cross * dpi).round(),
+                );
+            }
         }
 
-        // Hardware-clip scrollable content to the dock viewport:
-        // - `pill_scroll_clip` uses the exact inner rounded pill capsule so widgets and pill-bound
-        //   controls never bleed outside the rounded corners when scrolled.
-        // - `scroll_clip` keeps top headroom (`0.0`) so magnified app icons rise freely above the
-        //   pill, while still rounding the bottom corners flush with the pill.
+        // Hardware-clip scrollable content along the dock's main axis.
         self.scroll_offset = sm.offset;
         self.scroll_target = self.scroll_target.clamp(0.0, sm.max_scroll);
         let clip_inset_px = (1.0 * dpi).max(1.0);
-        let pill_h_px = (pill_h * dpi).round();
         // While a `<` / `>` chevron is shown, its edge band is excluded from the
         // content clip so scrolled widget text ("13°C", "C: %43") can never
         // render underneath the translucent chevron scrim.
         let (chevron_left_dips, chevron_right_dips) =
             scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
-        let clip_left_px = pill_left_px + clip_inset_px + (chevron_left_dips * dpi).round();
-        let clip_top_px = pill_top_px + clip_inset_px;
-        let clip_right_px =
-            (pill_left_px + pill_w_px - clip_inset_px - (chevron_right_dips * dpi).round())
-                .max(clip_left_px);
-        let clip_bottom_px = (pill_top_px + pill_h_px - clip_inset_px).max(clip_top_px);
-        let clip_radius_px = (self.pill_radius_dips * dpi - clip_inset_px)
-            .clamp(0.0, (clip_bottom_px - clip_top_px) * 0.5);
+        let clip_main_start = main_start + clip_inset_px / dpi + chevron_left_dips;
+        let clip_main_end =
+            (main_end - clip_inset_px / dpi - chevron_right_dips).max(clip_main_start);
+        let clip_cross_start = cross_start + clip_inset_px / dpi;
+        let clip_cross_end = (cross_end - clip_inset_px / dpi).max(clip_cross_start);
+        let pill_clip = axis.rect(
+            clip_main_start,
+            clip_cross_start,
+            clip_main_end,
+            clip_cross_end,
+        );
+        let clip_left_px = (pill_clip.0 * dpi).round();
+        let clip_top_px = (pill_clip.1 * dpi).round();
+        let clip_right_px = (pill_clip.2 * dpi).round().max(clip_left_px);
+        let clip_bottom_px = (pill_clip.3 * dpi).round().max(clip_top_px);
+        let clip_radius_px = (self.pill_radius_dips * dpi - clip_inset_px).clamp(
+            0.0,
+            ((clip_bottom_px - clip_top_px).min(clip_right_px - clip_left_px)) * 0.5,
+        );
         DcompEngine::update_rounded_clip_rect(
             &self.pill_scroll_clip,
             clip_left_px,
@@ -293,19 +382,24 @@ impl DockState {
             clip_radius_px,
             clip_radius_px,
         );
+        let scroll_clip_rect = if vertical {
+            axis.rect(clip_main_start, 0.0, clip_main_end, win_w)
+        } else {
+            axis.rect(clip_main_start, 0.0, clip_main_end, pill_top + pill_h)
+        };
         DcompEngine::update_rounded_clip_rect(
             &self.scroll_clip,
-            clip_left_px,
-            0.0,
-            clip_right_px,
-            clip_bottom_px,
+            (scroll_clip_rect.0 * dpi).round(),
+            (scroll_clip_rect.1 * dpi).round(),
+            (scroll_clip_rect.2 * dpi).round(),
+            (scroll_clip_rect.3 * dpi).round(),
             0.0,
             clip_radius_px,
         );
-        // An inset edge sits inside the pill's straight section: give it a crisp
-        // vertical cut instead of a second rounded cap next to the chevron.
+        // Horizontal clips square the inset side. Side docks already use the
+        // pill's top and bottom capsule ends as their main-axis scroll bands.
         let inset_pair = (chevron_left_dips > 0.0, chevron_right_dips > 0.0);
-        if inset_pair.0 || inset_pair.1 {
+        if !vertical && (inset_pair.0 || inset_pair.1) {
             square_inset_clip_corners(&self.pill_scroll_clip, inset_pair.0, inset_pair.1);
             square_inset_clip_corners(&self.scroll_clip, inset_pair.0, inset_pair.1);
         }
@@ -446,15 +540,33 @@ impl DockState {
                     (shift, lift_away)
                 };
                 let has_secondary = self.slots[idx].secondary_icon_source.is_some();
+                let icon_main_center =
+                    slot_center + slide_x + if vertical { bounce_dy } else { bounce_dx };
+                let icon_cross_center = if vertical {
+                    pill_cross_center + bounce_dx + bounce_direction(edge) * lift * layout_frac
+                        - bounce_direction(edge) * (press_dip_dips + sink)
+                } else {
+                    icon_base_bottom - lift * layout_frac + bounce_dy + press_dip_dips + sink
+                        - height * 0.5
+                };
                 let (pri_w, pri_h, pri_dx, pri_dy) = if has_secondary {
                     (width * 0.96, height * 0.96, -width * 0.06, height * 0.03)
                 } else {
                     (width, height, 0.0, 0.0)
                 };
-                let ix = slot_center + slide_x + bounce_dx - pri_w * 0.5 + pri_dx;
-                let iy = icon_base_bottom - lift * layout_frac + bounce_dy + press_dip_dips + sink
-                    - pri_h
-                    + pri_dy;
+                let (ix, iy) = if vertical {
+                    axis.point(
+                        icon_main_center - pri_w * 0.5 + pri_dx,
+                        icon_cross_center - pri_h * 0.5 + pri_dy,
+                    )
+                } else {
+                    (
+                        slot_center + slide_x + bounce_dx - pri_w * 0.5 + pri_dx,
+                        icon_base_bottom - lift * layout_frac + bounce_dy + press_dip_dips + sink
+                            - pri_h
+                            + pri_dy,
+                    )
+                };
                 let icon_px = icon_cache::ICON_PX as f32;
 
                 if let Some(sec_src) = self.slots[idx].secondary_icon_source.clone() {
@@ -484,8 +596,22 @@ impl DockState {
                     if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
                         let sec_w = width * 0.86 * glyph_scale;
                         let sec_h = height * 0.86 * glyph_scale;
-                        let sec_x = slot_center + slide_x + bounce_dx + width * 0.13 - sec_w * 0.5;
-                        let sec_y = iy + pri_h - pri_dy - height * 0.55 - sec_h * 0.5;
+                        let (sec_x, sec_y, sec_center) = if vertical {
+                            let center = axis.point(
+                                icon_main_center + width * 0.13,
+                                icon_cross_center + bounce_direction(edge) * height * 0.03,
+                            );
+                            (center.0 - sec_w * 0.5, center.1 - sec_h * 0.5, center)
+                        } else {
+                            let sec_x =
+                                slot_center + slide_x + bounce_dx + width * 0.13 - sec_w * 0.5;
+                            let sec_y = iy + pri_h - pri_dy - height * 0.55 - sec_h * 0.5;
+                            (
+                                sec_x,
+                                sec_y,
+                                ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi),
+                            )
+                        };
                         sec_node.set_opacity(0.94 * desired_opacity);
                         sec_node.set_rotated_transform(
                             sec_w * dpi / icon_px,
@@ -493,7 +619,7 @@ impl DockState {
                             sec_x * dpi,
                             sec_y * dpi,
                             pose.angle_degrees,
-                            ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi),
+                            (sec_center.0 * dpi, sec_center.1 * dpi),
                         );
                     }
                 } else if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
@@ -595,16 +721,33 @@ impl DockState {
                     } else {
                         (0.55 + 0.45 * active_t) * presence
                     };
-                    let dx_px = (slot_center + slide_x) * dpi - dot_surf_w_px * 0.5 * dot_scale;
-                    let dy_px = (dot_top + indicator_height * 0.5 * small) * dpi
-                        - dot_surf_h_px * 0.5 * dot_scale;
-                    self.slot_visuals[idx].dot.set_rect_and_opacity(
-                        dot_scale,
-                        dot_scale,
-                        dx_px,
-                        dy_px,
-                        dot_opacity,
-                    );
+                    if vertical {
+                        let dot_center = axis.point(
+                            icon_main_center,
+                            pill_cross_center - bounce_direction(edge) * (base * 0.5 - 7.5 * small),
+                        );
+                        let center_px = (dot_center.0 * dpi, dot_center.1 * dpi);
+                        self.slot_visuals[idx].dot.set_opacity(dot_opacity);
+                        self.slot_visuals[idx].dot.set_rotated_transform(
+                            dot_scale,
+                            dot_scale,
+                            center_px.0 - dot_surf_w_px * 0.5 * dot_scale,
+                            center_px.1 - dot_surf_h_px * 0.5 * dot_scale,
+                            90.0,
+                            center_px,
+                        );
+                    } else {
+                        let dx_px = (slot_center + slide_x) * dpi - dot_surf_w_px * 0.5 * dot_scale;
+                        let dy_px = (dot_top + indicator_height * 0.5 * small) * dpi
+                            - dot_surf_h_px * 0.5 * dot_scale;
+                        self.slot_visuals[idx].dot.set_rect_and_opacity(
+                            dot_scale,
+                            dot_scale,
+                            dx_px,
+                            dy_px,
+                            dot_opacity,
+                        );
+                    }
                 }
 
                 let badges_enabled = layout::notification_badges_enabled(&self.settings);
@@ -638,15 +781,29 @@ impl DockState {
                         if visuals.badge_overlay == bound {
                             // Same corner as the numbered pill, which is also 18 DIPs tall.
                             let badge_px = OVERLAY_BADGE_DIPS * small;
-                            let bx =
-                                slot_center + slide_x + bounce_dx + width * 0.5 - badge_px * 0.6;
-                            let by = iy - 4.0 * small;
-                            badge.set_transform(
-                                small,
-                                small,
-                                (bx * dpi).round(),
-                                (by * dpi).round(),
-                            );
+                            if vertical {
+                                let center = axis.point(
+                                    icon_main_center + width * 0.5 - badge_px * 0.5,
+                                    icon_cross_center
+                                        + bounce_direction(edge) * (height * 0.5 - badge_px * 0.5),
+                                );
+                                badge.set_transform(
+                                    small,
+                                    small,
+                                    (center.0 * dpi - badge_px * dpi * 0.5).round(),
+                                    (center.1 * dpi - badge_px * dpi * 0.5).round(),
+                                );
+                            } else {
+                                let bx = slot_center + slide_x + bounce_dx + width * 0.5
+                                    - badge_px * 0.6;
+                                let by = iy - 4.0 * small;
+                                badge.set_transform(
+                                    small,
+                                    small,
+                                    (bx * dpi).round(),
+                                    (by * dpi).round(),
+                                );
+                            }
                         } else {
                             badge.hide();
                         }
@@ -680,24 +837,64 @@ impl DockState {
                         if self.slot_visuals[idx].badge_count != badge_count {
                             badge.set_content(Some(&self.badge_dot_surf));
                         }
-                        let bx = slot_center + slide_x + bounce_dx + width * 0.5 - 7.0 * small;
-                        let by = iy - 2.0 * small;
-                        badge.set_transform(small, small, (bx * dpi).round(), (by * dpi).round());
+                        if vertical {
+                            let badge_px = 14.0 * small;
+                            let center = axis.point(
+                                icon_main_center + width * 0.5 - badge_px * 0.5,
+                                icon_cross_center
+                                    + bounce_direction(edge) * (height * 0.5 - badge_px * 0.5),
+                            );
+                            badge.set_transform(
+                                small,
+                                small,
+                                (center.0 * dpi - badge_px * dpi * 0.5).round(),
+                                (center.1 * dpi - badge_px * dpi * 0.5).round(),
+                            );
+                        } else {
+                            let bx = slot_center + slide_x + bounce_dx + width * 0.5 - 7.0 * small;
+                            let by = iy - 2.0 * small;
+                            badge.set_transform(
+                                small,
+                                small,
+                                (bx * dpi).round(),
+                                (by * dpi).round(),
+                            );
+                        }
                     } else {
                         if let Some(ref surface) = badge_surface {
                             badge.set_content(Some(surface));
                         }
                         let badge_px = if badge_count > 99 { 22.0 } else { 18.0 } * small;
-                        let bx = slot_center + slide_x + bounce_dx + width * 0.5 - badge_px * 0.6;
-                        let by = iy - 4.0 * small;
-                        badge.set_transform(small, small, (bx * dpi).round(), (by * dpi).round());
+                        if vertical {
+                            let center = axis.point(
+                                icon_main_center + width * 0.5 - badge_px * 0.5,
+                                icon_cross_center
+                                    + bounce_direction(edge) * (height * 0.5 - badge_px * 0.5),
+                            );
+                            badge.set_transform(
+                                small,
+                                small,
+                                (center.0 * dpi - badge_px * dpi * 0.5).round(),
+                                (center.1 * dpi - badge_px * dpi * 0.5).round(),
+                            );
+                        } else {
+                            let bx =
+                                slot_center + slide_x + bounce_dx + width * 0.5 - badge_px * 0.6;
+                            let by = iy - 4.0 * small;
+                            badge.set_transform(
+                                small,
+                                small,
+                                (bx * dpi).round(),
+                                (by * dpi).round(),
+                            );
+                        }
                     }
                 }
                 self.slot_visuals[idx].badge_count = badge_count;
             }
         }
 
-        self.update_stack_visuals(&stack_rects, shell_top, icon_base_bottom, icon_size);
+        self.update_stack_visuals(&stack_rects, pill_rect, icon_size);
         if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
             && let Some(visual) = self.stack_visuals.get(sdrag.from_index)
         {
@@ -711,33 +908,43 @@ impl DockState {
         let animate_widget_hover = self.animations_effective();
         let os_animations = crate::platform::win32::client_area_animations_enabled();
         let dock_visible = !self.is_suspended() && self.hide_progress < 0.98;
-        let media_palette = if self.widget_visuals.iter().any(|wv| wv.id == "media") {
+        let media_palette = if !vertical && self.widget_visuals.iter().any(|wv| wv.id == "media") {
             self.widget_runtime.media_ambient_palette()
         } else {
             None
         };
-        let media_playing = self.widget_runtime.is_media_playing();
-        let media_ambient_mode = crate::widgets::media_ambient::resolve_ambient_mode(
-            &self.settings,
-            crate::widgets::media_ambient::AmbientModeInput {
-                has_palette: media_palette.is_some(),
-                playing: media_playing,
-                os_animations,
-                visible: dock_visible,
-            },
-        );
+        let media_ambient_mode = (!vertical).then(|| {
+            crate::widgets::media_ambient::resolve_ambient_mode(
+                &self.settings,
+                crate::widgets::media_ambient::AmbientModeInput {
+                    has_palette: media_palette.is_some(),
+                    playing: self.widget_runtime.is_media_playing(),
+                    os_animations,
+                    visible: dock_visible,
+                },
+            )
+        });
         let media_chip_radius_px = dcomp::preview_chip_radius(widget_h) * dpi;
-        for (orig_idx, (wx, widget_top, right, bottom)) in widget_rects {
+        for (orig_idx, rect) in widget_rects {
             let wv = &mut self.widget_visuals[orig_idx];
-            let wx = wx + wv.slide_x;
-            let right = right + wv.slide_x;
+            let (main_start, main_end) = axis.main_span(rect);
+            let (cross_start, cross_end) = axis.cross_span(rect);
+            let rect = axis.rect(
+                main_start + wv.slide_x,
+                cross_start,
+                main_end + wv.slide_x,
+                cross_end,
+            );
+            let (wx, widget_top, right, bottom) = rect;
+            let widget_width = right - wx;
+            let widget_height = bottom - widget_top;
             if let Some(clip) = &wv.full_clip {
                 dcomp::DcompEngine::update_clip_rect(
                     clip,
                     0.0,
                     0.0,
-                    (wv.width_dips * dpi).round(),
-                    (widget_h * dpi).round(),
+                    (widget_width * dpi).round(),
+                    (widget_height * dpi).round(),
                 );
             }
             if let Some(wdrag) = active_widget_drag
@@ -745,34 +952,35 @@ impl DockState {
             {
                 wv.glass_hover = None;
                 wv.bg.hide();
-                let drag_x = (wdrag.current_x - wdrag.grab_offset_x - wv.width_dips * 0.5)
+                let drag_main = (wdrag.current_x - wdrag.grab_offset_x - wv.width_dips * 0.5)
                     .clamp(sm.vp_left, (sm.vp_right - wv.width_dips).max(sm.vp_left));
-                if let Some(ambient) = wv.media_ambient.as_deref_mut() {
+                let drag_rect =
+                    axis.rect(drag_main, cross_start, drag_main + wv.width_dips, cross_end);
+                let (drag_x, drag_y, drag_right, drag_bottom) = drag_rect;
+                if let Some(ambient) = wv.media_ambient.as_deref_mut()
+                    && let Some(mode) = media_ambient_mode
+                {
                     ambient.sync_and_position(
                         &self.dcomp,
                         media_palette,
-                        media_ambient_mode,
+                        mode,
                         (drag_x * dpi).round(),
-                        ((widget_top - 3.0) * dpi).round(),
-                        (wv.width_dips * dpi).round(),
-                        (widget_h * dpi).round(),
+                        (drag_y * dpi).round(),
+                        ((drag_right - drag_x) * dpi).round(),
+                        ((drag_bottom - drag_y) * dpi).round(),
                         media_chip_radius_px,
                     );
                 }
                 wv.wave_origin_px = None;
                 wv.set_chip_opacity(0.92);
-                wv.node.set_transform(
-                    1.0,
-                    1.0,
-                    (drag_x * dpi).round(),
-                    ((widget_top - 3.0) * dpi).round(),
-                );
+                wv.node
+                    .set_transform(1.0, 1.0, (drag_x * dpi).round(), (drag_y * dpi).round());
                 if let Some(summary_node) = &wv.summary_node {
                     summary_node.set_transform(
                         1.0,
                         1.0,
                         (drag_x * dpi).round(),
-                        ((widget_top - 3.0) * dpi).round(),
+                        (drag_y * dpi).round(),
                     );
                 }
             } else {
@@ -783,8 +991,8 @@ impl DockState {
                         GlassRect {
                             x_px: (wx * dpi).round(),
                             y_px: (widget_top * dpi).round(),
-                            w_px: ((right - wx) * dpi).round(),
-                            h_px: ((bottom - widget_top) * dpi).round(),
+                            w_px: (widget_width * dpi).round(),
+                            h_px: (widget_height * dpi).round(),
                             radius_px: dcomp::GLASS_CHIP_RADIUS_DIPS.min(widget_h * 0.5) * dpi,
                         },
                         hovered,
@@ -797,15 +1005,17 @@ impl DockState {
                     }
                     wv.bg.hide();
                 }
-                if let Some(ambient) = wv.media_ambient.as_deref_mut() {
+                if let Some(ambient) = wv.media_ambient.as_deref_mut()
+                    && let Some(mode) = media_ambient_mode
+                {
                     ambient.sync_and_position(
                         &self.dcomp,
                         media_palette,
-                        media_ambient_mode,
+                        mode,
                         (wx * dpi).round(),
                         (widget_top * dpi).round(),
-                        ((right - wx) * dpi).round(),
-                        ((bottom - widget_top) * dpi).round(),
+                        (widget_width * dpi).round(),
+                        (widget_height * dpi).round(),
                         media_chip_radius_px,
                     );
                 }
@@ -852,12 +1062,13 @@ impl DockState {
         let trail_w = self.live_trail_section_width();
         if trail_w > 0.0 {
             if self.settings.show_recycle_bin {
-                self.update_recycle_bin_visual(
+                let bin_rect = axis.rect(
                     sm.right_anchor_x - base,
-                    icon_base_bottom,
-                    pill_h,
-                    now,
+                    pill_cross_start + layout::cell_inset_dips(pill_cross_end - pill_cross_start),
+                    sm.right_anchor_x,
+                    pill_cross_end - layout::cell_inset_dips(pill_cross_end - pill_cross_start),
                 );
+                self.update_recycle_bin_visual(bin_rect, pill_rect, pill_thickness, now);
             } else {
                 self.bin_bg.hide();
                 self.bin_node.hide();
@@ -865,11 +1076,26 @@ impl DockState {
 
             let cells = self.content_cells(&sm, pill_top, pill_h, now, false);
             if let Some(tray_rect) = self.tray_button_rect_in(&cells, pill_top, pill_h) {
-                let tx_box = tray_rect.0;
-                let box_x_px = (tx_box * dpi).round();
-                let box_y_px = (shell_top * dpi).round();
+                let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
+                let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
+                let tray_cross_center = if vertical {
+                    pill_cross_center
+                } else {
+                    (tray_rect.1 + tray_rect.3) * 0.5
+                };
+                let (box_x, box_y) = axis.point(
+                    tray_main_center - base * 0.5,
+                    tray_cross_center - base * 0.5,
+                );
+                let box_x_px = (box_x * dpi).round();
+                let box_y_px = (box_y * dpi).round();
                 let scale = self.tray_hover_scale * self.tray_press_scale;
-                let tray_dip_px = (1.0 - self.tray_press_scale) * 10.0 * dpi;
+                let tray_press_dip = (1.0 - self.tray_press_scale) * 10.0 * dpi;
+                let tray_cross_shift_px = if vertical {
+                    -bounce_direction(edge) * tray_press_dip
+                } else {
+                    tray_press_dip
+                };
                 if let Some(bubble) = &self.icon_bubble {
                     position_shell_bubble(
                         &self.tray_bg,
@@ -877,23 +1103,41 @@ impl DockState {
                         bubble_px,
                         (box_x_px, box_y_px, box_sz_px),
                         scale,
-                        tray_dip_px,
+                        if vertical {
+                            (tray_cross_shift_px, 0.0)
+                        } else {
+                            (0.0, tray_cross_shift_px)
+                        },
                     );
                 } else if self.pressed_tray {
                     self.tray_bg.set_content(Some(&self.shell_bg_press));
-                    self.tray_bg.set_transform(1.0, 1.0, box_x_px, box_y_px);
+                    self.tray_bg.set_transform(
+                        1.0,
+                        1.0,
+                        box_x_px + if vertical { tray_cross_shift_px } else { 0.0 },
+                        box_y_px + if vertical { 0.0 } else { tray_cross_shift_px },
+                    );
                 } else if self.hovered_tray {
                     self.tray_bg.set_content(Some(&self.shell_bg_hover));
-                    self.tray_bg.set_transform(1.0, 1.0, box_x_px, box_y_px);
+                    self.tray_bg.set_transform(
+                        1.0,
+                        1.0,
+                        box_x_px + if vertical { tray_cross_shift_px } else { 0.0 },
+                        box_y_px + if vertical { 0.0 } else { tray_cross_shift_px },
+                    );
                 } else {
                     self.tray_bg.hide();
                 }
                 let scale = scale * glyph_scale;
                 let drawn_px = glyph_surf_px * scale;
-                let tx_px = box_x_px + (box_sz_px - drawn_px) * 0.5;
-                let ty_px = box_y_px + (box_sz_px - drawn_px) * 0.5 + tray_dip_px;
+                let tx_px = box_x_px
+                    + (box_sz_px - drawn_px) * 0.5
+                    + if vertical { tray_cross_shift_px } else { 0.0 };
+                let ty_px = box_y_px
+                    + (box_sz_px - drawn_px) * 0.5
+                    + if vertical { 0.0 } else { tray_cross_shift_px };
                 self.tray_node.set_transform(scale, scale, tx_px, ty_px);
-                self.update_tray_pin_visuals(tray_rect, shell_top);
+                self.update_tray_pin_visuals(tray_rect, pill_rect);
             } else {
                 self.tray_bg.hide();
                 self.tray_node.hide();
@@ -903,12 +1147,28 @@ impl DockState {
                 .trail_divider_x(&cells, &sm)
                 .filter(|x| show_dividers && !tray_span.is_some_and(|(left, _)| *x < left));
             if let Some(wdiv_x) = divider_x {
-                self.widget_divider.set_transform(
-                    1.0,
-                    1.0,
-                    (wdiv_x * dpi).round(),
-                    (div_y * dpi).round(),
-                );
+                if vertical {
+                    let surface_w = 1.5 * dpi;
+                    let surface_h = layout::divider_height_dips(pill_thickness) * dpi;
+                    let center = (pill_cross_center * dpi, wdiv_x * dpi);
+                    self.widget_divider.set_rotated_transform(
+                        1.0,
+                        1.0,
+                        center.0 - surface_w * 0.5,
+                        center.1 - surface_h * 0.5,
+                        90.0,
+                        center,
+                    );
+                } else {
+                    let div_y =
+                        pill_top + (pill_h - layout::divider_height_dips(pill_thickness)) * 0.5;
+                    self.widget_divider.set_transform(
+                        1.0,
+                        1.0,
+                        (wdiv_x * dpi).round(),
+                        (div_y * dpi).round(),
+                    );
+                }
             } else {
                 self.widget_divider.hide();
             }
@@ -920,6 +1180,8 @@ impl DockState {
             self.bin_node.hide();
         }
 
+        self.sync_keyboard_focus_visual(&content, dpi);
+
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
         if sm.can_scroll_left {
             self.scroll_prev_node
@@ -928,12 +1190,27 @@ impl DockState {
                 } else {
                     &self.scroll_prev_surf
                 }));
-            self.scroll_prev_node.set_transform(
-                1.0,
-                1.0,
-                (sm.vp_left * dpi).floor(),
-                (pill_top * dpi).round(),
-            );
+            if vertical {
+                let center = (
+                    pill_cross_center * dpi,
+                    (sm.vp_left + SCROLL_EDGE_W_DIPS * 0.5) * dpi,
+                );
+                self.scroll_prev_node.set_rotated_transform(
+                    1.0,
+                    1.0,
+                    center.0 - (SCROLL_EDGE_W_DIPS * dpi) * 0.5,
+                    center.1 - (pill_thickness * dpi) * 0.5,
+                    90.0,
+                    center,
+                );
+            } else {
+                self.scroll_prev_node.set_transform(
+                    1.0,
+                    1.0,
+                    (sm.vp_left * dpi).floor(),
+                    (pill_top * dpi).round(),
+                );
+            }
         } else {
             self.scroll_prev_node.hide();
         }
@@ -944,12 +1221,27 @@ impl DockState {
                 } else {
                     &self.scroll_next_surf
                 }));
-            self.scroll_next_node.set_transform(
-                1.0,
-                1.0,
-                ((sm.vp_right - SCROLL_EDGE_W_DIPS) * dpi).round(),
-                (pill_top * dpi).round(),
-            );
+            if vertical {
+                let center = (
+                    pill_cross_center * dpi,
+                    (sm.vp_right - SCROLL_EDGE_W_DIPS * 0.5) * dpi,
+                );
+                self.scroll_next_node.set_rotated_transform(
+                    1.0,
+                    1.0,
+                    center.0 - (SCROLL_EDGE_W_DIPS * dpi) * 0.5,
+                    center.1 - (pill_thickness * dpi) * 0.5,
+                    90.0,
+                    center,
+                );
+            } else {
+                self.scroll_next_node.set_transform(
+                    1.0,
+                    1.0,
+                    ((sm.vp_right - SCROLL_EDGE_W_DIPS) * dpi).round(),
+                    (pill_top * dpi).round(),
+                );
+            }
         } else {
             self.scroll_next_node.hide();
         }
@@ -978,9 +1270,15 @@ impl DockState {
                 self.drag_ghost_source = Some((source, surface_gen));
             }
             let ghost_dim = base * 1.14;
-            let gx = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
-                .clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
-            let gy = win_h - VERTICAL_EDGE_GAP - 20.0 - ghost_dim;
+            let (gx, gy) = if vertical {
+                let main = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
+                    .clamp(sm.vp_left, (sm.vp_right - ghost_dim).max(sm.vp_left));
+                axis.point(main, pill_cross_center - ghost_dim * 0.5)
+            } else {
+                let x = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
+                    .clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
+                (x, win_h - VERTICAL_EDGE_GAP - 20.0 - ghost_dim)
+            };
             let s = (ghost_dim * dpi) / icon_cache::ICON_PX as f32;
             self.drag_ghost.set_transform(s, s, gx * dpi, gy * dpi);
         } else if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
@@ -1013,12 +1311,21 @@ impl DockState {
                 (sm.vp_right - dim * 0.5).max(sm.vp_left),
             );
             let s = (dim * glyph_scale * dpi) / icon_cache::ICON_PX as f32;
-            self.drag_ghost.set_transform(
-                s,
-                s,
-                (drag_cx - dim * glyph_scale * 0.5) * dpi,
-                (icon_base_bottom - dim - 4.0 + dim * (1.0 - glyph_scale) * 0.5) * dpi,
-            );
+            if vertical {
+                let (ghost_x, ghost_y) = axis.point(
+                    drag_cx - dim * glyph_scale * 0.5,
+                    pill_cross_center - dim * glyph_scale * 0.5,
+                );
+                self.drag_ghost
+                    .set_transform(s, s, ghost_x * dpi, ghost_y * dpi);
+            } else {
+                self.drag_ghost.set_transform(
+                    s,
+                    s,
+                    (drag_cx - dim * glyph_scale * 0.5) * dpi,
+                    (icon_base_bottom - dim - 4.0 + dim * (1.0 - glyph_scale) * 0.5) * dpi,
+                );
+            }
         } else {
             self.drag_ghost.hide();
         }
@@ -1043,7 +1350,8 @@ impl DockState {
         // Borrow text from existing state; allocate only when the surface actually changes.
         // Cow keeps borrowed label strings allocation-free; only localized strings whose source
         // is produced by `loc::t` need an owned buffer.
-        let tooltip_info: Option<(Cow<'_, str>, f32, f32)> = if active_drag.is_some()
+        let tooltip_info: Option<(Cow<'_, str>, f32, f32)> = if vertical
+            || active_drag.is_some()
             || self.widget_drag.is_some_and(|d| d.active)
             || self.stack_drag.is_some_and(|d| d.active)
             || self.hover_flyout_open
@@ -1787,13 +2095,13 @@ impl DockState {
             }
         }
         let mut row_ids = StackRowIds::new();
-        let initial_spec = build_stack_flyout_spec(
-            &label,
-            &path,
-            current_entries.as_deref(),
-            &resolved_icons,
-            &mut row_ids,
-        );
+        let mut unreadable = false;
+        let initial_state = match current_entries.as_deref() {
+            Some(list) => StackEntriesState::Ready(list),
+            None => StackEntriesState::Loading,
+        };
+        let initial_spec =
+            build_stack_flyout_spec(&label, &path, initial_state, &resolved_icons, &mut row_ids);
 
         let (anchor_x, anchor_y) = self.stack_rects_dips().get(index).copied().map_or_else(
             || self.flyout_anchor_center_px(),
@@ -1816,7 +2124,7 @@ impl DockState {
                 let entries = if needs_scan {
                     let scanned =
                         read_stack_entries_bounded(&worker_path, layout::STACK_FLYOUT_MAX_ITEMS);
-                    let (ordered, snap_result) = match scanned {
+                    let (ordered, snap_result, scanned_ok) = match scanned {
                         Some((ordered, total_count)) => {
                             let res = FolderSnapshotResult {
                                 key: worker_key,
@@ -1825,7 +2133,7 @@ impl DockState {
                                 total_count,
                                 refreshed_at: Instant::now(),
                             };
-                            (ordered, res)
+                            (ordered, res, true)
                         }
                         None => (
                             Vec::new(),
@@ -1836,6 +2144,7 @@ impl DockState {
                                 total_count: 0,
                                 refreshed_at: Instant::now(),
                             },
+                            false,
                         ),
                     };
                     if let Ok(mut queue) = pending_snaps.lock() {
@@ -1845,7 +2154,8 @@ impl DockState {
                         let _ = PostMessageW(dock_hwnd as HWND, WM_APP_FOLDER_SNAPSHOT, 0, 0);
                     }
                     if !worker_handle.is_closed() {
-                        let _ = tx.send(StackHydrationMsg::Snapshot(ordered.clone()));
+                        let payload = scanned_ok.then(|| ordered.clone());
+                        let _ = tx.send(StackHydrationMsg::Snapshot(payload));
                         worker_handle.notify();
                     }
                     ordered
@@ -1904,8 +2214,14 @@ impl DockState {
                         let mut changed = false;
                         while let Ok(msg) = rx.try_recv() {
                             match msg {
-                                StackHydrationMsg::Snapshot(entries) => {
+                                StackHydrationMsg::Snapshot(Some(entries)) => {
                                     current_entries = Some(entries);
+                                    unreadable = false;
+                                    changed = true;
+                                }
+                                StackHydrationMsg::Snapshot(None) => {
+                                    current_entries = None;
+                                    unreadable = true;
                                     changed = true;
                                 }
                                 StackHydrationMsg::Icons(batch) => {
@@ -1917,10 +2233,17 @@ impl DockState {
                             }
                         }
                         if changed {
+                            let state = if unreadable {
+                                StackEntriesState::Unreadable
+                            } else if let Some(list) = current_entries.as_deref() {
+                                StackEntriesState::Ready(list)
+                            } else {
+                                StackEntriesState::Loading
+                            };
                             last_spec = build_stack_flyout_spec(
                                 &label,
                                 &path,
-                                current_entries.as_deref(),
+                                state,
                                 &resolved_icons,
                                 &mut row_ids,
                             );
@@ -2081,7 +2404,7 @@ impl DockState {
             self.cancel_widget_hover();
             return;
         };
-        if !widget_has_flyout_ci(id) {
+        if !widget_has_hover_flyout_ci(id) {
             self.cancel_widget_hover();
             return;
         }
@@ -2149,7 +2472,7 @@ impl DockState {
         let Some(id) = self.widget_runtime.hover.expanded_id().map(str::to_owned) else {
             return;
         };
-        if !widget_has_flyout_ci(&id) {
+        if !widget_has_hover_flyout_ci(&id) {
             return;
         }
         if let (Some(rect), Some(cursor)) = (self.widget_phys_rect(&id), self.screen_cursor())

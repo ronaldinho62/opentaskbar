@@ -5,12 +5,13 @@
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_QUADRATIC_BEZIER_SEGMENT,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1PathGeometry,
+    ID2D1Factory1, ID2D1PathGeometry, ID2D1StrokeStyle,
 };
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -24,9 +25,34 @@ M15.5 3H18.5C19.88 3 21 4.12 21 5.5V8.5H19V5.5C19 5.22 18.78 5 18.5 5H15.5V3Z \
 M21 15.5V18.5C21 19.88 19.88 21 18.5 21H15.5V19H18.5C18.78 19 19 18.78 19 18.5V15.5H21Z \
 M8.5 21H5.5C4.12 21 3 19.88 3 18.5V15.5H5V18.5C5 18.78 5.22 19 5.5 19H8.5V21Z";
 
+/// GitHub Octicon `git-pull-request` (16x16 viewBox, alternate fill for hollow nodes).
+pub const GITHUB_PR_PATH: &str = "F0 \
+M 1.5 3.25 a 2.25 2.25 0 1 1 3 2.122 v 5.256 a 2.251 2.251 0 1 1 -1.5 0 V 5.372 A 2.25 2.25 0 0 1 1.5 3.25 Z \
+m 5.677 -0.177 L 9.573 0.677 A 0.25 0.25 0 0 1 10 0.854 V 2.5 h 1 A 2.5 2.5 0 0 1 13.5 5 v 5.628 a 2.251 2.251 0 1 1 -1.5 0 V 5 a 1 1 0 0 0 -1 -1 h -1 v 1.646 a 0.25 0.25 0 0 1 -0.427 0.177 L 7.177 3.427 a 0.25 0.25 0 0 1 0 -0.354 Z \
+M 3.75 2.5 a 0.75 0.75 0 1 0 0 1.5 a 0.75 0.75 0 0 0 0 -1.5 Z \
+m 0 9.5 a 0.75 0.75 0 1 0 0 1.5 a 0.75 0.75 0 0 0 0 -1.5 Z \
+m 8.25 0.75 a 0.75 0.75 0 1 0 1.5 0 a 0.75 0.75 0 0 0 -1.5 0 Z";
+
+/// GitHub Octicon `issue-opened` (16x16 viewBox, ring with center dot).
+pub const GITHUB_ISSUE_PATH: &str = "F0 \
+M 8 9.5 a 1.5 1.5 0 1 0 0 -3 a 1.5 1.5 0 0 0 0 3 Z \
+M 8 0 a 8 8 0 1 1 0 16 A 8 8 0 0 1 8 0 Z \
+M 1.5 8 a 6.5 6.5 0 1 0 13 0 a 6.5 6.5 0 0 0 -13 0 Z";
+
+/// GitHub Octicon `star-fill` (16x16 viewBox).
+pub const GITHUB_STAR_PATH: &str = "F1 \
+M 8 0.25 a 0.75 0.75 0 0 1 0.673 0.418 l 1.882 3.815 l 4.21 0.612 a 0.75 0.75 0 0 1 0.416 1.279 l -3.046 2.97 l 0.719 4.192 a 0.751 0.751 0 0 1 -1.088 0.791 L 8 12.347 l -3.766 1.98 a 0.75 0.75 0 0 1 -1.088 -0.79 l 0.72 -4.194 L 0.818 6.374 a 0.75 0.75 0 0 1 0.416 -1.28 l 4.21 -0.611 L 7.327 0.668 A 0.75 0.75 0 0 1 8 0.25 Z";
+
+/// Kick iconic block-pixel `K` mark (24x24 viewBox, exact 8x9 unit geometry).
+pub const KICK_PATH: &str = "F1 \
+M2 0.75 H9.5 V5.75 H12 V3.25 H14.5 V0.75 H22 \
+V8.25 H19.5 V10.75 H17 V13.25 H19.5 V15.75 H22 \
+V23.25 H14.5 V20.75 H12 V18.25 H9.5 V23.25 H2 Z";
+
 /// Exact `StreamGeometry` path data from `Design/Icons/Brand.xaml`.
 pub fn brand_path_data(provider_id: &str) -> Option<&'static str> {
     match provider_id {
+        "kick" => Some(KICK_PATH),
         "aiusage_claude" => Some(
             "F1 m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z",
         ),
@@ -67,6 +93,136 @@ pub fn brand_path_data(provider_id: &str) -> Option<&'static str> {
         "dev_leetcode" => Some(
             "F1 M13.4 1L5.1 9.2C2.1 12.2 2.1 16.9 5.1 19.9L7.3 22.1C9.8 24.6 13.9 24.6 16.4 22.1L19 19.5L16.8 17.3L14.2 19.9C12.9 21.2 10.8 21.2 9.5 19.9L7.3 17.7C5.5 15.9 5.5 13.2 7.3 11.4L9.1 9.6C11 7.8 13 7.9 14.6 9.4L17.1 11.9L19.3 9.7L16.8 7.2C15.4 5.8 13.6 5 11.7 5.1L15.6 3.2Z M10.5 13H22V16H10.5Z",
         ),
+        "dev_plausible" => Some(
+            "F0 M4 21V9.5C4 5.36 7.36 2 11.5 2H13.5C17.64 2 21 5.36 21 9.5C21 13.64 17.64 17 13.5 17H9V21H4Z M9 12.5H13.2C14.86 12.5 16.2 11.16 16.2 9.5C16.2 7.84 14.86 6.5 13.2 6.5H11.5C10.12 6.5 9 7.62 9 9V12.5Z",
+        ),
+        "dev_datafast" => Some(
+            "F1 M3 15.5C3 14.67 3.67 14 4.5 14H7.5C8.33 14 9 14.67 9 15.5V21H3V15.5Z M10 10.5C10 9.67 10.67 9 11.5 9H14.5C15.33 9 16 9.67 16 10.5V21H10V10.5Z M17 4.5C17 3.67 17.67 3 18.5 3H20.5C21.33 3 22 3.67 22 4.5V21H17V4.5Z M3.5 10.2L12.8 3.2L11.6 7.1L15.2 6.3L6.2 12.8L7.4 9.1L3.5 10.2Z",
+        ),
+        "dev_dub" => Some(
+            "F1 M9.5 6H7C3.69 6 1 8.69 1 12C1 15.31 3.69 18 7 18H9.5V15H7C5.34 15 4 13.66 4 12C4 10.34 5.34 9 7 9H9.5V6Z M14.5 6H17C20.31 6 23 8.69 23 12C23 15.31 20.31 18 17 18H14.5V15H17C18.66 15 20 13.66 20 12C20 10.34 18.66 9 17 9H14.5V6Z M7.5 10.5H16.5V13.5H7.5V10.5Z",
+        ),
+        "social_youtube" => Some(
+            "F0 M23.5 6.2a 3.02 3.02 0 0 0 -2.12 -2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A 3.02 3.02 0 0 0 .5 6.2C0 8.07 0 12 0 12s0 3.93.5 5.81a 3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a 3.02 3.02 0 0 0 2.12 -2.14C24 15.93 24 12 24 12s0-3.93-.5-5.81ZM9.55 15.57V8.43L15.82 12l-6.27 3.57Z",
+        ),
+        "fin_total_revenue" => Some(
+            "F1 M3 18.5V14.5H6.5V18.5H3Z M9 18.5V11H12.5V18.5H9Z M15 18.5V7.5H18.5V18.5H15Z M2 20H22V22H2V20Z M4 10.5L10 6.5L14 8.5L20 3.5V7H22V1.5H16.5V3.5H18.6L13.7 6.8L9.8 4.8L3 9.2L4 10.5Z",
+        ),
+        "fin_stripe" => Some(
+            "F1 M13.976 9.15c-2.172-.806-3.356-1.426-3.356-2.409 0-.831.683-1.305 1.901-1.305 2.227 0 4.515.858 6.09 1.631l.89-5.494C18.252.975 15.697 0 12.165 0 9.667 0 7.589.654 6.104 1.872 4.56 3.147 3.757 4.992 3.757 7.218c0 4.039 2.467 5.76 6.476 7.219 2.585.92 3.445 1.574 3.445 2.583 0 .98-.84 1.545-2.354 1.545-1.875 0-4.965-.921-6.99-2.109l-.9 5.555C5.175 22.99 8.385 24 11.714 24c2.641 0 4.843-.624 6.328-1.813 1.664-1.305 2.525-3.236 2.525-5.732 0-4.128-2.524-5.851-6.591-7.305Z",
+        ),
+        "fin_polar" => Some(
+            "F0 M12 1A11 11 0 1 0 12 23A11 11 0 1 0 12 1Z M12 4.5A7.5 7.5 0 1 1 12 19.5A7.5 7.5 0 1 1 12 4.5Z M12 6.5L13.6 10.4L17.5 12L13.6 13.6L12 17.5L10.4 13.6L6.5 12L10.4 10.4Z",
+        ),
+        "fin_lemon_squeezy" => Some(
+            "F1 M18.8 5.2C15.8 2.2 10.5 2.4 6.8 6.1C3.1 9.8 2.9 15.1 5.9 18.1C8.9 21.1 14.2 20.9 17.9 17.2C21.6 13.5 21.8 8.2 18.8 5.2ZM16.4 15.7C13.7 18.4 9.7 18.7 7.4 16.4C5.1 14.1 5.4 10.1 8.1 7.4C10.8 4.7 14.8 4.4 17.1 6.7C19.4 9 19.1 13 16.4 15.7ZM19.5 3.5L22 2L20.5 4.5L19.5 3.5ZM2 22L4.5 19.5L3.5 18.5L2 22Z",
+        ),
+        "fin_paddle" => Some(
+            "F0 M5 2H14.5C18.64 2 22 5.36 22 9.5C22 13.64 18.64 17 14.5 17H9.5V22H5V2ZM9.5 6.5V12.5H14.3C16.07 12.5 17.5 11.16 17.5 9.5C17.5 7.84 16.07 6.5 14.3 6.5H9.5Z",
+        ),
+        "fin_gumroad" => Some(
+            "F0 M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12V10.5H12V14.5H17.3C16.6 16.55 14.55 18 12 18C8.69 18 6 15.31 6 12C6 8.69 8.69 6 12 6C13.66 6 15.16 6.67 16.24 7.76L19.07 4.93C17.26 3.12 14.76 2 12 2Z",
+        ),
+        "fin_dodo" => Some(
+            "F0 M4 3H13C18.52 3 22 6.8 22 12C22 17.2 18.52 21 13 21H4V3ZM8.5 7V17H12.8C15.9 17 17.5 15.05 17.5 12C17.5 8.95 15.9 7 12.8 7H8.5Z",
+        ),
+        "fin_shopify" => Some(
+            "F0 M18.8 6.2L17.4 6.1C17.1 3.7 15.2 2 12.8 2C10.9 2 9.4 3.1 8.7 4.7L6.3 5.4L4 21.5L16.8 23L20.8 21.8L18.8 6.2ZM12.8 3.9C14.1 3.9 15.1 4.8 15.4 6L10.3 5.6C10.8 4.6 11.7 3.9 12.8 3.9ZM11.9 18.2C10.5 18.2 9.3 17.7 8.5 17L9.3 15.1C10 15.6 10.9 16 11.8 16C12.7 16 13.3 15.6 13.3 15C13.3 14.3 12.7 14 11.5 13.5C9.8 12.9 8.8 12 8.8 10.4C8.8 8.7 10.2 7.5 12.3 7.5C13.4 7.5 14.3 7.8 15 8.2L14.2 10.1C13.6 9.8 12.9 9.5 12.2 9.5C11.4 9.5 11 9.9 11 10.4C11 11 11.6 11.3 12.8 11.8C14.5 12.4 15.5 13.3 15.5 14.9C15.5 16.9 14.1 18.2 11.9 18.2Z",
+        ),
+        _ => None,
+    }
+}
+
+/// Vector silhouette (24x24 viewBox) for supported Crypto widget assets.
+#[must_use]
+pub fn crypto_brand_path(symbol: &str) -> Option<&'static str> {
+    match symbol.trim().to_ascii_uppercase().as_str() {
+        // Bitcoin (B with vertical strokes)
+        "BTC" => Some(
+            "F0 M9 2H11V4.5H13V2H15V4.6C17.4 5.1 19 6.7 19 9C19 10.6 18.1 11.9 16.7 12.6C18.5 13.3 19.6 14.8 19.6 16.7C19.6 19.3 17.7 21 15 21.4V23.5H13V21.5H11V23.5H9V21.5H6V19H8V5H6V2.5H9V2Z M11 7V11.2H14C15.2 11.2 16 10.4 16 9.1C16 7.8 15.2 7 14 7H11Z M11 13.6V18.8H14.5C15.9 18.8 16.7 17.9 16.7 16.2C16.7 14.5 15.9 13.6 14.5 13.6H11Z",
+        ),
+        // Ethereum (diamond)
+        "ETH" => Some(
+            "F1 M12 1.5L5.2 12.4L12 16.4L18.8 12.4L12 1.5Z M5.2 13.9L12 22.5L18.8 13.9L12 17.9L5.2 13.9Z",
+        ),
+        // Solana (three slanted bars)
+        "SOL" => Some(
+            "F1 M5.2 6.5L7.4 4.3H20.5L18.3 6.5H5.2Z M3.5 13.1L5.7 10.9H18.8L16.6 13.1H3.5Z M5.2 19.7L7.4 17.5H20.5L18.3 19.7H5.2Z",
+        ),
+        // XRP (crossing arcs)
+        "XRP" => Some(
+            "F1 M3.5 4H7L12 9.4L17 4H20.5L14.2 10.8C13 12.1 11 12.1 9.8 10.8L3.5 4Z M3.5 20H7L12 14.6L17 20H20.5L14.2 13.2C13 11.9 11 11.9 9.8 13.2L3.5 20Z",
+        ),
+        // Cardano (starburst dot cluster)
+        "ADA" => Some(
+            "F1 M12 8.8A3.2 3.2 0 1 0 12 15.2A3.2 3.2 0 1 0 12 8.8Z M12 2A1.7 1.7 0 1 0 12 5.4A1.7 1.7 0 1 0 12 2Z M12 18.6A1.7 1.7 0 1 0 12 22A1.7 1.7 0 1 0 12 18.6Z M3.5 6.8A1.7 1.7 0 1 0 3.5 10.2A1.7 1.7 0 1 0 3.5 6.8Z M20.5 6.8A1.7 1.7 0 1 0 20.5 10.2A1.7 1.7 0 1 0 20.5 6.8Z M3.5 13.8A1.7 1.7 0 1 0 3.5 17.2A1.7 1.7 0 1 0 3.5 13.8Z M20.5 13.8A1.7 1.7 0 1 0 20.5 17.2A1.7 1.7 0 1 0 20.5 13.8Z",
+        ),
+        // Dogecoin (D with horizontal bar)
+        "DOGE" => Some(
+            "F0 M6 4H12.8C17.4 4 20.5 7.2 20.5 12C20.5 16.8 17.4 20 12.8 20H6V13.5H4V10.5H6V4Z M9.2 7V10.5H13.5V13.5H9.2V17H12.6C15.5 17 17.2 15.1 17.2 12C17.2 8.9 15.5 7 12.6 7H9.2Z",
+        ),
+        _ => None,
+    }
+}
+
+/// Brand accent color for supported Crypto widget assets.
+#[must_use]
+pub fn crypto_brand_color(symbol: &str) -> Option<Rgb> {
+    match symbol.trim().to_ascii_uppercase().as_str() {
+        "BTC" => Some((0xf7, 0x93, 0x1a)),
+        "ETH" => Some((0x62, 0x7e, 0xea)),
+        "SOL" => Some((0x14, 0xf1, 0x95)),
+        "XRP" => Some((0x00, 0xaa, 0xe4)),
+        "ADA" => Some((0x3b, 0x82, 0xf6)),
+        "DOGE" => Some((0xe1, 0xb3, 0x3b)),
+        _ => None,
+    }
+}
+
+/// Vector silhouette (24x24 viewBox) for well-known public stock tickers.
+#[must_use]
+pub fn stock_brand_path(symbol: &str) -> Option<&'static str> {
+    match symbol.trim().to_ascii_uppercase().as_str() {
+        "AAPL" => Some(
+            "F1 M16.4 12.7C16.4 10.2 18.4 8.9 18.5 8.8C17.3 7.1 15.5 6.8 14.9 6.8C13.4 6.6 11.9 7.7 11.1 7.7C10.3 7.7 9.1 6.8 7.8 6.8C6.1 6.8 4.5 7.8 3.7 9.3C1.9 12.4 3.2 17 4.9 19.5C5.8 20.7 6.8 22.1 8.1 22C9.4 21.9 9.9 21.2 11.4 21.2C12.9 21.2 13.4 22 14.7 22C16.1 22 17 20.8 17.8 19.5C18.8 18.1 19.2 16.7 19.2 16.6C19.2 16.5 16.4 15.5 16.4 12.7Z M14 5.1C14.7 4.2 15.2 3 15 1.8C14 1.9 12.7 2.5 12 3.4C11.4 4.1 10.8 5.4 11 6.5C12.1 6.6 13.3 6 14 5.1Z",
+        ),
+        "MSFT" => Some(
+            "F1 M3 3H11.2V11.2H3V3Z M12.8 3H21V11.2H12.8V3Z M3 12.8H11.2V21H3V12.8Z M12.8 12.8H21V21H12.8V12.8Z",
+        ),
+        "NVDA" => Some(
+            "F0 M2 12C4.5 7.8 8.3 5.5 12.6 5.5C16.7 5.5 19.9 7.7 22 11.2C19.6 15.6 15.9 18.5 11.5 18.5C7.3 18.5 4.1 16.1 2 12Z M5.6 12C7.3 14.7 9.5 16 12.1 16C14.9 16 17.2 14.2 18.7 11.4C17.1 9.2 14.9 8 12.3 8C9.6 8 7.3 9.4 5.6 12Z M12.2 10A2 2 0 1 0 12.2 14A2 2 0 1 0 12.2 10Z",
+        ),
+        "GOOGL" | "GOOG" => Some(
+            "F1 M12.2 10.2V14.2H17.8C17.5 16 15.8 18.5 12.2 18.5C8.9 18.5 6.2 15.7 6.2 12C6.2 8.3 8.9 5.5 12.2 5.5C14.1 5.5 15.4 6.3 16.1 7L18.9 4.3C17.1 2.7 14.9 1.8 12.2 1.8C6.6 1.8 2 6.4 2 12C2 17.6 6.6 22.2 12.2 22.2C18.1 22.2 22 18 22 12.2C22 11.5 21.9 10.8 21.8 10.2H12.2Z",
+        ),
+        "TSLA" => Some(
+            "F1 M3 5.5C7.5 4.1 16.5 4.1 21 5.5L20 7.4C16.8 6.4 14.2 6.3 12 7.5C9.8 6.3 7.2 6.4 4 7.4L3 5.5Z M9.5 8.8H14.5L12 21L9.5 8.8Z",
+        ),
+        "AMD" => Some("F1 M4 4H20V20L15.2 15.2V8.8H8.8L4 4Z M4 14L8.8 9.2V15.2H14.8L10 20H4V14Z"),
+        "NFLX" => Some("F1 M6 2H10.2L14 13.6V2H18V22H13.8L10 10.4V22H6V2Z"),
+        "META" => Some(
+            "F0 M6.8 6C3.9 6 2 8.7 2 12.4C2 15.9 3.7 18 6.3 18C8.3 18 9.7 16.7 11.4 13.9L12 12.9L12.6 13.9C14.3 16.7 15.7 18 17.7 18C20.3 18 22 15.9 22 12.4C22 8.7 20.1 6 17.2 6C15.1 6 13.6 7.5 12 10.1C10.4 7.5 8.9 6 6.8 6Z M6.7 8.8C7.9 8.8 8.9 9.8 10.2 12C8.9 14.2 7.8 15.2 6.5 15.2C5.4 15.2 4.7 14.1 4.7 12.3C4.7 10.2 5.5 8.8 6.7 8.8Z M17.3 8.8C18.5 8.8 19.3 10.2 19.3 12.3C19.3 14.1 18.6 15.2 17.5 15.2C16.2 15.2 15.1 14.2 13.8 12C15.1 9.8 16.1 8.8 17.3 8.8Z",
+        ),
+        "AMZN" => Some(
+            "F1 M3.5 16.2C7.8 19.3 13.8 19.8 18.8 17.6L19.6 19.1C14.1 21.8 7.2 21.2 2.4 17.6L3.5 16.2Z M17.8 15.2L21.8 16.3L20.5 20.2L18.8 19.5L19.5 17.4L17.3 16.8L17.8 15.2Z M12.4 5.5C9.4 5.5 7.4 7.1 7.1 9.4H10C10.2 8.4 11 7.8 12.2 7.8C13.5 7.8 14.2 8.5 14.2 9.6V10.1H11.5C8.5 10.1 6.8 11.4 6.8 13.6C6.8 15.6 8.3 16.9 10.5 16.9C12.2 16.9 13.4 16.2 14.3 15.1L14.6 16.6H17.2V9.8C17.2 7 15.4 5.5 12.4 5.5Z",
+        ),
+        _ => None,
+    }
+}
+
+/// Brand accent color for well-known public stock tickers.
+#[must_use]
+pub fn stock_brand_color(symbol: &str) -> Option<Rgb> {
+    match symbol.trim().to_ascii_uppercase().as_str() {
+        "AAPL" => Some((0xe2, 0xe8, 0xf0)),
+        "MSFT" => Some((0x38, 0xbd, 0xf8)),
+        "NVDA" => Some((0x76, 0xb9, 0x00)),
+        "GOOGL" | "GOOG" => Some((0x42, 0x85, 0xf4)),
+        "TSLA" => Some((0xe3, 0x19, 0x37)),
+        "AMD" => Some((0xed, 0x1c, 0x24)),
+        "NFLX" => Some((0xe5, 0x09, 0x14)),
+        "META" => Some((0x06, 0x68, 0xe1)),
+        "AMZN" => Some((0xff, 0x99, 0x00)),
         _ => None,
     }
 }
@@ -441,6 +597,92 @@ unsafe fn build_path_geometry(factory: &ID2D1Factory1, data: &str) -> Result<ID2
     }
 }
 
+unsafe fn build_outline_geometry(factory: &ID2D1Factory1, data: &str) -> Result<ID2D1PathGeometry> {
+    let (_, ops, consumed) = parse_stream_geometry(data);
+    if consumed != data.len() || ops.is_empty() {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    unsafe {
+        let geometry = factory.CreatePathGeometry()?;
+        let sink = geometry.Open()?;
+        let mut figure_open = false;
+        for op in ops {
+            match op {
+                PathOp::MoveTo(x, y) => {
+                    if figure_open {
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    }
+                    sink.BeginFigure(Vector2 { X: x, Y: y }, D2D1_FIGURE_BEGIN_HOLLOW);
+                    figure_open = true;
+                }
+                PathOp::LineTo(x, y) => {
+                    if figure_open {
+                        sink.AddLine(Vector2 { X: x, Y: y });
+                    }
+                }
+                PathOp::CubicTo(x1, y1, x2, y2, x, y) => {
+                    if figure_open {
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: Vector2 { X: x1, Y: y1 },
+                            point2: Vector2 { X: x2, Y: y2 },
+                            point3: Vector2 { X: x, Y: y },
+                        });
+                    }
+                }
+                PathOp::QuadTo(x1, y1, x, y) => {
+                    if figure_open {
+                        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                            point1: Vector2 { X: x1, Y: y1 },
+                            point2: Vector2 { X: x, Y: y },
+                        });
+                    }
+                }
+                PathOp::ArcTo {
+                    rx,
+                    ry,
+                    rot,
+                    large,
+                    sweep,
+                    x,
+                    y,
+                } => {
+                    if figure_open {
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: Vector2 { X: x, Y: y },
+                            size: D2D_SIZE_F {
+                                width: rx,
+                                height: ry,
+                            },
+                            rotationAngle: rot,
+                            sweepDirection: if sweep {
+                                D2D1_SWEEP_DIRECTION_CLOCKWISE
+                            } else {
+                                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                            },
+                            arcSize: if large {
+                                D2D1_ARC_SIZE_LARGE
+                            } else {
+                                D2D1_ARC_SIZE_SMALL
+                            },
+                        });
+                    }
+                }
+                PathOp::Close => {
+                    if figure_open {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        figure_open = false;
+                    }
+                }
+            }
+        }
+        if figure_open {
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink.Close()?;
+        Ok(geometry.into())
+    }
+}
+
 /// Draws the exact `Brand.xaml` vector silhouette uniformly centered inside `dest`.
 pub unsafe fn draw_brand_logo(
     factory: &ID2D1Factory1,
@@ -511,6 +753,99 @@ pub unsafe fn draw_path_data_logo(
         dc.FillGeometry(&geom, &brush, None);
         Ok(())
     }
+}
+
+/// Draws an open Lucide-style outline path with a caller-owned Direct2D stroke style.
+pub unsafe fn draw_path_data_stroke(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1DeviceContext,
+    data: &str,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    stroke_style: &ID2D1StrokeStyle,
+    scale_factor: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_outline_geometry(factory, data)?;
+        let bounds = geometry.GetBounds(None)?;
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        // Figma's vertical cards place standard 24-unit Lucide vectors in an 18 DIP slot.
+        let scale = (dw.min(dh) / 18.0) * scale_factor;
+        let tx = (dest.left + dest.right) * 0.5 - (bounds.left + bounds.right) * scale * 0.5;
+        let ty = (dest.top + dest.bottom) * 0.5 - (bounds.top + bounds.bottom) * scale * 0.5;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: 1.0,
+            },
+            None,
+        )?;
+        dc.DrawGeometry(&geometry, &brush, 2.0, Some(stroke_style));
+    }
+    Ok(())
+}
+
+/// Draws a scaled filled Lucide silhouette in an 18 DIP icon slot.
+pub unsafe fn draw_path_data_fill_scaled(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1DeviceContext,
+    data: &str,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    alpha: f32,
+    scale_factor: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_path_geometry(factory, data)?;
+        let bounds = geometry.GetBounds(None)?;
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        let scale = (dw.min(dh) / 18.0) * scale_factor;
+        let tx = (dest.left + dest.right) * 0.5 - (bounds.left + bounds.right) * scale * 0.5;
+        let ty = (dest.top + dest.bottom) * 0.5 - (bounds.top + bounds.bottom) * scale * 0.5;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: alpha.clamp(0.0, 1.0),
+            },
+            None,
+        )?;
+        dc.FillGeometry(&geometry, &brush, None);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

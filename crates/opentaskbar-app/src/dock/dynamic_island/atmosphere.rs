@@ -17,19 +17,27 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
     D2D1_COLOR_SPACE_SRGB, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    ID2D1DeviceContext, ID2D1GradientStopCollection1, ID2D1PathGeometry,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, ID2D1Device,
+    ID2D1DeviceContext, ID2D1GradientStopCollection1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use super::builtin_atmosphere::{
+    AudioMood, BatteryMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase, FocusMood,
+    NetworkMood, StorageMood, ThermalLoad, TimerMood, builtin_palette,
+};
 use crate::design::Rgb;
 use crate::dock::dcomp::DcompEngine;
-use crate::widgets::WeatherKind;
 use crate::widgets::media_ambient::AmbientPalette;
+pub use crate::widgets::telemetry::MarketTrend;
+use crate::widgets::{
+    CaffeineMood, WeatherKind, ai_provider_color_for_theme, telemetry::FinanceWidget,
+};
 
-/// Active atmospheric scene behind the Dynamic Island Weather, Clock or Prayer page.
+/// Active atmospheric scene behind the Dynamic Island Weather, Clock, Prayer or Privacy page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtmosphereScene {
     Weather {
@@ -44,15 +52,35 @@ pub enum AtmosphereScene {
     Prayer {
         period: crate::widgets::telemetry::PrayerPeriod,
     },
+    /// Static Keep Awake espresso sky: like Prayer, drawn once per (mood, size, theme).
+    Caffeine {
+        mood: CaffeineMood,
+    },
+    /// Static four-mood calendar schedule backdrop: single-draw cached surface with zero idle
+    /// timer ticks or per-frame redraws.
+    Calendar {
+        mood: crate::widgets::telemetry::CalendarMood,
+    },
+    /// Static studio-hardware privacy guard backdrop: drawn once per `(mood, size, theme)`
+    /// and reused with zero idle animation timer burn.
+    Privacy {
+        mood: crate::widgets::telemetry::PrivacyMood,
+    },
 }
 
 impl AtmosphereScene {
     /// Whether the scene needs the periodic animation timer and per-frame redraws.
-    /// Weather and Clock keep their existing animation; Prayer is a still sky that is
-    /// drawn once per (period, size, theme) and then reused, so it must never arm the
-    /// atmosphere timer or burn idle GPU/CPU on redraws.
+    /// Weather and Clock keep their existing animation; Prayer, Caffeine, Calendar and Privacy
+    /// are static scenes drawn once per (state, size, theme) and reused so they never burn idle
+    /// GPU/CPU on redraws.
     pub fn is_animated(&self) -> bool {
-        !matches!(self, AtmosphereScene::Prayer { .. })
+        !matches!(
+            self,
+            AtmosphereScene::Prayer { .. }
+                | AtmosphereScene::Caffeine { .. }
+                | AtmosphereScene::Calendar { .. }
+                | AtmosphereScene::Privacy { .. }
+        )
     }
 }
 
@@ -70,11 +98,155 @@ impl SkyTime {
     }
 }
 
+/// State-reactive Developer-widget scene. The live reading picks the wash and the header
+/// motif, so an idle contribution day, a flat star week or an empty pull-request queue each
+/// get their own calibrated (dimmer) surface instead of the active one.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DevAtmosphereKind {
+    GitHubActivity { active_today: bool },
+    GitHubStars { rising: bool },
+    GitHubPrIssues { has_open: bool },
+    LeetCode { active_today: bool },
+    Linear,
+    Resend,
+    Supabase,
+}
+
+impl DevAtmosphereKind {
+    /// Whether the scene carries live activity, so wash and motif stay at full strength.
+    pub const fn is_active(self) -> bool {
+        match self {
+            Self::GitHubActivity { active_today } | Self::LeetCode { active_today } => active_today,
+            Self::GitHubStars { rising } => rising,
+            Self::GitHubPrIssues { has_open } => has_open,
+            Self::Linear | Self::Resend | Self::Supabase => true,
+        }
+    }
+}
+
+/// Brand family and activity state of one developer analytics widget header.
+///
+/// The `live_active`/`has_clicks` flag selects between the lit brand wash and the
+/// calmer idle wash, so a header reflects cached telemetry without extra polling.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum AnalyticsAtmosphereKind {
+    /// Plausible visitor telemetry: royal indigo-violet while visits are live.
+    Plausible { live_active: bool },
+    /// DataFast conversion telemetry: emerald-cyan funnel.
+    DataFast { live_active: bool },
+    /// Dub link intelligence: obsidian electric violet.
+    Dub { has_clicks: bool },
+}
+
+impl AnalyticsAtmosphereKind {
+    /// Maps a provider id plus its activity flag onto the header state.
+    /// `None` for every widget id that is not one of the three analytics providers.
+    pub fn for_provider(provider_id: &str, active: bool) -> Option<Self> {
+        match crate::widgets::telemetry::canonical_analytics_provider_id(provider_id)? {
+            "dev_plausible" => Some(Self::Plausible {
+                live_active: active,
+            }),
+            "dev_datafast" => Some(Self::DataFast {
+                live_active: active,
+            }),
+            "dev_dub" => Some(Self::Dub { has_clicks: active }),
+            _ => None,
+        }
+    }
+
+    /// Header state for one provider backed by its cached snapshot.
+    pub fn for_snapshot(
+        provider_id: &str,
+        snap: &crate::widgets::telemetry::AnalyticsSnapshot,
+    ) -> Option<Self> {
+        Self::for_provider(
+            provider_id,
+            crate::widgets::telemetry::analytics_snapshot_is_active(snap),
+        )
+    }
+
+    /// Whether the header paints its lit wash instead of the calm idle wash.
+    pub const fn is_active(self) -> bool {
+        match self {
+            Self::Plausible { live_active } | Self::DataFast { live_active } => live_active,
+            Self::Dub { has_clicks } => has_clicks,
+        }
+    }
+
+    /// Brand accent for chip rims, the header specular line, the flyout badge and
+    /// the perimeter of the bespoke geometric motif.
+    pub fn accent(self, dark: bool) -> Rgb {
+        analytics_wash(self, dark).1
+    }
+
+    /// Segoe Fluent Icons badge glyph shown in the header well; one per brand and
+    /// identical to the glyph of the matching Settings widget card.
+    pub const fn glyph(self) -> u16 {
+        match self {
+            Self::Plausible { .. } => 0xE9D2,
+            Self::DataFast { .. } => 0xE945,
+            Self::Dub { .. } => 0xE71B,
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SurfaceAtmosphere {
     Prayer(crate::widgets::telemetry::PrayerPeriod),
+    Privacy(crate::widgets::telemetry::PrivacyMood),
     Clock(SkyTime),
     Weather(WeatherKind, SkyTime),
+    WorldClock {
+        active_is_night: bool,
+        hour_bucket: u8,
+    },
+    /// Keep Awake espresso atmosphere: a static, single-draw cached surface.
+    Caffeine(CaffeineMood),
+    Audio(AudioMood),
+    Network(NetworkMood),
+    Storage(StorageMood),
+    Focus(FocusMood),
+    Stopwatch(TimerMood),
+    Countdown(CountdownMood),
+    DayProgress(DayArcPhase),
+    ControlCenter {
+        night_light: bool,
+        focus: bool,
+    },
+    Battery(BatteryMood),
+    Bluetooth(BluetoothMood),
+    Thermal(ThermalLoad),
+    Brightness(BrightnessMood),
+    Developer(DevAtmosphereKind),
+    Finance {
+        brand: FinanceWidget,
+        mood: FinanceMomentum,
+    },
+    /// Static analytics brand header: a single-draw wash plus a bespoke vector motif,
+    /// with no particles, timer ticks or per-frame redraws.
+    Analytics(AnalyticsAtmosphereKind),
+    Market(MarketTrend),
+    /// Site Uptime Monitor wash: radar-emerald (all up), amber warning (degraded),
+    /// crimson incident beacon (down) or a quiet charcoal-teal standby (idle).
+    Uptime(crate::widgets::telemetry::UptimeMood),
+    /// Eyedropper Color Picker wash that morphs to the exact last picked color.
+    ColorSwatch {
+        rgb: (u8, u8, u8),
+    },
+    Calendar(crate::widgets::telemetry::CalendarMood),
+    /// Broadcast-reactive Kick wash: neon-green forest canopy while any configured
+    /// channel is live, quiet slate standby when all channels are offline.
+    KickLive {
+        live_count: u16,
+    },
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum FinanceMomentum {
+    Growing,
+    Steady,
+    Declining,
+    Setup,
 }
 
 impl SurfaceAtmosphere {
@@ -100,10 +272,38 @@ impl SurfaceAtmosphere {
 
     pub const GLASS_BASE_ALPHA: f32 = 0.78;
 
+    /// Opacity of the flyout header wash layer over the surface behind it. Paint and
+    /// the contrast tests composite the same value, so AA ink stays AA in every theme.
+    pub const fn header_wash_alpha(dark: bool) -> f32 {
+        if dark { 0.42 } else { 0.26 }
+    }
+
+    /// Height of the header wash band in DIPs. Analytics bands stop below the title
+    /// rows so the metric blocks sit on the clean flyout surface.
+    pub const fn header_band_dips(self) -> f32 {
+        match self {
+            Self::Analytics(_) => 72.0,
+            _ => 150.0,
+        }
+    }
+
     pub fn palette(self, dark: bool) -> AmbientPalette {
         let mut sky = match self {
             Self::Prayer(period) => return prayer_ambient_palette(period, dark),
+            Self::Caffeine(mood) => return caffeine_ambient_palette(mood, dark),
+            Self::Developer(kind) => return developer_ambient_palette(kind, dark),
+            Self::Finance { brand, mood } => return finance_palette(brand, mood, dark),
+            Self::Analytics(kind) => return analytics_ambient_palette(kind, dark),
+            Self::Calendar(mood) => return calendar_ambient_palette(mood, dark),
+            Self::Privacy(mood) => return privacy_ambient_palette(mood, dark),
+            Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
+            Self::ColorSwatch { rgb } => {
+                // The entire wash morphs to the exact picked color; the derived
+                // stops already preserve AA ink contrast in both themes.
+                return crate::widgets::color_math::swatch_ambient_palette(rgb, dark);
+            }
+            Self::Uptime(mood) => uptime_ambient_palette(mood),
             Self::Weather(kind, time) => {
                 let mut sky = weather_ambient_palette(kind, time.minutes());
                 if kind != WeatherKind::Clear {
@@ -113,6 +313,17 @@ impl SurfaceAtmosphere {
                     }
                 }
                 sky
+            }
+            Self::WorldClock {
+                active_is_night,
+                hour_bucket,
+            } => world_clock_ambient_palette(active_is_night, hour_bucket),
+            Self::Market(trend) => market_ambient_palette(trend),
+            builtin => {
+                if let Some(colors) = builtin.builtin_colors() {
+                    return builtin_palette(colors, dark);
+                }
+                clock_sky_palette(0)
             }
         };
         // Preserve hue and the optical accent while keeping every stop on the
@@ -127,11 +338,53 @@ impl SurfaceAtmosphere {
     }
 }
 
+fn finance_palette(brand: FinanceWidget, mood: FinanceMomentum, dark: bool) -> AmbientPalette {
+    let brand = ai_provider_color_for_theme(brand.id(), dark);
+    let (base, wash, growing, declining, muted) = if dark {
+        (
+            (16, 20, 29),
+            (31, 36, 48),
+            (112, 239, 182),
+            (255, 155, 122),
+            (155, 166, 186),
+        )
+    } else {
+        (
+            (250, 250, 253),
+            (237, 241, 247),
+            (0, 107, 72),
+            (154, 63, 36),
+            (85, 99, 122),
+        )
+    };
+    let (momentum, weight) = match mood {
+        FinanceMomentum::Growing => (growing, 0.72),
+        FinanceMomentum::Steady => (brand, 0.0),
+        FinanceMomentum::Declining => (declining, 0.78),
+        FinanceMomentum::Setup => (muted, 0.82),
+    };
+    let rim = lerp_rgb(brand, momentum, weight);
+    let intensity = if mood == FinanceMomentum::Setup {
+        0.10
+    } else {
+        0.22
+    };
+    AmbientPalette {
+        colors: [
+            base,
+            lerp_rgb(wash, brand, intensity),
+            lerp_rgb(wash, rim, intensity * 1.4),
+        ],
+        accent: rim,
+        is_monochrome: false,
+    }
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(super) fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
     (
         lerp(f32::from(a.0), f32::from(b.0), t)
             .round()
@@ -156,6 +409,31 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 
 pub(crate) fn clear_weather_is_night(minutes_of_day: u32) -> bool {
     !(324..1212).contains(&(minutes_of_day % 1440))
+}
+
+/// Three-stop trading-floor mesh gradient palette for the Markets widget:
+/// - `Bullish`: deep emerald wash (`#063b2a -> #059669 -> #34d399`)
+/// - `Bearish`: deep burgundy-rose selloff wash (`#4c0d1c -> #be123c -> #fb7185`)
+/// - `Flat`: calm slate-gold equilibrium wash (`#1e293b -> #475569 -> #eab308`)
+#[must_use]
+pub fn market_ambient_palette(trend: MarketTrend) -> AmbientPalette {
+    match trend {
+        MarketTrend::Bullish => AmbientPalette {
+            colors: [(0x06, 0x3b, 0x2a), (0x05, 0x96, 0x69), (0x34, 0xd3, 0x99)],
+            accent: (0x34, 0xd3, 0x99),
+            is_monochrome: false,
+        },
+        MarketTrend::Bearish => AmbientPalette {
+            colors: [(0x4c, 0x0d, 0x1c), (0xbe, 0x12, 0x3c), (0xfb, 0x71, 0x85)],
+            accent: (0xfb, 0x71, 0x85),
+            is_monochrome: false,
+        },
+        MarketTrend::Flat => AmbientPalette {
+            colors: [(0x1e, 0x29, 0x3b), (0x47, 0x55, 0x69), (0xea, 0xb3, 0x08)],
+            accent: (0xea, 0xb3, 0x08),
+            is_monochrome: false,
+        },
+    }
 }
 
 /// Returns the 3-layer GPU mesh gradient palette for the Weather widget, adapting
@@ -192,6 +470,70 @@ pub fn weather_ambient_palette(kind: WeatherKind, minutes_of_day: u32) -> Ambien
         WeatherKind::Snow => AmbientPalette {
             colors: [(0x3b, 0x69, 0x98), (0x7a, 0xa2, 0xc4), (0x1e, 0x2f, 0x44)],
             accent: (0xba, 0xe6, 0xfd),
+            is_monochrome: false,
+        },
+    }
+}
+
+/// Approved three-stop sRGB wash for each `UptimeMood`, per the Site Uptime
+/// Monitor design spec. The shared dark/light normalization in
+/// [`SurfaceAtmosphere::palette`] adapts these to the active theme family while
+/// preserving AA ink contrast.
+#[must_use]
+pub fn uptime_ambient_palette(mood: crate::widgets::telemetry::UptimeMood) -> AmbientPalette {
+    use crate::widgets::telemetry::UptimeMood;
+    match mood {
+        UptimeMood::AllUp => AmbientPalette {
+            // Radar-emerald telemetry wash.
+            colors: [(0x06, 0x36, 0x2c), (0x0d, 0x94, 0x88), (0x34, 0xd3, 0x99)],
+            accent: (0x34, 0xd3, 0x99),
+            is_monochrome: false,
+        },
+        UptimeMood::Degraded => AmbientPalette {
+            // Amber-orange warning radar wash.
+            colors: [(0x4a, 0x28, 0x06), (0xd9, 0x77, 0x06), (0xfb, 0xbf, 0x24)],
+            accent: (0xfb, 0xbf, 0x24),
+            is_monochrome: false,
+        },
+        UptimeMood::Down => AmbientPalette {
+            // Crimson incident beacon wash.
+            colors: [(0x52, 0x0f, 0x19), (0xdc, 0x26, 0x26), (0xf8, 0x71, 0x71)],
+            accent: (0xf8, 0x71, 0x71),
+            is_monochrome: false,
+        },
+        UptimeMood::Idle => AmbientPalette {
+            // Quiet charcoal-teal standby wash.
+            colors: [(0x14, 0x1d, 0x21), (0x23, 0x33, 0x39), (0x2d, 0x44, 0x4c)],
+            accent: (0x5e, 0x84, 0x8f),
+            is_monochrome: false,
+        },
+    }
+}
+
+/// Broadcast-reactive palette for the Kick widget: deep neon-green forest canopy in
+/// dark mode / crisp mint wash with AA forest accent in light mode while any channel is
+/// live, and a quiet slate standby wash when offline.
+#[must_use]
+pub fn kick_ambient_palette(live_count: u16, dark_family: bool) -> AmbientPalette {
+    match (dark_family, live_count > 0) {
+        (true, true) => AmbientPalette {
+            colors: [(0x07, 0x1c, 0x10), (0x0f, 0x45, 0x1c), (0x1e, 0x7a, 0x2a)],
+            accent: (0x53, 0xfc, 0x18),
+            is_monochrome: false,
+        },
+        (true, false) => AmbientPalette {
+            colors: [(0x13, 0x17, 0x1d), (0x20, 0x27, 0x31), (0x33, 0x3e, 0x4c)],
+            accent: (0x94, 0xa3, 0xb8),
+            is_monochrome: false,
+        },
+        (false, true) => AmbientPalette {
+            colors: [(0xec, 0xfd, 0xf5), (0xd1, 0xfa, 0xe5), (0xbb, 0xf7, 0xd0)],
+            accent: (0x15, 0x80, 0x3d),
+            is_monochrome: false,
+        },
+        (false, false) => AmbientPalette {
+            colors: [(0xf1, 0xf5, 0xf9), (0xe2, 0xe8, 0xf0), (0xcb, 0xd5, 0xe1)],
+            accent: (0x47, 0x55, 0x69),
             is_monochrome: false,
         },
     }
@@ -265,6 +607,156 @@ pub fn clock_sky_palette(minutes_of_day: u32) -> AmbientPalette {
             lerp_rgb(pair.0.colors[2], pair.1.colors[2], t),
         ],
         accent: lerp_rgb(pair.0.accent, pair.1.accent, t),
+        is_monochrome: false,
+    }
+}
+
+/// Cartographic twilight globe palette for the World Clock widget.
+/// Daytime cities paint a warm horizon azure-gold wash (`#0c4a6e -> #0284c7 -> #f59e0b`);
+/// nighttime cities paint a deep indigo-violet meridian wash (`#13113c -> #312e81 -> #6366f1`),
+/// with subtle hour-bucket progression across morning, midday, dusk, and deep night.
+#[must_use]
+pub fn world_clock_ambient_palette(active_is_night: bool, hour_bucket: u8) -> AmbientPalette {
+    let hour = hour_bucket % 24;
+    if active_is_night {
+        let mut colors = [(0x13, 0x11, 0x3c), (0x31, 0x2e, 0x81), (0x63, 0x66, 0xf1)];
+        if (19..=22).contains(&hour) {
+            colors[2] = lerp_rgb(colors[2], (0x7c, 0x3a, 0xed), 0.14);
+        }
+        AmbientPalette {
+            colors,
+            accent: (0x81, 0x8c, 0xf8),
+            is_monochrome: false,
+        }
+    } else {
+        let mut colors = [(0x0c, 0x4a, 0x6e), (0x02, 0x84, 0xc7), (0xf5, 0x9e, 0x0b)];
+        if (6..=9).contains(&hour) {
+            colors[2] = lerp_rgb(colors[2], (0xfb, 0xbf, 0x24), 0.12);
+        } else if (16..=18).contains(&hour) {
+            colors[1] = lerp_rgb(colors[1], (0x03, 0x69, 0xa1), 0.18);
+        }
+        AmbientPalette {
+            colors,
+            accent: (0xf5, 0x9e, 0x0b),
+            is_monochrome: false,
+        }
+    }
+}
+
+/// Bespoke three-stop wash and accent for one [`DevAtmosphereKind`]. The dark family keeps
+/// the approved brand-dark stops verbatim; the light family lifts the same hues toward the
+/// paper tint so primary ink keeps AA contrast under the header wash.
+#[must_use]
+pub fn developer_ambient_palette(kind: DevAtmosphereKind, dark: bool) -> AmbientPalette {
+    use DevAtmosphereKind as Kind;
+    let (colors, accent): ([Rgb; 3], Rgb) = match kind {
+        // GitHub contribution matrix: emerald wash with a dim obsidian-slate nudge when
+        // the user has not contributed today.
+        Kind::GitHubActivity { active_today: true } => (
+            [(0x0a, 0x36, 0x22), (0x19, 0x6c, 0x2e), (0x46, 0xa7, 0x58)],
+            (0x7e, 0xe7, 0x9b),
+        ),
+        Kind::GitHubActivity {
+            active_today: false,
+        } => (
+            [(0x16, 0x1b, 0x22), (0x21, 0x26, 0x2d), (0x30, 0x36, 0x3d)],
+            (0x7d, 0x85, 0x90),
+        ),
+        // Stellar gold-indigo nebula while the star counts are still climbing.
+        Kind::GitHubStars { rising: true } => (
+            [(0x23, 0x1c, 0x42), (0x6d, 0x4c, 0x17), (0xfb, 0xbf, 0x24)],
+            (0xfb, 0xbf, 0x24),
+        ),
+        Kind::GitHubStars { rising: false } => (
+            [(0x18, 0x18, 0x38), (0x2f, 0x2b, 0x5e), (0x8b, 0x8f, 0xb8)],
+            (0xb4, 0xba, 0xd6),
+        ),
+        // Violet-indigo git graph: bright while the queue has open work.
+        Kind::GitHubPrIssues { has_open: true } => (
+            [(0x1e, 0x16, 0x42), (0x4c, 0x1d, 0x95), (0xa7, 0x8b, 0xfa)],
+            (0xa7, 0x8b, 0xfa),
+        ),
+        Kind::GitHubPrIssues { has_open: false } => (
+            [(0x1a, 0x1a, 0x2a), (0x2c, 0x2a, 0x4a), (0x6b, 0x6b, 0x8f)],
+            (0x9c, 0x9c, 0xc0),
+        ),
+        // Warm amber-obsidian forge.
+        Kind::LeetCode { active_today: true } => (
+            [(0x2e, 0x1c, 0x0a), (0x92, 0x40, 0x0e), (0xfb, 0xbf, 0x24)],
+            (0xff, 0xb8, 0x30),
+        ),
+        Kind::LeetCode {
+            active_today: false,
+        } => (
+            [(0x22, 0x1a, 0x12), (0x4a, 0x2e, 0x16), (0x9a, 0x74, 0x2c)],
+            (0xd8, 0xa5, 0x4a),
+        ),
+        Kind::Linear => (
+            [(0x19, 0x1a, 0x3d), (0x37, 0x30, 0xa3), (0x81, 0x8c, 0xf8)],
+            (0x81, 0x8c, 0xf8),
+        ),
+        Kind::Resend => (
+            [(0x0e, 0x24, 0x20), (0x11, 0x5e, 0x59), (0x2d, 0xd4, 0xbf)],
+            (0x2d, 0xd4, 0xbf),
+        ),
+        Kind::Supabase => (
+            [(0x09, 0x2e, 0x20), (0x05, 0x96, 0x69), (0x3e, 0xcf, 0x8e)],
+            (0x3e, 0xcf, 0x8e),
+        ),
+    };
+    if dark {
+        AmbientPalette {
+            colors,
+            accent,
+            is_monochrome: false,
+        }
+    } else {
+        AmbientPalette {
+            colors: colors.map(|stop| lerp_rgb(stop, (255, 252, 250), 0.74)),
+            accent: lerp_rgb(accent, (18, 22, 38), 0.34),
+            is_monochrome: false,
+        }
+    }
+}
+
+/// Espresso atmosphere for the Keep Awake widget, tuned per theme family.
+///
+/// Every stop keeps the surface ink ([`SurfaceAtmosphere::ink`]) at WCAG AA or better, so
+/// the luminous crema tones live in the accent (halo, steam, rim) instead of text plates.
+/// - Off: velvety midnight slate (dark) / cool porcelain (light), quiet slate accent.
+/// - Brewing (timed): dark roast melting into amber crema / sunlit cream-honey paper.
+/// - Overdrive (indefinite): obsidian mahogany into copper / warm apricot-copper paper.
+#[must_use]
+pub fn caffeine_ambient_palette(mood: CaffeineMood, dark_family: bool) -> AmbientPalette {
+    let (colors, accent) = match (mood, dark_family) {
+        (CaffeineMood::Off, true) => (
+            [(0x12, 0x16, 0x22), (0x1e, 0x26, 0x38), (0x33, 0x41, 0x55)],
+            (0x94, 0xa3, 0xb8),
+        ),
+        (CaffeineMood::Off, false) => (
+            [(0xee, 0xf2, 0xf7), (0xdc, 0xe4, 0xef), (0xcb, 0xd5, 0xe1)],
+            (0x47, 0x55, 0x69),
+        ),
+        (CaffeineMood::ActiveTimed, true) => (
+            [(0x22, 0x11, 0x07), (0x7c, 0x38, 0x10), (0xa8, 0x50, 0x0a)],
+            (0xf5, 0x9e, 0x0b),
+        ),
+        (CaffeineMood::ActiveTimed, false) => (
+            [(0xff, 0xf8, 0xeb), (0xfd, 0xe9, 0xc0), (0xf9, 0xcf, 0x7d)],
+            (0xb4, 0x53, 0x09),
+        ),
+        (CaffeineMood::ActiveIndefinite, true) => (
+            [(0x20, 0x0c, 0x08), (0x9a, 0x34, 0x12), (0xb8, 0x3f, 0x0c)],
+            (0xfb, 0x92, 0x3c),
+        ),
+        (CaffeineMood::ActiveIndefinite, false) => (
+            [(0xff, 0xf3, 0xea), (0xfe, 0xdc, 0xbf), (0xfc, 0xbf, 0x8a)],
+            (0xc2, 0x41, 0x0c),
+        ),
+    };
+    AmbientPalette {
+        colors,
+        accent,
         is_monochrome: false,
     }
 }
@@ -350,6 +842,199 @@ pub fn prayer_ambient_palette(
     }
 }
 
+/// Three-stop brand wash plus accent for one analytics header state.
+///
+/// Dark stops are the deep brand plates the header name sits on; light stops are the
+/// hue-preserving paper lift that keeps the same family against light surfaces. The
+/// idle plates are the calmer, desaturated variants used while a widget has no cached
+/// activity, so state changes stay visible without changing the brand hue.
+fn analytics_wash(kind: AnalyticsAtmosphereKind, dark: bool) -> ([Rgb; 3], Rgb) {
+    use AnalyticsAtmosphereKind::{DataFast, Dub, Plausible};
+    match (kind, dark) {
+        (Plausible { live_active: true }, true) => (
+            [(0x17, 0x13, 0x3a), (0x4f, 0x46, 0xe5), (0x81, 0x8c, 0xf8)],
+            (0x81, 0x8c, 0xf8),
+        ),
+        (Plausible { live_active: false }, true) => (
+            [(0x16, 0x1a, 0x2e), (0x2b, 0x33, 0x5c), (0x4a, 0x55, 0x8f)],
+            (0x93, 0x9f, 0xdd),
+        ),
+        (Plausible { live_active: true }, false) => (
+            [(0xee, 0xf0, 0xff), (0xdf, 0xe3, 0xff), (0xc7, 0xd2, 0xfe)],
+            (0x4f, 0x46, 0xe5),
+        ),
+        (Plausible { live_active: false }, false) => (
+            [(0xf2, 0xf3, 0xf9), (0xe6, 0xe8, 0xf2), (0xd6, 0xdb, 0xea)],
+            (0x4c, 0x51, 0x7a),
+        ),
+        (DataFast { live_active: true }, true) => (
+            [(0x06, 0x2c, 0x2b), (0x0d, 0x94, 0x88), (0x34, 0xd3, 0x99)],
+            (0x34, 0xd3, 0x99),
+        ),
+        (DataFast { live_active: false }, true) => (
+            [(0x0c, 0x22, 0x22), (0x17, 0x4a, 0x45), (0x24, 0x6b, 0x60)],
+            (0x5c, 0xa8, 0x9b),
+        ),
+        (DataFast { live_active: true }, false) => (
+            [(0xec, 0xfd, 0xf5), (0xcc, 0xfb, 0xe7), (0xa7, 0xf3, 0xd0)],
+            (0x0f, 0x76, 0x6e),
+        ),
+        (DataFast { live_active: false }, false) => (
+            [(0xef, 0xf6, 0xf4), (0xdd, 0xec, 0xe8), (0xc7, 0xdd, 0xd7)],
+            (0x1f, 0x5c, 0x54),
+        ),
+        (Dub { has_clicks: true }, true) => (
+            [(0x1e, 0x10, 0x36), (0x7c, 0x3a, 0xed), (0xc0, 0x84, 0xfc)],
+            (0xc0, 0x84, 0xfc),
+        ),
+        (Dub { has_clicks: false }, true) => (
+            [(0x1b, 0x18, 0x24), (0x35, 0x2d, 0x47), (0x4f, 0x43, 0x66)],
+            (0x9d, 0x8e, 0xbd),
+        ),
+        (Dub { has_clicks: true }, false) => (
+            [(0xf6, 0xf0, 0xff), (0xea, 0xdc, 0xff), (0xd8, 0xc4, 0xfe)],
+            (0x6d, 0x28, 0xd9),
+        ),
+        (Dub { has_clicks: false }, false) => (
+            [(0xf4, 0xf2, 0xf8), (0xe8, 0xe4, 0xf1), (0xd9, 0xd2, 0xe6)],
+            (0x4a, 0x3d, 0x66),
+        ),
+    }
+}
+
+/// Approved three-stop brand wash and accent for one analytics header state.
+#[must_use]
+pub fn analytics_ambient_palette(kind: AnalyticsAtmosphereKind, dark: bool) -> AmbientPalette {
+    let (colors, accent) = analytics_wash(kind, dark);
+    AmbientPalette {
+        colors,
+        accent,
+        is_monochrome: false,
+    }
+}
+
+/// Three-stop sRGB ambient palette and accent for each Calendar urgency mood.
+///
+/// Every stop in both dark and light families maintains WCAG AA (>= 4.5:1) contrast against
+/// [`SurfaceAtmosphere::ink`] directly and when composited over [`SurfaceAtmosphere::glass_base`].
+#[must_use]
+pub fn calendar_ambient_palette(
+    mood: crate::widgets::telemetry::CalendarMood,
+    dark_family: bool,
+) -> AmbientPalette {
+    use crate::widgets::telemetry::CalendarMood;
+    if dark_family {
+        match mood {
+            // Rich executive emerald-teal focus (`#052e26 -> #0d9488 -> #2dd4bf` family).
+            CalendarMood::InMeeting => AmbientPalette {
+                colors: [(0x05, 0x2e, 0x26), (0x0a, 0x5c, 0x53), (0x0d, 0x7a, 0x70)],
+                accent: (0x2d, 0xd4, 0xbf),
+                is_monochrome: false,
+            },
+            // Urgent warm amber-coral alert (`#3b1507 -> #ea580c -> #fbbf24` family).
+            CalendarMood::UpcomingSoon => AmbientPalette {
+                colors: [(0x3b, 0x15, 0x07), (0x8c, 0x30, 0x08), (0xb8, 0x45, 0x0b)],
+                accent: (0xfb, 0xbf, 0x24),
+                is_monochrome: false,
+            },
+            // Crisp editorial cobalt-indigo (`#0e1e40 -> #2563eb -> #60a5fa` family).
+            CalendarMood::UpcomingLater => AmbientPalette {
+                colors: [(0x0e, 0x1e, 0x40), (0x1b, 0x43, 0x99), (0x25, 0x56, 0xc4)],
+                accent: (0x60, 0xa5, 0xfa),
+                is_monochrome: false,
+            },
+            // Calm serene dusk-violet (`#181533 -> #4f46e5 -> #a5b4fc` family).
+            CalendarMood::Free => AmbientPalette {
+                colors: [(0x18, 0x15, 0x33), (0x36, 0x2e, 0x8a), (0x46, 0x3d, 0xb5)],
+                accent: (0xa5, 0xb4, 0xfc),
+                is_monochrome: false,
+            },
+        }
+    } else {
+        match mood {
+            // Clean seafoam paper lift.
+            CalendarMood::InMeeting => AmbientPalette {
+                colors: [(0xd8, 0xf3, 0xed), (0xe6, 0xf8, 0xf4), (0xc7, 0xec, 0xe4)],
+                accent: (0x0f, 0x76, 0x6e),
+                is_monochrome: false,
+            },
+            // Warm sunlit amber lift.
+            CalendarMood::UpcomingSoon => AmbientPalette {
+                colors: [(0xfe, 0xec, 0xd8), (0xfe, 0xf3, 0xe2), (0xfd, 0xe2, 0xc4)],
+                accent: (0xc2, 0x41, 0x0c),
+                is_monochrome: false,
+            },
+            // Clean sky paper lift.
+            CalendarMood::UpcomingLater => AmbientPalette {
+                colors: [(0xdb, 0xea, 0xfe), (0xeb, 0xf3, 0xff), (0xcf, 0xe2, 0xfc)],
+                accent: (0x1d, 0x4e, 0xd8),
+                is_monochrome: false,
+            },
+            // Soft lavender-mist lift.
+            CalendarMood::Free => AmbientPalette {
+                colors: [(0xe8, 0xe6, 0xfd), (0xf1, 0xf0, 0xfe), (0xdd, 0xda, 0xfb)],
+                accent: (0x43, 0x38, 0xca),
+                is_monochrome: false,
+            },
+        }
+    }
+}
+
+/// Studio-hardware three-stop mesh palette and accent for the Mic Mute & Privacy Guard
+/// moods across Dark and Light theme families. Every stop is tuned to maintain WCAG AA
+/// contrast (>= 4.5:1) against [`SurfaceAtmosphere::ink`] both raw and composited over
+/// translucent glass or solid chrome.
+#[must_use]
+pub fn privacy_ambient_palette(
+    mood: crate::widgets::telemetry::PrivacyMood,
+    dark_family: bool,
+) -> AmbientPalette {
+    use crate::widgets::telemetry::PrivacyMood;
+    if dark_family {
+        match mood {
+            // Deep emerald-obsidian studio shield (`#052c22 -> #047857 -> #087f5b`, `#34d399` accent).
+            PrivacyMood::Muted => AmbientPalette {
+                colors: [(0x05, 0x2c, 0x22), (0x04, 0x78, 0x57), (0x08, 0x7f, 0x5b)],
+                accent: (0x34, 0xd3, 0x99),
+                is_monochrome: false,
+            },
+            // Broadcast ON-AIR crimson-scarlet (`#3b0712 -> #be123c -> #d4224b`, `#fb7185` accent).
+            PrivacyMood::LiveActive => AmbientPalette {
+                colors: [(0x3b, 0x07, 0x12), (0xbe, 0x12, 0x3c), (0xd4, 0x22, 0x4b)],
+                accent: (0xfb, 0x71, 0x85),
+                is_monochrome: false,
+            },
+            // Midnight cobalt-steel standby (`#0e1a33 -> #1d4ed8 -> #0369a1`, `#38bdf8` accent).
+            PrivacyMood::ReadyStandby => AmbientPalette {
+                colors: [(0x0e, 0x1a, 0x33), (0x1d, 0x4e, 0xd8), (0x03, 0x69, 0xa1)],
+                accent: (0x38, 0xbd, 0xf8),
+                is_monochrome: false,
+            },
+        }
+    } else {
+        match mood {
+            // Crisp mint-jade paper lift with deep emerald studio rim.
+            PrivacyMood::Muted => AmbientPalette {
+                colors: [(0xd1, 0xfa, 0xe5), (0xa7, 0xf3, 0xd0), (0xec, 0xfd, 0xf5)],
+                accent: (0x04, 0x78, 0x57),
+                is_monochrome: false,
+            },
+            // Rose-blush alert wash with vivid crimson studio rim.
+            PrivacyMood::LiveActive => AmbientPalette {
+                colors: [(0xff, 0xe4, 0xe6), (0xfe, 0xcd, 0xd3), (0xff, 0xf1, 0xf2)],
+                accent: (0xbe, 0x12, 0x3c),
+                is_monochrome: false,
+            },
+            // Cool ice-blue wash with cobalt-steel rim.
+            PrivacyMood::ReadyStandby => AmbientPalette {
+                colors: [(0xe0, 0xf2, 0xfe), (0xba, 0xe6, 0xfd), (0xf0, 0xf9, 0xff)],
+                accent: (0x1d, 0x4e, 0xd8),
+                is_monochrome: false,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Particle {
     x: f32,
@@ -378,6 +1063,143 @@ struct Meteor {
     life: f32,
 }
 
+/// Returns the value cached under `key`, creating and remembering it on a miss.
+pub(super) fn cached_or_insert<K: PartialEq, V: Clone>(
+    entries: &mut Vec<(K, V)>,
+    key: K,
+    make: impl FnOnce() -> Result<V>,
+) -> Result<V> {
+    if let Some((_, value)) = entries.iter().find(|(cached, _)| *cached == key) {
+        return Ok(value.clone());
+    }
+    let value = make()?;
+    entries.push((key, value.clone()));
+    Ok(value)
+}
+
+/// Cached cumulus resources. The few cloud layers have fixed scales and alphas,
+/// so both lists stay tiny (one entry per layer and theme).
+#[derive(Default)]
+struct CloudCache {
+    /// Device-independent local-space silhouettes keyed by their scale bits;
+    /// each cloud is placed with a translation instead of a rebuilt path.
+    geometries: Vec<((u32, u32), ID2D1PathGeometry)>,
+    /// Device the cached fills belong to; a different device drops them.
+    device: Option<ID2D1Device>,
+    /// Top-lit fills keyed by (alpha bits, scale_y bits, dark theme).
+    fills: Vec<((u32, u32, bool), ID2D1LinearGradientBrush)>,
+}
+
+impl CloudCache {
+    /// Normalized 220x96 organic cumulus silhouette scaled into local space.
+    unsafe fn geometry(
+        &mut self,
+        dcomp: &DcompEngine,
+        scale_x: f32,
+        scale_y: f32,
+    ) -> Result<ID2D1PathGeometry> {
+        cached_or_insert(
+            &mut self.geometries,
+            (scale_x.to_bits(), scale_y.to_bits()),
+            || unsafe {
+                let pt = |px: f32, py: f32| Vector2 {
+                    X: px * scale_x,
+                    Y: py * scale_y,
+                };
+                let geo: ID2D1PathGeometry = dcomp.d2d_factory.CreatePathGeometry()?.into();
+                let sink = geo.Open()?;
+                sink.BeginFigure(pt(36.0, 78.0), D2D1_FIGURE_BEGIN_FILLED);
+                let segs = [
+                    (18.0, 78.0, 10.0, 66.0, 14.0, 55.0),
+                    (17.0, 46.0, 26.0, 42.0, 35.0, 43.0),
+                    (38.0, 27.0, 54.0, 16.0, 72.0, 19.0),
+                    (83.0, 9.0, 102.0, 8.0, 115.0, 17.0),
+                    (127.0, 12.0, 145.0, 17.0, 151.0, 30.0),
+                    (166.0, 29.0, 180.0, 39.0, 182.0, 52.0),
+                    (194.0, 54.0, 202.0, 64.0, 198.0, 73.0),
+                    (195.0, 79.0, 186.0, 80.0, 176.0, 80.0),
+                ];
+                for (c1x, c1y, c2x, c2y, ex, ey) in segs {
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt(c1x, c1y),
+                        point2: pt(c2x, c2y),
+                        point3: pt(ex, ey),
+                    });
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                Ok(geo)
+            },
+        )
+    }
+
+    /// Top-lit vertical fill in the cloud's local space.
+    unsafe fn fill(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        alpha: f32,
+        scale_y: f32,
+        is_dark: bool,
+    ) -> Result<ID2D1LinearGradientBrush> {
+        let device = unsafe { dc.GetDevice()? };
+        if self.device.as_ref() != Some(&device) {
+            self.fills.clear();
+            self.device = Some(device);
+        }
+        cached_or_insert(
+            &mut self.fills,
+            (alpha.to_bits(), scale_y.to_bits(), is_dark),
+            || unsafe {
+                let (top_col, mid_col, bot_col) = cloud_colors(is_dark);
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: rgba(top_col.0, top_col.1, top_col.2, alpha),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.58,
+                        color: rgba(mid_col.0, mid_col.1, mid_col.2, alpha * 0.62),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: rgba(bot_col.0, bot_col.1, bot_col.2, alpha * 0.06),
+                    },
+                ];
+                let stop_col = make_stops(dc, &stops)?;
+                dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 {
+                            X: 0.0,
+                            Y: 8.0 * scale_y,
+                        },
+                        endPoint: Vector2 {
+                            X: 0.0,
+                            Y: 82.0 * scale_y,
+                        },
+                    },
+                    None,
+                    &stop_col,
+                )
+            },
+        )
+    }
+}
+
+/// (top, mid, bottom) cumulus tints for the theme.
+fn cloud_colors(is_dark: bool) -> (Rgb, Rgb, Rgb) {
+    let top_col = if is_dark {
+        (0xf1, 0xf5, 0xf9)
+    } else {
+        (0xff, 0xff, 0xff)
+    };
+    let mid_col = if is_dark {
+        (0xcb, 0xd5, 0xe1)
+    } else {
+        (0xdb, 0xea, 0xfe)
+    };
+    (top_col, mid_col, (0x64, 0x74, 0x8b))
+}
+
 /// Lightweight deterministic particle & celestial simulator for Dynamic Island.
 pub(crate) struct IslandAtmosphereState {
     rng: u64,
@@ -395,6 +1217,9 @@ pub(crate) struct IslandAtmosphereState {
     flash: f32,
     flash_stage: u8,
     next_flash_secs: f32,
+    /// Reused cloud silhouettes and fills, so the 30 FPS cloudy sky stops
+    /// rebuilding path geometries and gradient brushes every frame.
+    clouds: CloudCache,
 }
 
 impl Default for IslandAtmosphereState {
@@ -413,6 +1238,7 @@ impl Default for IslandAtmosphereState {
             flash: 0.0,
             flash_stage: 0,
             next_flash_secs: 3.5,
+            clouds: CloudCache::default(),
         }
     }
 }
@@ -436,6 +1262,7 @@ impl IslandAtmosphereState {
         self.surface = None;
         self.static_cache = None;
         self.last_tick = None;
+        self.clouds = CloudCache::default();
     }
 
     fn ensure_particles(&mut self, w: f32, h: f32) {
@@ -609,9 +1436,13 @@ impl IslandAtmosphereState {
                     self.meteor = None;
                 }
             }
-            // Prayer skies are static: the early `is_animated` return above keeps this
-            // arm unreachable, but it stays explicit so the scene set stays exhaustive.
-            AtmosphereScene::Prayer { .. } => {}
+            // Prayer, Caffeine, Calendar and Privacy skies are static: the early `is_animated`
+            // return above keeps these arms unreachable, but they stay explicit so the scene set
+            // stays exhaustive.
+            AtmosphereScene::Prayer { .. }
+            | AtmosphereScene::Caffeine { .. }
+            | AtmosphereScene::Calendar { .. }
+            | AtmosphereScene::Privacy { .. } => {}
         }
     }
 
@@ -629,7 +1460,7 @@ impl IslandAtmosphereState {
     ) -> Result<IDCompositionSurface> {
         let w = width_dips.max(1.0);
         let h = height_dips.max(1.0);
-        let is_static = matches!(scene, AtmosphereScene::Prayer { .. });
+        let is_static = !scene.is_animated();
         let dpi = dpi.max(0.5);
         let w_px = (w * dpi).ceil().max(1.0) as u32;
         let h_px = (h * dpi).ceil().max(1.0) as u32;
@@ -672,6 +1503,7 @@ impl IslandAtmosphereState {
         let splashes = &self.splashes;
         let meteor = self.meteor;
         let flash = self.flash;
+        let clouds = &mut self.clouds;
 
         // SAFETY: `surface` is a valid DComp surface created by `dcomp.dcomp_device`.
         let mut offset = windows::Win32::Foundation::POINT::default();
@@ -693,48 +1525,81 @@ impl IslandAtmosphereState {
                 a: 0.0,
             }));
 
-            match scene {
-                AtmosphereScene::Weather {
-                    kind: kind @ (WeatherKind::Rain | WeatherKind::Storm),
-                    ..
-                } => draw_rain(
-                    dcomp,
-                    &dc,
-                    w,
-                    h,
-                    is_dark,
-                    kind == WeatherKind::Storm,
-                    particles,
-                    splashes,
-                    flash,
-                ),
-                AtmosphereScene::Weather {
-                    kind: WeatherKind::Snow,
-                    ..
-                } => draw_snow(&dc, w, h, is_dark, particles),
-                AtmosphereScene::Weather {
-                    kind: WeatherKind::Clear,
-                    minutes_of_day,
-                } => draw_clear_weather(
-                    dcomp,
-                    &dc,
-                    w,
-                    h,
-                    is_dark,
-                    minutes_of_day,
-                    elapsed,
-                    particles,
-                ),
-                AtmosphereScene::Weather {
-                    kind: WeatherKind::Cloudy,
-                    minutes_of_day,
-                } => draw_clouds(dcomp, &dc, w, h, is_dark, minutes_of_day, elapsed),
-                AtmosphereScene::Clock { minutes_of_day } => {
-                    draw_clock_sky(dcomp, &dc, w, h, is_dark, minutes_of_day, particles, meteor)
-                }
-                AtmosphereScene::Prayer { period } => {
-                    draw_prayer_sky(dcomp, &dc, w, h, is_dark, period)
-                }
+            // One solid brush per frame, recoloured per particle with `SetColor`,
+            // instead of one COM brush allocation per drop, flake, star or mote.
+            match dc.CreateSolidColorBrush(&rgba(0, 0, 0, 0.0), None) {
+                Err(error) => Err(error),
+                Ok(brush) => match scene {
+                    AtmosphereScene::Weather {
+                        kind: kind @ (WeatherKind::Rain | WeatherKind::Storm),
+                        ..
+                    } => draw_rain(
+                        &dc,
+                        &brush,
+                        w,
+                        h,
+                        is_dark,
+                        kind == WeatherKind::Storm,
+                        particles,
+                        splashes,
+                        flash,
+                    ),
+                    AtmosphereScene::Weather {
+                        kind: WeatherKind::Snow,
+                        ..
+                    } => draw_snow(&dc, &brush, w, h, is_dark, particles),
+                    AtmosphereScene::Weather {
+                        kind: WeatherKind::Clear,
+                        minutes_of_day,
+                    } => draw_clear_weather(
+                        dcomp,
+                        &dc,
+                        &brush,
+                        w,
+                        h,
+                        is_dark,
+                        minutes_of_day,
+                        elapsed,
+                        particles,
+                    ),
+                    AtmosphereScene::Weather {
+                        kind: WeatherKind::Cloudy,
+                        minutes_of_day,
+                    } => draw_clouds(
+                        dcomp,
+                        &dc,
+                        &brush,
+                        clouds,
+                        w,
+                        h,
+                        is_dark,
+                        minutes_of_day,
+                        elapsed,
+                    ),
+                    AtmosphereScene::Clock { minutes_of_day } => draw_clock_sky(
+                        dcomp,
+                        &dc,
+                        &brush,
+                        w,
+                        h,
+                        is_dark,
+                        minutes_of_day,
+                        particles,
+                        meteor,
+                    ),
+                    AtmosphereScene::Prayer { period } => {
+                        draw_prayer_sky(dcomp, &dc, w, h, is_dark, period)
+                    }
+                    AtmosphereScene::Caffeine { mood } => {
+                        draw_caffeine_sky(dcomp, &dc, w, h, is_dark, mood)
+                    }
+                    AtmosphereScene::Calendar { mood } => {
+                        draw_calendar_sky(dcomp, &dc, w, h, is_dark, mood)
+                    }
+                    AtmosphereScene::Privacy { mood } => {
+                        draw_privacy_studio(dcomp, &dc, w, h, is_dark, mood)
+                    }
+                },
             }
         };
         let end_res = unsafe { surface.EndDraw() };
@@ -761,6 +1626,77 @@ unsafe fn make_stops(
             D2D1_EXTEND_MODE_CLAMP,
             D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
         )
+    }
+}
+
+/// Keep Awake island sky: a warm crema bloom plus the espresso motif enlarged in the
+/// trailing pocket. Static, so it is drawn once per mood/size/theme and then reused.
+unsafe fn draw_caffeine_sky(
+    dcomp: &DcompEngine,
+    dc: &ID2D1DeviceContext,
+    w: f32,
+    h: f32,
+    is_dark: bool,
+    mood: CaffeineMood,
+) -> Result<()> {
+    let pal = caffeine_ambient_palette(mood, is_dark);
+    let compact = h < 80.0;
+    let scale = if compact { 1.35 } else { 2.6 };
+    let cx = w - (if compact { 22.0 } else { 46.0 });
+    let cy = if compact {
+        h * 0.5
+    } else {
+        (h * 0.42).min(64.0)
+    };
+    // SAFETY: drawing happens inside the caller's BeginDraw/EndDraw on `dc`, and the
+    // transform is restored before returning, including on motif failure.
+    unsafe {
+        let bloom = if mood.is_active() {
+            if is_dark { 0.30 } else { 0.24 }
+        } else if is_dark {
+            0.14
+        } else {
+            0.10
+        };
+        draw_radial_glow(
+            dc,
+            cx,
+            cy,
+            11.0 * scale * 1.6,
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, bloom),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
+                },
+            ],
+        )?;
+        let mut previous = Matrix3x2::default();
+        dc.GetTransform(&raw mut previous);
+        // The island transform is a pure scale + translation (DPI and atlas offset).
+        dc.SetTransform(&Matrix3x2 {
+            M11: previous.M11 * scale,
+            M12: 0.0,
+            M21: 0.0,
+            M22: previous.M22 * scale,
+            M31: previous.M31 + cx * previous.M11,
+            M32: previous.M32 + cy * previous.M22,
+        });
+        let motif = crate::dock::dcomp::draw_atmosphere_motif(
+            &dcomp.d2d_factory,
+            dc,
+            0.0,
+            0.0,
+            SurfaceAtmosphere::Caffeine(mood),
+            pal,
+            is_dark,
+            0.26,
+        );
+        dc.SetTransform(&raw const previous);
+        motif
     }
 }
 
@@ -797,8 +1733,8 @@ unsafe fn draw_radial_glow(
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_rain(
-    dcomp: &DcompEngine,
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
     w: f32,
     h: f32,
     is_dark: bool,
@@ -809,7 +1745,6 @@ unsafe fn draw_rain(
 ) -> Result<()> {
     unsafe {
         let slant = if is_storm { 0.28 } else { 0.20 };
-        let _ = dcomp;
         let drop_rgb = if is_dark {
             (0xba, 0xe6, 0xfd)
         } else {
@@ -817,29 +1752,27 @@ unsafe fn draw_rain(
         };
         for p in particles {
             let alpha = (if is_dark { 0.16 } else { 0.14 }) + p.depth * 0.18;
-            let brush =
-                dc.CreateSolidColorBrush(&rgba(drop_rgb.0, drop_rgb.1, drop_rgb.2, alpha), None)?;
+            brush.SetColor(&rgba(drop_rgb.0, drop_rgb.1, drop_rgb.2, alpha));
             dc.DrawLine(
                 Vector2 { X: p.x, Y: p.y },
                 Vector2 {
                     X: p.x - p.length * slant,
                     Y: p.y + p.length,
                 },
-                &brush,
+                brush,
                 0.75 + p.depth * 0.65,
                 None,
             );
         }
         for s in splashes {
-            let brush =
-                dc.CreateSolidColorBrush(&rgba(drop_rgb.0, drop_rgb.1, drop_rgb.2, s.alpha), None)?;
+            brush.SetColor(&rgba(drop_rgb.0, drop_rgb.1, drop_rgb.2, s.alpha));
             dc.DrawEllipse(
                 &D2D1_ELLIPSE {
                     point: Vector2 { X: s.x, Y: h - 2.0 },
                     radiusX: s.r,
                     radiusY: s.r * 0.32,
                 },
-                &brush,
+                brush,
                 0.9,
                 None,
             );
@@ -868,6 +1801,7 @@ unsafe fn draw_rain(
 
 unsafe fn draw_snow(
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
     w: f32,
     h: f32,
     is_dark: bool,
@@ -921,10 +1855,7 @@ unsafe fn draw_snow(
             if i < crystal_count {
                 let half = (if h < 80.0 { 4.2 } else { 5.8 }) + p.depth * 2.5;
                 let alpha = if is_dark { 0.22 + p.depth * 0.34 } else { 0.40 };
-                let brush = dc.CreateSolidColorBrush(
-                    &rgba(base_rgb.0, base_rgb.1, base_rgb.2, alpha),
-                    None,
-                )?;
+                brush.SetColor(&rgba(base_rgb.0, base_rgb.1, base_rgb.2, alpha));
                 let angle = p.phase * 0.45;
                 // 3 crossed axes (60° apart) with small crystalline tips.
                 for axis in 0..3 {
@@ -940,7 +1871,7 @@ unsafe fn draw_snow(
                             X: p.x + dx,
                             Y: p.y + dy,
                         },
-                        &brush,
+                        brush,
                         0.95,
                         None,
                     );
@@ -959,7 +1890,7 @@ unsafe fn draw_snow(
                                     X: px + bt.cos() * b_len * sign,
                                     Y: py + bt.sin() * b_len * sign,
                                 },
-                                &brush,
+                                brush,
                                 0.75,
                                 None,
                             );
@@ -968,10 +1899,7 @@ unsafe fn draw_snow(
                 }
             } else {
                 let alpha = (if is_dark { 0.18 } else { 0.22 }) + p.depth * 0.36;
-                let brush = dc.CreateSolidColorBrush(
-                    &rgba(base_rgb.0, base_rgb.1, base_rgb.2, alpha),
-                    None,
-                )?;
+                brush.SetColor(&rgba(base_rgb.0, base_rgb.1, base_rgb.2, alpha));
                 let r = 0.7 + p.depth * 1.4;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
@@ -979,7 +1907,7 @@ unsafe fn draw_snow(
                         radiusX: r,
                         radiusY: r,
                     },
-                    &brush,
+                    brush,
                 );
             }
         }
@@ -1030,6 +1958,7 @@ unsafe fn draw_crescent_moon(
 unsafe fn draw_clear_weather(
     dcomp: &DcompEngine,
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
     w: f32,
     h: f32,
     is_dark: bool,
@@ -1077,7 +2006,7 @@ unsafe fn draw_clear_weather(
             let count = if h < 80.0 { 14 } else { 28 };
             for p in particles.iter().take(count) {
                 let a = 0.12 + 0.32 * (0.5 + 0.5 * p.phase.sin());
-                let brush = dc.CreateSolidColorBrush(&rgba(0xe0, 0xe7, 0xff, a), None)?;
+                brush.SetColor(&rgba(0xe0, 0xe7, 0xff, a));
                 let r = p.radius * 0.58;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
@@ -1085,7 +2014,7 @@ unsafe fn draw_clear_weather(
                         radiusX: r,
                         radiusY: r,
                     },
-                    &brush,
+                    brush,
                 );
             }
             return Ok(());
@@ -1194,6 +2123,8 @@ unsafe fn draw_clear_weather(
 unsafe fn draw_cumulus_cloud(
     dcomp: &DcompEngine,
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    cache: &mut CloudCache,
     x: f32,
     y: f32,
     scale_x: f32,
@@ -1202,86 +2133,31 @@ unsafe fn draw_cumulus_cloud(
     is_dark: bool,
 ) -> Result<()> {
     unsafe {
-        // Normalized 220x96 organic cumulus silhouette translated to (x, y).
-        let pt = |px: f32, py: f32| Vector2 {
-            X: x + px * scale_x,
-            Y: y + py * scale_y,
-        };
-        let geo: ID2D1PathGeometry = dcomp.d2d_factory.CreatePathGeometry()?.into();
-        let sink = geo.Open()?;
-        sink.BeginFigure(pt(36.0, 78.0), D2D1_FIGURE_BEGIN_FILLED);
-        let segs = [
-            (18.0, 78.0, 10.0, 66.0, 14.0, 55.0),
-            (17.0, 46.0, 26.0, 42.0, 35.0, 43.0),
-            (38.0, 27.0, 54.0, 16.0, 72.0, 19.0),
-            (83.0, 9.0, 102.0, 8.0, 115.0, 17.0),
-            (127.0, 12.0, 145.0, 17.0, 151.0, 30.0),
-            (166.0, 29.0, 180.0, 39.0, 182.0, 52.0),
-            (194.0, 54.0, 202.0, 64.0, 198.0, 73.0),
-            (195.0, 79.0, 186.0, 80.0, 176.0, 80.0),
-        ];
-        for (c1x, c1y, c2x, c2y, ex, ey) in segs {
-            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                point1: pt(c1x, c1y),
-                point2: pt(c2x, c2y),
-                point3: pt(ex, ey),
-            });
-        }
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-
-        let top_col = if is_dark {
-            (0xf1, 0xf5, 0xf9)
-        } else {
-            (0xff, 0xff, 0xff)
-        };
-        let mid_col = if is_dark {
-            (0xcb, 0xd5, 0xe1)
-        } else {
-            (0xdb, 0xea, 0xfe)
-        };
-        let bot_col = (0x64, 0x74, 0x8b);
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: rgba(top_col.0, top_col.1, top_col.2, alpha),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.58,
-                color: rgba(mid_col.0, mid_col.1, mid_col.2, alpha * 0.62),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: rgba(bot_col.0, bot_col.1, bot_col.2, alpha * 0.06),
-            },
-        ];
-        let stop_col = make_stops(dc, &stops)?;
-        let brush = dc.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2 {
-                    X: x,
-                    Y: y + 8.0 * scale_y,
-                },
-                endPoint: Vector2 {
-                    X: x,
-                    Y: y + 82.0 * scale_y,
-                },
-            },
-            None,
-            &stop_col,
-        )?;
+        // Normalized 220x96 organic cumulus silhouette, built once in local space
+        // and translated to (x, y) through the world transform. A translation
+        // keeps the 5 DIP feather stroke exactly as wide as before.
+        let geo = cache.geometry(dcomp, scale_x, scale_y)?;
+        let fill = cache.fill(dc, alpha, scale_y, is_dark)?;
+        let (top_col, _, _) = cloud_colors(is_dark);
+        let mut base = Matrix3x2::default();
+        dc.GetTransform(&raw mut base);
+        let translated = Matrix3x2::translation(x, y) * base;
+        dc.SetTransform(&raw const translated);
         // Soft outer feather + main top-lit cloud fill.
-        let feather =
-            dc.CreateSolidColorBrush(&rgba(top_col.0, top_col.1, top_col.2, alpha * 0.28), None)?;
-        dc.DrawGeometry(&geo, &feather, 5.0, None);
-        dc.FillGeometry(&geo, &brush, None);
+        brush.SetColor(&rgba(top_col.0, top_col.1, top_col.2, alpha * 0.28));
+        dc.DrawGeometry(&geo, brush, 5.0, None);
+        dc.FillGeometry(&geo, &fill, None);
+        dc.SetTransform(&raw const base);
         Ok(())
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_clouds(
     dcomp: &DcompEngine,
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    cache: &mut CloudCache,
     w: f32,
     h: f32,
     is_dark: bool,
@@ -1345,7 +2221,18 @@ unsafe fn draw_clouds(
             } else {
                 (base_a * 1.45).min(0.55)
             };
-            draw_cumulus_cloud(dcomp, dc, x, y_frac * h, sx, sy, alpha, is_dark)?;
+            draw_cumulus_cloud(
+                dcomp,
+                dc,
+                brush,
+                cache,
+                x,
+                y_frac * h,
+                sx,
+                sy,
+                alpha,
+                is_dark,
+            )?;
         }
         Ok(())
     }
@@ -1355,6 +2242,7 @@ unsafe fn draw_clouds(
 unsafe fn draw_clock_sky(
     dcomp: &DcompEngine,
     dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
     w: f32,
     h: f32,
     is_dark: bool,
@@ -1434,8 +2322,7 @@ unsafe fn draw_clock_sky(
             };
             for p in particles.iter().take(12) {
                 let a = 0.06 + 0.10 * (0.5 + 0.5 * p.phase.sin());
-                let brush =
-                    dc.CreateSolidColorBrush(&rgba(mote_col.0, mote_col.1, mote_col.2, a), None)?;
+                brush.SetColor(&rgba(mote_col.0, mote_col.1, mote_col.2, a));
                 let r = p.radius * 0.78;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
@@ -1443,7 +2330,7 @@ unsafe fn draw_clock_sky(
                         radiusX: r,
                         radiusY: r,
                     },
-                    &brush,
+                    brush,
                 );
             }
             return Ok(());
@@ -1498,11 +2385,11 @@ unsafe fn draw_clock_sky(
         let count = if h < 80.0 { 16 } else { 32 };
         for p in particles.iter().take(count) {
             let a = star_strength * (0.10 + 0.34 * (0.5 + 0.5 * p.phase.sin()));
-            let brush = if is_dark {
-                dc.CreateSolidColorBrush(&rgba(0xe0, 0xe7, 0xff, a), None)?
+            if is_dark {
+                brush.SetColor(&rgba(0xe0, 0xe7, 0xff, a));
             } else {
-                dc.CreateSolidColorBrush(&rgba(0x4f, 0x46, 0xe5, a * 0.45), None)?
-            };
+                brush.SetColor(&rgba(0x4f, 0x46, 0xe5, a * 0.45));
+            }
             let r = p.radius * 0.62;
             dc.FillEllipse(
                 &D2D1_ELLIPSE {
@@ -1510,7 +2397,7 @@ unsafe fn draw_clock_sky(
                     radiusX: r,
                     radiusY: r,
                 },
-                &brush,
+                brush,
             );
         }
         if let Some(m) = meteor {
@@ -2047,5 +2934,183 @@ unsafe fn draw_prayer_sky(
             }
         }
         Ok(())
+    }
+}
+
+/// Static cached Dynamic Island backdrop for the Calendar widget (zero idle timer burn).
+unsafe fn draw_calendar_sky(
+    dcomp: &DcompEngine,
+    dc: &ID2D1DeviceContext,
+    w: f32,
+    h: f32,
+    is_dark: bool,
+    mood: crate::widgets::telemetry::CalendarMood,
+) -> Result<()> {
+    let pal = calendar_ambient_palette(mood, is_dark);
+    let compact = h < 64.0;
+    let cx = w - if compact { 24.0 } else { 44.0 };
+    let cy = if compact { h * 0.5 } else { 36.0 };
+    let scale = if compact { 1.15 } else { 1.95 };
+    // SAFETY: `dc` is live between BeginDraw/EndDraw and the transform is restored before exit.
+    unsafe {
+        draw_radial_glow(
+            dc,
+            cx,
+            cy,
+            if compact { 28.0 } else { 62.0 },
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgba(
+                        pal.accent.0,
+                        pal.accent.1,
+                        pal.accent.2,
+                        if is_dark { 0.24 } else { 0.16 },
+                    ),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
+                },
+            ],
+        )?;
+        let mut previous = Matrix3x2::default();
+        dc.GetTransform(&raw mut previous);
+        let local = Matrix3x2 {
+            M11: scale,
+            M12: 0.0,
+            M21: 0.0,
+            M22: scale,
+            M31: cx,
+            M32: cy,
+        };
+        let combined = Matrix3x2 {
+            M11: local.M11 * previous.M11,
+            M12: 0.0,
+            M21: 0.0,
+            M22: local.M22 * previous.M22,
+            M31: local.M31 * previous.M11 + previous.M31,
+            M32: local.M32 * previous.M22 + previous.M32,
+        };
+        dc.SetTransform(&raw const combined);
+        let rt: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc.clone().into();
+        let res = crate::dock::dcomp::draw_atmosphere_motif(
+            &dcomp.d2d_factory,
+            &rt,
+            0.0,
+            0.0,
+            SurfaceAtmosphere::Calendar(mood),
+            pal,
+            is_dark,
+            0.22,
+        );
+        dc.SetTransform(&raw const previous);
+        res
+    }
+}
+
+/// Static studio-hardware Direct2D backdrop for Dynamic Island's Privacy Guard page.
+/// Drawn once per `(mood, size, theme)` and cached with zero idle animation timer burn.
+unsafe fn draw_privacy_studio(
+    dcomp: &DcompEngine,
+    dc: &ID2D1DeviceContext,
+    w: f32,
+    h: f32,
+    is_dark: bool,
+    mood: crate::widgets::telemetry::PrivacyMood,
+) -> Result<()> {
+    use crate::widgets::telemetry::PrivacyMood;
+    // SAFETY: `dc` is a live BeginDraw context owned by `render_surface`.
+    unsafe {
+        let compact = h < 80.0;
+        let pal = privacy_ambient_palette(mood, is_dark);
+        let cx = if compact { w - 26.0 } else { w - 52.0 };
+        let cy = h * 0.5;
+        let glow_r = if compact { 28.0 } else { 64.0 };
+
+        // Layered studio radial aura behind the hardware silhouette.
+        let peak = match mood {
+            PrivacyMood::LiveActive => {
+                if is_dark {
+                    0.34
+                } else {
+                    0.22
+                }
+            }
+            PrivacyMood::Muted => {
+                if is_dark {
+                    0.26
+                } else {
+                    0.18
+                }
+            }
+            PrivacyMood::ReadyStandby => {
+                if is_dark {
+                    0.22
+                } else {
+                    0.15
+                }
+            }
+        };
+        draw_radial_glow(
+            dc,
+            cx,
+            cy,
+            glow_r,
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, peak),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.55,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, peak * 0.35),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
+                },
+            ],
+        )?;
+
+        // Subtle horizontal acoustic horizon rail in expanded island cards.
+        if !compact {
+            draw_tapered_line(
+                dc,
+                w * 0.16,
+                w * 0.88,
+                h - 14.0,
+                1.1,
+                pal.accent,
+                if is_dark { 0.32 } else { 0.24 },
+            )?;
+        }
+
+        // Precision studio condenser mic + camera aperture iris vector motif.
+        let scale = if compact { 1.15 } else { 2.15 };
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&raw mut prev);
+        let scaled = Matrix3x2 {
+            M11: prev.M11 * scale,
+            M12: prev.M12 * scale,
+            M21: prev.M21 * scale,
+            M22: prev.M22 * scale,
+            M31: prev.M31 + cx * prev.M11,
+            M32: prev.M32 + cy * prev.M22,
+        };
+        dc.SetTransform(&raw const scaled);
+        let rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc;
+        let res = crate::dock::dcomp::draw_atmosphere_motif(
+            &dcomp.d2d_factory,
+            rt,
+            0.0,
+            0.0,
+            SurfaceAtmosphere::Privacy(mood),
+            pal,
+            is_dark,
+            0.26,
+        );
+        dc.SetTransform(&raw const prev);
+        res
     }
 }

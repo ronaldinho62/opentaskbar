@@ -167,7 +167,7 @@ fn a_shutdown_that_never_came_is_forgotten() {
     let now = Instant::now();
     let mut timer = ShutdownTimer::default();
     timer.click(SCHEDULE_ID, NOON, now, |_| Some(0));
-    let deadline = now + Duration::from_secs(3600);
+    let deadline = now + Duration::from_hours(1);
     assert!(action_ids(&timer.blocks(NOON, deadline, true, true)).contains(&CANCEL_ID));
     assert_eq!(
         action_ids(&timer.blocks(NOON, deadline + EXPIRY_GRACE, true, true)),

@@ -1,6 +1,9 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
-use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
+use crate::dock::dynamic_island::{
+    AnalyticsAtmosphereKind, AudioMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase,
+    NetworkMood, SkyTime, SurfaceAtmosphere, ThermalLoad, TimerMood,
+};
 use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
 
@@ -8,6 +11,265 @@ use crate::widgets::*;
 pub(crate) const STATS_SYSTEM_INFO_ID: u32 = 4;
 
 impl WidgetRuntime {
+    pub(crate) fn stock_market_spec(display: &StockMarketDisplay, is_dark: bool) -> FlyoutSpec {
+        let pal = design::palette(is_dark);
+        let mut blocks = vec![
+            FlyoutBlock::HeroHeader {
+                glyph: 0xe9d9,
+                glyph_color: pal.widget_accent,
+                title: loc::t("WidgetStockMarket"),
+                subtitle: Some(format!(
+                    "{} · {} · {}",
+                    display.symbol,
+                    display.exchange,
+                    display
+                        .freshness
+                        .clone()
+                        .unwrap_or_else(|| loc::t(display.status_key))
+                )),
+                right_value: display.price.clone(),
+            },
+            FlyoutBlock::ButtonBar(vec![
+                (
+                    10,
+                    "1D".to_owned(),
+                    display.period == opentaskbar_core::settings::StockMarketPeriod::Day,
+                ),
+                (
+                    11,
+                    "7D".to_owned(),
+                    display.period == opentaskbar_core::settings::StockMarketPeriod::Week,
+                ),
+                (
+                    12,
+                    "1M".to_owned(),
+                    display.period == opentaskbar_core::settings::StockMarketPeriod::Month,
+                ),
+                (
+                    13,
+                    "1Y".to_owned(),
+                    display.period == opentaskbar_core::settings::StockMarketPeriod::Year,
+                ),
+            ]),
+        ];
+        let candles = display
+            .candles
+            .iter()
+            .filter_map(|candle| {
+                let values = (
+                    candle.open as f32,
+                    candle.high as f32,
+                    candle.low as f32,
+                    candle.close as f32,
+                );
+                [values.0, values.1, values.2, values.3]
+                    .into_iter()
+                    .all(f32::is_finite)
+                    .then_some(values)
+            })
+            .collect::<Vec<_>>();
+        if candles.is_empty() {
+            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
+        } else {
+            blocks.push(FlyoutBlock::CandlestickChart {
+                label: loc::t("CryptoHistory"),
+                candles,
+            });
+        }
+        if let Some(price) = &display.price {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("StockMarketSmartMid"),
+                value: display
+                    .smart_mid_source_time
+                    .as_ref()
+                    .map_or_else(|| price.clone(), |time| format!("{price} · {time}")),
+            });
+        }
+        if let Some(price) = &display.last_trade {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("StockMarketLastTrade"),
+                value: display
+                    .last_trade_source_time
+                    .as_ref()
+                    .map_or_else(|| price.clone(), |time| format!("{price} · {time}")),
+            });
+        }
+        if let Some(price) = &display.previous_close {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("StockMarketPreviousClose"),
+                value: price.clone(),
+            });
+        }
+        if let Some(change) = &display.change {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("CurrencyChange"),
+                value: change.clone(),
+            });
+        }
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("WidgetDetailStatus"),
+            value: loc::t(display.status_key),
+        });
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            1,
+            loc::t("AiUsageRefresh"),
+            false,
+        )]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 440.0,
+            blocks,
+        }
+    }
+
+    pub(crate) fn crypto_spec(display: &CryptoDisplay, is_dark: bool) -> FlyoutSpec {
+        let pal = design::palette(is_dark);
+        let trend_color = if display.change_positive {
+            pal.success
+        } else {
+            pal.danger
+        };
+        let mut blocks = vec![
+            FlyoutBlock::HeroHeader {
+                glyph: 0xe945,
+                glyph_color: pal.widget_accent,
+                title: loc::t("WidgetCrypto"),
+                subtitle: Some(display.pair.clone()),
+                right_value: display.price.clone(),
+            },
+            FlyoutBlock::StatRow {
+                label: loc::t("CryptoSource"),
+                value: "Kraken Spot".to_owned(),
+            },
+        ];
+        if let Some(change) = &display.change {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("CryptoChange"),
+                value: format!("{change} · {}", display.period_label),
+            });
+        }
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("CryptoAsOf"),
+            value: display
+                .as_of
+                .clone()
+                .unwrap_or_else(|| loc::t(display.status_key)),
+        });
+        if display.history.iter().any(Option::is_some) {
+            blocks.push(FlyoutBlock::HistoryChart {
+                label: loc::t("CryptoHistory"),
+                points: display.history.clone(),
+                accent: trend_color,
+            });
+        } else {
+            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
+        }
+        for asset in display
+            .watchlist
+            .iter()
+            .filter(|asset| asset.symbol != display.symbol)
+        {
+            blocks.push(FlyoutBlock::StatRow {
+                label: asset.pair.clone(),
+                value: asset
+                    .price
+                    .clone()
+                    .unwrap_or_else(|| loc::t(asset.status_key)),
+            });
+        }
+        if let Some(retrieved_at) = &display.retrieved_at {
+            blocks.push(FlyoutBlock::Note(retrieved_at.clone()));
+        }
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            1,
+            loc::t("AiUsageRefresh"),
+            false,
+        )]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 440.0,
+            blocks,
+        }
+    }
+
+    pub(crate) fn currency_spec(display: &CurrencyDisplay, is_dark: bool) -> FlyoutSpec {
+        let pal = design::palette(is_dark);
+        let mut blocks = vec![
+            FlyoutBlock::HeroHeader {
+                glyph: 0xe8c7,
+                glyph_color: pal.widget_accent,
+                title: loc::t("WidgetCurrency"),
+                subtitle: Some(display.pair.clone()),
+                right_value: display.rate.clone(),
+            },
+            FlyoutBlock::StatRow {
+                label: loc::t("CurrencyProvider"),
+                value: "ECB".to_owned(),
+            },
+        ];
+        if let Some(change) = &display.change {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("CurrencyChange"),
+                value: change.clone(),
+            });
+        }
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("CurrencyAsOf"),
+            value: display
+                .published_on
+                .clone()
+                .unwrap_or_else(|| loc::t(display.status_key)),
+        });
+        if display.status_key != "CurrencyAvailable" {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("WidgetDetailStatus"),
+                value: loc::t(display.status_key),
+            });
+        }
+        if display.history.iter().any(Option::is_some) {
+            blocks.push(FlyoutBlock::HistoryChart {
+                label: loc::t("CurrencyHistory"),
+                points: display.history.clone(),
+                accent: pal.widget_accent,
+            });
+        } else {
+            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
+        }
+        let quote_code = display.pair.rsplit('/').next().unwrap_or("");
+        if let Some(rate) = &display.eur_to_quote {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t_fmt("CurrencyPairRate", &["EUR", quote_code]),
+                value: rate.clone(),
+            });
+        }
+        if let Some(rate) = &display.gbp_to_quote {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t_fmt("CurrencyPairRate", &["GBP", quote_code]),
+                value: rate.clone(),
+            });
+        }
+        if let Some(retrieved_at) = &display.retrieved_at {
+            blocks.push(FlyoutBlock::Note(retrieved_at.clone()));
+        }
+        blocks.push(FlyoutBlock::Note(loc::t("CurrencyReferenceOnly")));
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            1,
+            loc::t("AiUsageRefresh"),
+            false,
+        )]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 440.0,
+            blocks,
+        }
+    }
+
     pub(crate) fn weather_spec(
         snap: &telemetry::WeatherCache,
         settings: &DockSettings,
@@ -208,6 +470,505 @@ impl WidgetRuntime {
         }
     }
 
+    pub(crate) fn social_youtube_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
+        let configured = telemetry::social_is_configured(
+            telemetry::SOCIAL_YOUTUBE_ID,
+            &settings.youtube_channel_id,
+        );
+        let snap = self
+            .social
+            .lock()
+            .ok()
+            .map(|g| g.youtube.clone())
+            .unwrap_or_default();
+        let mut blocks = Vec::new();
+        let (title, subtitle) = if let Some(stats) = snap.data {
+            let subs_compact = if stats.hidden_subscriber_count {
+                "—".to_owned()
+            } else {
+                telemetry::format_social_compact_count(stats.subscriber_count)
+            };
+            let subs_full = if stats.hidden_subscriber_count {
+                "—".to_owned()
+            } else {
+                telemetry::format_grouped_count(stats.subscriber_count)
+            };
+            blocks.push(FlyoutBlock::Hero {
+                value: subs_compact,
+                caption: Some(loc::t("SocialSubscribers")),
+                right_meta: Some(loc::t("WidgetSocialYouTube")),
+                centered: false,
+                large: true,
+            });
+            blocks.push(FlyoutBlock::MetricTiles(vec![
+                (loc::t("SocialSubscribers"), subs_full),
+                (
+                    loc::t("SocialTotalViews"),
+                    telemetry::format_social_compact_count(stats.view_count),
+                ),
+                (
+                    loc::t("SocialVideos"),
+                    telemetry::format_grouped_count(stats.video_count),
+                ),
+            ]));
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("SocialTotalViews"),
+                value: telemetry::format_grouped_count(stats.view_count),
+            });
+            if let Some(err) = snap.error {
+                blocks.push(FlyoutBlock::Note(loc::t(err.status_key())));
+            }
+            (
+                stats.title,
+                (!settings.youtube_channel_id.trim().is_empty())
+                    .then(|| settings.youtube_channel_id.trim().to_owned()),
+            )
+        } else {
+            let status_key = if !configured {
+                "SocialStatusConfigure"
+            } else if snap.loading {
+                "AiUsageStatusLoading"
+            } else {
+                snap.error.map_or(
+                    "SocialStatusUnavailable",
+                    telemetry::SocialError::status_key,
+                )
+            };
+            blocks.push(FlyoutBlock::Note(loc::t(status_key)));
+            (
+                loc::t("WidgetSocialYouTube"),
+                (!settings.youtube_channel_id.trim().is_empty())
+                    .then(|| settings.youtube_channel_id.trim().to_owned()),
+            )
+        };
+        let buttons = if configured {
+            vec![
+                (1, loc::t("AiUsageRefresh"), true),
+                (2, loc::t("Settings"), false),
+            ]
+        } else {
+            vec![(2, loc::t("Settings"), true)]
+        };
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(buttons));
+        FlyoutSpec {
+            atmosphere: None,
+            title,
+            subtitle,
+            width_dips: 312.0,
+            blocks,
+        }
+    }
+
+    /// Trading-desk Markets flyout: reactive `SurfaceAtmosphere::Market(trend)`, HeroHeader,
+    /// 5-ticker live switcher, trend-accented sparkline Chart, 5-row watchlist, and Refresh.
+    #[must_use]
+    pub fn markets_spec(
+        snap: &telemetry::MarketsCache,
+        active: telemetry::MarketSymbol,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        use telemetry::{MarketSymbol, MarketTrend, MarketsStatus};
+
+        let trend_color = |trend: MarketTrend| -> Rgb {
+            match trend {
+                MarketTrend::Bullish => {
+                    if is_dark {
+                        (0x34, 0xd3, 0x99)
+                    } else {
+                        (0x05, 0x96, 0x69)
+                    }
+                }
+                MarketTrend::Bearish => {
+                    if is_dark {
+                        (0xfb, 0x71, 0x85)
+                    } else {
+                        (0xe1, 0x1d, 0x48)
+                    }
+                }
+                MarketTrend::Flat => {
+                    if is_dark {
+                        (0xea, 0xb3, 0x08)
+                    } else {
+                        (0xb4, 0x53, 0x09)
+                    }
+                }
+            }
+        };
+        let trend_glyph = |trend: MarketTrend| -> u16 {
+            match trend {
+                MarketTrend::Bullish => 0xE74A,
+                MarketTrend::Bearish => 0xE74B,
+                MarketTrend::Flat => 0xE9D2,
+            }
+        };
+
+        let active_quote = snap.quote(active);
+        let active_trend = active_quote.map_or(MarketTrend::Flat, telemetry::MarketQuote::trend);
+        let active_color = trend_color(active_trend);
+
+        let hero_subtitle = match active_quote {
+            Some(q) => format!("{} · 24h", q.signed_delta()),
+            None => match snap.status {
+                MarketsStatus::RateLimited => loc::t("MarketsRateLimited"),
+                MarketsStatus::Error => loc::t("MarketsUnavailable"),
+                _ => loc::t("MarketsLoading"),
+            },
+        };
+        let hero_price =
+            active_quote.map_or_else(|| "—".to_owned(), telemetry::MarketQuote::full_price);
+
+        let switcher: Vec<(u32, String, bool)> = MarketSymbol::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, sym)| {
+                (
+                    10 + i as u32,
+                    sym.display_ticker().to_owned(),
+                    sym == active,
+                )
+            })
+            .collect();
+
+        let chart_points = active_quote
+            .map(telemetry::MarketQuote::normalized_sparkline)
+            .filter(|pts| pts.len() >= 2)
+            .unwrap_or_else(|| vec![0.55, 0.55]);
+
+        let mut blocks = vec![
+            FlyoutBlock::HeroHeader {
+                glyph: trend_glyph(active_trend),
+                glyph_color: active_color,
+                title: active.display_name(),
+                subtitle: Some(hero_subtitle),
+                right_value: Some(hero_price),
+            },
+            FlyoutBlock::ButtonBar(switcher),
+            FlyoutBlock::Chart {
+                label: loc::t_fmt("MarketsChartTitle", &[active.display_ticker()]),
+                series: vec![(active.display_ticker().to_owned(), chart_points)],
+                accent: active_color,
+            },
+            FlyoutBlock::Separator,
+            FlyoutBlock::StatRow {
+                label: loc::t("MarketsWatchlist"),
+                value: String::new(),
+            },
+        ];
+
+        for sym in MarketSymbol::ALL {
+            if let Some(q) = snap.quote(sym) {
+                let t = q.trend();
+                blocks.push(FlyoutBlock::GlyphStatRow {
+                    glyph: trend_glyph(t),
+                    glyph_color: trend_color(t),
+                    icon: None,
+                    label: sym.display_ticker().to_owned(),
+                    detail: Some(q.signed_delta()),
+                    value: q.full_price(),
+                });
+            } else {
+                blocks.push(FlyoutBlock::GlyphStatRow {
+                    glyph: 0xE9D2,
+                    glyph_color: trend_color(MarketTrend::Flat),
+                    icon: None,
+                    label: sym.display_ticker().to_owned(),
+                    detail: Some("—".to_owned()),
+                    value: "—".to_owned(),
+                });
+            }
+        }
+
+        if snap.loading {
+            blocks.push(FlyoutBlock::Note(loc::t("MarketsLoading")));
+        } else if snap.status == MarketsStatus::RateLimited {
+            blocks.push(FlyoutBlock::Note(loc::t("MarketsRateLimited")));
+        } else if snap.status == MarketsStatus::Error && !snap.has_any_quote() {
+            blocks.push(FlyoutBlock::Note(loc::t("MarketsUnavailable")));
+        }
+
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            1,
+            loc::t("AiUsageRefresh"),
+            false,
+        )]));
+
+        FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Market(active_trend)),
+            title: widget_name("markets"),
+            subtitle: Some(loc::t("MarketsSourcesSubtitle")),
+            width_dips: 376.0,
+            blocks,
+        }
+    }
+
+    /// Studio-hardware Mic Mute & Privacy Guard flyout: atmospheric studio hero header,
+    /// prominent 1-click mute/unmute button, twin Microphone & Camera tiles, live active
+    /// app access list with `MIC` / `CAM` / `MIC + CAM` tags, and Windows Privacy links.
+    pub(crate) fn privacy_flyout(&self, is_dark: bool) -> FlyoutSpec {
+        let snap = &self.privacy;
+        let mood_pal = SurfaceAtmosphere::Privacy(snap.mood).palette(is_dark);
+        let subtitle = snap
+            .mic_device_name
+            .clone()
+            .unwrap_or_else(|| loc::t("NoMicDevice"));
+
+        let (hero_value, hero_caption) = match snap.mood {
+            telemetry::PrivacyMood::Muted => (
+                loc::t("PrivacyGuardHeroMuted"),
+                loc::t("PrivacyGuardCaptionMuted"),
+            ),
+            telemetry::PrivacyMood::LiveActive => (
+                loc::t("PrivacyGuardHeroOnAir"),
+                loc::t_fmt(
+                    "PrivacyGuardAppsCount",
+                    &[&snap.active_count().max(1).to_string()],
+                ),
+            ),
+            telemetry::PrivacyMood::ReadyStandby if !snap.mic_present => (
+                loc::t("PrivacyGuardNoMic"),
+                loc::t("PrivacyGuardCaptionNoMic"),
+            ),
+            telemetry::PrivacyMood::ReadyStandby => (
+                loc::t("PrivacyGuardHeroStandby"),
+                loc::t("PrivacyGuardCaptionStandby"),
+            ),
+        };
+
+        let mut blocks = vec![FlyoutBlock::Hero {
+            value: hero_value,
+            caption: Some(hero_caption),
+            centered: false,
+            large: false,
+            right_meta: snap.mic_present.then(|| format_percent(snap.mic_volume)),
+        }];
+
+        // Primary 1-click hardware microphone toggle button.
+        if snap.mic_present {
+            blocks.push(FlyoutBlock::ButtonBar(vec![(
+                1,
+                loc::t(if snap.mic_muted {
+                    "PrivacyGuardUnmuteMic"
+                } else {
+                    "PrivacyGuardMuteMic"
+                }),
+                true,
+            )]));
+        }
+
+        // Twin metric tiles: Microphone & Camera.
+        let mic_tile = if !snap.mic_present {
+            loc::t("PrivacyGuardNoMic")
+        } else if snap.mic_muted {
+            loc::t("PrivacyGuardStatusMuted")
+        } else if snap.mic_active_count > 0 {
+            loc::t_fmt(
+                "PrivacyGuardActiveCount",
+                &[&snap.mic_active_count.to_string()],
+            )
+        } else {
+            loc::t("PrivacyGuardStatusIdle")
+        };
+        let cam_tile = if snap.cam_active_count > 0 {
+            loc::t_fmt(
+                "PrivacyGuardActiveCount",
+                &[&snap.cam_active_count.to_string()],
+            )
+        } else {
+            loc::t("PrivacyGuardStatusOff")
+        };
+        blocks.push(FlyoutBlock::MetricTiles(vec![
+            (loc::t("PrivacyGuardMicrophone"), mic_tile),
+            (loc::t("PrivacyGuardCamera"), cam_tile),
+        ]));
+
+        // Live active apps access list.
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("PrivacyGuardActiveApps"),
+            value: snap.active_count().to_string(),
+        });
+        if snap.active_apps.is_empty() {
+            blocks.push(FlyoutBlock::Note(loc::t("PrivacyGuardNoActiveApps")));
+        } else {
+            for app in snap.active_apps.iter().take(6) {
+                let badge = match (app.uses_mic, app.uses_cam) {
+                    (true, true) => loc::t("PrivacyGuardBadgeMicCam"),
+                    (false, true) => loc::t("PrivacyGuardBadgeCam"),
+                    _ => loc::t("PrivacyGuardBadgeMic"),
+                };
+                let glyph = if app.uses_cam && !app.uses_mic {
+                    0xE714
+                } else {
+                    0xE720
+                };
+                blocks.push(FlyoutBlock::GlyphStatRow {
+                    glyph,
+                    glyph_color: mood_pal.accent,
+                    icon: None,
+                    label: app.name.clone(),
+                    detail: None,
+                    value: badge,
+                });
+            }
+        }
+
+        // Action footer: Windows Privacy Settings shortcuts.
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            (2, loc::t("PrivacyGuardMicSettings"), false),
+            (3, loc::t("PrivacyGuardCamSettings"), false),
+        ]));
+
+        FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Privacy(snap.mood)),
+            title: widget_name("privacy"),
+            subtitle: Some(subtitle),
+            width_dips: 332.0,
+            blocks,
+        }
+    }
+
+    pub(crate) fn kick_flyout(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
+        self.kick_flyout_with_logins(settings, is_dark).0
+    }
+
+    /// Builds the Kick flyout alongside the exact snapshot of channel slugs mapped to
+    /// action row IDs `100..` (both live and offline rows), avoiding TOCTOU mismatches if
+    /// a background refresh completes while the flyout is open.
+    pub(crate) fn kick_flyout_with_logins(
+        &self,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> (FlyoutSpec, Vec<String>) {
+        let channels = kick_channels(settings);
+        let configured = !channels.is_empty();
+        let cache = self
+            .kick
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let live_count = cache.live_count();
+        let live_color = if is_dark {
+            (0x53u8, 0xfc, 0x18)
+        } else {
+            (0x15u8, 0x80, 0x3d)
+        };
+        let offline_color = (0x8bu8, 0x8b, 0x93);
+        let status = if !configured {
+            loc::t("KickUnconfigured")
+        } else if live_count > 0 {
+            loc::t_fmt("KickLiveNow", &[&live_count.to_string()])
+        } else {
+            loc::t("KickAllOffline")
+        };
+        let hero_right = if !configured {
+            "—".to_owned()
+        } else if channels.len() == 1 {
+            if let Some(primary) = cache.primary_channel() {
+                if primary.is_live {
+                    telemetry::format_kick_count(primary.viewers)
+                } else if let Some(followers) = primary.followers {
+                    telemetry::format_kick_count(followers)
+                } else {
+                    "0".to_owned()
+                }
+            } else {
+                live_count.to_string()
+            }
+        } else {
+            live_count.to_string()
+        };
+
+        let mut row_slugs: Vec<String> = Vec::new();
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: 0xE93E,
+            glyph_color: if live_count > 0 {
+                live_color
+            } else {
+                offline_color
+            },
+            title: loc::t("WidgetKick"),
+            subtitle: Some(status),
+            right_value: Some(hero_right),
+        }];
+
+        if !configured {
+            blocks.push(FlyoutBlock::Note(loc::t("KickUnconfigured")));
+        } else if cache.channels.is_empty() {
+            blocks.push(FlyoutBlock::Note(if cache.error {
+                loc::t("SystemDataUnavailable")
+            } else {
+                loc::t("AiUsageStatusLoading")
+            }));
+        } else {
+            for channel in cache.live_channels() {
+                let row_id = 100 + row_slugs.len() as u32;
+                row_slugs.push(channel.slug.clone());
+                let mut parts: Vec<String> = Vec::with_capacity(3);
+                if !channel.category_name.is_empty() {
+                    parts.push(channel.category_name.clone());
+                }
+                if let Some(followers) = channel.followers {
+                    parts.push(loc::t_fmt(
+                        "KickFollowers",
+                        &[&telemetry::format_kick_count(followers)],
+                    ));
+                }
+                if !channel.title.is_empty() {
+                    parts.push(channel.title.clone());
+                }
+                let subtitle = parts.join(" · ");
+                blocks.push(FlyoutBlock::GlyphActionRow {
+                    id: row_id,
+                    glyph: 0xEA3A,
+                    glyph_color: live_color,
+                    title: channel.display_name.clone(),
+                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
+                    badge: Some(telemetry::format_kick_count(channel.viewers)),
+                });
+            }
+
+            let offline: Vec<&telemetry::KickChannelStatus> = cache.offline_channels().collect();
+            if !offline.is_empty() {
+                blocks.push(FlyoutBlock::Separator);
+                blocks.push(FlyoutBlock::StatRow {
+                    label: loc::t("KickOfflineSection"),
+                    value: offline.len().to_string(),
+                });
+                for channel in offline {
+                    let row_id = 100 + row_slugs.len() as u32;
+                    row_slugs.push(channel.slug.clone());
+                    blocks.push(FlyoutBlock::GlyphActionRow {
+                        id: row_id,
+                        glyph: 0xE7C8,
+                        glyph_color: offline_color,
+                        title: channel.display_name.clone(),
+                        subtitle: None,
+                        badge: channel.followers.map(telemetry::format_kick_count),
+                    });
+                }
+            }
+        }
+
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            (1, loc::t("AiUsageRefresh"), false),
+            (2, loc::t("Settings"), false),
+        ]));
+        (
+            FlyoutSpec {
+                atmosphere: Some(SurfaceAtmosphere::KickLive { live_count }),
+                title: loc::t("WidgetKick"),
+                subtitle: None,
+                width_dips: 320.0,
+                blocks,
+            },
+            row_slugs,
+        )
+    }
+
     /// Maps a clicked calendar grid cell (`day_id_base + cell`, `0..42`) to a date.
     /// The leading blanks come from the culture's first day of week, matching the
     /// flyout grid; a hard-coded Monday offset silently shifted every click in
@@ -290,7 +1051,7 @@ impl WidgetRuntime {
         let marked_cells = (0..42).fold(0u64, |marked, cell| {
             let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
             if book.has_on(date) {
-                marked | 1 << cell
+                marked | (1 << cell)
             } else {
                 marked
             }
@@ -367,7 +1128,7 @@ impl WidgetRuntime {
                 ratio: out_vol as f32 / 100.0,
                 muted: out_muted,
                 mute_id: 1,
-                device_id: Some(6),
+                device_id: None,
                 slider_id: 2,
                 icon: None,
                 compact: false,
@@ -389,30 +1150,45 @@ impl WidgetRuntime {
                 },
                 muted: in_muted || mic.is_none(),
                 mute_id: 3,
-                device_id: Some(7),
+                device_id: None,
                 slider_id: 4,
                 icon: None,
                 compact: false,
             },
         ];
         if let Some(input) = picker {
-            let (devices, base, glyph, active, position) = if input {
-                (audio_input_devices(), 300, "\u{E720}", &in_name, 2)
+            let (devices, base, glyph, active, heading_key) = if input {
+                (
+                    audio_input_devices(),
+                    300,
+                    "\u{E720}",
+                    &in_name,
+                    "AudioInputDevices",
+                )
             } else {
-                (audio_output_devices(), 200, "\u{E7F5}", &out_name, 1)
+                (
+                    audio_output_devices(),
+                    200,
+                    "\u{E7F5}",
+                    &out_name,
+                    "AudioOutputDevices",
+                )
             };
-            let choices =
-                devices
-                    .iter()
-                    .take(100)
-                    .enumerate()
-                    .map(|(i, (_, name))| FlyoutBlock::BadgeRow {
-                        id: base + i as u32,
-                        code: glyph.to_owned(),
-                        title: name.clone(),
-                        active: name.eq_ignore_ascii_case(active),
-                    });
-            blocks.splice(position..position, choices);
+            // Place the picker below both main Output/Input sliders so opening it
+            // never shifts the primary volume controls out from under the cursor.
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t(heading_key),
+                value: String::new(),
+            });
+            blocks.extend(devices.iter().take(100).enumerate().map(|(i, (_, name))| {
+                FlyoutBlock::BadgeRow {
+                    id: base + i as u32,
+                    code: glyph.to_owned(),
+                    title: name.clone(),
+                    active: name.eq_ignore_ascii_case(active),
+                }
+            }));
         }
         // Per-app rows are deduplicated in `diagnostics` and rendered as compact cards with real
         // process icons under a single section header.
@@ -450,7 +1226,9 @@ impl WidgetRuntime {
             }
         }
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::from_output(
+                out_vol, out_muted,
+            ))),
             title: loc::t("WidgetAudio"),
             subtitle: None,
             width_dips: 314.0,
@@ -494,7 +1272,10 @@ impl WidgetRuntime {
             (2, loc::t("Reset"), false),
         ]));
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Stopwatch(TimerMood::from_stopwatch(
+                self.stopwatch_running,
+                self.stopwatch_secs > 0 || self.stopwatch_cs > 0,
+            ))),
             title: loc::t("WidgetStopwatch"),
             subtitle: None,
             width_dips: 300.0,
@@ -511,7 +1292,11 @@ impl WidgetRuntime {
         };
         let mins = self.countdown_total_secs / 60;
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Countdown(CountdownMood::from_remaining(
+                self.countdown_running,
+                self.countdown_remaining_secs,
+                self.countdown_total_secs,
+            ))),
             title: loc::t("WidgetCountdown"),
             subtitle: None,
             width_dips: 300.0,
@@ -654,11 +1439,11 @@ impl WidgetRuntime {
                 accent: threshold_color(&pal, self.gpu_pct, pal.success),
             });
             if let Some(temp) = self.gpu_temp_c {
-                // Hysteresis-gated band: warning turns the bar amber, critical red.
+                // Higher GPU temperature is worse (`Usage` turns amber/red at high ratios);
+                // `Level` is for battery-style low-is-critical bars and would invert thermal state.
                 let tone = match self.gpu_thermal_state {
-                    2 => BarTone::Usage,
-                    1 => BarTone::Accent,
-                    _ => BarTone::Level,
+                    2 | 1 => BarTone::Usage,
+                    _ => BarTone::Accent,
                 };
                 blocks.push(FlyoutBlock::ProgressBar {
                     label: loc::t("GpuTemperature"),
@@ -747,9 +1532,13 @@ impl WidgetRuntime {
             badge: None,
         });
         if self.system_info_open
-            && let Some(info) = &self.system_info
+            && let Ok(guard) = self.system_info.lock()
         {
-            blocks.extend(info.blocks());
+            if let Some(info) = guard.as_ref() {
+                blocks.extend(info.blocks());
+            } else {
+                blocks.push(FlyoutBlock::Note(loc::t("StatsSamplingProcesses")));
+            }
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
@@ -759,7 +1548,11 @@ impl WidgetRuntime {
         ]));
         blocks.push(FlyoutBlock::Note(loc::t("StatsAvailabilityNote")));
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Thermal(ThermalLoad::from_metrics(
+                self.cpu_pct,
+                self.gpu_pct,
+                self.gpu_temp_c,
+            ))),
             title: loc::t("WidgetSystemStats"),
             subtitle: None,
             width_dips: 320.0,
@@ -783,7 +1576,9 @@ impl WidgetRuntime {
         let month_name = telemetry::month_name(info.month);
         let year_label = info.year.to_string();
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::DayProgress(DayArcPhase::from_hour(
+                info.hour,
+            ))),
             title: loc::t("WidgetDayProgress"),
             subtitle: Some(info.full_date.clone()),
             width_dips: 292.0,
@@ -995,8 +1790,15 @@ impl WidgetRuntime {
             (6, loc::t("WirelessBatteryCopyDiagnostics"), false),
             (8, loc::t("QuickBluetoothSettings"), true),
         ]));
+        let bt_percents: Vec<u32> = devices
+            .iter()
+            .filter(|d| d.is_live())
+            .map(|d| d.percent)
+            .collect();
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Bluetooth(BluetoothMood::from_percents(
+                &bt_percents,
+            ))),
             title: loc::t("BluetoothBattery"),
             subtitle: Some(loc::t_fmt(
                 "WirelessBatterySubtitle",
@@ -1007,6 +1809,349 @@ impl WidgetRuntime {
         }
     }
 
+    /// Developer analytics detail flyout (Plausible, DataFast, Dub): period totals,
+    /// % trend vs previous period, daily chart & breakdown, and live refresh/dashboard actions.
+    pub(crate) fn build_analytics_spec(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let Some(meta) = telemetry::analytics_provider_meta(id) else {
+            return Self::analytics_unavailable_spec(id);
+        };
+        let snap = self
+            .analytics
+            .lock()
+            .ok()
+            .map(|cache| cache.snapshot(meta.id))
+            .unwrap_or_default();
+        let configured = telemetry::analytics_is_configured(meta.id, settings);
+        let Some(kind) = AnalyticsAtmosphereKind::for_snapshot(meta.id, &snap) else {
+            return Self::analytics_unavailable_spec(id);
+        };
+        let period = loc::t(meta.period_key);
+        let metric = loc::t(meta.primary_metric_key);
+        let accent = kind.accent(is_dark);
+        // The brand header is always attached: an unconfigured or still-empty cache paints
+        // the calm idle wash, and cached traffic alone lights the live wash.
+        let atmosphere = Some(SurfaceAtmosphere::Analytics(kind));
+        let status = loc::t(if kind.is_active() {
+            "MediaLive"
+        } else {
+            "Idle"
+        });
+        let workspace = if meta.requires_site_id {
+            let site = telemetry::plausible_site_id(settings);
+            if site.is_empty() {
+                widget_name(meta.id)
+            } else {
+                site
+            }
+        } else {
+            widget_name(meta.id)
+        };
+
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: kind.glyph(),
+            glyph_color: accent,
+            title: workspace,
+            subtitle: Some(format!("{status} · {period}")),
+            right_value: None,
+        }];
+        if let Some(total) = snap.primary_count {
+            let trend_text = snap.trend_pct.and_then(telemetry::format_trend_pct);
+            blocks.push(FlyoutBlock::Hero {
+                value: telemetry::format_exact_count(total),
+                caption: Some(format!("{metric} · {period}")),
+                centered: false,
+                large: true,
+                right_meta: trend_text.clone(),
+            });
+
+            // Structured 2-column tiles: the period's primary metric, the trend against
+            // the previous period, plus the daily average and peak day when present.
+            let mut tiles = vec![
+                (metric.clone(), telemetry::format_exact_count(total)),
+                (
+                    loc::t("AnalyticsTrend"),
+                    trend_text.unwrap_or_else(|| "—".to_owned()),
+                ),
+            ];
+            if meta.id == "dev_plausible" {
+                // Plausible reports pageviews beside visitors, each with its own trend.
+                let pageviews = match snap.secondary_count {
+                    Some(pageviews) => {
+                        let base = telemetry::format_exact_count(pageviews);
+                        match snap
+                            .secondary_trend_pct
+                            .and_then(telemetry::format_trend_pct)
+                        {
+                            Some(trend) => format!("{base} ({trend})"),
+                            None => base,
+                        }
+                    }
+                    None => "—".to_owned(),
+                };
+                tiles.insert(1, (loc::t("AnalyticsPageviews"), pageviews));
+            }
+            if !snap.daily.is_empty() {
+                let sum: u64 = snap.daily.iter().map(|p| p.count).sum();
+                let average = sum / snap.daily.len() as u64;
+                tiles.push((
+                    loc::t("AnalyticsDailyAverage"),
+                    telemetry::format_exact_count(average),
+                ));
+                if tiles.len() < 4
+                    && let Some(peak) = snap.daily.iter().max_by_key(|point| point.count)
+                {
+                    tiles.push((
+                        loc::t("AnalyticsPeakDay"),
+                        format!(
+                            "{} · {}",
+                            peak.date,
+                            telemetry::format_exact_count(peak.count)
+                        ),
+                    ));
+                }
+            }
+            blocks.push(FlyoutBlock::MetricTiles(tiles));
+
+            if !snap.daily.is_empty() {
+                blocks.push(FlyoutBlock::Separator);
+                let max_val = snap.daily.iter().map(|p| p.count).max().unwrap_or(1).max(1) as f32;
+                let samples: Vec<f32> = snap
+                    .daily
+                    .iter()
+                    .map(|p| (p.count as f32 / max_val).clamp(0.0, 1.0))
+                    .collect();
+                blocks.push(FlyoutBlock::Chart {
+                    label: loc::t("AnalyticsDailyBreakdown"),
+                    series: vec![(metric, samples)],
+                    accent,
+                });
+                for point in snap.daily.iter().rev().take(7) {
+                    blocks.push(FlyoutBlock::StatRow {
+                        label: point.date.clone(),
+                        value: telemetry::format_exact_count(point.count),
+                    });
+                }
+            }
+        }
+
+        if !configured {
+            let msg = if !telemetry::analytics_has_api_key(meta.id) {
+                loc::t("AnalyticsConfigureHint")
+            } else {
+                loc::t("AnalyticsSiteMissing")
+            };
+            blocks.push(FlyoutBlock::Note(msg));
+        } else if snap.loading && snap.primary_count.is_none() {
+            blocks.push(FlyoutBlock::Note(loc::t("AiUsageStatusLoading")));
+        } else if let Some(err) = snap.error {
+            blocks.push(FlyoutBlock::Note(loc::t(err.status_key())));
+        }
+
+        blocks.push(FlyoutBlock::Separator);
+        if configured {
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                (1, loc::t("AiUsageRefresh"), true),
+                (2, loc::t("AiUsageOpenDashboard"), false),
+            ]));
+        } else {
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                (3, loc::t("Settings"), true),
+                (2, loc::t("AiUsageOpenDashboard"), false),
+            ]));
+        }
+
+        FlyoutSpec {
+            atmosphere,
+            // The branded HeroHeader row carries the identity, like the Weather flyout.
+            title: String::new(),
+            subtitle: None,
+            width_dips: 318.0,
+            blocks,
+        }
+    }
+
+    pub(crate) fn worldclock_flyout_spec(
+        times: &[telemetry::WorldCityTime],
+        active_id: &str,
+        clock_24_hour: bool,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let day_col = if is_dark {
+            (0xfb, 0xbf, 0x24)
+        } else {
+            (0xb4, 0x53, 0x09)
+        };
+        let night_col = if is_dark {
+            (0x81, 0x8c, 0xf8)
+        } else {
+            (0x43, 0x38, 0xca)
+        };
+        let active = times
+            .iter()
+            .find(|t| t.city.id.eq_ignore_ascii_case(active_id))
+            .or_else(|| times.first());
+        let atmosphere = active.map(|a| SurfaceAtmosphere::WorldClock {
+            active_is_night: a.is_night,
+            hour_bucket: a.hour,
+        });
+        let mut blocks = Vec::new();
+        if let Some(pinned) = active {
+            let subtitle = format!(
+                "{} · {} · {}",
+                pinned.short_date(),
+                pinned.relative_day.localized(),
+                pinned.utc_offset_label()
+            );
+            blocks.push(FlyoutBlock::HeroHeader {
+                glyph: if pinned.is_night { 0xE708 } else { 0xE706 },
+                glyph_color: if pinned.is_night { night_col } else { day_col },
+                title: pinned.city.name.to_owned(),
+                subtitle: Some(subtitle),
+                right_value: Some(pinned.formatted_time(clock_24_hour)),
+            });
+            blocks.push(FlyoutBlock::Separator);
+        }
+        for (idx, item) in times.iter().enumerate() {
+            let is_active = active.is_some_and(|a| a.city.id == item.city.id);
+            let title = if is_active {
+                format!("{} · {}", item.city.name, item.city.code)
+            } else {
+                item.city.name.to_owned()
+            };
+            let subtitle = format!(
+                "{} · {}",
+                item.utc_offset_label(),
+                item.relative_day.localized()
+            );
+            blocks.push(FlyoutBlock::GlyphActionRow {
+                id: 100 + idx as u32,
+                glyph: if item.is_night { 0xE708 } else { 0xE706 },
+                glyph_color: if item.is_night { night_col } else { day_col },
+                title,
+                subtitle: Some(subtitle),
+                badge: Some(item.formatted_time(clock_24_hour)),
+            });
+        }
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![(1, loc::t("Settings"), false)]));
+        FlyoutSpec {
+            atmosphere,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 318.0,
+            blocks,
+        }
+    }
+
+    /// Multi-monitor Brightness flyout (`320` DIP): Link-all + Refresh header, per-monitor
+    /// `BrightnessSlider` cards (up to 16), and Display Settings footer. Returns both the
+    /// rendered spec and the corresponding monitor ID order for race-free slider dispatch.
+    pub fn build_brightness_spec(
+        &self,
+        settings: &DockSettings,
+        _is_dark: bool,
+    ) -> (FlyoutSpec, Vec<String>) {
+        let snap = self.brightness.snapshot();
+        let unison = settings.brightness_unison();
+        let supported_count = snap.monitors.iter().filter(|m| m.is_supported()).count();
+        let mut blocks = Vec::new();
+        let mut monitor_ids = Vec::new();
+
+        if supported_count >= 2 {
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                (1, loc::t("BrightnessLinkAll"), unison),
+                (2, loc::t("AiUsageRefresh"), false),
+            ]));
+        } else {
+            blocks.push(FlyoutBlock::ButtonBar(vec![(
+                2,
+                loc::t("AiUsageRefresh"),
+                false,
+            )]));
+        }
+
+        if !snap.initialized && snap.loading {
+            blocks.push(FlyoutBlock::Note(loc::t("BrightnessDetecting")));
+        } else if snap.monitors.is_empty() {
+            blocks.push(FlyoutBlock::Note(loc::t("BrightnessNoMonitors")));
+        } else {
+            let show_primary_badge = snap.monitors.len() > 1;
+            for (idx, mon) in snap.monitors.iter().take(16).enumerate() {
+                monitor_ids.push(mon.id.clone());
+                let supported = mon.is_supported();
+                blocks.push(FlyoutBlock::BrightnessSlider {
+                    slider_id: 100 + idx as u32,
+                    name: mon.name.clone(),
+                    badge: (mon.is_primary && show_primary_badge)
+                        .then(|| loc::t("BrightnessPrimaryBadge")),
+                    value_text: if supported {
+                        format_percent(u32::from(mon.level))
+                    } else {
+                        "—".to_owned()
+                    },
+                    ratio: if supported {
+                        f32::from(mon.level) / 100.0
+                    } else {
+                        0.0
+                    },
+                    is_internal: mon.is_internal,
+                    supported,
+                    unavailable_hint: (!supported).then(|| loc::t("BrightnessDdcUnavailable")),
+                });
+            }
+        }
+
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![(
+            3,
+            loc::t("DisplayOpenSettings"),
+            false,
+        )]));
+
+        let brightness_mood = BrightnessMood::from_levels(
+            snap.monitors
+                .iter()
+                .filter(|m| m.is_supported())
+                .map(|m| m.level),
+            self.night_light_on,
+        );
+        (
+            FlyoutSpec {
+                atmosphere: Some(SurfaceAtmosphere::Brightness(brightness_mood)),
+                title: loc::t("WidgetBrightness"),
+                subtitle: None,
+                width_dips: 320.0,
+                blocks,
+            },
+            monitor_ids,
+        )
+    }
+
+    pub(crate) fn build_worldclock_spec(
+        &self,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let times = telemetry::live_tracked_city_times(settings);
+        let active = self.worldclock_active_city(settings);
+        Self::worldclock_flyout_spec(&times, active.id, settings.clock_24_hour, is_dark)
+    }
+
+    /// Placeholder flyout for an analytics widget id that does not resolve to a provider.
+    fn analytics_unavailable_spec(id: &str) -> FlyoutSpec {
+        FlyoutSpec {
+            atmosphere: None,
+            title: widget_name(id),
+            subtitle: None,
+            width_dips: 312.0,
+            blocks: vec![FlyoutBlock::Note(loc::t("AnalyticsStatusUnavailable"))],
+        }
+    }
     /// WS-1: `open_widget_flyout`'s return value means "persist settings and reload
     /// them live". Only a real `LiveEvent::Click` / `TextCommit` that actually
     /// changed a setting may return `true`; opening a flyout on hover must never
@@ -1015,7 +2160,13 @@ impl WidgetRuntime {
         live_change
             && matches!(
                 id,
-                "quicksettings" | "bluetoothbattery" | "media" | "netspeed"
+                "quicksettings"
+                    | "bluetoothbattery"
+                    | "media"
+                    | "awake"
+                    | "clipboardhistory"
+                    | "brightness"
+                    | "netspeed"
             )
     }
 }
@@ -1084,8 +2235,18 @@ impl WidgetRuntime {
             loc::t("NetworkSettings"),
             false,
         )]));
+        let speedtest_active = matches!(
+            self.speedtest.state(),
+            speedtest::SpeedTestState::MeasuringPing
+                | speedtest::SpeedTestState::Downloading
+                | speedtest::SpeedTestState::Uploading
+        );
         FlyoutSpec {
-            atmosphere: None,
+            atmosphere: Some(SurfaceAtmosphere::Network(NetworkMood::from_sample(
+                net.rx_bps,
+                net.tx_bps,
+                speedtest_active,
+            ))),
             title: loc::t("NetworkUsageTitle"),
             subtitle: (!net.adapter_name.is_empty())
                 .then(|| loc::t_fmt("NetworkAdapterLabel", &[&net.adapter_name])),

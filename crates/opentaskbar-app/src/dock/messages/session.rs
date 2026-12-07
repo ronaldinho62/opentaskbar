@@ -14,7 +14,8 @@ impl DockState {
         self.flyout_focus_return = restore_target_for_press(foreground, start_hwnd, self.hwnd);
         self.start_restore_hwnd = self.flyout_focus_return;
         self.pressed_shell_start_was_open = crate::platform::start_menu_state::is_open();
-        self.keyboard_idx = None;
+        self.keyboard_focus = None;
+        self.keyboard_hovered_app = None;
         // Refresh WS-B's cached Start window without walking windows here:
         // a dock activation note is the same signal the normal click path uses.
         if crate::platform::start_menu_state::is_open() {
@@ -28,7 +29,8 @@ impl DockState {
     pub(crate) fn reset_transient_ui(&mut self) {
         window_picker::request_close_all();
         self.island.reset_transient();
-        self.keyboard_idx = None;
+        self.keyboard_focus = None;
+        self.keyboard_hovered_app = None;
         self.drag = None;
         self.stack_drag = None;
         self.widget_drag = None;

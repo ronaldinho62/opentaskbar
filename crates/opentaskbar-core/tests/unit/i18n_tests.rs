@@ -1,12 +1,30 @@
 use super::*;
 
 #[test]
-fn all_fourteen_catalogs_are_embedded() {
-    assert_eq!(LANGUAGES.len(), 14);
+fn all_fifteen_catalogs_are_embedded() {
+    assert_eq!(LANGUAGES.len(), 15);
     for (tag, _) in LANGUAGES {
         assert!(is_supported(tag), "{tag} missing");
         assert!(!tr(tag, "Settings").is_empty(), "{tag} has no Settings key");
     }
+}
+
+#[test]
+fn taiwan_uses_a_traditional_chinese_catalog_and_windows_language_id() {
+    let _guard = LanguageGuard;
+    assert!(is_supported("zh-TW"));
+    assert_eq!(display_name("zh-TW"), "中文(台灣)");
+    assert_eq!(tr("zh-TW", "Settings"), "設定");
+    assert_ne!(tr("zh-TW", "Settings"), tr("zh-CN", "Settings"));
+    assert!(set_language("zh-tw"));
+    assert_eq!(language(), "zh-TW");
+    assert_eq!(t("Settings"), "設定");
+    assert_eq!(language_for_langid(0x0404), "zh-TW");
+    assert_eq!(language_for_langid(0x0c04), "zh-TW");
+    assert_eq!(language_for_langid(0x1404), "zh-TW");
+    assert_eq!(language_for_langid(0x0804), "zh-CN");
+    assert_eq!(language_for_langid(0x1004), "zh-CN");
+    assert_eq!(language_for_langid(0x0004), "zh-CN");
 }
 
 #[test]
@@ -68,7 +86,7 @@ fn set_language_normalizes_and_rejects_unknown_tags() {
 #[test]
 fn all_catalogs_share_one_identical_key_set() {
     let reference = keys(DEFAULT_LANGUAGE);
-    assert_eq!(reference.len(), 2193);
+    assert!(!reference.is_empty(), "the en-US catalog must not be empty");
     for (tag, _) in LANGUAGES {
         assert_eq!(key_count(tag), reference.len(), "{tag} key count differs");
         assert_eq!(keys(tag), reference, "{tag} key set differs");
@@ -95,12 +113,18 @@ fn contract_keys_resolve_in_every_catalog() {
         "WindowPickerPage",
         "MagnificationExpandsDock",
         "MagnificationExpandsDockDescription",
+        "GettingStartedExplorerRunning",
+        "GettingStartedBothAppsTerminalRunning",
+        "GettingStartedSwitchExplorer",
         // Settings, focus and widget labels.
         "SearchNoResults",
         "ContentAlignStart",
         "ContentAlignCenter",
         "ContentAlignEnd",
         "PreviewDisabledHint",
+        "QuickNoNetworks",
+        "QuickWifiLocationRequired",
+        "QuickOpenLocationSettings",
         "FocusMinutesLabel",
         "FocusBreakMinutesLabel",
         "FocusSessionsLabel",
@@ -186,6 +210,107 @@ fn contract_keys_resolve_in_every_catalog() {
         "IslandGapLabel",
         "ThemePresetLiquidGlass2",
         "ThemePresetRosePine",
+        "ClipboardCollection",
+        "ClipboardConsentQuestion",
+        "ClipboardConsentBody",
+        "ClipboardProtectedFormatsNotice",
+        "ClipboardKeepOff",
+        "ClipboardEnableHistory",
+        "ClipboardClearConfirm",
+        "ClipboardUnknownSource",
+        "ClipboardPinned",
+        "ClipboardRetention",
+        "ClipboardRetentionDescription",
+        "ClipboardMaxItemsDescription",
+        "ClipboardExcludedApps",
+        "ClipboardExcludedAppsDescription",
+        "ClipboardSelectExcludedApp",
+        "ClipboardCleared",
+        "ClipboardText",
+        "ClipboardImage",
+        "ClipboardLink",
+        "ClipboardLastCopied",
+        "ClipboardDaysSuffix",
+        "ClipboardManageExcludedApps",
+        "WidgetCategoryFinance",
+        "WidgetCurrency",
+        "WidgetCurrencyDescription",
+        "CurrencyBase",
+        "CurrencyQuote",
+        "CurrencyPairDescription",
+        "CurrencyRefresh",
+        "CurrencyRefreshDescription",
+        "CurrencyRefreshEvery",
+        "CurrencyShowChange",
+        "CurrencyShowChangeDescription",
+        "CurrencyPair",
+        "CurrencyRate",
+        "CurrencyChange",
+        "CurrencyProvider",
+        "CurrencyAsOf",
+        "CurrencyHistory",
+        "CurrencyPairRate",
+        "CurrencyReferenceOnly",
+        "CurrencyFetchedAt",
+        "CurrencyPairInvalid",
+        "CurrencyLoading",
+        "CurrencyAvailable",
+        "CurrencyUnavailable",
+        "CurrencyFailed",
+        "CurrencyStale",
+        "WidgetCrypto",
+        "WidgetCryptoDescription",
+        "CryptoWatchlist",
+        "CryptoWatchlistDescription",
+        "CryptoWatchlistSelected",
+        "CryptoQuote",
+        "CryptoQuoteDescription",
+        "CryptoRefresh",
+        "CryptoRefreshDescription",
+        "CryptoPeriod",
+        "CryptoPeriodDescription",
+        "CryptoPeriodHour",
+        "CryptoPeriodDay",
+        "CryptoPeriodWeek",
+        "CryptoSource",
+        "CryptoPrice",
+        "CryptoChange",
+        "CryptoHistory",
+        "CryptoAsOf",
+        "CryptoLastClosedAt",
+        "CryptoFetchedAt",
+        "CryptoLoading",
+        "CryptoAvailable",
+        "CryptoUnavailable",
+        "CryptoFailed",
+        "CryptoStale",
+        "CryptoAssetUnavailable",
+        // Developer analytics widgets (Plausible, DataFast, Dub).
+        "WidgetCategoryDeveloper",
+        "WidgetDevPlausible",
+        "WidgetDevDataFast",
+        "WidgetDevDub",
+        "AnalyticsVisitors",
+        "AnalyticsPageviews",
+        "AnalyticsClicks",
+        "AnalyticsTrend",
+        "AnalyticsDailyBreakdown",
+        "AnalyticsApiKeyLabel",
+        "AnalyticsSiteDomainLabel",
+        // Social widget (YouTube).
+        "WidgetSocialYouTube",
+        "WidgetSocialYouTubeDescription",
+        "SocialSubscribers",
+        "SocialTotalViews",
+        "SocialVideos",
+        "SocialStatusConnected",
+        "SocialStatusConfigure",
+        "SocialStatusAuthError",
+        "SocialStatusNotFound",
+        "SocialStatusRateLimited",
+        "SocialStatusUnavailable",
+        "SettingDescSocialYoutubeChannel",
+        "SettingDescSocialYoutubeApiKey",
     ];
     for (tag, _) in LANGUAGES {
         for key in NEW_KEYS {

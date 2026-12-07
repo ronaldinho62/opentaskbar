@@ -18,8 +18,17 @@ fn hover_flyout_gate_accepts_legacy_casing_and_custom_ids() {
     assert!(widget_has_flyout_ci("clock"));
     assert!(widget_has_flyout_ci("Clock"));
     assert!(widget_has_flyout_ci("SystemStats"));
-    assert!(!widget_has_flyout_ci("AiUsageClaude"));
+    assert!(widget_has_hover_flyout_ci("Clock"));
+    assert!(widget_has_hover_flyout_ci("SystemStats"));
+    // AI widgets expose direct-click and Dynamic Island full flyouts,
+    // but must not auto-open on dock hover.
+    assert!(widget_has_flyout_ci("AiUsageClaude"));
+    assert!(!widget_has_hover_flyout_ci("AiUsageClaude"));
+    assert!(widget_has_flyout_ci("screenshot"));
+    assert!(!widget_has_flyout_ci("battery"));
+    assert!(!widget_has_hover_flyout_ci("battery"));
     assert!(!widget_has_flyout_ci("no_such_widget"));
+    assert!(!widget_has_hover_flyout_ci("no_such_widget"));
 }
 
 #[test]
@@ -293,6 +302,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
         include_str!("metrics.rs"),
+        include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
         include_str!("monitors.rs"),
         include_str!("shell_buttons.rs"),
@@ -318,6 +328,8 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -327,6 +339,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("clipboard_history.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -342,6 +355,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1040,6 +1054,8 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1064,6 +1080,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1141,6 +1158,8 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1165,6 +1184,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1205,6 +1225,8 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1229,6 +1251,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1278,6 +1301,8 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1302,6 +1327,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1312,7 +1338,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
     for needle in [
         "layout::size_profile(&settings).secondary_shelf",
         "layout::needs_own_shelf(existing_px, dpi_scale, shelf_dips)",
-        "win32::is_any_fullscreen_on_monitor(&self.monitor)",
+        "win32::is_any_fullscreen_on_monitor_cached(&self.monitor, force_rescan)",
         "!self.settings.mirror_main_dock",
         "self.fullscreen_on_own_monitor",
     ] {
@@ -1356,6 +1382,8 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1380,6 +1408,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1425,6 +1454,8 @@ fn window_picker_is_wired_to_app_click_group_row_and_secondary_slot() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1449,6 +1480,7 @@ fn window_picker_is_wired_to_app_click_group_row_and_secondary_slot() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1497,6 +1529,8 @@ fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1521,6 +1555,7 @@ fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1653,6 +1688,8 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1677,6 +1714,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -1969,6 +2007,8 @@ fn dock_production_sources() -> String {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/chips/builtin_motif.rs"),
+        include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1993,6 +2033,7 @@ fn dock_production_sources() -> String {
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
+        include_str!("dynamic_island/builtin_atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
@@ -2323,6 +2364,27 @@ fn shrink_priority_compacts_lowest_priority_widgets_first() {
     let gentle = widget_shrink_factors(&widths, 10_000.0, -3);
     assert!(gentle.values().all(|scale| *scale > 0.84));
     assert!(!gentle.contains_key("clock"), "priority 80 > ceiling 76");
+}
+
+#[test]
+fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
+    use opentaskbar_core::settings::WidgetDensityMode;
+
+    let widths = [("clock", 120.0), ("media", 314.0), ("weather", 168.0)];
+    let mut settings = DockSettings {
+        global_widget_density: WidgetDensityMode::Full,
+        ..DockSettings::default()
+    };
+    settings
+        .widget_density_overrides
+        .insert("Media".to_owned(), WidgetDensityMode::Compact);
+
+    let candidates = widget_shrink_candidates(&settings, &widths);
+    assert_eq!(candidates, [("media", 314.0)]);
+    let factors = widget_shrink_factors(&candidates, 40.0, 0);
+    assert!(factors.contains_key("media"));
+    assert!(!factors.contains_key("clock"));
+    assert!(!factors.contains_key("weather"));
 }
 
 #[test]
@@ -4204,4 +4266,42 @@ fn the_seconds_timer_aims_just_past_the_next_second() {
     assert_eq!(clock_second_delay_ms(500), 530);
     // An early wake-up still in the old second re-arms for a few ms, not a second.
     assert_eq!(clock_second_delay_ms(995), 35);
+}
+
+#[test]
+fn widget_animation_pauses_while_the_dock_is_hidden_covered_or_suspended() {
+    // Visible dock: animate.
+    assert!(visual::widget_anim_gate_open(false, false, 0.0, false));
+    // A hide in progress still shows the chips until it has (nearly) finished.
+    assert!(visual::widget_anim_gate_open(false, true, 0.5, false));
+    assert!(!visual::widget_anim_gate_open(false, true, 0.98, false));
+    assert!(!visual::widget_anim_gate_open(false, true, 1.0, false));
+    // Revealing again re-opens the gate immediately, whatever the progress.
+    assert!(visual::widget_anim_gate_open(false, false, 1.0, false));
+    // Fullscreen app on this monitor, or a locked session / display off.
+    assert!(!visual::widget_anim_gate_open(false, false, 0.0, true));
+    assert!(!visual::widget_anim_gate_open(true, false, 0.0, false));
+}
+
+#[test]
+fn only_widget_less_docks_skip_widget_telemetry_and_quota_alerts() {
+    // Main dock always renders widgets.
+    assert!(!visual::dock_renders_no_widgets(false, false, false));
+    assert!(!visual::dock_renders_no_widgets(false, false, true));
+    // Secondary dock follows the secondary widgets setting.
+    assert!(!visual::dock_renders_no_widgets(false, true, true));
+    assert!(visual::dock_renders_no_widgets(false, true, false));
+    // A light strip never shows widgets.
+    assert!(visual::dock_renders_no_widgets(true, true, true));
+}
+
+#[test]
+fn widget_less_docks_gate_telemetry_ticks_and_quota_alerts() {
+    let src = dock_production_sources();
+    assert!(src.contains(
+        "if !self.renders_no_widgets() {\n            self.widget_runtime.tick(&self.settings);"
+    ));
+    assert!(src.contains("!state.renders_no_widgets() && state.check_ai_quota_resets()"));
+    assert!(src.contains("state.evict_expired_genie_snapshots(Instant::now());"));
+    assert!(src.contains("self.release_genie_snapshots_if_disabled();"));
 }

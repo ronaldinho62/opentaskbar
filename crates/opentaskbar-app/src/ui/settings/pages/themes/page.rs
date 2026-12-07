@@ -2,6 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones)]
+use crate::ui::components::DisabledReasons;
 use crate::ui::settings::*;
 
 use crate::ui::settings::pages::themes::ThemeCardSpec;
@@ -395,6 +396,8 @@ impl SettingsView {
                         cx,
                     ),
                 ),
+                self.disabled_hint_state(),
+                cx,
             )
             .into_any_element(),
             crate::ui::components::setting_row(
@@ -430,6 +433,8 @@ impl SettingsView {
                         cx,
                     ),
                 ),
+                self.disabled_hint_state(),
+                cx,
             )
             .into_any_element(),
             crate::ui::components::setting_row(
@@ -1131,6 +1136,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
@@ -1152,17 +1159,32 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     disabled_hint(
                         SharedString::from("hint-page-4"),
                         t,
                         !self.settings.animations_enabled || !self.settings.magnification_enabled,
-                        if !self.settings.animations_enabled {
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")])
-                        } else {
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")])
-                        },
+                        DisabledReasons::from_iter(
+                            [
+                                (!self.settings.animations_enabled).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("Animations")],
+                                    )
+                                }),
+                                (!self.settings.magnification_enabled).then(|| {
+                                    loc::t_fmt(
+                                        "DisabledReasonEnableAbove",
+                                        &[&loc::t("Magnification")],
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten(),
+                        ),
                         self.target_row(
                             "FisheyeIntensity",
                             t,
@@ -1185,6 +1207,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     {
@@ -1234,6 +1258,8 @@ impl SettingsView {
                                     cx,
                                 ),
                             ),
+                            self.disabled_hint_state(),
+                            cx,
                         )
                         .into_any_element()
                     },
@@ -1344,6 +1370,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     setting_row_desc(
@@ -1382,6 +1410,8 @@ impl SettingsView {
                                 cx,
                             ),
                         ),
+                        self.disabled_hint_state(),
+                        cx,
                     )
                     .into_any_element(),
                     setting_row_desc(

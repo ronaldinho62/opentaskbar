@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 
 mod animation;
 mod flags;
+mod getting_started;
 mod helpers;
 mod model;
 mod schema;
@@ -29,6 +30,7 @@ mod validate;
 
 pub use self::animation::*;
 pub use self::flags::*;
+pub use self::getting_started::*;
 pub use self::helpers::*;
 pub use self::model::*;
 pub use self::schema::*;

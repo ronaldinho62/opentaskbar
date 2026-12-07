@@ -1,0 +1,791 @@
+use crate::telemetry::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const OUTLOOK_CREDENTIALS_SECRET: &str = "email:outlook-accounts";
+const GRAPH_HOST: &str = "graph.microsoft.com";
+const MAX_EMAIL_ACCOUNTS: usize = 10;
+const MAX_CREDENTIALS_BYTES: usize = 60 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmailActivityState {
+    #[default]
+    Idle,
+    ClientIdMissing,
+    ClientIdChanged,
+    NotConnected,
+    Loading,
+    Available,
+    Partial,
+    AuthenticationRequired,
+    PermissionDenied,
+    RateLimited,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmailAccountState {
+    #[default]
+    Available,
+    AuthenticationRequired,
+    PermissionDenied,
+    RateLimited,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailAccountSnapshot {
+    pub address: String,
+    pub unread_count: Option<u32>,
+    pub state: EmailAccountState,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailActivitySnapshot {
+    pub accounts: Vec<EmailAccountSnapshot>,
+    pub retrieved_at_unix: u64,
+}
+
+impl EmailActivitySnapshot {
+    pub fn total_unread(&self) -> Option<u32> {
+        let mut has_current_count = false;
+        let total = self
+            .accounts
+            .iter()
+            .filter(|account| !account.stale)
+            .try_fold(0_u32, |total, account| {
+                let unread_count = account.unread_count?;
+                has_current_count = true;
+                total.checked_add(unread_count)
+            })?;
+        has_current_count.then_some(total)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EmailActivityCache {
+    pub client_id: String,
+    pub credential_revision: u32,
+    pub refresh_minutes: u32,
+    pub snapshot: Option<EmailActivitySnapshot>,
+    pub state: EmailActivityState,
+    pub loading: bool,
+    last_success: Option<Instant>,
+    retry_at: Option<Instant>,
+    failures: u8,
+    generation: u64,
+}
+
+impl Default for EmailActivityCache {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            credential_revision: 0,
+            refresh_minutes: 5,
+            snapshot: None,
+            state: EmailActivityState::Idle,
+            loading: false,
+            last_success: None,
+            retry_at: None,
+            failures: 0,
+            generation: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EmailCredentialVault {
+    client_id: String,
+    accounts: Vec<EmailAccountCredential>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EmailAccountCredential {
+    id: String,
+    address: String,
+    access_token: String,
+    refresh_token: String,
+    expires_at_unix: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailConnectedAccount {
+    pub id: String,
+    pub address: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmailFetchError {
+    ClientIdChanged,
+    NotConnected,
+    AuthenticationRequired,
+    PermissionDenied,
+    RateLimited,
+    Failed,
+}
+
+struct EmailRefreshRequest<'a> {
+    client_id: &'a str,
+    credential_revision: u32,
+    refresh_minutes: u32,
+    force: bool,
+}
+
+/// Starts one bounded provider refresh on a named worker; rendering never performs network I/O.
+pub fn refresh_email_activity(
+    cache: &Arc<Mutex<EmailActivityCache>>,
+    client_id: &str,
+    credential_revision: u32,
+    refresh_minutes: u32,
+    force: bool,
+) {
+    refresh_email_activity_with(
+        cache,
+        EmailRefreshRequest {
+            client_id,
+            credential_revision,
+            refresh_minutes,
+            force,
+        },
+        fetch_email_snapshot,
+        |name, work| {
+            std::thread::Builder::new()
+                .name(name)
+                .spawn(work)
+                .map(|_| ())
+        },
+    );
+}
+
+fn refresh_email_activity_with<F, S>(
+    cache: &Arc<Mutex<EmailActivityCache>>,
+    request: EmailRefreshRequest<'_>,
+    fetch: F,
+    spawn: S,
+) where
+    F: FnOnce(
+            String,
+            Option<EmailActivitySnapshot>,
+        ) -> Result<EmailActivitySnapshot, EmailFetchError>
+        + Send
+        + 'static,
+    S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
+{
+    let Some(client_id) =
+        opentaskbar_core::settings::normalized_microsoft_client_id(request.client_id)
+    else {
+        if let Ok(mut guard) = cache.lock() {
+            clear_email_activity_cache(&mut guard);
+            guard.state = EmailActivityState::ClientIdMissing;
+        }
+        return;
+    };
+    let now = Instant::now();
+    let (generation, previous_snapshot) = {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        let refresh_minutes = request.refresh_minutes.clamp(5, 60);
+        if guard.client_id != client_id
+            || guard.credential_revision != request.credential_revision
+            || guard.refresh_minutes != refresh_minutes
+        {
+            clear_email_activity_cache(&mut guard);
+            guard.client_id.clone_from(&client_id);
+            guard.credential_revision = request.credential_revision;
+            guard.refresh_minutes = refresh_minutes;
+        }
+        let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
+        let retry_blocked = guard.retry_at.is_some_and(|retry_at| now < retry_at);
+        let refresh_due = guard.retry_at.is_none()
+            && guard.last_success.is_none_or(|last| {
+                now.duration_since(last) >= Duration::from_secs(u64::from(refresh_minutes) * 60)
+            });
+        if guard.loading || retry_blocked || (!request.force && !retry_due && !refresh_due) {
+            return;
+        }
+        guard.loading = true;
+        if guard.snapshot.is_none() {
+            guard.state = EmailActivityState::Loading;
+        }
+        (guard.generation, guard.snapshot.clone())
+    };
+
+    let worker_cache = Arc::clone(cache);
+    let work_client_id = client_id.clone();
+    let work = Box::new(move || {
+        let result = fetch(work_client_id.clone(), previous_snapshot);
+        complete_email_activity_refresh(
+            &worker_cache,
+            generation,
+            &work_client_id,
+            result,
+            Instant::now(),
+        );
+    });
+    if spawn("opentaskbar-email-activity".to_owned(), work).is_err()
+        && let Ok(mut guard) = cache.lock()
+        && guard.generation == generation
+    {
+        guard.loading = false;
+        guard.state = EmailActivityState::Failed;
+        guard.retry_at = Some(now + Duration::from_mins(1));
+        guard.failures = guard.failures.saturating_add(1);
+    }
+}
+
+fn complete_email_activity_refresh(
+    cache: &Arc<Mutex<EmailActivityCache>>,
+    generation: u64,
+    client_id: &str,
+    result: Result<EmailActivitySnapshot, EmailFetchError>,
+    now: Instant,
+) {
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.generation != generation || guard.client_id != client_id {
+        return;
+    }
+    guard.loading = false;
+    match result {
+        Ok(snapshot) => {
+            guard.state = aggregate_email_state(&snapshot);
+            guard.snapshot = Some(snapshot);
+            guard.last_success = Some(now);
+            guard.retry_at = if guard.state == EmailActivityState::Available {
+                None
+            } else {
+                Some(now + email_retry_delay(guard.state, guard.failures))
+            };
+            if guard.state == EmailActivityState::Available {
+                guard.failures = 0;
+            } else {
+                guard.failures = guard.failures.saturating_add(1);
+            }
+        }
+        Err(error) => {
+            guard.state = match error {
+                EmailFetchError::ClientIdChanged => EmailActivityState::ClientIdChanged,
+                EmailFetchError::NotConnected => EmailActivityState::NotConnected,
+                EmailFetchError::AuthenticationRequired => {
+                    EmailActivityState::AuthenticationRequired
+                }
+                EmailFetchError::PermissionDenied => EmailActivityState::PermissionDenied,
+                EmailFetchError::RateLimited => EmailActivityState::RateLimited,
+                EmailFetchError::Failed => EmailActivityState::Failed,
+            };
+            guard.failures = guard.failures.saturating_add(1);
+            guard.retry_at = Some(now + email_retry_delay(guard.state, guard.failures));
+        }
+    }
+}
+
+fn email_retry_delay(state: EmailActivityState, failures: u8) -> Duration {
+    if matches!(
+        state,
+        EmailActivityState::ClientIdChanged
+            | EmailActivityState::NotConnected
+            | EmailActivityState::AuthenticationRequired
+            | EmailActivityState::PermissionDenied
+            | EmailActivityState::RateLimited
+    ) {
+        return Duration::from_mins(15);
+    }
+    Duration::from_secs(
+        30_u64
+            .saturating_mul(2_u64.pow(u32::from(failures.min(5))))
+            .min(900),
+    )
+}
+
+fn aggregate_email_state(snapshot: &EmailActivitySnapshot) -> EmailActivityState {
+    let successful = snapshot
+        .accounts
+        .iter()
+        .filter(|account| account.state == EmailAccountState::Available)
+        .count();
+    if successful == snapshot.accounts.len() {
+        return EmailActivityState::Available;
+    }
+    if successful > 0 {
+        return EmailActivityState::Partial;
+    }
+    if snapshot
+        .accounts
+        .iter()
+        .any(|account| account.state == EmailAccountState::AuthenticationRequired)
+    {
+        EmailActivityState::AuthenticationRequired
+    } else if snapshot
+        .accounts
+        .iter()
+        .any(|account| account.state == EmailAccountState::PermissionDenied)
+    {
+        EmailActivityState::PermissionDenied
+    } else if snapshot
+        .accounts
+        .iter()
+        .any(|account| account.state == EmailAccountState::RateLimited)
+    {
+        EmailActivityState::RateLimited
+    } else {
+        EmailActivityState::Failed
+    }
+}
+
+pub fn clear_email_activity_cache(cache: &mut EmailActivityCache) {
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.snapshot = None;
+    cache.state = EmailActivityState::Idle;
+    cache.loading = false;
+    cache.last_success = None;
+    cache.retry_at = None;
+    cache.failures = 0;
+}
+
+/// Connects an account in the system browser, then stores only OAuth credentials and the
+/// account label in a single DPAPI-encrypted user secret.
+pub fn connect_outlook_account(
+    client_id: &str,
+) -> Result<EmailConnectedAccount, EmailActivityState> {
+    let client_id = opentaskbar_core::settings::normalized_microsoft_client_id(client_id)
+        .ok_or(EmailActivityState::ClientIdMissing)?;
+    let mut vault = match read_email_vault()? {
+        Some(vault) if vault.client_id == client_id => vault,
+        Some(_) => return Err(EmailActivityState::ClientIdChanged),
+        None => EmailCredentialVault {
+            client_id: client_id.clone(),
+            accounts: Vec::new(),
+        },
+    };
+    let tokens = opentaskbar_platform::outlook_auth::authorize(&client_id)
+        .map_err(map_outlook_auth_error)?;
+    let profile = request_graph_json(
+        "/v1.0/me?$select=id,mail,userPrincipalName",
+        &tokens.access_token,
+    )
+    .map_err(map_connect_graph_error)?;
+    let (id, address) = parse_email_profile(&profile).ok_or(EmailActivityState::Failed)?;
+    let credential = EmailAccountCredential {
+        id: id.clone(),
+        address: address.clone(),
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at_unix: tokens.expires_at_unix,
+    };
+    if let Some(existing) = vault.accounts.iter_mut().find(|account| account.id == id) {
+        *existing = credential;
+    } else {
+        if vault.accounts.len() >= MAX_EMAIL_ACCOUNTS {
+            return Err(EmailActivityState::Failed);
+        }
+        vault.accounts.push(credential);
+    }
+    write_email_vault(&vault).map_err(|()| EmailActivityState::Failed)?;
+    Ok(EmailConnectedAccount { id, address })
+}
+
+pub fn outlook_connected_accounts(
+    client_id: &str,
+) -> Result<Vec<EmailConnectedAccount>, EmailActivityState> {
+    let client_id = opentaskbar_core::settings::normalized_microsoft_client_id(client_id)
+        .ok_or(EmailActivityState::ClientIdMissing)?;
+    let Some(vault) = read_email_vault()? else {
+        return Ok(Vec::new());
+    };
+    if vault.client_id != client_id {
+        return Err(EmailActivityState::ClientIdChanged);
+    }
+    Ok(vault
+        .accounts
+        .into_iter()
+        .map(|account| EmailConnectedAccount {
+            id: account.id,
+            address: account.address,
+        })
+        .collect())
+}
+
+pub fn outlook_credentials_present() -> bool {
+    has_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
+}
+
+pub fn outlook_stored_account_count() -> Option<usize> {
+    read_email_vault().ok()?.map(|vault| vault.accounts.len())
+}
+
+pub fn disconnect_outlook_accounts() -> bool {
+    clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
+}
+
+fn fetch_email_snapshot(
+    client_id: String,
+    previous: Option<EmailActivitySnapshot>,
+) -> Result<EmailActivitySnapshot, EmailFetchError> {
+    let mut vault = read_email_vault()
+        .map_err(|_| EmailFetchError::Failed)?
+        .ok_or(EmailFetchError::NotConnected)?;
+    if vault.client_id != client_id {
+        return Err(EmailFetchError::ClientIdChanged);
+    }
+    if vault.accounts.is_empty() || vault.accounts.len() > MAX_EMAIL_ACCOUNTS {
+        return Err(EmailFetchError::NotConnected);
+    }
+    let now_unix = unix_now();
+    let mut accounts = Vec::with_capacity(vault.accounts.len());
+    let mut credentials_changed = false;
+    for credential in &mut vault.accounts {
+        let previous_count = previous
+            .as_ref()
+            .and_then(|snapshot| {
+                snapshot
+                    .accounts
+                    .iter()
+                    .find(|account| account.address == credential.address)
+            })
+            .and_then(|account| account.unread_count);
+        match fetch_account_unread(&client_id, credential, now_unix) {
+            Ok((count, refreshed)) => {
+                credentials_changed |= refreshed;
+                accounts.push(EmailAccountSnapshot {
+                    address: credential.address.clone(),
+                    unread_count: Some(count),
+                    state: EmailAccountState::Available,
+                    stale: false,
+                });
+            }
+            Err(error) => accounts.push(EmailAccountSnapshot {
+                address: credential.address.clone(),
+                unread_count: previous_count,
+                state: error,
+                stale: previous_count.is_some(),
+            }),
+        }
+    }
+    if credentials_changed && write_email_vault(&vault).is_err() {
+        for account in &mut accounts {
+            if account.state == EmailAccountState::Available {
+                account.state = EmailAccountState::Failed;
+                account.stale = true;
+                account.unread_count = None;
+            }
+        }
+    }
+    Ok(EmailActivitySnapshot {
+        accounts,
+        retrieved_at_unix: now_unix,
+    })
+}
+
+fn fetch_account_unread(
+    client_id: &str,
+    credential: &mut EmailAccountCredential,
+    now_unix: u64,
+) -> Result<(u32, bool), EmailAccountState> {
+    let mut refreshed = false;
+    if credential.expires_at_unix <= now_unix.saturating_add(60) {
+        apply_refreshed_tokens(client_id, credential, now_unix)?;
+        refreshed = true;
+    }
+    match request_graph_json(
+        "/v1.0/me/mailFolders/inbox?$select=unreadItemCount",
+        &credential.access_token,
+    ) {
+        Ok(value) => parse_unread_count(&value)
+            .map(|count| (count, refreshed))
+            .ok_or(EmailAccountState::Failed),
+        Err(EmailGraphError::Unauthorized) => {
+            apply_refreshed_tokens(client_id, credential, now_unix)?;
+            let value = request_graph_json(
+                "/v1.0/me/mailFolders/inbox?$select=unreadItemCount",
+                &credential.access_token,
+            )
+            .map_err(map_graph_error)?;
+            let count = parse_unread_count(&value).ok_or(EmailAccountState::Failed)?;
+            Ok((count, true))
+        }
+        Err(error) => Err(map_graph_error(error)),
+    }
+}
+
+fn apply_refreshed_tokens(
+    client_id: &str,
+    credential: &mut EmailAccountCredential,
+    now_unix: u64,
+) -> Result<(), EmailAccountState> {
+    let tokens = opentaskbar_platform::outlook_auth::refresh(client_id, &credential.refresh_token)
+        .map_err(|_| EmailAccountState::AuthenticationRequired)?;
+    if tokens.expires_at_unix <= now_unix {
+        return Err(EmailAccountState::AuthenticationRequired);
+    }
+    credential.access_token = tokens.access_token;
+    credential.refresh_token = tokens.refresh_token;
+    credential.expires_at_unix = tokens.expires_at_unix;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmailGraphError {
+    Unauthorized,
+    PermissionDenied,
+    RateLimited,
+    Failed,
+}
+
+fn request_graph_json(path: &str, token: &str) -> Result<Value, EmailGraphError> {
+    let authorization = format!("Bearer {token}");
+    let (status, body) = winhttp_get(
+        GRAPH_HOST,
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Accept", "application/json"),
+        ],
+    )
+    .ok_or(EmailGraphError::Failed)?;
+    if body.len() > MAX_EMAIL_RESPONSE_BYTES {
+        return Err(EmailGraphError::Failed);
+    }
+    match status {
+        200..=299 => serde_json::from_str(&body).map_err(|_| EmailGraphError::Failed),
+        401 => Err(EmailGraphError::Unauthorized),
+        403 => Err(EmailGraphError::PermissionDenied),
+        429 => Err(EmailGraphError::RateLimited),
+        _ => Err(EmailGraphError::Failed),
+    }
+}
+
+const MAX_EMAIL_RESPONSE_BYTES: usize = 1024 * 1024;
+
+fn parse_email_profile(value: &Value) -> Option<(String, String)> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty() && id.len() <= 128)?
+        .to_owned();
+    let address = value
+        .get("mail")
+        .and_then(Value::as_str)
+        .filter(|mail| !mail.trim().is_empty())
+        .or_else(|| value.get("userPrincipalName").and_then(Value::as_str))
+        .filter(|address| !address.trim().is_empty() && address.len() <= 320)?
+        .to_owned();
+    Some((id, address))
+}
+
+fn parse_unread_count(value: &Value) -> Option<u32> {
+    value
+        .get("unreadItemCount")
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+}
+
+fn map_graph_error(error: EmailGraphError) -> EmailAccountState {
+    match error {
+        EmailGraphError::Unauthorized => EmailAccountState::AuthenticationRequired,
+        EmailGraphError::PermissionDenied => EmailAccountState::PermissionDenied,
+        EmailGraphError::RateLimited => EmailAccountState::RateLimited,
+        EmailGraphError::Failed => EmailAccountState::Failed,
+    }
+}
+
+fn map_connect_graph_error(error: EmailGraphError) -> EmailActivityState {
+    match error {
+        EmailGraphError::Unauthorized => EmailActivityState::AuthenticationRequired,
+        EmailGraphError::PermissionDenied => EmailActivityState::PermissionDenied,
+        EmailGraphError::RateLimited => EmailActivityState::RateLimited,
+        EmailGraphError::Failed => EmailActivityState::Failed,
+    }
+}
+
+fn map_outlook_auth_error(
+    error: opentaskbar_platform::outlook_auth::OutlookAuthError,
+) -> EmailActivityState {
+    use opentaskbar_platform::outlook_auth::OutlookAuthError;
+    match error {
+        OutlookAuthError::InvalidClientId => EmailActivityState::ClientIdMissing,
+        OutlookAuthError::ProviderRejected => EmailActivityState::AuthenticationRequired,
+        OutlookAuthError::RandomUnavailable
+        | OutlookAuthError::ListenerUnavailable
+        | OutlookAuthError::CallbackTimeout
+        | OutlookAuthError::CallbackInvalid
+        | OutlookAuthError::RequestFailed
+        | OutlookAuthError::InvalidTokenResponse => EmailActivityState::Failed,
+    }
+}
+
+fn read_email_vault() -> Result<Option<EmailCredentialVault>, EmailActivityState> {
+    let Some(serialized) = read_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET) else {
+        return if has_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET) {
+            Err(EmailActivityState::Failed)
+        } else {
+            Ok(None)
+        };
+    };
+    if serialized.len() > MAX_CREDENTIALS_BYTES {
+        return Err(EmailActivityState::Failed);
+    }
+    let vault: EmailCredentialVault =
+        serde_json::from_str(&serialized).map_err(|_| EmailActivityState::Failed)?;
+    if opentaskbar_core::settings::normalized_microsoft_client_id(&vault.client_id).as_deref()
+        != Some(vault.client_id.as_str())
+        || vault.accounts.len() > MAX_EMAIL_ACCOUNTS
+        || vault.accounts.iter().any(|account| {
+            account.id.is_empty()
+                || account.id.len() > 128
+                || account.address.is_empty()
+                || account.address.len() > 320
+                || account.access_token.len() > 16 * 1024
+                || account.refresh_token.is_empty()
+                || account.refresh_token.len() > 16 * 1024
+        })
+    {
+        return Err(EmailActivityState::Failed);
+    }
+    Ok(Some(vault))
+}
+
+fn write_email_vault(vault: &EmailCredentialVault) -> Result<(), ()> {
+    let serialized = serde_json::to_string(vault).map_err(|_| ())?;
+    if serialized.len() > MAX_CREDENTIALS_BYTES
+        || !save_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET, &serialized)
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inbox_response_requires_a_valid_unread_count_and_keeps_zero() {
+        assert_eq!(
+            parse_unread_count(&serde_json::json!({ "unreadItemCount": 0 })),
+            Some(0)
+        );
+        assert_eq!(
+            parse_unread_count(&serde_json::json!({ "unreadItemCount": 14 })),
+            Some(14)
+        );
+        assert_eq!(
+            parse_unread_count(&serde_json::json!({ "unreadItemCount": -1 })),
+            None
+        );
+        assert_eq!(parse_unread_count(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn account_identity_uses_only_the_minimal_profile_fields() {
+        let value = serde_json::json!({
+            "id": "account-id",
+            "mail": "user@example.com",
+            "userPrincipalName": "user@tenant.example",
+            "displayName": "Ignored display name"
+        });
+        assert_eq!(
+            parse_email_profile(&value),
+            Some(("account-id".to_owned(), "user@example.com".to_owned()))
+        );
+        let fallback =
+            serde_json::json!({ "id": "account-id", "userPrincipalName": "user@tenant.example" });
+        assert_eq!(
+            parse_email_profile(&fallback),
+            Some(("account-id".to_owned(), "user@tenant.example".to_owned()))
+        );
+    }
+
+    #[test]
+    fn aggregate_state_distinguishes_full_partial_and_permission_failures() {
+        let account = |state| EmailAccountSnapshot {
+            address: "account@example.com".to_owned(),
+            unread_count: Some(0),
+            state,
+            stale: false,
+        };
+        let snapshot = |accounts| EmailActivitySnapshot {
+            accounts,
+            retrieved_at_unix: 0,
+        };
+        assert_eq!(
+            aggregate_email_state(&snapshot(vec![account(EmailAccountState::Available)])),
+            EmailActivityState::Available
+        );
+        assert_eq!(
+            aggregate_email_state(&snapshot(vec![
+                account(EmailAccountState::Available),
+                account(EmailAccountState::PermissionDenied)
+            ])),
+            EmailActivityState::Partial
+        );
+        assert_eq!(
+            aggregate_email_state(&snapshot(vec![account(
+                EmailAccountState::PermissionDenied
+            )])),
+            EmailActivityState::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn total_unread_is_checked_and_preserves_valid_zero() {
+        let snapshot = EmailActivitySnapshot {
+            accounts: vec![
+                EmailAccountSnapshot {
+                    address: "one@example.com".to_owned(),
+                    unread_count: Some(0),
+                    state: EmailAccountState::Available,
+                    stale: false,
+                },
+                EmailAccountSnapshot {
+                    address: "two@example.com".to_owned(),
+                    unread_count: Some(4),
+                    state: EmailAccountState::Available,
+                    stale: false,
+                },
+            ],
+            retrieved_at_unix: 0,
+        };
+        assert_eq!(snapshot.total_unread(), Some(4));
+
+        let stale_only = EmailActivitySnapshot {
+            accounts: vec![EmailAccountSnapshot {
+                address: "old@example.com".to_owned(),
+                unread_count: Some(8),
+                state: EmailAccountState::AuthenticationRequired,
+                stale: true,
+            }],
+            retrieved_at_unix: 0,
+        };
+        assert_eq!(stale_only.total_unread(), None);
+
+        let mixed = EmailActivitySnapshot {
+            accounts: vec![
+                EmailAccountSnapshot {
+                    address: "current@example.com".to_owned(),
+                    unread_count: Some(2),
+                    state: EmailAccountState::Available,
+                    stale: false,
+                },
+                EmailAccountSnapshot {
+                    address: "old@example.com".to_owned(),
+                    unread_count: Some(8),
+                    state: EmailAccountState::AuthenticationRequired,
+                    stale: true,
+                },
+            ],
+            retrieved_at_unix: 0,
+        };
+        assert_eq!(mixed.total_unread(), Some(2));
+    }
+}

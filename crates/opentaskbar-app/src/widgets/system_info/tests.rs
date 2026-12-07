@@ -86,8 +86,9 @@ fn rows_leave_out_what_could_not_be_read() {
     let values: Vec<String> = info
         .blocks()
         .into_iter()
-        .map(|block| match block {
-            FlyoutBlock::InfoRow { value, .. } => value,
+        .filter_map(|block| match block {
+            FlyoutBlock::Paragraph(value) => Some(value),
+            FlyoutBlock::StatRow { .. } => None,
             other => panic!("unexpected block {other:?}"),
         })
         .collect();
@@ -133,8 +134,9 @@ fn several_gpus_are_numbered_with_their_kind() {
     let labels = |info: &SystemInfo| -> Vec<String> {
         info.blocks()
             .into_iter()
-            .map(|block| match block {
-                FlyoutBlock::InfoRow { label, .. } => label,
+            .filter_map(|block| match block {
+                FlyoutBlock::StatRow { label, .. } => Some(label),
+                FlyoutBlock::Paragraph(_) => None,
                 other => panic!("unexpected block {other:?}"),
             })
             .collect()
@@ -214,7 +216,7 @@ fn the_gpu_row_names_its_driver() {
         }],
         ..SystemInfo::default()
     };
-    let Some(FlyoutBlock::InfoRow { value, .. }) = info.blocks().into_iter().next() else {
+    let Some(FlyoutBlock::Paragraph(value)) = info.blocks().into_iter().nth(1) else {
         panic!("no GPU row");
     };
     assert_eq!(

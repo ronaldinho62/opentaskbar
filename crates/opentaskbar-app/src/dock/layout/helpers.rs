@@ -316,6 +316,21 @@ pub fn window_snapshot_due(last: Option<Instant>, in_flight: bool, now: Instant)
         && last.is_none_or(|at| now.saturating_duration_since(at) >= WINDOW_SNAPSHOT_MIN_INTERVAL)
 }
 
+/// How old a shared enumeration pass a *periodic* snapshot may accept. Docks on
+/// several monitors poll on independent 800 ms timers; within this window they
+/// reuse one `EnumWindows` + PropertyStore pass instead of each paying for it.
+pub const PERIODIC_WINDOW_SNAPSHOT_MAX_AGE: Duration = Duration::from_millis(250);
+
+/// `max_age` for a window snapshot request: urgent scans (window creation or
+/// activation follow-ups, a pruned closed window) always force a fresh pass.
+pub fn window_snapshot_max_age(urgent: bool) -> Option<Duration> {
+    if urgent {
+        None
+    } else {
+        Some(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE)
+    }
+}
+
 /// Delays, counted from the creation signal, for the bounded event-driven
 /// follow-up scans.
 ///
@@ -586,9 +601,9 @@ pub fn move_widget_in_order(
     Some(out)
 }
 
-/// Quick Settings chip has four equal hover/click zones: three toggles plus the
-/// Control Center chevron (`3`).
-pub const QUICK_SETTINGS_ZONES: u8 = 4;
+/// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
+/// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
+pub const QUICK_SETTINGS_ZONES: u8 = 6;
 
 pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
     let w = if width.is_finite() && width > 1.0 {
@@ -601,7 +616,28 @@ pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
     } else {
         0.0
     };
-    ((x / (w / f32::from(QUICK_SETTINGS_ZONES))).floor() as u8).min(QUICK_SETTINGS_ZONES - 1)
+    let gap = 10.0_f32;
+    let pad = 4.0_f32;
+    let icon_w = 32.0_f32;
+    let chev_w = 18.0_f32;
+    let split_w = icon_w + chev_w;
+    let night_w = 30.0_f32;
+    let up_w = 30.0_f32;
+    let total = split_w * 2.0 + gap * 3.0 + night_w + up_w;
+    let start = ((w - total) * 0.5).max(4.0 + pad);
+    if x < start + icon_w {
+        0
+    } else if x < start + split_w {
+        1
+    } else if x < start + split_w + gap + icon_w {
+        2
+    } else if x < start + split_w + gap + split_w {
+        3
+    } else if x < start + split_w * 2.0 + gap * 2.0 + night_w {
+        4
+    } else {
+        5
+    }
 }
 
 // ---------------------------------------------------------------------------

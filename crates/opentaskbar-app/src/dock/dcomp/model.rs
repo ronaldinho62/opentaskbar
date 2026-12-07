@@ -14,8 +14,35 @@ pub enum WidgetIcon {
     Glyph(u16),
     /// Lucide-style `StreamGeometry` path data resolved through Direct2D.
     PathData(String),
+    /// Named built-in Lucide outline rendered with the shared round stroke style.
+    Lucide {
+        name: &'static str,
+        scale: LucideScale,
+        style: LucideStyle,
+    },
     /// PNG file path, decoded and cached by `widgets::widget_icons`.
     Asset(std::path::PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LucideScale {
+    ThreeQuarter,
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LucideStyle {
+    Outline,
+    Fill,
+}
+
+impl LucideScale {
+    pub(crate) const fn factor(self) -> f32 {
+        match self {
+            Self::ThreeQuarter => 0.75,
+            Self::Native => 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,12 +132,27 @@ pub struct ThemedChipCard {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChipCardStyle {
     pub(crate) chrome: ChipChrome,
+    pub(crate) orientation: ChipCardOrientation,
     pub(crate) themed: Option<ThemedChipCard>,
     pub(crate) surface: design::theme::SurfaceStyle,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChipCardOrientation {
+    Horizontal,
+    Vertical,
+}
+
 impl ChipCardStyle {
     pub(crate) fn resolve(chrome: ChipChrome) -> Self {
+        Self::resolve_for(chrome, ChipCardOrientation::Horizontal)
+    }
+
+    pub(crate) fn resolve_vertical(chrome: ChipChrome) -> Self {
+        Self::resolve_for(chrome, ChipCardOrientation::Vertical)
+    }
+
+    fn resolve_for(chrome: ChipChrome, orientation: ChipCardOrientation) -> Self {
         let themed = if design::theme::has_active_theme_customization() {
             let card = ThemedChipCard {
                 fill: custom_token_rgba(&["DockWidgetSurface", "WidgetCard"]),
@@ -130,6 +172,7 @@ impl ChipCardStyle {
         };
         Self {
             chrome,
+            orientation,
             themed,
             surface: design::theme::ThemeManager::get_surface(design::theme::SurfaceKind::Widget),
         }
@@ -137,6 +180,14 @@ impl ChipCardStyle {
 
     pub(crate) fn radius(&self, height: f32) -> f32 {
         use opentaskbar_core::settings::SurfaceBackground;
+
+        if self.orientation == ChipCardOrientation::Vertical {
+            return self
+                .themed
+                .and_then(|theme| theme.radius)
+                .unwrap_or(9.0)
+                .min(height * 0.5);
+        }
 
         if matches!(
             self.surface.background,
@@ -231,6 +282,24 @@ pub enum WidgetChipSpec {
         date: String,
         weekday: String,
     },
+    /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
+    WorldClock {
+        code: String,
+        city: String,
+        time: String,
+        utc_offset: String,
+        is_night: bool,
+        hour_bucket: u8,
+    },
+    /// Keep Awake espresso chip: cup glyph + quiet label while Off, or the minute-granular
+    /// remaining time (`42m`, `1h 15m`, `∞`) while a session runs. No per-second fields,
+    /// so the cached surface only changes when the visible minute or mood changes.
+    Awake {
+        mood: crate::widgets::CaffeineMood,
+        label: String,
+        remaining: Option<String>,
+        keep_display: bool,
+    },
     /// `WeatherWidget.cs`: `[Icon 20px] [18px Bold Temp] [Place / Condition] | [Today / High/Low]` or unavailable text
     Weather {
         sky_time: crate::dock::dynamic_island::SkyTime,
@@ -241,6 +310,38 @@ pub enum WidgetChipSpec {
         place: String,
         condition: String,
         today_range: Option<String>,
+    },
+    /// ECB reference exchange rate with its quote pair and optional publication change.
+    Currency {
+        pair: String,
+        rate: Option<String>,
+        change: Option<String>,
+        change_positive: bool,
+        stale: bool,
+        status: String,
+    },
+    /// Kraken Spot close from the latest committed candle.
+    Crypto {
+        icon: WidgetIcon,
+        symbol: String,
+        pair: String,
+        price: Option<String>,
+        change: Option<String>,
+        period: String,
+        change_positive: bool,
+        stale: bool,
+        status: String,
+    },
+    /// Market Data SmartMid price and its provider age.
+    StockMarket {
+        icon: WidgetIcon,
+        symbol: String,
+        price: Option<String>,
+        change: Option<String>,
+        change_positive: bool,
+        freshness: Option<String>,
+        stale: bool,
+        status: String,
     },
     /// `PrayerWidget.cs`: atmospheric 6-period dock chip (leading crescent, next prayer
     /// name + local time, muted countdown) or the neutral unconfigured/fetching/failed
@@ -260,6 +361,15 @@ pub enum WidgetChipSpec {
         /// Configured city (shown on the second line when unavailable).
         city: String,
         /// Localized status line while unconfigured, fetching or failed.
+        status: Option<String>,
+    },
+    /// Zero-API-key Markets (Crypto, FX & Gold) reactive atmospheric chip.
+    Markets {
+        available: bool,
+        trend: crate::widgets::telemetry::MarketTrend,
+        symbol: String,
+        price: String,
+        delta: String,
         status: Option<String>,
     },
     /// `DayProgressWidget.cs`: `[22px RingMeter (WidgetBlue)] [13px SemiBold %] [11.5px "day"]`
@@ -317,6 +427,30 @@ pub enum WidgetChipSpec {
     },
     /// `AudioWidget.xaml`: `[Speaker 16px] [12.5px SemiBold 67%]` (scroll adjusts, click opens mixer)
     Audio { volume: u32, muted: bool },
+    /// Monitorian-style brightness chip: `[Sun 15px] [12px SemiBold 75%]` or icon-only sun pill.
+    Brightness {
+        /// Primary/representative brightness `0..=100`, or `None` when no controllable monitor exists.
+        percent: Option<u8>,
+        /// Number of detected monitors (used by details/tooltip).
+        monitor_count: u8,
+        /// True when Link/Unison mode is active.
+        linked: bool,
+        /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
+        show_percent: bool,
+    },
+    /// Studio Mic Mute & Privacy Guard chip: atmospheric 3-mood studio hardware chip
+    /// (`Muted` emerald acoustic lock, `LiveActive` broadcast ON-AIR crimson,
+    /// `ReadyStandby` midnight cobalt-steel).
+    Privacy {
+        mood: crate::widgets::telemetry::PrivacyMood,
+        mic_present: bool,
+        mic_muted: bool,
+        mic_volume: u32,
+        mic_active_count: usize,
+        cam_active_count: usize,
+        primary_label: String,
+        secondary_label: String,
+    },
     /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
     QuickSettings { pills: [(String, bool); 3] },
     /// `KeyboardLayoutWidget.cs`: `[Keyboard 13px] [12px SemiBold TR/EN]`
@@ -354,6 +488,35 @@ pub enum WidgetChipSpec {
         brand_color: Rgb,
         value_text: String,
     },
+    /// Analytics widget chip (Plausible, DataFast, Dub):
+    /// `[Brand Logo] | [Provider · Period / Count + Trend %]` (e.g. `8.2K +16%`)
+    Analytics {
+        provider_id: &'static str,
+        brand_color: Rgb,
+        label: String,
+        value_text: String,
+        trend_text: Option<String>,
+        trend_positive: Option<bool>,
+        /// Cached visits/clicks exist, so the brand header wash stays lit.
+        active: bool,
+    },
+    /// Social audience counter chip (`YouTube` subscribers) with
+    /// 24x24 `brand_paths` vector icon and compact count (e.g. `12.4K`).
+    Social {
+        widget_id: &'static str,
+        brand_color: Rgb,
+        label: String,
+        value_text: String,
+        configured: bool,
+    },
+    /// Kick: brand mark (neon/forest green while live, muted offline) + live viewers / followers / live count.
+    Kick {
+        live_count: u16,
+        configured: bool,
+        channel_count: u16,
+        primary_viewers: u64,
+        primary_followers: Option<u64>,
+    },
     /// Clean borderless icon + two-line helper (Stacks, Groups)
     Simple {
         icon: WidgetIcon,
@@ -373,6 +536,36 @@ pub enum WidgetChipSpec {
         /// Detail rows supplied by the widget for the Dynamic Island panel.
         details: Vec<(String, String)>,
     },
+    /// GitHub PR & Issues: `[GitHub icon] [PR icon + count] | [Issue icon + count]`.
+    GitHubPrIssues {
+        prs: String,
+        issues: String,
+        available: bool,
+    },
+    /// GitHub Stars: `[Star icon] [1.2k / +14] [mini amber growth sparkline]`.
+    GitHubStars {
+        stars: String,
+        delta: Option<String>,
+        /// Normalized `0.0..=1.0` cumulative growth points for the mini sparkline.
+        sparkline: Vec<f32>,
+        available: bool,
+    },
+    /// Pure 3x10 activity heatmap grid (GitHub Activity greens / LeetCode warm ambers, no text).
+    Heatmap {
+        palette: design::HeatmapPalette,
+        /// 30 recent days (oldest to newest), intensity level `0..=4`.
+        cells: [u8; 30],
+        /// Fallback detail lines for Dynamic Island when expanded.
+        summary_lines: Vec<(String, String)>,
+    },
+    /// Calendar & Next Meeting atmospheric chip.
+    Calendar {
+        available: bool,
+        mood: crate::widgets::telemetry::CalendarMood,
+        primary: String,
+        secondary: String,
+        has_meeting_link: bool,
+    },
 }
 
 pub type AiQuotaRow = (String, Option<f32>, Rgb, String);
@@ -390,9 +583,18 @@ pub struct ChipCollapse<'a> {
 
 impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::dock::dynamic_island::SurfaceAtmosphere> {
-        use crate::dock::dynamic_island::SurfaceAtmosphere;
+        use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
         match self {
             Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
+            Self::WorldClock {
+                is_night,
+                hour_bucket,
+                ..
+            } => Some(SurfaceAtmosphere::WorldClock {
+                active_is_night: *is_night,
+                hour_bucket: *hour_bucket,
+            }),
+            Self::Awake { mood, .. } => Some(SurfaceAtmosphere::Caffeine(*mood)),
             Self::Weather {
                 available: true,
                 kind,
@@ -404,6 +606,30 @@ impl WidgetChipSpec {
                 period,
                 ..
             } => period.map(SurfaceAtmosphere::Prayer),
+            Self::Analytics {
+                provider_id,
+                active,
+                ..
+            } => AnalyticsAtmosphereKind::for_provider(provider_id, *active)
+                .map(SurfaceAtmosphere::Analytics),
+            Self::Markets {
+                available: true,
+                trend,
+                ..
+            } => Some(SurfaceAtmosphere::Market(*trend)),
+            Self::Calendar {
+                available: true,
+                mood,
+                ..
+            } => Some(SurfaceAtmosphere::Calendar(*mood)),
+            Self::Privacy { mood, .. } => Some(SurfaceAtmosphere::Privacy(*mood)),
+            Self::Kick {
+                configured: true,
+                live_count,
+                ..
+            } => Some(SurfaceAtmosphere::KickLive {
+                live_count: *live_count,
+            }),
             _ => None,
         }
     }
@@ -420,7 +646,16 @@ impl WidgetChipSpec {
         self.write_cache_key(out);
         if matches!(
             self,
-            Self::Clock { .. } | Self::Weather { .. } | Self::Prayer { .. }
+            Self::Clock { .. }
+                | Self::WorldClock { .. }
+                | Self::Awake { .. }
+                | Self::Weather { .. }
+                | Self::Prayer { .. }
+                | Self::Analytics { .. }
+                | Self::Markets { .. }
+                | Self::Calendar { .. }
+                | Self::Privacy { .. }
+                | Self::Kick { .. }
         ) && let Some(colors) = crate::platform::win32::forced_window_colors()
         {
             let _ = write!(out, "|hc={colors:?}");
@@ -499,7 +734,7 @@ impl WidgetChipSpec {
     /// chip renderer so the panel never shows data the chip itself could not have.
     pub fn details_lines(&self) -> Vec<(String, String)> {
         // All user-visible island detail labels/values go through `loc::t`.
-        // New keys are listed in the WS-C handoff; WS-F adds them to all 14 catalogs.
+        // New keys are listed in the WS-C handoff; WS-F adds them to all locale catalogs.
         let line = |key: &str, value: String| (loc::t(key), value);
         match self {
             Self::Clock {
@@ -512,6 +747,48 @@ impl WidgetChipSpec {
                 line("WidgetDate", date.clone()),
                 line("WidgetDetailDay", weekday.clone()),
             ],
+            Self::WorldClock {
+                city,
+                time,
+                utc_offset,
+                ..
+            } => vec![
+                line("WidgetDetailPlace", city.clone()),
+                line("WidgetDetailTime", time.clone()),
+                ("UTC".to_owned(), utc_offset.clone()),
+            ],
+            Self::Awake {
+                mood,
+                remaining,
+                keep_display,
+                ..
+            } => {
+                let active = mood.is_active();
+                vec![
+                    line(
+                        "AwakeSystemSleep",
+                        loc::t(if active {
+                            "AwakeSleepBlocked"
+                        } else {
+                            "AwakeSleepNormal"
+                        }),
+                    ),
+                    line(
+                        "AwakeDisplay",
+                        loc::t(if active && *keep_display {
+                            "AwakeDisplayKeptOn"
+                        } else {
+                            "AwakeDisplayMayDim"
+                        }),
+                    ),
+                    line(
+                        "AwakeRemaining",
+                        remaining
+                            .clone()
+                            .unwrap_or_else(|| loc::t("AwakeRemainingOff")),
+                    ),
+                ]
+            }
             Self::Weather {
                 available,
                 temp,
@@ -531,6 +808,62 @@ impl WidgetChipSpec {
                 if !available {
                     out.push(line("WidgetDetailStatus", loc::t("SystemDataUnavailable")));
                 }
+                out
+            }
+            Self::Currency {
+                pair,
+                rate,
+                change,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("CurrencyPair", pair.clone())];
+                if let Some(rate) = rate {
+                    out.push(line("CurrencyRate", rate.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CurrencyChange", change.clone()));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
+                out
+            }
+            Self::Crypto {
+                pair,
+                price,
+                change,
+                period,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("CryptoPair", pair.clone())];
+                if let Some(price) = price {
+                    out.push(line("CryptoPrice", price.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CryptoChange", format!("{change} · {period}")));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
+                out
+            }
+            Self::StockMarket {
+                symbol,
+                price,
+                change,
+                freshness,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("StockMarketTicker", symbol.clone())];
+                if let Some(price) = price {
+                    out.push(line("StockMarketSmartMid", price.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CurrencyChange", change.clone()));
+                }
+                if let Some(freshness) = freshness {
+                    out.push(line("CryptoAsOf", freshness.clone()));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
                 out
             }
             Self::Prayer {
@@ -647,6 +980,57 @@ impl WidgetChipSpec {
                     },
                 ),
             ],
+            Self::Brightness {
+                percent,
+                monitor_count,
+                linked,
+                ..
+            } => {
+                let mut out = vec![line(
+                    "QuickBrightness",
+                    percent.map_or_else(
+                        || "—".to_owned(),
+                        |p| crate::widgets::format_percent(u32::from(p)),
+                    ),
+                )];
+                if *monitor_count > 1 {
+                    let count_str =
+                        loc::t_fmt("BrightnessDisplayCount", &[&monitor_count.to_string()]);
+                    let value = if *linked {
+                        format!("{count_str} · {}", loc::t("BrightnessLinked"))
+                    } else {
+                        count_str
+                    };
+                    out.push(line("WidgetDetailStatus", value));
+                }
+                out
+            }
+            Self::Privacy {
+                mic_present,
+                mic_muted,
+                mic_active_count,
+                cam_active_count,
+                ..
+            } => {
+                let mic_value = if !*mic_present {
+                    loc::t("PrivacyGuardNoMic")
+                } else if *mic_muted {
+                    loc::t("PrivacyGuardStatusMuted")
+                } else if *mic_active_count > 0 {
+                    loc::t_fmt("PrivacyGuardActiveCount", &[&mic_active_count.to_string()])
+                } else {
+                    loc::t("PrivacyGuardStatusIdle")
+                };
+                let cam_value = if *cam_active_count > 0 {
+                    loc::t_fmt("PrivacyGuardActiveCount", &[&cam_active_count.to_string()])
+                } else {
+                    loc::t("PrivacyGuardStatusOff")
+                };
+                vec![
+                    line("PrivacyGuardMicrophone", mic_value),
+                    line("PrivacyGuardCamera", cam_value),
+                ]
+            }
             Self::QuickSettings { pills } => {
                 const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];
                 pills
@@ -694,11 +1078,82 @@ impl WidgetChipSpec {
             Self::AiBalance {
                 name, value_text, ..
             } => vec![line(name, value_text.clone())],
+            Self::Analytics {
+                label,
+                value_text,
+                trend_text,
+                ..
+            } => {
+                let mut out = vec![line("WidgetDetailInfo", format!("{label} · {value_text}"))];
+                if let Some(trend) = trend_text {
+                    out.push(line("AnalyticsTrend", trend.clone()));
+                }
+                out
+            }
+            Self::Social {
+                label, value_text, ..
+            } => vec![
+                line("SocialSubscribers", value_text.clone()),
+                line("WidgetDetailInfo", label.clone()),
+            ],
+            Self::Kick {
+                live_count,
+                configured,
+                channel_count,
+                primary_viewers,
+                primary_followers,
+            } => {
+                let status = if !*configured {
+                    loc::t("KickUnconfigured")
+                } else if *live_count > 0 {
+                    if *channel_count == 1 {
+                        format!(
+                            "{} · {}",
+                            loc::t_fmt("KickLiveNow", &["1"]),
+                            crate::widgets::telemetry::format_kick_count(*primary_viewers)
+                        )
+                    } else {
+                        loc::t_fmt("KickLiveNow", &[&live_count.to_string()])
+                    }
+                } else if *channel_count == 1
+                    && let Some(followers) = *primary_followers
+                {
+                    loc::t_fmt(
+                        "KickFollowers",
+                        &[&crate::widgets::telemetry::format_kick_count(followers)],
+                    )
+                } else {
+                    loc::t("KickAllOffline")
+                };
+                vec![(loc::t("WidgetKick"), status)]
+            }
             Self::Simple { top, bottom, .. } => vec![
                 line("WidgetDetailInfo", top.clone()),
                 line("WidgetDetailDetail", bottom.clone()),
             ],
             Self::Icon { .. } => Vec::new(),
+            Self::Markets {
+                available,
+                symbol,
+                price,
+                delta,
+                status,
+                ..
+            } => {
+                if *available {
+                    vec![
+                        (symbol.clone(), price.clone()),
+                        (loc::t("WidgetDetailStatus"), delta.clone()),
+                    ]
+                } else {
+                    vec![(
+                        loc::t("WidgetDetailStatus"),
+                        status
+                            .clone()
+                            .unwrap_or_else(|| loc::t("SystemDataUnavailable")),
+                    )]
+                }
+            }
             Self::Custom {
                 label,
                 value,
@@ -713,6 +1168,27 @@ impl WidgetChipSpec {
                 } else {
                     details.clone()
                 }
+            }
+            Self::GitHubPrIssues { prs, issues, .. } => vec![
+                line("DeveloperOpenPulls", prs.clone()),
+                line("DeveloperOpenIssues", issues.clone()),
+            ],
+            Self::GitHubStars { stars, delta, .. } => {
+                let mut out = vec![line("DeveloperStars", stars.clone())];
+                if let Some(delta) = delta {
+                    out.push(line("DeveloperMonth", delta.clone()));
+                }
+                out
+            }
+            Self::Heatmap { summary_lines, .. } => summary_lines.clone(),
+            Self::Calendar {
+                primary, secondary, ..
+            } => {
+                let mut rows = vec![line("WidgetCalendar", primary.clone())];
+                if !secondary.is_empty() {
+                    rows.push(line("WidgetDetailDetail", secondary.clone()));
+                }
+                rows
             }
         }
     }
@@ -937,6 +1413,36 @@ impl PillNodes {
         self.center
             .set_transform((width - 2.0 * cap).max(1.0), 1.0, x + cap, y);
         self.right.set_transform(scale, 1.0, x + width - cap, y);
+    }
+
+    pub(crate) fn position_vertical(&self, x: f32, y: f32, width: f32, height: f32) {
+        let cap = self.cap_w_px.min((height - 1.0).max(0.0) * 0.5);
+        let cap_scale = cap / self.cap_w_px;
+        let center_height = (height - cap * 2.0).max(1.0);
+        let center_of = |top: f32, main_height: f32| (x + width * 0.5, top + main_height * 0.5);
+        let place_rotated_cap = |node: &VisualNode, top: f32| {
+            let center = center_of(top, cap);
+            node.set_rotated_transform(
+                cap_scale,
+                1.0,
+                center.0 - self.cap_w_px * 0.5,
+                center.1 - width * 0.5,
+                90.0,
+                center,
+            );
+        };
+        place_rotated_cap(&self.left, y);
+        place_rotated_cap(&self.right, y + height - cap);
+
+        let center = center_of(y + cap, center_height);
+        self.center.set_rotated_transform(
+            center_height,
+            1.0,
+            center.0 - 0.5 * center_height,
+            center.1 - width * 0.5,
+            90.0,
+            center,
+        );
     }
 
     pub(crate) fn hide(&self) {

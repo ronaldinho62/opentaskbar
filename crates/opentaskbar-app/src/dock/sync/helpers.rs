@@ -1,10 +1,14 @@
 use crate::dock::*;
 
 impl DockState {
-    pub(crate) fn update_tray_pin_visuals(&mut self, tray: DipRect, icon_top: f32) {
+    pub(crate) fn update_tray_pin_visuals(&mut self, tray: DipRect, pill: DipRect) {
         let base = self.size_profile().cell;
         let cell = tray_pin_cell(base);
         let dpi = self.dpi;
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (pill_cross_start, pill_cross_end) = axis.cross_span(pill);
+        let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
+        let edge = effective_edge(&self.settings);
         let count = self.tray_pin_visuals.len();
         for index in 0..count {
             let path = &self.settings.user_pinned_background_apps[index];
@@ -32,33 +36,57 @@ impl DockState {
             let path = &self.settings.user_pinned_background_apps[index];
             let pressed = self.pressed_tray_pin.as_deref() == Some(path);
             let visual = &self.tray_pin_visuals[index];
-            let (left, _, right, _) =
-                tray_pin_rect(tray, cell, widget_gap(&self.settings), count, index);
-            let center = (left + right) * 0.5;
+            let pin_rect =
+                tray_pin_rect_for_axis(axis, tray, cell, widget_gap(&self.settings), count, index);
+            let (main_start, main_end) = axis.main_span(pin_rect);
+            let main_center = (main_start + main_end) * 0.5;
+            let cross_center = if axis == layout::DockAxis::Vertical {
+                pill_cross_center
+            } else {
+                (pin_rect.1 + pin_rect.3) * 0.5
+            };
+            let press_dip = (1.0 - self.tray_pin_visuals[index].press_scale) * 8.0;
+            let cross_shift = if axis == layout::DockAxis::Vertical {
+                -layout::bounce_direction(edge) * press_dip
+            } else {
+                press_dip
+            };
+            let bg_main_size = (cell - 4.0).max(1.0);
+            let bg_cross_size = if axis == layout::DockAxis::Vertical {
+                bg_main_size
+            } else {
+                base * 0.78
+            };
+            let (bg_x, bg_y) = axis.point(
+                main_center - bg_main_size * 0.5,
+                cross_center - bg_cross_size * 0.5 + cross_shift,
+            );
             if pressed || self.hovered_tray_pin == Some(index) {
                 visual.bg.set_content(Some(if pressed {
                     &self.shell_bg_press
                 } else {
                     &self.shell_bg_hover
                 }));
-                visual.bg.set_transform(
-                    (cell - 4.0) / base,
-                    0.78,
-                    (left + 2.0) * dpi,
-                    (icon_top + base * 0.11) * dpi,
-                );
+                let (scale_x, scale_y) = if axis == layout::DockAxis::Vertical {
+                    ((cell - 4.0) / base, (cell - 4.0) / base)
+                } else {
+                    ((cell - 4.0) / base, 0.78)
+                };
+                visual
+                    .bg
+                    .set_transform(scale_x, scale_y, bg_x * dpi, bg_y * dpi);
             } else {
                 visual.bg.hide();
             }
             let dim = base * 0.64 * visual.hover_scale * visual.press_scale;
-            let press_dip = (1.0 - visual.press_scale) * 8.0;
             let scale = dim * dpi / icon_cache::ICON_PX as f32;
-            visual.icon.set_transform(
-                scale,
-                scale,
-                (center - dim * 0.5) * dpi,
-                (icon_top + (base - dim) * 0.5 + press_dip) * dpi,
+            let (icon_x, icon_y) = axis.point(
+                main_center - dim * 0.5,
+                cross_center - dim * 0.5 + cross_shift,
             );
+            visual
+                .icon
+                .set_transform(scale, scale, icon_x * dpi, icon_y * dpi);
         }
     }
 
@@ -67,19 +95,24 @@ impl DockState {
     pub(crate) fn update_stack_visuals(
         &mut self,
         rects: &[DipRect],
-        shell_top: f32,
-        icon_base_bottom: f32,
+        pill: DipRect,
         icon_size: f32,
     ) {
         let dpi = self.dpi;
+        let edge = effective_edge(&self.settings);
+        let axis = layout::axis_for_edge(edge);
+        let (cross_start, cross_end) = axis.cross_span(pill);
+        let cross_center = (cross_start + cross_end) * 0.5;
+        let base = self.size_profile().cell;
+        let (_, icon_base_bottom, _) =
+            app_icon_vertical_metrics(pill.1, pill.3 - pill.1, icon_size);
         let icon_px = icon_cache::ICON_PX as f32;
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
         } else {
             1.0
         };
-        for (index, &(left, _, right, _)) in rects.iter().enumerate().take(self.stack_visuals.len())
-        {
+        for (index, &rect) in rects.iter().enumerate().take(self.stack_visuals.len()) {
             let path = self.stack_visuals[index].path.clone();
             let loaded = self.icon_surfaces.get(&path);
             let has_icon = loaded.is_some();
@@ -112,10 +145,13 @@ impl DockState {
                 0.0
             };
             let visual = &self.stack_visuals[index];
-            let left = left + visual.slide_x;
-            let right = right + visual.slide_x;
-            let box_x_px = (left * dpi).round();
-            let box_y_px = (shell_top * dpi).round();
+            let (main_start, main_end) = axis.main_span(rect);
+            let main_start = main_start + visual.slide_x;
+            let main_end = main_end + visual.slide_x;
+            let main_center = (main_start + main_end) * 0.5;
+            let (bg_x, bg_y) = axis.point(main_center - base * 0.5, cross_center - base * 0.5);
+            let box_x_px = (bg_x * dpi).round();
+            let box_y_px = (bg_y * dpi).round();
             if pressed && !fisheye_on {
                 visual.bg.set_content(Some(&self.shell_bg_press));
                 visual.bg.set_transform(1.0, 1.0, box_x_px, box_y_px);
@@ -127,12 +163,22 @@ impl DockState {
             }
             let dim = icon_size * scale.max(1.0) * press_scale;
             let press_dip = (1.0 - press_scale) * 14.0;
-            let center = (left + right) * 0.5;
+            let lift_away = layout::bounce_direction(edge) * lift;
+            let cross_icon_center = if axis == layout::DockAxis::Vertical {
+                cross_center + lift_away - layout::bounce_direction(edge) * press_dip
+            } else {
+                icon_base_bottom - lift + press_dip - dim * 0.5
+            };
+            let main_icon_center = main_center;
+            let (icon_x, icon_y) = axis.point(
+                main_icon_center - dim * glyph_scale * 0.5,
+                cross_icon_center - dim * glyph_scale * 0.5,
+            );
             visual.icon.set_transform(
                 dim * glyph_scale * dpi / icon_px,
                 dim * glyph_scale * dpi / icon_px,
-                (center - dim * glyph_scale * 0.5) * dpi,
-                (icon_base_bottom - dim - lift + press_dip + dim * (1.0 - glyph_scale) * 0.5) * dpi,
+                icon_x * dpi,
+                icon_y * dpi,
             );
         }
         for visual in self.stack_visuals.iter().skip(rects.len()) {
@@ -145,8 +191,8 @@ impl DockState {
     /// same magnification, lift, mouse-over and click effects.
     pub(crate) fn update_recycle_bin_visual(
         &mut self,
-        cell_left: f32,
-        icon_base_bottom: f32,
+        cell: DipRect,
+        pill: DipRect,
         pill_h: f32,
         now: Instant,
     ) {
@@ -171,22 +217,34 @@ impl DockState {
 
         let dim = profile.icon * self.bin_hover_scale * self.bin_press_scale;
         let (width, height) = (dim * pose.scale_x, dim * pose.scale_y);
-        let small = layout::small_dock_factor(pill_h);
         let edge = effective_edge(&self.settings);
+        let axis = layout::axis_for_edge(edge);
+        let small = layout::small_dock_factor(pill_h);
         let lift_away = bounce_direction(edge) * pose.lift * small;
         let shift = pose.shift * small;
-        let (bounce_dx, bounce_dy) = if layout::is_vertical(edge) {
-            (lift_away, shift)
-        } else {
-            (shift, lift_away)
-        };
+        let (main_bounce, cross_bounce) = (shift, lift_away);
         let lift = self.icon_lift(
             self.bin_hover_scale,
             profile_max_scale_with_animations(&self.settings, &self.icon_animations),
         );
         let press_dip = (1.0 - self.bin_press_scale) * 14.0;
-        let x = cell_left + (profile.cell - width) * 0.5 + bounce_dx;
-        let y = icon_base_bottom - lift + bounce_dy + press_dip + dim * pose.sink - height;
+        let (x, y) = if axis == layout::DockAxis::Vertical {
+            let (main_start, main_end) = axis.main_span(cell);
+            let (cross_start, cross_end) = axis.cross_span(pill);
+            let main_center = (main_start + main_end) * 0.5 + main_bounce;
+            let cross_center = (cross_start + cross_end) * 0.5
+                + cross_bounce
+                + lift * layout::small_dock_factor(pill_h)
+                - bounce_direction(edge) * (press_dip + dim * pose.sink);
+            axis.point(main_center - width * 0.5, cross_center - height * 0.5)
+        } else {
+            let (_, icon_base_bottom, _) = app_icon_vertical_metrics(pill.1, pill_h, profile.icon);
+            let main_start = cell.0;
+            (
+                main_start + (profile.cell - width) * 0.5 + main_bounce,
+                icon_base_bottom - lift + cross_bounce + press_dip + dim * pose.sink - height,
+            )
+        };
 
         if pose.opacity < 1.0 || self.bin_fading {
             self.bin_node.set_opacity(pose.opacity);

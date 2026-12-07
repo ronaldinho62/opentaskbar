@@ -57,6 +57,7 @@ impl DynamicIslandWindow {
                 if vk == VK_TAB {
                     let count = self.overlay_button_count();
                     self.hovered_action = island_key_cycle_index(self.hovered_action, count, shift);
+                    self.hovered_overlay_btn = self.hovered_overlay_button();
                     self.render_all();
                 } else if vk == VK_RETURN || vk == VK_SPACE {
                     if let Some(btn) = self.hovered_overlay_button() {
@@ -144,8 +145,11 @@ impl DynamicIslandWindow {
         }
         // Escape collapses the in-place details panel (shared state machine).
         if self.island.pre_process_input(IslandInput::Escape) == InputDisposition::Consumed {
+            self.restore_expanded_focus();
             self.hovered_action = None;
             self.pressed_action = None;
+            self.media_scrub_ratio = None;
+            self.hovered_media_bar = false;
             self.apply_glass_config();
             self.relayout();
             self.position_window();
@@ -236,6 +240,7 @@ pub unsafe extern "system" fn island_wnd_proc(
                 || state.hovered_action.is_some()
                 || state.hovered_chip.is_some()
                 || state.hovered_overlay_btn.is_some()
+                || state.hovered_media_bar
             {
                 unsafe {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
@@ -284,6 +289,13 @@ pub unsafe extern "system" fn island_wnd_proc(
             state.handle_lbutton_up(loword_i16(lparam), hiword_i16(lparam));
             0
         }
+        WM_MBUTTONUP => {
+            if is_modal_flyout_active() || state.input_passthrough {
+                return 0;
+            }
+            state.handle_mbutton_up(loword_i16(lparam), hiword_i16(lparam));
+            0
+        }
         WM_RBUTTONUP => {
             if is_modal_flyout_active() {
                 return 0;
@@ -302,7 +314,8 @@ pub unsafe extern "system" fn island_wnd_proc(
                 .wheel_dedup
                 .accept(WheelSource::Window, delta, horizontal, Instant::now())
             {
-                state.handle_wheel(delta, horizontal, shift);
+                let (x, y) = crate::dock::layout::unpack_cursor_point(lparam);
+                state.handle_wheel_at_screen_point(delta, horizontal, shift, x, y);
             }
             0
         }
@@ -324,7 +337,7 @@ pub unsafe extern "system" fn island_wnd_proc(
                     .accept(WheelSource::Hook, delta, horizontal, Instant::now())
             {
                 let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
-                state.handle_wheel(delta, horizontal, shift);
+                state.handle_wheel_at_screen_point(delta, horizontal, shift, x, y);
             }
             0
         }
