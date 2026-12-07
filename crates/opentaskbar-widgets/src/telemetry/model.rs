@@ -871,12 +871,42 @@ pub fn installed_keyboard_layouts() -> Vec<(isize, String, String)> {
 /// Posts `WM_INPUTLANGCHANGEREQUEST` to one target window only. Deliberately does **not** call
 /// `ActivateKeyboardLayout`: that would change the layout of the whole calling process (our dock)
 /// instead of the external foreground app the user is typing in.
+///
+/// With Windows' default shared input method ("use a different input method for each app
+/// window" off) the foreground window's layout is the system-wide one. When our own flyout
+/// holds the foreground (Quick Settings, Keyboard Layout flyout), the target app takes that
+/// shared layout back as soon as it is activated again, which silently undid the pick. The
+/// foreground window is switched too whenever it is ours, so the shared layout follows the pick.
 pub fn activate_keyboard_layout_for(hwnd: usize, hkl: isize) {
     if hwnd != 0 {
         unsafe {
             let _ = PostMessageW(hwnd as _, WM_INPUTLANGCHANGEREQUEST, 0, hkl);
         }
     }
+    let foreground = unsafe { GetForegroundWindow() } as usize;
+    let mut foreground_pid = 0u32;
+    if foreground != 0 {
+        unsafe {
+            GetWindowThreadProcessId(foreground as _, &mut foreground_pid);
+        }
+    }
+    if own_foreground_takes_layout(foreground, hwnd, foreground_pid, std::process::id()) {
+        unsafe {
+            let _ = PostMessageW(foreground as _, WM_INPUTLANGCHANGEREQUEST, 0, hkl);
+        }
+    }
+}
+
+/// Whether the foreground window must get the layout as well: only when it is one of our
+/// own windows (it then decides the shared layout) and not already the target.
+#[must_use]
+pub fn own_foreground_takes_layout(
+    foreground: usize,
+    target: usize,
+    foreground_pid: u32,
+    own_pid: u32,
+) -> bool {
+    foreground != 0 && foreground != target && foreground_pid != 0 && foreground_pid == own_pid
 }
 
 pub fn activate_keyboard_layout(hkl: isize) {
