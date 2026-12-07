@@ -3437,7 +3437,13 @@ impl DcompEngine {
                     };
                     dc.FillEllipse(&ell, &dc.CreateSolidColorBrush(&circle_base, None)?);
                     if active {
-                        let tint = if is_night { pal.warning } else { pal.accent };
+                        let tint = if is_night {
+                            pal.warning
+                        } else if item.warns_when_on() {
+                            pal.danger
+                        } else {
+                            pal.accent
+                        };
                         let fill = color_rgba(
                             tint.0,
                             tint.1,
@@ -3457,10 +3463,16 @@ impl DcompEngine {
                     }
                     if !is_night {
                         draw_glyph(
-                            item.glyph_str(),
+                            item.state_glyph_str(active),
                             rect(night_center - r, cy - side, night_center + r, cy + side),
                             13.0,
-                            if active { pal.accent } else { pal.text_primary },
+                            if active && item.warns_when_on() {
+                                pal.danger
+                            } else if active {
+                                pal.accent
+                            } else {
+                                pal.text_primary
+                            },
                             if active {
                                 1.0
                             } else if hov {

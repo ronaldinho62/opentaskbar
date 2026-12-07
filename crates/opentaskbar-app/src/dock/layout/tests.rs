@@ -2280,7 +2280,17 @@ fn quick_chip_selection_keeps_flyout_order_and_caps_at_three() {
     assert_eq!(quick_chip_items_from_mask(u16::MAX).len(), 3);
     for item in QuickChipItem::ALL {
         assert_eq!(QuickChipItem::from_key(item.key()), Some(item));
+        assert_eq!(item.state_glyph(false), item.glyph());
     }
+    // A muted microphone is struck through and warns; nothing else changes glyph.
+    assert_ne!(
+        QuickChipItem::Microphone.state_glyph(true),
+        QuickChipItem::Microphone.glyph()
+    );
+    assert_eq!(
+        QuickChipItem::Wifi.state_glyph(true),
+        QuickChipItem::Wifi.glyph()
+    );
 }
 
 #[test]

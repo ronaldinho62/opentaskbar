@@ -707,6 +707,32 @@ impl QuickChipItem {
         }
     }
 
+    /// Glyph for the control's state: a muted microphone is struck through.
+    #[must_use]
+    pub const fn state_glyph(self, on: bool) -> u16 {
+        if on && matches!(self, Self::Microphone) {
+            0xEC54
+        } else {
+            self.glyph()
+        }
+    }
+
+    /// [`Self::state_glyph`] as a one-character string.
+    #[must_use]
+    pub const fn state_glyph_str(self, on: bool) -> &'static str {
+        if on && matches!(self, Self::Microphone) {
+            "\u{EC54}"
+        } else {
+            self.glyph_str()
+        }
+    }
+
+    /// The microphone's "on" state means muted, which warns instead of reading as enabled.
+    #[must_use]
+    pub const fn warns_when_on(self) -> bool {
+        matches!(self, Self::Microphone)
+    }
+
     /// Button id of the control in the Quick Settings flyout grid.
     #[must_use]
     pub const fn flyout_id(self) -> u32 {

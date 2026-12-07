@@ -2010,11 +2010,10 @@ impl SettingsView {
                         )
                         .into_any_element()
                 };
-                let circle = |glyph: String, on: bool, warn: bool| {
-                    let color = if warn && on {
-                        crate::design::gpui_rgba(pal.warning, 255)
-                    } else {
-                        icon_color(on)
+                let circle = |glyph: String, on: bool, warn: Option<(u8, u8, u8)>| {
+                    let color = match warn {
+                        Some(rgb) if on => crate::design::gpui_rgba(rgb, 255),
+                        _ => icon_color(on),
                     };
                     div()
                         .size(px(30.0))
@@ -2041,18 +2040,22 @@ impl SettingsView {
                         .px(px(4.0))
                         .py(px(4.0))
                         .children(pills.iter().map(|&(item, on)| {
-                            let glyph = item.glyph_str().to_owned();
+                            let glyph = item.state_glyph_str(on).to_owned();
                             if item.has_picker() {
                                 split(glyph, on)
                             } else {
-                                circle(
-                                    glyph,
-                                    on,
-                                    item == crate::dock::layout::QuickChipItem::NightLight,
-                                )
+                                let warn = if item == crate::dock::layout::QuickChipItem::NightLight
+                                {
+                                    Some(pal.warning)
+                                } else if item.warns_when_on() {
+                                    Some(pal.danger)
+                                } else {
+                                    None
+                                };
+                                circle(glyph, on, warn)
                             }
                         }))
-                        .child(circle("\u{E70E}".to_owned(), false, false)),
+                        .child(circle("\u{E70E}".to_owned(), false, None)),
                 )
             }
             WidgetChipSpec::Keyboard { code } => chip(
