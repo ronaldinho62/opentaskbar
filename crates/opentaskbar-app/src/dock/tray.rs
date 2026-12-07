@@ -2541,23 +2541,35 @@ pub(super) fn open_background_apps_flyout(
     let live_state = state.clone();
     let live_rows_for_update = live_rows.clone();
     let live_pinned_paths = pinned_paths.clone();
-    let mut handle_live_update = move |_| {
-        let state = live_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let TrayDiscoveryState::Ready(snapshot) = &*state {
-            live_rows_for_update
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone_from(&snapshot.rows);
-            flyout::LiveOutcome::Update(build_tray_flyout_spec(
-                Some(snapshot),
-                &state,
-                &live_pinned_paths,
-            ))
-        } else {
-            flyout::LiveOutcome::Update(build_tray_flyout_spec(None, &state, &live_pinned_paths))
+    let mut primary_action: Option<u32> = None;
+    let mut handle_live_update = |ev| match ev {
+        flyout::LiveEvent::Click(id) => {
+            primary_action = Some(id);
+            flyout::LiveOutcome::Close
         }
+        flyout::LiveEvent::Update => {
+            let state = live_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let TrayDiscoveryState::Ready(snapshot) = &*state {
+                live_rows_for_update
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone_from(&snapshot.rows);
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(
+                    Some(snapshot),
+                    &state,
+                    &live_pinned_paths,
+                ))
+            } else {
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(
+                    None,
+                    &state,
+                    &live_pinned_paths,
+                ))
+            }
+        }
+        _ => flyout::LiveOutcome::Close,
     };
     let action = flyout::show_flyout_interactive_live_with_options(
         "tray",
@@ -2576,10 +2588,14 @@ pub(super) fn open_background_apps_flyout(
     if let Some(pin) = right_click_pin {
         return Some(pin);
     }
-    match action {
-        Some(FlyoutAction::Primary(1)) => pins::launch("taskmgr.exe".to_owned()),
-        Some(FlyoutAction::Primary(2)) => opentaskbar_shell::taskbar::open_tray_overflow(),
-        Some(FlyoutAction::Primary(id)) if id >= APP_ROW_ID_BASE => {
+    let primary = primary_action.or(match action {
+        Some(FlyoutAction::Primary(id)) => Some(id),
+        _ => None,
+    });
+    match primary {
+        Some(1) => pins::launch("taskmgr.exe".to_owned()),
+        Some(2) => opentaskbar_shell::taskbar::open_tray_overflow(),
+        Some(id) if id >= APP_ROW_ID_BASE => {
             let (index, action) = decode_app_row_id(id)?;
             let rows = live_rows
                 .lock()
