@@ -519,6 +519,7 @@
     "QuickTurningOn": "正在開啟…",
     "QuickTurningOff": "正在關閉…",
     "QuickNoNetworks": "未找到 Wi-Fi 網路。",
+    "QuickWifiOff": "Wi-Fi 已關閉。開啟後即可查看網路。",
     "QuickWifiLocationRequired": "需要位置訪問權限。",
     "QuickOpenLocationSettings": "打開位置設定",
     "QuickUnavailable": "不可用",

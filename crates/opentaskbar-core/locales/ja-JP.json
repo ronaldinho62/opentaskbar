@@ -519,6 +519,7 @@
     "QuickTurningOn": "オンにしています…",
     "QuickTurningOff": "オフにしています…",
     "QuickNoNetworks": "Wi-Fi ネットワークが見つかりません。",
+    "QuickWifiOff": "Wi-Fi はオフです。ネットワークを表示するにはオンにしてください。",
     "QuickWifiLocationRequired": "位置情報の許可が必要です。",
     "QuickOpenLocationSettings": "位置情報の設定を開く",
     "QuickUnavailable": "利用できません",

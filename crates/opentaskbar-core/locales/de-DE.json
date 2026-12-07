@@ -519,6 +519,7 @@
     "QuickTurningOn": "Wird eingeschaltet…",
     "QuickTurningOff": "Wird ausgeschaltet…",
     "QuickNoNetworks": "Keine WLAN-Netze gefunden.",
+    "QuickWifiOff": "WLAN ist ausgeschaltet. Schalte es ein, um Netze zu sehen.",
     "QuickWifiLocationRequired": "Standortberechtigung erforderlich.",
     "QuickOpenLocationSettings": "Standorteinstellungen öffnen",
     "QuickUnavailable": "Nicht verfügbar",

@@ -519,6 +519,7 @@
     "QuickTurningOn": "Увімкнення…",
     "QuickTurningOff": "Вимкнення…",
     "QuickNoNetworks": "Мережі Wi-Fi не знайдено.",
+    "QuickWifiOff": "Wi-Fi вимкнено. Увімкніть його, щоб побачити мережі.",
     "QuickWifiLocationRequired": "Потрібен доступ до геолокації.",
     "QuickOpenLocationSettings": "Відкрити налаштування геолокації",
     "QuickUnavailable": "Недоступно",

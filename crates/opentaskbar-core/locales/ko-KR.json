@@ -519,6 +519,7 @@
     "QuickTurningOn": "켜는 중…",
     "QuickTurningOff": "끄는 중…",
     "QuickNoNetworks": "Wi-Fi 네트워크를 찾을 수 없습니다.",
+    "QuickWifiOff": "Wi-Fi가 꺼져 있습니다. 네트워크를 보려면 켜세요.",
     "QuickWifiLocationRequired": "위치 권한이 필요합니다.",
     "QuickOpenLocationSettings": "위치 설정 열기",
     "QuickUnavailable": "사용할 수 없음",

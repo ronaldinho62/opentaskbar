@@ -247,6 +247,10 @@ impl WidgetRuntime {
         if wifi_focus {
             if state.loading {
                 blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
+            } else if state.scanned && !state.radios.0 {
+                // A switched-off radio is the real blocker; Windows may also report the
+                // access request as denied then, which would wrongly blame location.
+                blocks.push(FlyoutBlock::Note(loc::t("QuickWifiOff")));
             } else if state.wifi.is_empty() {
                 if state.wifi_access_denied {
                     blocks.push(FlyoutBlock::Note(loc::t("QuickWifiLocationRequired")));

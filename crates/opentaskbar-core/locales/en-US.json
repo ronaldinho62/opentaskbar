@@ -519,6 +519,7 @@
     "QuickTurningOn": "Turning on…",
     "QuickTurningOff": "Turning off…",
     "QuickNoNetworks": "No Wi-Fi networks found.",
+    "QuickWifiOff": "Wi-Fi is off. Turn it on to see networks.",
     "QuickWifiLocationRequired": "Location permission required.",
     "QuickOpenLocationSettings": "Open location settings",
     "QuickUnavailable": "Unavailable",

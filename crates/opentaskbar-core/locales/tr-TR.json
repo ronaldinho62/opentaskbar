@@ -519,6 +519,7 @@
     "QuickTurningOn": "Açılıyor…",
     "QuickTurningOff": "Kapanıyor…",
     "QuickNoNetworks": "Wi-Fi ağı bulunamadı.",
+    "QuickWifiOff": "Wi-Fi kapalı. Ağları görmek için Wi-Fi'yi açın.",
     "QuickWifiLocationRequired": "Konum izni gerekli.",
     "QuickOpenLocationSettings": "Konum ayarlarını aç",
     "QuickUnavailable": "Kullanılamıyor",

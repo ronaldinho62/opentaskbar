@@ -519,6 +519,7 @@
     "QuickTurningOn": "Bezig met inschakelen…",
     "QuickTurningOff": "Bezig met uitschakelen…",
     "QuickNoNetworks": "Geen Wi-Fi-netwerken gevonden.",
+    "QuickWifiOff": "Wi-Fi staat uit. Zet het aan om netwerken te zien.",
     "QuickWifiLocationRequired": "Locatietoegang vereist.",
     "QuickOpenLocationSettings": "Locatie-instellingen openen",
     "QuickUnavailable": "Niet beschikbaar",

@@ -519,6 +519,7 @@
     "QuickTurningOn": "Attivazione…",
     "QuickTurningOff": "Disattivazione…",
     "QuickNoNetworks": "Nessuna rete Wi-Fi trovata.",
+    "QuickWifiOff": "Il Wi-Fi è disattivato. Attivalo per vedere le reti.",
     "QuickWifiLocationRequired": "Autorizzazione alla posizione richiesta.",
     "QuickOpenLocationSettings": "Apri impostazioni posizione",
     "QuickUnavailable": "Non disponibile",
