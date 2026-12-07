@@ -3,50 +3,34 @@
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use std::cell::RefCell;
-use std::sync::Arc;
-
 use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
+use super::media_ambient::AmbientPalette;
 use super::media_ext::{AudioAppSession, MediaDetails, format_time, progress_ratio, seek_ratio};
 
-type CoverPixels = Arc<(u32, u32, Vec<u8>)>;
-
-thread_local! {
-    /// Last cover and its wash color, so live ticks do not re-sample the same artwork.
-    static COVER_TINT: RefCell<Option<(CoverPixels, Option<(u8, u8, u8)>)>> =
-        const { RefCell::new(None) };
-}
-
-/// Most vivid of the cover's dominant colors, or `None` for a monochrome cover.
-fn cover_tint(details: &MediaDetails) -> Option<(u8, u8, u8)> {
-    let pixels = details.cover_pixels.clone().or_else(|| {
-        details
-            .cover_path
-            .as_ref()
-            .and_then(|path| super::widget_icons::load_bgra(std::path::Path::new(path)))
-    })?;
-    COVER_TINT.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((cached, tint)) = cache.as_ref()
-            && (Arc::ptr_eq(cached, &pixels) || cached.2 == pixels.2)
-        {
-            return *tint;
-        }
-        let (w, h, bgra) = &*pixels;
-        let tint = super::media_ambient::extract_ambient_palette(*w, *h, bgra)
-            .filter(|palette| !palette.is_monochrome)
-            .and_then(|palette| {
-                palette.colors.into_iter().max_by_key(|&(r, g, b)| {
-                    let hi = r.max(g).max(b);
-                    let lo = r.min(g).min(b);
-                    hi - lo
-                })
-            });
-        *cache = Some((pixels, tint));
-        tint
-    })
+/// Player wash for the current cover: its most vivid dominant color, from the palette the
+/// chip's adaptive backdrop already extracts. `None` for a monochrome cover, with nothing
+/// playing, or when the media color intensity is turned off.
+#[must_use]
+pub fn media_cover_atmosphere(
+    palette: Option<&AmbientPalette>,
+    details: &MediaDetails,
+    settings: &DockSettings,
+) -> Option<SurfaceAtmosphere> {
+    if settings.media_color_intensity() == 0 || details.title.is_empty() {
+        return None;
+    }
+    palette
+        .filter(|palette| !palette.is_monochrome)
+        .and_then(|palette| {
+            palette.colors.into_iter().max_by_key(|&(r, g, b)| {
+                let hi = r.max(g).max(b);
+                let lo = r.min(g).min(b);
+                hi - lo
+            })
+        })
+        .map(|rgb| SurfaceAtmosphere::MediaCover { rgb })
 }
 
 /// Full media flyout: cover + tint header, C2 `SeekSlider`, transport controls, vertical volume
@@ -54,7 +38,7 @@ fn cover_tint(details: &MediaDetails) -> Option<(u8, u8, u8)> {
 pub fn build_media_flyout(
     details: &MediaDetails,
     sessions: &[AudioAppSession],
-    settings: &DockSettings,
+    _settings: &DockSettings,
 ) -> FlyoutSpec {
     // Player-style header: large centered cover (music-note placeholder without artwork).
     const COVER_DIPS: f32 = 160.0;
@@ -196,13 +180,54 @@ pub fn build_media_flyout(
         }
     }
     FlyoutSpec {
-        atmosphere: (settings.media_color_intensity() > 0 && !details.title.is_empty())
-            .then(|| cover_tint(details))
-            .flatten()
-            .map(|rgb| SurfaceAtmosphere::MediaCover { rgb }),
+        atmosphere: None,
         title: loc::t("DynamicIslandShortMedia"),
         subtitle: None,
         width_dips: 312.0,
         blocks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette(colors: [(u8, u8, u8); 3], is_monochrome: bool) -> AmbientPalette {
+        AmbientPalette {
+            colors,
+            accent: colors[0],
+            is_monochrome,
+        }
+    }
+
+    #[test]
+    fn cover_wash_takes_the_most_vivid_cover_color_and_respects_the_intensity() {
+        let details = MediaDetails {
+            title: "Song".to_owned(),
+            ..MediaDetails::default()
+        };
+        let mut settings = DockSettings::default();
+        settings.set_media_color_intensity(60);
+        let vivid = palette([(40, 40, 44), (96, 40, 200), (120, 110, 100)], false);
+        assert_eq!(
+            media_cover_atmosphere(Some(&vivid), &details, &settings),
+            Some(SurfaceAtmosphere::MediaCover { rgb: (96, 40, 200) })
+        );
+        // Monochrome covers, no palette, nothing playing or intensity 0 keep the plain flyout.
+        let mono = palette([(30, 30, 30), (90, 90, 90), (200, 200, 200)], true);
+        assert_eq!(
+            media_cover_atmosphere(Some(&mono), &details, &settings),
+            None
+        );
+        assert_eq!(media_cover_atmosphere(None, &details, &settings), None);
+        assert_eq!(
+            media_cover_atmosphere(Some(&vivid), &MediaDetails::default(), &settings),
+            None
+        );
+        settings.set_media_color_intensity(0);
+        assert_eq!(
+            media_cover_atmosphere(Some(&vivid), &details, &settings),
+            None
+        );
     }
 }

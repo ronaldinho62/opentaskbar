@@ -1485,7 +1485,8 @@ fn fullscreen_pid_suppresses_dock(found_pid: u32) -> bool {
     }
     // The capture overlay runs in different hosts across Windows builds
     // (`ScreenClippingHost.exe`, `SnippingTool.exe`), so it is recognized by its
-    // topmost borderless full-monitor surface, as the menu and flyout guards do.
+    // topmost full-monitor surface through the same probe the menu and flyout
+    // guards use.
     let foreground_is_screen_capture =
         foreground_pid != found_pid && is_screen_capture_overlay_active_foreground();
     fullscreen_suppresses_dock(found_pid, foreground_pid, foreground_is_screen_capture)

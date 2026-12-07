@@ -3054,6 +3054,11 @@ impl WidgetRuntime {
                         media_ext::get_details(&snap, runtime.audio_vol, runtime.audio_muted);
                     let sessions = media_ext::list_app_sessions();
                     let mut spec = media_ext::build_media_flyout(&details, &sessions, cfg);
+                    spec.atmosphere = media_ext::media_cover_atmosphere(
+                        runtime.media_ambient_palette().as_ref(),
+                        &details,
+                        cfg,
+                    );
                     // Multi-session SMTC switcher when 2+ media players are active/paused.
                     let smtc_sessions = snap.active_sessions.clone();
                     *rendered_smtc_ids.borrow_mut() = smtc_sessions
