@@ -1118,6 +1118,28 @@ pub fn claude_session_expired() -> Option<PathBuf> {
     )
 }
 
+/// Last-modified time of the credentials file Claude Code currently signs in with (the
+/// first config folder of [`claude_config_dirs`] that has one), or `None` without one.
+#[must_use]
+pub fn claude_credentials_stamp() -> Option<SystemTime> {
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    active_claude_config_dirs(&home)
+        .iter()
+        .find_map(|dir| std::fs::metadata(dir.join(".credentials.json")).ok())
+        .and_then(|meta| meta.modified().ok())
+}
+
+/// Whether a credentials stamp read now means Claude Code wrote a new sign-in since the
+/// previous check. The first check only records the stamp.
+#[must_use]
+pub fn claude_credentials_changed(
+    first_check: bool,
+    previous: Option<SystemTime>,
+    current: Option<SystemTime>,
+) -> bool {
+    !first_check && current.is_some() && previous != current
+}
+
 /// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.
 fn claude_cli_program() -> PathBuf {
     std::env::var_os("USERPROFILE")

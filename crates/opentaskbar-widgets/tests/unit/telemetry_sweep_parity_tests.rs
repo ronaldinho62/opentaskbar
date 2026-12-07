@@ -535,3 +535,17 @@ fn claude_renewal_targets_the_first_expired_folder_only_without_a_live_token() {
     );
     assert_eq!(expired_claude_session_dir(&dirs, none, none), None);
 }
+
+#[test]
+fn claude_credentials_change_is_reported_once_after_the_first_check() {
+    use std::time::{Duration, SystemTime};
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let new = old + Duration::from_secs(60);
+    // First check only records what is there.
+    assert!(!claude_credentials_changed(true, None, Some(old)));
+    assert!(!claude_credentials_changed(false, Some(old), Some(old)));
+    assert!(claude_credentials_changed(false, Some(old), Some(new)));
+    // A sign-in file appearing later counts; one disappearing does not.
+    assert!(claude_credentials_changed(false, None, Some(new)));
+    assert!(!claude_credentials_changed(false, Some(old), None));
+}

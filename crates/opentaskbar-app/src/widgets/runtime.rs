@@ -1245,14 +1245,36 @@ impl WidgetRuntime {
         } else {
             self.battery_charging = false;
         }
+        let claude_signed_in_again =
+            settings.is_widget_enabled("aiusage_claude") && self.claude_credentials_rewritten();
         for ai in telemetry::AI_PROVIDERS {
             if settings.is_widget_enabled(ai.id) {
+                if claude_signed_in_again && ai.id == "aiusage_claude" {
+                    // Claude Code just wrote a new sign-in: fetch once now instead of
+                    // waiting out the 5-minute poll (that limit stays for routine polls).
+                    telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
+                    self.refresh_ai_full(ai.id);
+                    continue;
+                }
                 telemetry::refresh_ai_provider(&self.ai_usage, ai.id, false);
                 if self.ai_full_detail(ai.id).is_none() && self.ai_full_retry_due(ai.id) {
                     self.refresh_ai_full(ai.id);
                 }
             }
         }
+    }
+
+    /// Checks the Claude credentials file every few seconds; `true` once after Claude Code
+    /// rewrote it (a renewed or new sign-in).
+    fn claude_credentials_rewritten(&mut self) -> bool {
+        const CHECK_EVERY: Duration = Duration::from_secs(5);
+        let (checked_at, previous) = self.claude_credentials_watch;
+        if checked_at.is_some_and(|at| at.elapsed() < CHECK_EVERY) {
+            return false;
+        }
+        let current = telemetry::claude_credentials_stamp();
+        self.claude_credentials_watch = (Some(Instant::now()), current);
+        telemetry::claude_credentials_changed(checked_at.is_none(), previous, current)
     }
 
     /// Returns `true` when any dock widget needs a 15 FPS animation tick (e.g. reference Battery charging wave).
