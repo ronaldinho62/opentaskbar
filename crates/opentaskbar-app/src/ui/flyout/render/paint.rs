@@ -2177,7 +2177,20 @@ impl FlyoutState<'_> {
                             );
                         }
                         let text_l = pad_f + sf(22.0) + sf(9.0);
-                        let val_w = sf(78.0);
+                        // Rates such as "↓ 22 KB/s  ↑ 3 KB/s" keep their whole text; short
+                        // values keep the original 78 DIP column and the label trims first.
+                        let val_w = if value.is_empty() {
+                            0.0
+                        } else {
+                            let row_w = pad_f + content_wf - text_l;
+                            (d2d.measure_text_width(
+                                value,
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                true,
+                            ) + sf(4.0))
+                            .clamp(sf(78.0), (row_w * 0.62).max(sf(78.0)))
+                        };
                         let mid_r = (pad_f + content_wf - val_w).max(text_l + sf(40.0));
                         let combined = match detail {
                             Some(d) if !d.is_empty() => format!("{label} · {d}"),

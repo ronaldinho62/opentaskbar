@@ -3000,3 +3000,23 @@ fn kick_chip_and_single_channel_hero_show_viewers_or_followers() {
     assert!(island.rows[0].value.contains("1.5M"));
     assert_eq!(island.actions.len(), 2);
 }
+
+#[test]
+fn net_speed_app_list_keeps_five_rows_while_apps_come_and_go() {
+    // The list is padded to NET_APPS_LIMIT rows so the flyout keeps its height
+    // when the number of active apps changes from one second to the next.
+    let runtime = WidgetRuntime {
+        net_monitor: super::net_monitor_client::NetMonitorClient::running_for_test(),
+        ..WidgetRuntime::default()
+    };
+    let blocks = runtime.net_apps_blocks(true);
+    let rows: usize = blocks
+        .iter()
+        .map(|block| match block {
+            FlyoutBlock::GlyphStatRow { .. } => 1,
+            FlyoutBlock::BlankRows(rows) => *rows,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(rows, 5);
+}

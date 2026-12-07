@@ -156,6 +156,15 @@ impl NetMonitorClient {
         self.status
     }
 
+    /// A monitor whose helper is running but has not reported any traffic yet.
+    #[cfg(test)]
+    pub(crate) fn running_for_test() -> Self {
+        Self {
+            status: NetMonitorStatus::Running,
+            ..Self::default()
+        }
+    }
+
     pub fn window(&self) -> TrafficWindow {
         self.window
     }

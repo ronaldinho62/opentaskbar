@@ -2101,8 +2101,10 @@ impl WidgetRuntime {
 pub(crate) const NETWORK_SETTINGS_ID: u32 = 5;
 /// NetSpeed flyout click id of the per-application enable/update action.
 pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
-/// Applications listed in the NetSpeed flyout (top 10 by network usage).
-const NET_APPS_LIMIT: usize = 10;
+/// Applications listed in the NetSpeed flyout (top 5 by network usage). The
+/// list always takes this many rows so the flyout keeps its height while apps
+/// come and go every second.
+const NET_APPS_LIMIT: usize = 5;
 
 impl WidgetRuntime {
     /// The NetSpeed flyout: live download/upload sparkline cards with session
@@ -2196,6 +2198,7 @@ impl WidgetRuntime {
         }];
         match status {
             NetMonitorStatus::Running => {
+                let blank_rows = NET_APPS_LIMIT.saturating_sub(rows.len().max(1));
                 if rows.is_empty() {
                     blocks.push(FlyoutBlock::GlyphStatRow {
                         glyph: 0xE7FC,
@@ -2220,6 +2223,9 @@ impl WidgetRuntime {
                         detail: None,
                         value: loc::t_fmt("NetworkAppTraffic", &[&received, &sent]),
                     });
+                }
+                if blank_rows > 0 {
+                    blocks.push(FlyoutBlock::BlankRows(blank_rows));
                 }
             }
             NetMonitorStatus::NotInstalled | NetMonitorStatus::Failed => {
