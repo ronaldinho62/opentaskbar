@@ -3600,6 +3600,7 @@ fn ai_rows(rows: &[(&str, Option<f32>)]) -> dcomp::WidgetChipSpec {
             .position(|(label, _)| *label == "5h")
             .unwrap_or(0),
         percent: crate::widgets::telemetry::AiPercentMode::Off,
+        account_badge: None,
     }
 }
 

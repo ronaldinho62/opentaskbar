@@ -140,10 +140,14 @@ impl WidgetRuntime {
         let retry_at = Arc::clone(&self.ai_full_retry_at);
         let in_flight = Arc::clone(&self.ai_full_in_flight);
         let worker_in_flight = Arc::clone(&in_flight);
+        // A Claude account scrolled away from mid-fetch must not get the new account's slot.
+        let claude_account = (id == "aiusage_claude").then(telemetry::shown_claude_account_dir);
         let spawned = std::thread::Builder::new()
             .name(format!("otb-ai-full-{id}"))
             .spawn(move || {
                 let detail = telemetry::ai_fetch_full(id);
+                let moved_on = claude_account
+                    .is_some_and(|account| account != telemetry::shown_claude_account_dir());
                 if let Ok(mut guard) = retry_at.lock() {
                     if detail.error.is_none() && detail.retry_after_secs.is_none() {
                         guard.remove(id);
@@ -153,6 +157,7 @@ impl WidgetRuntime {
                     }
                 }
                 if detail.error.is_none()
+                    && !moved_on
                     && let Ok(mut guard) = cache.lock()
                 {
                     guard.insert(id.to_owned(), (Instant::now(), detail));

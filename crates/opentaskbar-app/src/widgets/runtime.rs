@@ -1301,6 +1301,30 @@ impl WidgetRuntime {
             && self.battery_charging
     }
 
+    /// Wheel on the Claude chip: shows the next signed-in Claude account. The flyout detail of
+    /// the account left behind is kept, so scrolling back needs no new request.
+    pub fn cycle_claude_account(&mut self, forward: bool) -> bool {
+        let left = telemetry::shown_claude_account();
+        let Some(shown) = telemetry::cycle_claude_account(&self.ai_usage, forward) else {
+            return false;
+        };
+        if let Ok(mut full) = self.ai_full.lock() {
+            if let (Some(left), Some(detail)) = (left, full.remove("aiusage_claude")) {
+                self.claude_full_stash.insert(left.dir, detail);
+            }
+            if let Some(detail) = self.claude_full_stash.remove(&shown.dir) {
+                full.insert("aiusage_claude".to_owned(), detail);
+            }
+        }
+        if let Ok(mut retry) = self.ai_full_retry_at.lock() {
+            retry.remove("aiusage_claude");
+        }
+        // Another account means another credentials file: re-seed the sign-in watch so the
+        // switch itself is not taken for a new sign-in (that would skip the 5-minute limit).
+        self.claude_credentials_watch = (None, None);
+        true
+    }
+
     pub fn cycle_keyboard_layout(&mut self, forward: bool) {
         if let Some(code) = telemetry::cycle_keyboard_layout(forward, self.keyboard_target_hwnd) {
             self.keyboard_override = Some((code, Instant::now()));

@@ -182,6 +182,8 @@ pub struct WidgetRuntime {
     pub(crate) ai_full_in_flight: Arc<Mutex<HashSet<String>>>,
     /// Earliest automatic retry after a failed full-detail fetch, keyed by provider id.
     pub(crate) ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Full flyout detail of the Claude accounts not shown right now, by config folder.
+    pub(crate) claude_full_stash: HashMap<std::path::PathBuf, (Instant, telemetry::AiFullDetail)>,
     /// When the Claude credentials file was last checked (`None` before the first check)
     /// and its modified time then, so a fresh sign-in is fetched at once.
     pub(crate) claude_credentials_watch: (Option<Instant>, Option<std::time::SystemTime>),
@@ -345,6 +347,7 @@ impl WidgetRuntime {
             ai_full: Arc::new(Mutex::new(HashMap::new())),
             ai_full_in_flight: Arc::new(Mutex::new(HashSet::new())),
             ai_full_retry_at: Arc::new(Mutex::new(HashMap::new())),
+            claude_full_stash: HashMap::new(),
             claude_credentials_watch: (None, None),
             media_session: Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default())),
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),

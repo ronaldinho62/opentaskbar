@@ -331,6 +331,8 @@ pub enum WidgetChipSpec {
         session_row: usize,
         /// Percent column drawn beside each bar.
         percent: crate::widgets::telemetry::AiPercentMode,
+        /// Initial of the Claude account shown, drawn on the logo while several are signed in.
+        account_badge: Option<String>,
     },
     /// `AiUsageWidget.cs` triple-column OpenCode layout (`1h | 7d | 30d`)
     AiOpenCode {

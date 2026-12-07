@@ -197,25 +197,28 @@ pub fn build_ai_flyout(
 ) -> FlyoutSpec {
     let pal = design::palette(is_dark);
     let ai = ai_provider_meta(id);
-    let name = ai.map_or(id, |m| m.name).to_owned();
+    let mut name = ai.map_or(id, |m| m.name).to_owned();
+    let claude = id.eq_ignore_ascii_case("aiusage_claude");
+    if claude && let Some(account) = telemetry::shown_claude_account() {
+        name = format!("{name} · {}", account.label);
+    }
     let has_data = snap.balance_text.is_some() || !snap.windows.is_empty();
     let ring = super::resolved_ai_usage_ring(settings, id);
     let ordered_windows = super::order_ai_windows(&snap.windows, ring);
 
     let mut blocks = Vec::new();
     // Status dot + plan chip in a single `SectionHeader`-style row.
-    let status_label = if let Some(ref plan) = detail.plan {
+    // A Claude sign-in being renewed or expired wins over the last readings it still shows.
+    let status_label = if claude && telemetry::claude_session_renewing() {
+        loc::t("AiUsageClaudeRenewing")
+    } else if claude && telemetry::claude_session_expired().is_some() {
+        loc::t("AiUsageClaudeExpired")
+    } else if let Some(ref plan) = detail.plan {
         plan.clone()
     } else if let Some(ref plan) = snap.plan {
         plan.clone()
     } else if has_data {
         loc::t("AiUsageAccountConnected")
-    } else if id.eq_ignore_ascii_case("aiusage_claude") && telemetry::claude_session_renewing() {
-        loc::t("AiUsageClaudeRenewing")
-    } else if id.eq_ignore_ascii_case("aiusage_claude")
-        && telemetry::claude_session_expired().is_some()
-    {
-        loc::t("AiUsageClaudeExpired")
     } else if snap.has_cred {
         loc::t("AiUsageConfigured")
     } else {

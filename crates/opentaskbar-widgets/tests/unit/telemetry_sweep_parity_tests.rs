@@ -549,3 +549,47 @@ fn claude_credentials_change_is_reported_once_after_the_first_check() {
     assert!(claude_credentials_changed(false, None, Some(new)));
     assert!(!claude_credentials_changed(false, Some(old), None));
 }
+
+#[test]
+fn claude_account_labels_come_from_the_config_folder_name() {
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude-ana")),
+        "Ana"
+    );
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude_yedek")),
+        "Yedek"
+    );
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude")),
+        "Claude"
+    );
+    assert_eq!(claude_account_label(Path::new("D:/work")), "Work");
+}
+
+#[test]
+fn claude_accounts_put_the_active_folder_first_and_merge_one_account_per_id() {
+    let home = PathBuf::from("home");
+    let yedek = home.join(".claude-yedek");
+    let plain = home.join(".claude");
+    let ana = home.join(".claude-ana");
+    let accounts = order_claude_accounts(
+        &[yedek.clone(), plain.clone()],
+        vec![
+            (ana.clone(), "account-b".to_owned()),
+            (plain, "account-a".to_owned()),
+            (yedek.clone(), "account-a".to_owned()),
+        ],
+    );
+    let dirs: Vec<_> = accounts.iter().map(|a| a.dir.clone()).collect();
+    assert_eq!(dirs, [yedek, ana.clone()]);
+    assert_eq!(accounts[1].label, "Ana");
+
+    // The pick shows its account; a pick that is gone falls back to the active one.
+    assert_eq!(shown_claude_account_index(&accounts, Some(&ana)), 1);
+    assert_eq!(
+        shown_claude_account_index(&accounts, Some(Path::new("gone"))),
+        0
+    );
+    assert_eq!(shown_claude_account_index(&accounts, None), 0);
+}

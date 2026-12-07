@@ -288,6 +288,11 @@ impl WidgetRuntime {
                         rows,
                         session_row,
                         percent: telemetry::AiPercentMode::for_provider(settings, ai.id),
+                        account_badge: (ai.id == "aiusage_claude")
+                            .then(telemetry::shown_claude_account)
+                            .flatten()
+                            .and_then(|account| account.label.chars().next())
+                            .map(|initial| initial.to_uppercase().collect()),
                     }
                 }
                 "aiusage_cursor" => {
@@ -310,6 +315,7 @@ impl WidgetRuntime {
                         )],
                         session_row: 0,
                         percent: telemetry::AiPercentMode::Off,
+                        account_badge: None,
                     }
                 }
                 "aiusage_opencode" => {
@@ -393,6 +399,7 @@ impl WidgetRuntime {
                     rows: vec![("5h".to_owned(), None, pal.text_secondary, "—".to_owned())],
                     session_row: 0,
                     percent: telemetry::AiPercentMode::Off,
+                    account_badge: None,
                 },
             };
         }
