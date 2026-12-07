@@ -29,16 +29,18 @@
 //!      coordinates, which the Win32 toolbar hit-tests like a real click.
 //!
 //! A hidden taskbar, a closed overflow flyout, an off-screen or empty button
-//! rectangle, a missing match, or a UIA timeout all return a non-forwarded
-//! outcome immediately so the caller's framework callbacks and Dock fallback
-//! menu still run. All UIA work happens on a short-lived MTA worker bounded by
+//! rectangle, or a missing match returns a non-forwarded outcome so the
+//! caller's framework callbacks and Dock fallback menu can run. If UIA times
+//! out before dispatch starts, the worker is cancelled before fallback; if
+//! dispatch already started, the caller suppresses its fallback to avoid a
+//! second menu. All UIA work happens on a short-lived MTA worker bounded by
 //! [`FORWARD_TIMEOUT`], so a hung Explorer can never freeze the dock.
 #![cfg(windows)]
 
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -63,9 +65,9 @@ use crate::live_tray::process_image_path;
 use crate::win32_helpers::{pt_in_rect, wide};
 
 /// Upper bound the caller waits for the UIA worker before falling back.
-pub const FORWARD_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub const FORWARD_TIMEOUT: Duration = Duration::from_millis(2_500);
 /// UIA connection/transaction timeout, kept below [`FORWARD_TIMEOUT`].
-const UIA_TIMEOUT_MS: u32 = 800;
+const UIA_TIMEOUT_MS: u32 = 1_500;
 /// Labels shorter than this are too generic to identify a tray icon.
 const MIN_KEY_CHARS: usize = 3;
 /// `MK_RBUTTON` key-state flag for the synthesized `WM_RBUTTONDOWN`.
@@ -100,6 +102,9 @@ pub enum ExplorerTrayForward {
     MenuRequested,
     /// A classic tray toolbar received a targeted right-click on the matched button.
     ClickPosted,
+    /// The matched target began handling the request before the wait expired.
+    /// The caller must keep the flyout and must not open a competing fallback.
+    DispatchPending,
     /// No unique, on-screen Explorer tray button matched the target.
     NotFound,
     /// Explorer's tray or UI Automation was unavailable, or the request timed out.
@@ -110,7 +115,38 @@ impl ExplorerTrayForward {
     /// Whether Explorer took over the right-click (callers must not open a second menu).
     #[must_use]
     pub fn is_forwarded(self) -> bool {
-        matches!(self, Self::MenuRequested | Self::ClickPosted)
+        matches!(
+            self,
+            Self::MenuRequested | Self::ClickPosted | Self::DispatchPending
+        )
+    }
+}
+
+const FORWARD_PENDING: u8 = 0;
+const FORWARD_CANCELLED: u8 = 1;
+const FORWARD_DISPATCHING: u8 = 2;
+
+fn begin_forward_dispatch(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(
+            FORWARD_PENDING,
+            FORWARD_DISPATCHING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+fn cancel_forward_or_detect_dispatch(state: &AtomicU8) -> bool {
+    match state.compare_exchange(
+        FORWARD_PENDING,
+        FORWARD_CANCELLED,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => false,
+        Err(FORWARD_DISPATCHING) => true,
+        Err(_) => false,
     }
 }
 
@@ -575,7 +611,7 @@ fn find_and_forward(
     tray: &ExplorerTray,
     keys: &MatchKeys,
     target_pid: u32,
-    cancelled: &AtomicBool,
+    dispatch_state: &AtomicU8,
 ) -> ExplorerTrayForward {
     let Some(_apartment) = ComApartment::mta() else {
         return ExplorerTrayForward::Unavailable;
@@ -619,13 +655,16 @@ fn find_and_forward(
             Some(center)
         }
     };
-    if cancelled.load(Ordering::Acquire) {
+    if dispatch_state.load(Ordering::Acquire) != FORWARD_PENDING {
         return ExplorerTrayForward::Unavailable;
     }
     // Explorer forwards the click to the app, which then opens its popup menu;
     // both need the foreground right the user's click gave this process.
     // SAFETY: grants foreground permission to the verified Explorer process
     // and the target app only.
+    if !begin_forward_dispatch(dispatch_state) {
+        return ExplorerTrayForward::Unavailable;
+    }
     unsafe {
         AllowSetForegroundWindow(tray.pid);
         if target_pid != 0 {
@@ -657,25 +696,27 @@ pub fn forward_explorer_tray_context_menu(target: &ExplorerTrayTarget<'_>) -> Ex
     let Some(tray) = discover_explorer_tray() else {
         return ExplorerTrayForward::Unavailable;
     };
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let worker_cancelled = Arc::clone(&cancelled);
+    let dispatch_state = Arc::new(AtomicU8::new(FORWARD_PENDING));
+    let worker_dispatch_state = Arc::clone(&dispatch_state);
     let target_pid = target.pid;
     let (sender, receiver) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-explorer-tray".to_owned())
         .spawn(move || {
-            let outcome = find_and_forward(&tray, &keys, target_pid, &worker_cancelled);
+            let outcome = find_and_forward(&tray, &keys, target_pid, &worker_dispatch_state);
             // The caller may have stopped waiting; a closed channel is expected then.
             let _: Result<(), _> = sender.send(outcome);
         });
     if spawned.is_err() {
         return ExplorerTrayForward::Unavailable;
     }
-    receiver.recv_timeout(FORWARD_TIMEOUT).unwrap_or_else(|_| {
-        // Stop a late worker from opening a menu after the caller's fallback.
-        cancelled.store(true, Ordering::Release);
-        ExplorerTrayForward::Unavailable
-    })
+    match receiver.recv_timeout(FORWARD_TIMEOUT) {
+        Ok(outcome) => outcome,
+        Err(_) if cancel_forward_or_detect_dispatch(&dispatch_state) => {
+            ExplorerTrayForward::DispatchPending
+        }
+        Err(_) => ExplorerTrayForward::Unavailable,
+    }
 }
 
 #[cfg(test)]

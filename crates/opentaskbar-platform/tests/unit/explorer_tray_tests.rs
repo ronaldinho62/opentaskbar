@@ -165,8 +165,21 @@ fn client_lparam_packs_x_low_and_y_high() {
 fn forwarded_outcomes_suppress_the_caller_fallback() {
     assert!(ExplorerTrayForward::MenuRequested.is_forwarded());
     assert!(ExplorerTrayForward::ClickPosted.is_forwarded());
+    assert!(ExplorerTrayForward::DispatchPending.is_forwarded());
     assert!(!ExplorerTrayForward::NotFound.is_forwarded());
     assert!(!ExplorerTrayForward::Unavailable.is_forwarded());
+}
+
+#[test]
+fn timeout_gate_prevents_late_dispatch_from_competing_with_fallback() {
+    let gate = AtomicU8::new(FORWARD_PENDING);
+    assert!(!cancel_forward_or_detect_dispatch(&gate));
+    assert!(!begin_forward_dispatch(&gate));
+
+    let gate = AtomicU8::new(FORWARD_PENDING);
+    assert!(begin_forward_dispatch(&gate));
+    assert!(cancel_forward_or_detect_dispatch(&gate));
+    assert!(ExplorerTrayForward::DispatchPending.is_forwarded());
 }
 
 #[test]

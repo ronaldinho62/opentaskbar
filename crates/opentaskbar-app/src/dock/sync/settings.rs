@@ -482,9 +482,8 @@ impl DockState {
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;
         }
-        if opentaskbar_shell::appbar::set_position_pinned(
+        if opentaskbar_shell::appbar::set_position_bottom_exact(
             self.hwnd,
-            edge,
             requested,
             self.appbar_reason,
         )

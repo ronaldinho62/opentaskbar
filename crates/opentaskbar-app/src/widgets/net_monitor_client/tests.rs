@@ -116,3 +116,27 @@ fn removing_shows_as_configuring_the_uninstall() {
         NetMonitorStatus::Configuring(SetupAction::Uninstall)
     );
 }
+
+#[test]
+fn flyout_check_settles_even_when_per_app_setting_was_false() {
+    let (sender, receiver) = mpsc::channel();
+    sender.send(JobResult::Installed(false)).unwrap();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Checking,
+        wanted: Some(false),
+        job: Some(receiver),
+        ..NetMonitorClient::default()
+    };
+    client.finish_job(Instant::now());
+    assert_eq!(client.status(), NetMonitorStatus::NotInstalled);
+
+    let (sender, receiver) = mpsc::channel();
+    sender
+        .send(JobResult::Configured(SetupAction::Uninstall, true))
+        .unwrap();
+    client.removing = true;
+    client.job = Some(receiver);
+    client.finish_job(Instant::now());
+    assert_eq!(client.status(), NetMonitorStatus::Idle);
+    assert!(!client.removing);
+}

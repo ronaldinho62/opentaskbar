@@ -210,12 +210,21 @@ fn reconcile_with_autohide_never_registers_an_appbar() {
 }
 
 #[test]
-fn explorer_releases_its_strip_whenever_the_dock_owns_the_primary_bottom_edge() {
-    // Shorter than the native taskbar: Explorer must still give up its strip.
-    assert!(releases_native_strip(40));
-    // Main dock on another monitor: the primary taskbar state is untouched,
-    // regardless of the dock's auto-hide preference.
-    assert!(!releases_native_strip(0));
+fn explorer_releases_its_strip_only_when_autohiding_or_shorter_than_native() {
+    // Auto-hide dock always releases Explorer's native strip so maximized windows fill the monitor.
+    assert!(releases_native_strip(true, 57, 48));
+    assert!(releases_native_strip(true, 40, 48));
+    // Visible dock shorter than Explorer's 48 px taskbar must release the native strip.
+    assert!(releases_native_strip(false, 40, 48));
+    // Visible dock equal to or taller than Explorer's native taskbar keeps ABS_AUTOHIDE off
+    // (avoiding the Windows 11 2 px auto-hide gap where background apps bleed under Terminal).
+    assert!(!releases_native_strip(false, 48, 48));
+    assert!(!releases_native_strip(false, 57, 48));
+    // Native taskbar not on bottom edge (0 px): no need to toggle ABS_AUTOHIDE.
+    assert!(!releases_native_strip(false, 57, 0));
+    // Main dock on another monitor: primary taskbar state stays untouched.
+    assert!(!releases_native_strip(false, 0, 48));
+    assert!(!releases_native_strip(true, 0, 48));
 }
 
 #[test]

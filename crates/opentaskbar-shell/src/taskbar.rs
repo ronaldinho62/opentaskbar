@@ -5,7 +5,7 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::log;
@@ -18,7 +18,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
-    ABE_BOTTOM, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    ABE_BOTTOM, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetShellWindow, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
@@ -51,6 +52,9 @@ const NO_BASELINE: u32 = u32::MAX;
 /// manual cleanup) and a visible tray carrying *our* auto-hide state would then
 /// be mistaken for the user's own setting and restored on exit.
 static SESSION_BASELINE: AtomicU32 = AtomicU32::new(NO_BASELINE);
+/// Cached physical pixel height of Explorer's non-auto-hidden bottom taskbar
+/// (0 when unknown or when the native taskbar is not docked at the bottom edge).
+static NATIVE_BOTTOM_HEIGHT_PX: AtomicI32 = AtomicI32::new(0);
 
 /// `TaskbarCreated` broadcasts carry a source tag in `wParam`, matching reference
 /// `TrayHost.BroadcastTaskbarCreated(source)`.
@@ -208,12 +212,49 @@ pub fn native_bottom_taskbar_height_dips() -> Option<f32> {
     taskbar_height_dips(height_px, dpi)
 }
 
-/// Commits the dock's bottom strip. Explorer must have released its own strip
-/// first (see [`session::releases_native_strip`]). Reasserting
-/// QUERYPOS/SETPOS on every call (also when the same HWND is already registered)
-/// heals a stale work-area strip left behind by a previous Explorer instance or
-/// a settings change; skipping it once the state "looks right" is what let an
-/// auto-hidden dock keep reserving the bottom edge.
+/// Samples Explorer's live bottom taskbar height when it represents a real
+/// non-collapsed bottom bar (rejecting the 2 px auto-hide strip) and updates
+/// the session cache. Returns `0` when the native taskbar is not on the bottom
+/// edge or is currently collapsed.
+pub(crate) fn capture_native_bottom_height() -> i32 {
+    let height_px = native_bottom_taskbar_height_px();
+    if height_px <= 0 {
+        NATIVE_BOTTOM_HEIGHT_PX.store(0, Ordering::Release);
+        return 0;
+    }
+    let tray = find_primary_tray();
+    let dpi = if tray.is_null() {
+        0
+    } else {
+        // SAFETY: `find_primary_tray` returns the current Explorer taskbar lease.
+        unsafe { GetDpiForWindow(tray) }
+    };
+    if taskbar_height_dips(height_px, dpi).is_some() {
+        NATIVE_BOTTOM_HEIGHT_PX.store(height_px, Ordering::Release);
+        height_px
+    } else {
+        0
+    }
+}
+
+/// Returns the best known physical pixel height of Explorer's non-auto-hidden
+/// bottom taskbar without toggling Explorer's state.
+pub(crate) fn known_native_bottom_taskbar_height_px() -> i32 {
+    let cached = NATIVE_BOTTOM_HEIGHT_PX.load(Ordering::Acquire);
+    if cached > 0 {
+        return cached;
+    }
+    if (get_taskbar_state() & ABS_AUTOHIDE) == 0 {
+        return capture_native_bottom_height();
+    }
+    0
+}
+
+/// Commits the exact delta bottom strip needed beyond Explorer's existing
+/// bottom reservation (or full strip when Explorer released its strip via
+/// [`session::releases_native_strip`]). Reasserting QUERYPOS/SETPOS on every
+/// call (also when the same HWND is already registered) heals a stale
+/// work-area strip left behind by a previous Explorer instance or settings edit.
 fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
     if dock_hwnd == 0 {
         return false;
@@ -238,18 +279,31 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
     let mut abd = appbar::create_data(dock_hwnd);
     // SAFETY: querying primary screen dimensions.
     let (scr_w, scr_h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    abd.uEdge = ABE_BOTTOM;
-    abd.rc = RECT {
+    let requested = RECT {
         left: 0,
         top: (scr_h - strip_px).max(0),
         right: scr_w,
         bottom: scr_h,
     };
+    abd.uEdge = ABE_BOTTOM;
+    abd.rc = requested;
     if appbar::send(appbar::ABM_QUERYPOS, &mut abd, "Register/QUERYPOS") == 0 {
         unregister_appbar();
         return false;
     }
-    abd.rc.top = (abd.rc.bottom - strip_px).max(0);
+    let Some(delta_rc) = appbar::bottom_delta_rect(abd.rc, requested) else {
+        clear_appbar_registration();
+        if abd.rc.bottom < requested.top {
+            // An existing bottom reservation (e.g. Explorer's un-released 48 px
+            // strip after a transient `ABM_GETTASKBARPOS` failure) is taller than
+            // the dock; fail so reconcile/rollback retries cleanly instead of
+            // leaving an uncovered wallpaper gap above the dock.
+            return false;
+        }
+        // Explorer's hidden bottom strip already matches `requested.top` exactly.
+        return true;
+    };
+    abd.rc = delta_rc;
     if appbar::send(appbar::ABM_SETPOS, &mut abd, "Register/SETPOS") == 0 {
         unregister_appbar();
         return false;
@@ -335,6 +389,9 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     }
     if session_baseline().is_none() {
         SESSION_BASELINE.store(journal_state.unwrap_or(prev), Ordering::SeqCst);
+    }
+    if (prev & ABS_AUTOHIDE) == 0 {
+        let _ = capture_native_bottom_height();
     }
     // The shell-hook drivers are armed only after the recovery journal is durable.
     // Record where Windows put its own flyouts *before* we anchor them. The
@@ -818,12 +875,13 @@ pub(crate) fn apply_appbar_height(
     desired_total_px: i32,
     prev: u32,
 ) -> bool {
-    let releases = session::releases_native_strip(desired_total_px);
+    let native_h = known_native_bottom_taskbar_height_px();
+    let releases = session::releases_native_strip(auto_hide, desired_total_px, native_h);
     let desired = session::reconcile_desired_state(prev, releases);
-    if !appbar::set_and_verify_state(desired, "UpdateHeight/State") {
-        return false;
-    }
     if auto_hide {
+        if !appbar::set_and_verify_state(desired, "UpdateHeight/State") {
+            return false;
+        }
         // Temporarily enable Explorer's ABS_AUTOHIDE while our dock is in
         // auto-hide mode so Windows releases the ~48px bottom work-area strip
         // instead of leaving maximized windows stopped above empty wallpaper.
@@ -834,18 +892,46 @@ pub(crate) fn apply_appbar_height(
         ensure_hidden();
         return true;
     }
-    // Always re-commit the rectangle (including when the same HWND is already
-    // registered) so a changed dock height cannot leave the old strip behind.
-    if !commit_bottom_appbar(dock_hwnd, desired_total_px) {
-        if !appbar::set_and_verify_state(prev, "UpdateHeight/Rollback") {
-            log::warn(
-                "Could not verify taskbar state rollback after AppBar height update failure.",
-            );
+    if releases {
+        if !appbar::set_and_verify_state(desired, "UpdateHeight/State") {
+            return false;
         }
+        if !commit_bottom_appbar(dock_hwnd, desired_total_px) {
+            if !appbar::set_and_verify_state(prev, "UpdateHeight/Rollback") {
+                log::warn(
+                    "Could not verify taskbar state rollback after AppBar height update failure.",
+                );
+            }
+            clear_appbar_registration();
+            return false;
+        }
+        ensure_hidden();
+        return true;
+    }
+    // Commit our AppBar delta *before* verifying Explorer's baseline state so
+    // `rcWork` never jumps through a transient 0 px strip; then confirm Explorer's
+    // live height did not grow past our dock (e.g. after a live DPI scale increase).
+    if !commit_bottom_appbar(dock_hwnd, desired_total_px) {
+        return false;
+    }
+    if !appbar::set_and_verify_state(desired, "UpdateHeight/State") {
         clear_appbar_registration();
         return false;
     }
     ensure_hidden();
+    if capture_native_bottom_height() > desired_total_px {
+        if !appbar::set_and_verify_state(
+            session::reconcile_desired_state(prev, true),
+            "UpdateHeight/ReleaseShorter",
+        ) {
+            return false;
+        }
+        if !commit_bottom_appbar(dock_hwnd, desired_total_px) {
+            clear_appbar_registration();
+            return false;
+        }
+        ensure_hidden();
+    }
     true
 }
 

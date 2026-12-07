@@ -454,13 +454,6 @@ impl SettingsView {
                     loc::t("NetSpeedPerAppUsage"),
                     self.widget_bool_switch("sw-netspeed-per-app", t, "NetSpeedPerAppUsage", cx),
                 ),
-                self.target_row(
-                    "NetSpeedTestServer",
-                    t,
-                    Some("\u{EC4A}"),
-                    loc::t("NetSpeedTestServer"),
-                    self.speedtest_server_dropdown(t, cx),
-                ),
             ],
             "storage" => vec![self.target_row(
                 "StorageCompactMode",
@@ -2179,82 +2172,6 @@ impl SettingsView {
             rows.push(row.into_any_element());
         }
         rows
-    }
-}
-
-impl SettingsView {
-    /// NetSpeed test server picker: automatic (lowest ping), Cloudflare, then
-    /// the public LibreSpeed servers, fetched the first time the picker opens.
-    fn speedtest_server_dropdown(&self, t: &UiTheme, cx: &mut Context<Self>) -> gpui::Div {
-        const ID: &str = "netspeed-test-server";
-        let current = widgets::SpeedTestChoice::from_setting(
-            widgets::setting_value(&self.settings, widgets::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
-        );
-        let ranked = &self.speedtest_servers;
-        let fetched: Vec<widgets::SpeedTestServer> =
-            ranked.iter().map(|entry| entry.server.clone()).collect();
-        let choices = widgets::speedtest::server_choices(&current, &fetched);
-        let entity = cx.entity().downgrade();
-        let options = choices
-            .into_iter()
-            .map(|choice| {
-                let entity = entity.clone();
-                DropdownOption {
-                    label: SharedString::from(choice.label_with_ping(ranked)),
-                    flag_path: None,
-                    glyph: None,
-                    selected: choice == current,
-                    on_select: std::rc::Rc::new(move |_win, app| {
-                        let _ = entity.update(app, |this, cx| {
-                            this.open_dropdown = None;
-                            widgets::set_setting(
-                                &mut this.settings,
-                                widgets::NET_SPEED_TEST_SERVER_SETTING,
-                                choice.setting_value(),
-                            );
-                            this.auto_save(cx);
-                        });
-                    }),
-                }
-            })
-            .collect();
-        let entity = cx.entity().downgrade();
-        dropdown(
-            ID,
-            t,
-            self.open_dropdown.as_deref() == Some(ID),
-            options,
-            move |_win, app| {
-                let _ = entity.update(app, |this, cx| {
-                    if this.open_dropdown.as_deref() == Some(ID) {
-                        this.open_dropdown = None;
-                    } else {
-                        this.open_dropdown = Some(ID.to_owned());
-                        this.load_speedtest_servers(cx);
-                    }
-                    cx.notify();
-                });
-            },
-        )
-    }
-
-    fn load_speedtest_servers(&mut self, cx: &mut Context<Self>) {
-        if self.speedtest_servers_loading || !self.speedtest_servers.is_empty() {
-            return;
-        }
-        self.speedtest_servers_loading = true;
-        cx.spawn(async move |this, cx| {
-            let servers = cx
-                .background_executor()
-                .spawn(async { widgets::speedtest::fetch_ranked_servers() })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.speedtest_servers_loading = false;
-                view.speedtest_servers = servers;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 

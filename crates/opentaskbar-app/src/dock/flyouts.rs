@@ -1074,8 +1074,7 @@ impl DockState {
                 self.bin_node.hide();
             }
 
-            let cells = self.content_cells(&sm, pill_top, pill_h, now, false);
-            if let Some(tray_rect) = self.tray_button_rect_in(&cells, pill_top, pill_h) {
+            if let Some(tray_rect) = self.tray_button_rect_in(&content, pill_top, pill_h) {
                 let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
                 let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
                 let tray_cross_center = if vertical {
@@ -1144,7 +1143,7 @@ impl DockState {
             }
 
             let divider_x = self
-                .trail_divider_x(&cells, &sm)
+                .trail_divider_x(&content, &sm)
                 .filter(|x| show_dividers && !tray_span.is_some_and(|(left, _)| *x < left));
             if let Some(wdiv_x) = divider_x {
                 if vertical {
@@ -1365,11 +1364,19 @@ impl DockState {
             };
             Some((Cow::Owned(loc::t("ScrollDockHelp")), cx, pill_top - 8.0))
         } else if self.hovered_bin {
-            let (_, bin_rc, _) = self.right_widget_rects_dips();
+            let bin_rc = self.settings.show_recycle_bin.then(|| {
+                let inset = layout::cell_inset_dips(pill_cross_end - pill_cross_start);
+                axis.rect(
+                    sm.right_anchor_x - base,
+                    pill_cross_start + inset,
+                    sm.right_anchor_x,
+                    pill_cross_end - inset,
+                )
+            });
             let cx = bin_rc.map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
         } else if self.hovered_tray {
-            let (tray_rc, _, _) = self.right_widget_rects_dips();
+            let tray_rc = self.tray_button_rect_in(&content, pill_top, pill_h);
             let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
@@ -1378,7 +1385,7 @@ impl DockState {
                 .user_pinned_background_apps
                 .get(index)
                 .is_some()
-            && let (Some(tray), _, _) = self.right_widget_rects_dips()
+            && let Some(tray) = self.tray_button_rect_in(&content, pill_top, pill_h)
         {
             let (left, _, right, _) = tray_pin_rect(
                 tray,
@@ -1406,8 +1413,7 @@ impl DockState {
         } else if let Some(index) = self.hovered_stack
             && let Some(text) = stack_tip
         {
-            let rects = self.stack_rects_in(&sm, pill_top, pill_h);
-            let cx = rects
+            let cx = stack_rects
                 .get(index)
                 .map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
             let lift = self
@@ -1416,11 +1422,19 @@ impl DockState {
                 .map_or(0.0, |sv| icon_size * (sv.scale - 1.0).max(0.0));
             Some((Cow::Owned(text), cx, (pill_top - lift).min(pill_top) - 8.0))
         } else if let Some(wid) = self.hovered_widget {
-            let (_, _, wrects) = self.right_widget_rects_dips();
-            let cx = wrects
+            let cx = content
                 .iter()
-                .find(|(id, _)| *id == wid)
-                .map_or(pill_left + pill_w - 60.0, |(_, (l, _, r, _))| (l + r) * 0.5);
+                .find_map(|cell| {
+                    let layout::ContentItem::Widget(index) = cell.item else {
+                        return None;
+                    };
+                    let widget = &self.widget_visuals[index];
+                    (widget.id == wid).then(|| {
+                        let (main_start, main_end) = axis.main_span(cell.rect);
+                        (main_start + widget.slide_x + main_end + widget.slide_x) * 0.5
+                    })
+                })
+                .unwrap_or(pill_left + pill_w - 60.0);
             let settings = &self.settings;
             let label = self
                 .widget_runtime
@@ -1439,7 +1453,7 @@ impl DockState {
             let lift = self.slot_lift(slot);
             let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
             let top_edge = icon_top.min(pill_top);
-            let center_x = self.live_slot_center_x(idx);
+            let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
             Some((Cow::Borrowed(slot.label.as_str()), center_x, top_edge - 8.0))
         } else {
             None

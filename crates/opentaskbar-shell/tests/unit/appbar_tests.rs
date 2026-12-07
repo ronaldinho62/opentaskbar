@@ -99,3 +99,86 @@ fn spy_yield_guard_refcounts_nested_calls_without_hwnd() {
     }
     assert!(!is_spy_yielded());
 }
+
+#[test]
+fn bottom_delta_rect_avoids_double_stacking_and_compensates_autohide_slop() {
+    let requested_57 = RECT {
+        left: 0,
+        top: 1023,
+        right: 1920,
+        bottom: 1080,
+    };
+    // Explorer's hidden 48 px taskbar already claims [1032..1080]: reserve only the 9 px delta.
+    let over_native = bottom_delta_rect(
+        RECT {
+            left: 0,
+            top: 975,
+            right: 1920,
+            bottom: 1032,
+        },
+        requested_57,
+    )
+    .expect("9 px delta above 48 px native strip");
+    assert_eq!(
+        (
+            over_native.left,
+            over_native.top,
+            over_native.right,
+            over_native.bottom
+        ),
+        (0, 1023, 1920, 1032)
+    );
+
+    // Exact match with Explorer's 48 px strip: no extra AppBar needed.
+    let requested_48 = RECT {
+        left: 0,
+        top: 1032,
+        right: 1920,
+        bottom: 1080,
+    };
+    assert!(
+        bottom_delta_rect(
+            RECT {
+                left: 0,
+                top: 984,
+                right: 1920,
+                bottom: 1032,
+            },
+            requested_48
+        )
+        .is_none()
+    );
+
+    // Auto-hidden taskbar with 2 px edge slop ([1078..1080]) and 36 px small dock:
+    // reserve [1044..1078] (34 px) so combined work-area bottom lands at exact 1044.
+    let requested_36 = RECT {
+        left: 0,
+        top: 1044,
+        right: 1920,
+        bottom: 1080,
+    };
+    let with_slop = bottom_delta_rect(
+        RECT {
+            left: 0,
+            top: 1042,
+            right: 1920,
+            bottom: 1078,
+        },
+        requested_36,
+    )
+    .expect("slop-compensated bottom rect");
+    assert_eq!((with_slop.top, with_slop.bottom), (1044, 1078));
+
+    // Secondary monitor with no native secondary tray: full 57 px reserved.
+    let sec_req = RECT {
+        left: 1920,
+        top: 1023,
+        right: 3840,
+        bottom: 1080,
+    };
+    let sec_full = bottom_delta_rect(sec_req, sec_req).expect("full secondary strip");
+    assert_eq!(
+        (sec_full.left, sec_full.top, sec_full.right, sec_full.bottom),
+        (1920, 1023, 3840, 1080)
+    );
+}

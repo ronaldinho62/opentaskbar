@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
@@ -189,6 +189,10 @@ static JUMPLIST_ICON_WORKER_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 const JUMPLIST_CACHE_CAPACITY: usize = 8;
 const JUMPLIST_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum time a first-click menu waits for an in-flight Jump List worker
+/// before falling back, preventing a cold-cache miss from showing the fallback
+/// menu on the first right-click while still keeping the UI responsive.
+const JUMPLIST_SYNC_WAIT_BUDGET: Duration = Duration::from_millis(600);
 const JUMPLIST_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 static JUMPLIST_PIPE_THREADS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -219,6 +223,7 @@ struct JumpListReadRequest {
 
 static JUMPLIST_CACHE: OnceLock<Mutex<HashMap<String, JumpListCacheEntry>>> = OnceLock::new();
 static JUMPLIST_READ_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static JUMPLIST_READY: OnceLock<Condvar> = OnceLock::new();
 static JUMPLIST_READ_BROKER: OnceLock<Mutex<Option<SyncSender<JumpListReadRequest>>>> =
     OnceLock::new();
 
@@ -228,6 +233,10 @@ fn jump_list_cache() -> &'static Mutex<HashMap<String, JumpListCacheEntry>> {
 
 fn jump_list_pending() -> &'static Mutex<HashSet<String>> {
     JUMPLIST_READ_PENDING.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn jump_list_ready() -> &'static Condvar {
+    JUMPLIST_READY.get_or_init(Condvar::new)
 }
 
 fn jump_list_key(window_hwnd: usize, shortcut_path: &str, taskbar_generation: usize) -> String {
@@ -396,6 +405,7 @@ impl Drop for JumpListPendingGuard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.0);
+        jump_list_ready().notify_all();
     }
 }
 
@@ -426,7 +436,55 @@ fn request_jump_list(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&key);
+        jump_list_ready().notify_all();
     }
+}
+
+fn wait_for_pending_jump_list(key: &str, budget: Duration) {
+    if budget.is_zero() {
+        return;
+    }
+    let deadline = Instant::now() + budget;
+    let mut pending = jump_list_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while pending.contains(key) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let (guard, timeout) = jump_list_ready()
+            .wait_timeout(pending, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending = guard;
+        if timeout.timed_out() {
+            break;
+        }
+    }
+    drop(pending);
+}
+
+fn resolve_jump_list_bounded(
+    key: &str,
+    window_hwnd: usize,
+    shortcut_path: &str,
+    taskbar_generation: usize,
+    budget: Duration,
+) -> Option<std::sync::Arc<CachedJumpList>> {
+    if let Some(list) = cached_jump_list(key) {
+        return Some(list);
+    }
+    if shortcut_path.trim().is_empty() {
+        return None;
+    }
+    request_jump_list(
+        key.to_owned(),
+        window_hwnd,
+        shortcut_path,
+        taskbar_generation,
+    );
+    wait_for_pending_jump_list(key, budget);
+    cached_jump_list(key)
 }
 
 struct KillOnCloseJob(windows_sys::Win32::Foundation::HANDLE);
@@ -2336,8 +2394,13 @@ pub fn show_app_jump_list_menu_at(
     let launch_path = app_launch_path.to_owned();
     let taskbar_generation = crate::platform::live_tray::taskbar_generation();
     let key = jump_list_key(window, &launch_path, taskbar_generation);
-    let Some(list) = cached_jump_list(&key) else {
-        request_jump_list(key, window, &launch_path, taskbar_generation);
+    let Some(list) = resolve_jump_list_bounded(
+        &key,
+        window,
+        &launch_path,
+        taskbar_generation,
+        JUMPLIST_SYNC_WAIT_BUDGET,
+    ) else {
         return outcome;
     };
     if list
@@ -2589,15 +2652,13 @@ pub fn show_app_context_menu(
     let identity_hwnd = app_window.unwrap_or(0);
     let taskbar_generation = crate::platform::live_tray::taskbar_generation();
     let jump_list_key = jump_list_key(identity_hwnd, app_launch_path, taskbar_generation);
-    let jump_list = cached_jump_list(&jump_list_key);
-    if jump_list.is_none() {
-        request_jump_list(
-            jump_list_key,
-            identity_hwnd,
-            app_launch_path,
-            taskbar_generation,
-        );
-    }
+    let jump_list = resolve_jump_list_bounded(
+        &jump_list_key,
+        identity_hwnd,
+        app_launch_path,
+        taskbar_generation,
+        JUMPLIST_SYNC_WAIT_BUDGET,
+    );
     let initial_icon_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(dpi_scale(hwnd));
     if let Some(list) = jump_list {
         use crate::platform::jumplist::JumpListGroupKind;

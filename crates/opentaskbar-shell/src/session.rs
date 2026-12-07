@@ -309,13 +309,28 @@ pub const fn reconcile_desired_state(previous: u32, auto_hide: bool) -> u32 {
     }
 }
 
-/// Whether Explorer's own bottom strip must be released. A positive dock height
-/// means this session owns the primary bottom edge; zero means the dock is on
-/// another monitor, so the native taskbar must remain untouched. Auto-hide only
-/// controls whether the dock registers its own reservation.
+/// Whether Explorer's own bottom strip must be released with `ABS_AUTOHIDE`.
+///
+/// Leaving `ABS_AUTOHIDE` enabled when the dock is always-visible and at least
+/// as tall as Explorer's hidden taskbar makes custom-frame apps such as Windows
+/// Terminal shrink their maximized bottom by ~2 px (for the Windows auto-hide
+/// trigger zone) while Chromium-based windows behind them fill to `rcWork.bottom`,
+/// exposing a thin strip of background text below the foreground window.
+///
+/// Release Explorer's strip ONLY when:
+/// - `desired_total_px > 0` (this session owns the primary bottom edge), AND
+/// - either the dock itself auto-hides, OR the dock is genuinely shorter than
+///   Explorer's native bottom taskbar (`native_bottom_px > desired_total_px`).
 #[must_use]
-pub const fn releases_native_strip(desired_total_px: i32) -> bool {
-    desired_total_px > 0
+pub const fn releases_native_strip(
+    auto_hide: bool,
+    desired_total_px: i32,
+    native_bottom_px: i32,
+) -> bool {
+    if desired_total_px <= 0 {
+        return false;
+    }
+    auto_hide || native_bottom_px > desired_total_px
 }
 
 /// Pure policy for the AppBar registration in a reconcile pass. Auto-hide is an
@@ -361,9 +376,19 @@ pub fn reconcile_once(
     // stale-journal fix) keeps the pre-replacement state during Explorer recovery.
     taskbar::heal_journal();
     let previous = taskbar::replacement_baseline();
-    let releases = releases_native_strip(desired_total_px);
+    let native_h = taskbar::known_native_bottom_taskbar_height_px();
+    let releases = releases_native_strip(auto_hide, desired_total_px, native_h);
     let desired = reconcile_desired_state(previous, releases);
-    let state_verified = appbar::set_and_verify_state(desired, &format!("{reason}/SetState"));
+    let mut state_verified = appbar::set_and_verify_state(desired, &format!("{reason}/SetState"));
+    if state_verified && !auto_hide && !releases {
+        taskbar::ensure_hidden();
+        if taskbar::capture_native_bottom_height() > desired_total_px {
+            state_verified = appbar::set_and_verify_state(
+                reconcile_desired_state(previous, true),
+                &format!("{reason}/ReleaseShorter"),
+            );
+        }
+    }
     if !state_verified {
         // Explorer is still busy (typically right after `TaskbarCreated`). Giving the
         // taskbar back here left it on screen for good; keep it hidden and retry.

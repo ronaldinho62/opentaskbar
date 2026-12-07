@@ -679,13 +679,6 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "net speed network internet apps usage per app process bandwidth",
         ),
         (
-            "netspeed",
-            "NetSpeedTestServer",
-            "WidgetNetSpeed",
-            "",
-            "net speed network internet speed test server librespeed cloudflare",
-        ),
-        (
             "media",
             "WidgetShowInDockMedia",
             "WidgetMedia",

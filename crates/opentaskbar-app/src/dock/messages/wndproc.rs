@@ -1105,7 +1105,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             // A dock without widgets would only duplicate the main dock's toasts.
             let alerts_changed = !state.renders_no_widgets() && state.check_ai_quota_resets();
-            if state.refresh_widgets() || alerts_changed {
+            // A widgets tick repaints chips on the UI thread; while an
+            // animation (scroll/magnification) is running, defer it to the
+            // next tick instead of dropping frames mid-gesture.
+            if !state.is_animating() && (state.refresh_widgets() || alerts_changed) {
                 state.update_visuals();
             }
             state.sync_clock_second_timer();
@@ -1149,6 +1152,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // repainting chips nobody can see.
             if state.widget_anim_gate_open()
                 && state.widget_anim_wanted()
+                && !state.is_animating()
                 && state.refresh_widgets()
             {
                 state.update_visuals();

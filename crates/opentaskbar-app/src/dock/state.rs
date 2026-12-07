@@ -1180,7 +1180,7 @@ impl DockState {
         let true_black = settings.dock_background == SurfaceBackground::TrueBlack;
         let bg_alpha = match settings.dock_background {
             SurfaceBackground::None => 0.0_f32,
-            SurfaceBackground::Solid => 0.98_f32,
+            SurfaceBackground::Solid => 1.0_f32,
             SurfaceBackground::Glass if glass_host_active => 0.0_f32,
             SurfaceBackground::Glass => (settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32,
             // OLED care: a fully opaque black capsule with no tint, rim or shadow.
@@ -1211,7 +1211,9 @@ impl DockState {
             (user_bd.0, user_bd.1, user_bd.2, bd_alpha),
             dpi,
             settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
-            true_black || settings.glass_rim_style == GlassRimStyle::None,
+            true_black
+                || settings.dock_background == SurfaceBackground::Solid
+                || settings.glass_rim_style == GlassRimStyle::None,
         )?;
 
         let shell_px = (base * dpi).ceil() as u32;

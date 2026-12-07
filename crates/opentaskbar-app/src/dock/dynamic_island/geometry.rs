@@ -1485,6 +1485,9 @@ pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32) -> Option<u8> {
             }
         }
         "quicksettings" => Some(crate::dock::layout::quick_settings_zone(rel_x, width)),
+        "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
+            rel_x, width,
+        )),
         "focus" | "stopwatch" | "countdown" => Some(u8::from(rel_x >= width - 36.0)),
         _ => None,
     }

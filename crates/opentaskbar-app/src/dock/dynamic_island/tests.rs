@@ -465,7 +465,6 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "SystemStats",
         "QuickSettings",
         "KeyboardLayout",
-        "screenshot",
         "aiusage_claude",
         "AiUsageClaude",
         "custom:demo",
@@ -473,7 +472,13 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
     ] {
         assert!(has_real_widget_flyout(id), "{id} must open its flyout");
     }
-    for id in ["media", "Media", "bluetoothbattery", "btbattery"] {
+    for id in [
+        "screenshot",
+        "media",
+        "Media",
+        "bluetoothbattery",
+        "btbattery",
+    ] {
         assert!(
             !has_real_widget_flyout(id),
             "{id} must not expose a full flyout"

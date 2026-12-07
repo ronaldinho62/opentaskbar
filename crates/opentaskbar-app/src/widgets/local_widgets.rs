@@ -516,7 +516,7 @@ fn decode_clipboard_image_bounded(
         .resize_to_fill(24, 24, image::imageops::FilterType::Triangle)
         .to_rgba8();
     let mut icon_bgra = Vec::with_capacity(thumb.as_raw().len());
-    for px in thumb.as_raw().chunks_exact(4) {
+    for px in thumb.as_raw().as_chunks::<4>().0 {
         icon_bgra.push(px[2]);
         icon_bgra.push(px[1]);
         icon_bgra.push(px[0]);
@@ -527,7 +527,7 @@ fn decode_clipboard_image_bounded(
             .thumbnail(CLIPBOARD_PREVIEW_MAX_EDGE, CLIPBOARD_PREVIEW_MAX_EDGE)
             .to_rgba8();
         let mut premul_bgra = Vec::with_capacity(scaled.as_raw().len());
-        for px in scaled.as_raw().chunks_exact(4) {
+        for px in scaled.as_raw().as_chunks::<4>().0 {
             let a = u16::from(px[3]);
             let r = ((u16::from(px[0]) * a + 127) / 255) as u8;
             let g = ((u16::from(px[1]) * a + 127) / 255) as u8;

@@ -18,9 +18,9 @@ fn missing_file_starts_with_real_empty_state() {
     let path = temp_file("widget-data.json");
     let data = load_from(&path).expect("missing data file should produce an empty store");
 
-    assert!(data.notes().is_empty());
-    assert!(data.tasks().is_empty());
-    assert!(data.file_drop_entries().is_empty());
+    assert_eq!(data.notes(), []);
+    assert_eq!(data.tasks(), []);
+    assert_eq!(data.file_drop_entries(), []);
 }
 
 #[test]
@@ -34,8 +34,8 @@ fn existing_widget_data_without_file_drop_loads_with_an_empty_shelf() {
     .expect("legacy widget data fixture");
 
     let data = load_from(&path).expect("existing widget data should remain readable");
-    assert!(data.file_drop_entries().is_empty());
-    assert!(data.clipboard_history_entries().is_empty());
+    assert_eq!(data.file_drop_entries(), []);
+    assert_eq!(data.clipboard_history_entries(), []);
 
     let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
 }
@@ -109,7 +109,7 @@ fn clipboard_history_rejects_unbounded_content_and_clear_removes_pins_too() {
     data.set_clipboard_entry_pinned(id, true)
         .expect("entry should be pinnable");
     data.clear_clipboard_history();
-    assert!(data.clipboard_history_entries().is_empty());
+    assert_eq!(data.clipboard_history_entries(), []);
 }
 
 #[test]
@@ -203,11 +203,11 @@ fn file_references_enforce_absolute_paths_duplicates_and_item_limits() {
     let id = data.file_drop_entries()[0].id;
     data.delete_file_reference(id)
         .expect("reference should be removable");
-    assert!(data.file_drop_entries().is_empty());
+    assert_eq!(data.file_drop_entries(), []);
     data.add_file_reference(r"C:\Temp\other.txt".to_owned(), 4, 1)
         .expect("a removed reference should free one slot");
     data.clear_file_references();
-    assert!(data.file_drop_entries().is_empty());
+    assert_eq!(data.file_drop_entries(), []);
 }
 
 #[test]

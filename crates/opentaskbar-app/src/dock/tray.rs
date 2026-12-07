@@ -248,10 +248,82 @@ struct TrayFlyoutRow {
     key: Option<String>,
 }
 
+#[derive(Clone)]
 struct TrayFlyoutSnapshot {
     apps: Vec<BackgroundApp>,
     rows: Vec<TrayFlyoutRow>,
     icons: HashMap<String, FlyoutIcon>,
+}
+
+static LAST_TRAY_SNAPSHOT: OnceLock<Mutex<Option<TrayFlyoutSnapshot>>> = OnceLock::new();
+
+fn last_tray_snapshot_cell() -> &'static Mutex<Option<TrayFlyoutSnapshot>> {
+    LAST_TRAY_SNAPSHOT.get_or_init(|| Mutex::new(None))
+}
+
+fn cached_tray_snapshot(
+    pinned_paths: &[String],
+    pins_in_flyout_only: bool,
+) -> Option<TrayFlyoutSnapshot> {
+    let cached = last_tray_snapshot_cell()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()?;
+    let rows = build_tray_flyout_rows(&cached.apps, pinned_paths, pins_in_flyout_only);
+    Some(TrayFlyoutSnapshot {
+        apps: cached.apps,
+        rows,
+        icons: cached.icons,
+    })
+}
+
+/// Pre-warms the Background Apps snapshot cache once on a background thread
+/// during startup so even the first click opens immediately without a loading stall.
+pub(super) fn warm_tray_snapshot_cache() {
+    if last_tray_snapshot_cell()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("otb-tray-warm".to_owned())
+        .spawn(|| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Give running apps time to respond to the startup `TaskbarCreated`
+                // broadcast so the warmed cache carries live `tray_hwnd` +
+                // `callback_message` handles on the very first right-click.
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                if live_tray::snapshot().is_empty() {
+                    return;
+                }
+                let apps = enumerate_background_apps();
+                let rows = build_tray_flyout_rows(&apps, &[], false);
+                let paths: Vec<String> = rows.iter().map(|row| row.path.clone()).collect();
+                let icons = icon_cache::resolve_batch_raw(&paths)
+                    .into_iter()
+                    .filter_map(|(path, raw)| {
+                        raw.map(|raw| {
+                            (
+                                path,
+                                FlyoutIcon {
+                                    width: raw.width,
+                                    height: raw.height,
+                                    bgra: raw.pixels.to_vec(),
+                                },
+                            )
+                        })
+                    })
+                    .collect();
+                let mut guard = last_tray_snapshot_cell()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.is_none() {
+                    *guard = Some(TrayFlyoutSnapshot { apps, rows, icons });
+                }
+            }));
+        });
 }
 
 enum TrayDiscoveryState {
@@ -343,6 +415,9 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *state = if let Ok(snapshot) = snapshot {
+        *last_tray_snapshot_cell()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot.clone());
         TrayDiscoveryState::Ready(snapshot)
     } else {
         opentaskbar_core::log::warn("Tray discovery worker panicked");
@@ -1604,6 +1679,67 @@ fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayC
     live_tray::post_tray_context_menu(&live, click_point)
 }
 
+/// Matches a flyout row to a live notification icon without selecting an
+/// arbitrary icon when an app owns multiple icons in one process.
+fn matching_live_tray_icon<'a>(
+    app: &BackgroundApp,
+    icons: &'a [LiveTrayIcon],
+) -> Option<&'a LiveTrayIcon> {
+    let belongs_to_app = |icon: &LiveTrayIcon| {
+        let pid_matches = app.pid != 0 && icon.pid == app.pid;
+        let path_matches =
+            !app.exe_path.is_empty() && icon.exe_path.eq_ignore_ascii_case(&app.exe_path);
+        match (app.pid != 0, !app.exe_path.is_empty()) {
+            (true, true) => pid_matches && path_matches,
+            (true, false) => pid_matches,
+            (false, true) => path_matches,
+            (false, false) => false,
+        }
+    };
+    let guid = app
+        .tray_guid
+        .as_deref()
+        .or_else(|| app.key.as_deref().and_then(|key| key.strip_prefix("guid:")));
+    if let Some(guid) = guid
+        && let Some(icon) = icons.iter().find(|icon| {
+            icon.guid
+                .as_deref()
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(guid))
+        })
+    {
+        return Some(icon);
+    }
+
+    if app.tray_hwnd != 0 {
+        let same_owner: Vec<_> = icons
+            .iter()
+            .filter(|icon| icon.hwnd == app.tray_hwnd && belongs_to_app(icon))
+            .collect();
+        if let Some(uid) = app.tray_uid
+            && let Some(icon) = same_owner.iter().find(|icon| icon.uid == uid)
+        {
+            return Some(*icon);
+        }
+        if same_owner.len() == 1 {
+            return same_owner.first().copied();
+        }
+    }
+
+    let process_matches: Vec<_> = icons.iter().filter(|icon| belongs_to_app(icon)).collect();
+
+    if let Some(uid) = app.tray_uid {
+        let same_uid: Vec<_> = process_matches
+            .iter()
+            .filter(|icon| icon.uid == uid)
+            .collect();
+        if same_uid.len() == 1 {
+            return same_uid.first().copied().copied();
+        }
+    }
+
+    (process_matches.len() == 1).then(|| process_matches[0])
+}
+
 /// Forwards the right-click to the app's button in Explorer's real
 /// notification area through UI Automation, so the app opens its own tray menu.
 /// This is the Store build's tray menu route (no `Shell_TrayWnd` observer) and
@@ -2350,11 +2486,18 @@ pub(super) fn open_background_apps_flyout(
     edge: flyout::FlyoutEdge,
     pinned_paths: &[String],
 ) -> Option<(String, bool)> {
-    let live_rows = Arc::new(Mutex::new(Vec::<TrayFlyoutRow>::new()));
-    let state = Arc::new(Mutex::new(TrayDiscoveryState::Loading));
-    let update = flyout::LiveUpdateHandle::new();
     let pinned_paths = pinned_paths.to_vec();
     let pins_in_flyout_only = tray_pins_in_flyout_only(settings);
+    let cached = cached_tray_snapshot(&pinned_paths, pins_in_flyout_only);
+    let live_rows = Arc::new(Mutex::new(
+        cached
+            .as_ref()
+            .map_or_else(Vec::new, |snap| snap.rows.clone()),
+    ));
+    let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
+    let initial_spec = build_tray_flyout_spec(None, &initial_state, &pinned_paths);
+    let state = Arc::new(Mutex::new(initial_state));
+    let update = flyout::LiveUpdateHandle::new();
     flyout::set_next_live_update_handle(Some(update.clone()));
     if !request_tray_snapshot(TraySnapshotRequest {
         pinned_paths: pinned_paths.clone(),
@@ -2362,9 +2505,13 @@ pub(super) fn open_background_apps_flyout(
         state: state.clone(),
         update: update.clone(),
     }) {
-        *state
+        let mut guard = state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = TrayDiscoveryState::Failed;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*guard, TrayDiscoveryState::Loading) {
+            *guard = TrayDiscoveryState::Failed;
+        }
+        drop(guard);
         update.notify();
     }
     let pinned_spec_for = |rows: &[TrayFlyoutRow], index: usize, path: &str| -> Option<String> {
@@ -2377,7 +2524,6 @@ pub(super) fn open_background_apps_flyout(
             })
             .cloned()
     };
-    let initial_spec = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, &pinned_paths);
 
     // A Pin/Unpin chosen from the native right-click menu is reported back to
     // the dock exactly like the row's pin button (same `(spec, add)` shape).
@@ -2412,7 +2558,22 @@ pub(super) fn open_background_apps_flyout(
         // 1) Real Windows notification-icon right-click protocol (exact owner
         // HWND, uID, uCallbackMessage, and version). Works natively for Steam,
         // NVIDIA, Wallpaper Engine, Tailscale, Discord, OBS, Microsoft 365, etc.
-        if let Some(app) = live_app.as_ref() {
+        // Refresh cached tray handles from the current snapshot before dispatch;
+        // restarted apps can keep the same PID/path while replacing their owner HWND.
+        let hydrated_live = live_app.and_then(|app| {
+            let icons = live_tray::snapshot();
+            matching_live_tray_icon(app, &icons).map(|icon| {
+                let mut updated = app.clone();
+                updated.tray_hwnd = icon.hwnd;
+                updated.tray_uid = Some(icon.uid);
+                updated.tray_guid.clone_from(&icon.guid);
+                updated.callback_message = icon.callback_message;
+                updated.tray_version = icon.version;
+                updated
+            })
+        });
+        let effective_live = hydrated_live.as_ref().or(live_app);
+        if let Some(app) = effective_live {
             match post_live_tray_context_menu(app, click_point) {
                 TrayContextMenuResult::Posted => {
                     flyout::hold_external_context_menu();
@@ -2641,9 +2802,9 @@ mod tests;
 #[cfg(test)]
 mod tray_fix_tests {
     use super::{
-        AppRowMenu, BackgroundApp, TrayFlyoutRow, TrayIconInfo, app_row_menu,
+        AppRowMenu, BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, app_row_menu,
         apply_promoted_tray_import, collect_promoted_pins, filter_and_deduplicate_live_apps,
-        sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
+        matching_live_tray_icon, sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
 
@@ -2653,6 +2814,77 @@ mod tray_fix_tests {
     fn background_rows_prefer_native_menu_and_provide_consistent_fallback() {
         assert_eq!(app_row_menu(false), AppRowMenu::Fallback);
         assert_eq!(app_row_menu(true), AppRowMenu::Native);
+    }
+
+    #[test]
+    fn live_tray_hydration_prefers_guid_and_disambiguates_same_process_icons() {
+        let app = BackgroundApp {
+            exe_path: r"C:\Apps\Shared.exe".into(),
+            pid: 4242,
+            tray_hwnd: 100,
+            tray_uid: Some(2),
+            tray_guid: Some("target-guid".into()),
+            ..Default::default()
+        };
+        let icons = vec![
+            LiveTrayIcon {
+                hwnd: 100,
+                uid: 1,
+                guid: Some("other-guid".into()),
+                callback_message: 0x8001,
+                version: 4,
+                tooltip: "Other".into(),
+                hidden: false,
+                pid: 4242,
+                exe_path: app.exe_path.clone(),
+            },
+            LiveTrayIcon {
+                hwnd: 200,
+                uid: 2,
+                guid: Some("target-guid".into()),
+                callback_message: 0x8002,
+                version: 4,
+                tooltip: "Target".into(),
+                hidden: false,
+                pid: 4242,
+                exe_path: app.exe_path.clone(),
+            },
+        ];
+
+        let matched = matching_live_tray_icon(&app, &icons).expect("GUID match");
+        assert_eq!(matched.hwnd, 200);
+        assert_eq!(matched.uid, 2);
+    }
+
+    #[test]
+    fn live_tray_hydration_rejects_ambiguous_process_match() {
+        let app = BackgroundApp {
+            exe_path: r"C:\Apps\Shared.exe".into(),
+            pid: 4242,
+            ..Default::default()
+        };
+        let exe_path = app.exe_path.clone();
+        let icon = |uid| LiveTrayIcon {
+            hwnd: 100,
+            uid,
+            guid: None,
+            callback_message: 0x8001,
+            version: 4,
+            tooltip: String::new(),
+            hidden: false,
+            pid: 4242,
+            exe_path: exe_path.clone(),
+        };
+
+        assert!(matching_live_tray_icon(&app, &[icon(1), icon(2)]).is_none());
+        let with_uid = BackgroundApp {
+            tray_uid: Some(2),
+            ..app
+        };
+        assert_eq!(
+            matching_live_tray_icon(&with_uid, &[icon(1), icon(2)]).map(|icon| icon.uid),
+            Some(2)
+        );
     }
 
     #[test]

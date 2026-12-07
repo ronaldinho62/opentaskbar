@@ -1755,7 +1755,7 @@ fn extra_backed_feature_settings_defaults_clamping_and_round_trip() {
     assert_eq!(s.clipboard_max_items(), 50);
     assert!(s.clipboard_ignore_sensitive());
     assert_eq!(s.clipboard_retention_days(), 7);
-    assert!(s.clipboard_excluded_apps().is_empty());
+    assert_eq!(s.clipboard_excluded_apps(), [] as [String; 0]);
 
     s.set_clipboard_max_items(500);
     assert_eq!(s.clipboard_max_items(), 50);

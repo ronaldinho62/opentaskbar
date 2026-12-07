@@ -86,6 +86,31 @@ pub fn pin_rect_to_edge(mut rect: RECT, edge: u32, requested: RECT) -> RECT {
     rect
 }
 
+/// Computes the exact extra bottom AppBar rectangle needed so the combined
+/// bottom reservation (Explorer's hidden native taskbar or any 2 px auto-hide
+/// activation strip plus this AppBar) ends at `requested.top`, never stacking
+/// a duplicate strip above an already-reserved bottom edge.
+///
+/// Returns `None` when existing bottom reservations already reach or exceed
+/// `requested.top`, meaning no extra AppBar thickness is required.
+#[must_use]
+pub const fn bottom_delta_rect(query_rc: RECT, requested: RECT) -> Option<RECT> {
+    let bottom = if query_rc.bottom < requested.bottom {
+        query_rc.bottom
+    } else {
+        requested.bottom
+    };
+    if bottom <= requested.top {
+        return None;
+    }
+    Some(RECT {
+        left: requested.left,
+        top: requested.top,
+        right: requested.right,
+        bottom,
+    })
+}
+
 static NOTIFICATION_GATE: AtomicU32 = AtomicU32::new(0);
 static SHELL_TRAY_SPY_HWND: AtomicUsize = AtomicUsize::new(0);
 static SPY_YIELD_DEPTH: AtomicU32 = AtomicU32::new(0);
@@ -350,6 +375,33 @@ pub fn set_position(
 /// Edge-pinning wrapper used for the secondary dock shelf and vertical docks.
 pub fn set_position_pinned(hwnd: usize, edge: u32, requested: RECT, reason: &str) -> Option<RECT> {
     set_position(hwnd, edge, requested, true, reason)
+}
+
+/// Reserves only the delta above any existing bottom reservation (Explorer's
+/// hidden taskbar or auto-hide slop) so the final work-area bottom lands at
+/// `requested.top` without double-stacking on top of a hidden taskbar.
+pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> Option<RECT> {
+    let mut data = create_data(hwnd);
+    data.uEdge = ABE_BOTTOM;
+    data.rc = requested;
+    if send(ABM_QUERYPOS, &mut data, &format!("{reason}/QUERYPOS")) == 0 {
+        log::event(
+            "AppBarQueryPosFailed",
+            &[
+                ("reason", reason.to_owned()),
+                ("edge", ABE_BOTTOM.to_string()),
+            ],
+        );
+    }
+    let bottom = data.rc.bottom.min(requested.bottom);
+    data.rc = bottom_delta_rect(data.rc, requested).unwrap_or(RECT {
+        left: requested.left,
+        top: bottom,
+        right: requested.right,
+        bottom,
+    });
+    let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
+    (committed != 0).then_some(data.rc)
 }
 
 pub fn register(hwnd: usize, callback_message: u32, reason: &str) -> usize {

@@ -2408,6 +2408,39 @@ impl SettingsView {
                         .child(icon_node),
                 )
             }
+            WidgetChipSpec::Screenshot => {
+                let record = if is_dark {
+                    (0xef, 0x44, 0x44)
+                } else {
+                    (0xdc, 0x26, 0x26)
+                };
+                let button = |glyph: &str, rgb: crate::design::Rgb| {
+                    div()
+                        .flex_1()
+                        .h(px(26.0))
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_glyph_owned(
+                            glyph.to_owned(),
+                            14.0,
+                            crate::design::gpui_rgba(rgb, 0xff),
+                        ))
+                };
+                chip(
+                    div()
+                        .w_full()
+                        .h_full()
+                        .px(px(6.0))
+                        .gap(px(4.0))
+                        .flex()
+                        .items_center()
+                        .child(button("\u{E722}", pal.text_primary))
+                        .child(button("\u{EA3B}", record))
+                        .child(button("\u{E7A8}", pal.text_primary)),
+                )
+            }
             WidgetChipSpec::Custom {
                 label,
                 value,

@@ -174,6 +174,25 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
+/// Wakes every active dock window to repaint widget chips immediately after a
+/// background telemetry worker (such as wireless battery probing) publishes
+/// fresh data, avoiding up to a 2 s wait for the next `TIMER_WIDGETS` tick.
+pub fn notify_widget_data_ready() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: HWNDs were published by live dock windows on their UI thread;
+        // `PostMessageW` is thread-safe and safely fails if a window already closed.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_TIMER, TIMER_WIDGETS, 0);
+        }
+    }
+}
+
 /// Posts `WM_APP_START_MENU_STATE` to every active dock window: `wparam` is
 /// `usize::from(open)` and `lparam` is the Start HWND (`0` on close). Registered
 /// as the `start_menu_state::on_state_changed` subscriber from `main` so an
@@ -231,6 +250,24 @@ pub(crate) const fn keyboard_hook_required(
     win_slot_shortcuts: bool,
 ) -> bool {
     win_key_reveal || replace_volume_osd || win_slot_shortcuts
+}
+
+/// Returns the 0-based dock slot index when a `Win+1..9` (or `Win+Shift+1..9`)
+/// shortcut should be intercepted by the dock. Active only while OpenTaskbar
+/// replaces the Windows taskbar so native Explorer keeps handling `Win+1..9`
+/// when running alongside it.
+#[must_use]
+pub(crate) const fn win_slot_shortcut_index(
+    replacement_enabled: bool,
+    vk_code: u32,
+    ctrl_down: i16,
+    alt_down: bool,
+) -> Option<usize> {
+    if replacement_enabled && ctrl_down >= 0 && !alt_down && vk_code >= 0x31 && vk_code <= 0x39 {
+        Some((vk_code - 0x31) as usize)
+    } else {
+        None
+    }
 }
 
 /// Whether `settings` needs [`win_key_hook`]: Win-key dock reveal, the Dynamic
@@ -719,16 +756,19 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let alt_down = (info.flags & LLKHF_ALTDOWN_FLAG) != 0;
 
         // `Win+1..9` (and `Win+Shift+1..9` for new instance): intercept and dispatch
-        // to the primary dock's corresponding slot.
+        // to the primary dock's corresponding slot only while OpenTaskbar replaces
+        // the native Windows taskbar; alongside it Explorer keeps handling them.
         if is_key_down
             && !injected
             && win_down
-            && ctrl_down >= 0
-            && !alt_down
-            && (0x31..=0x39).contains(&info.vk_code)
+            && let Some(slot_idx) = win_slot_shortcut_index(
+                crate::taskbar_consent::replacement_enabled(),
+                info.vk_code,
+                ctrl_down,
+                alt_down,
+            )
         {
             WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
-            let slot_idx = (info.vk_code - 0x31) as usize;
             let shift_held = isize::from(shift_down < 0);
             let primary = DOCK_HWNDS.with(|list| list.borrow().first().copied().unwrap_or(0));
             if primary != 0 {
@@ -1405,9 +1445,15 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
                                     bottom: rect.1 + rect.3,
                                 }
                             };
-                            let committed = opentaskbar_shell::appbar::set_position_pinned(
-                                hwnd_val, edge, requested, reason,
-                            );
+                            let committed = if edge_kind == DockEdge::Bottom {
+                                opentaskbar_shell::appbar::set_position_bottom_exact(
+                                    hwnd_val, requested, reason,
+                                )
+                            } else {
+                                opentaskbar_shell::appbar::set_position_pinned(
+                                    hwnd_val, edge, requested, reason,
+                                )
+                            };
                             state.appbar_registered = true;
                             state.appbar_reason = reason;
                             if committed.is_some() {
@@ -1443,9 +1489,15 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
                                     bottom: state.monitor.bottom,
                                 },
                             };
-                            let committed = opentaskbar_shell::appbar::set_position_pinned(
-                                hwnd_val, edge, requested, reason,
-                            );
+                            let committed = if edge_kind == DockEdge::Bottom {
+                                opentaskbar_shell::appbar::set_position_bottom_exact(
+                                    hwnd_val, requested, reason,
+                                )
+                            } else {
+                                opentaskbar_shell::appbar::set_position_pinned(
+                                    hwnd_val, edge, requested, reason,
+                                )
+                            };
                             state.appbar_registered = true;
                             state.appbar_reason = reason;
                             if committed.is_some() {
@@ -1470,6 +1522,10 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
                     }
                     if is_main {
                         state.sync_standalone_appbar(main_desired_total_px);
+                        if settings.is_widget_enabled("stats") {
+                            state.widget_runtime.ensure_system_info_async();
+                        }
+                        crate::dock::tray::warm_tray_snapshot_cache();
                     }
                     state.sync_window_close_timer();
                     let ptr = Box::into_raw(Box::new(state));
@@ -1477,6 +1533,9 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
                         set_window_long_ptr(hwnd, GWLP_USERDATA, ptr as isize);
                         SetTimer(hwnd, TIMER_POLL, 800, None);
                         SetTimer(hwnd, TIMER_WIDGETS, 2000, None);
+                        // Kick off the initial widget poll immediately instead of
+                        // waiting 2 s for the first periodic timer tick.
+                        let _ = PostMessageW(hwnd, WM_TIMER, TIMER_WIDGETS, 0);
                     }
                     created.push((hwnd, ptr));
                     if is_main && crate::taskbar_consent::replacement_enabled() {
@@ -1711,6 +1770,19 @@ mod run_fix_tests {
         assert!(keyboard_hook_required(true, false, false));
         assert!(keyboard_hook_required(false, true, false));
         assert!(keyboard_hook_required(false, false, true));
+    }
+
+    #[test]
+    fn win_slot_shortcuts_require_taskbar_replacement_and_valid_digits() {
+        use super::win_slot_shortcut_index;
+        assert_eq!(win_slot_shortcut_index(false, 0x31, 0, false), None);
+        assert_eq!(win_slot_shortcut_index(false, 0x39, 0, false), None);
+        assert_eq!(win_slot_shortcut_index(true, 0x31, 0, false), Some(0));
+        assert_eq!(win_slot_shortcut_index(true, 0x39, 0, false), Some(8));
+        assert_eq!(win_slot_shortcut_index(true, 0x30, 0, false), None);
+        assert_eq!(win_slot_shortcut_index(true, 0x3A, 0, false), None);
+        assert_eq!(win_slot_shortcut_index(true, 0x31, -32768, false), None);
+        assert_eq!(win_slot_shortcut_index(true, 0x31, 0, true), None);
     }
 
     #[test]

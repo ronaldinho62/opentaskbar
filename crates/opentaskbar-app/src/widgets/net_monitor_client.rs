@@ -129,6 +129,8 @@ pub struct NetMonitorClient {
     /// first one, so a setting that was already on never prompts by itself.
     wanted: Option<bool>,
     install_if_missing: bool,
+    /// True while a user-initiated `turn_off` uninstall is in flight.
+    removing: bool,
 }
 
 impl Default for NetMonitorClient {
@@ -144,6 +146,7 @@ impl Default for NetMonitorClient {
             window: TrafficWindow::default(),
             wanted: None,
             install_if_missing: false,
+            removing: false,
         }
     }
 }
@@ -182,9 +185,10 @@ impl NetMonitorClient {
         }
     }
 
-    /// Advances a monitor the user wants: reads the helper, or follows the
-    /// background job that installs or starts it.
+    /// Advances a monitor the user wants (or inspects from the open NetSpeed
+    /// flyout): reads the helper, or follows the background job that installs or starts it.
     pub fn poll(&mut self, now: Instant) {
+        self.removing = false;
         if self.status == NetMonitorStatus::Idle {
             self.run(Job::Check, now);
         }
@@ -202,6 +206,7 @@ impl NetMonitorClient {
 
     /// Installs the helper (one UAC prompt) and starts it.
     pub fn enable(&mut self, now: Instant) {
+        self.removing = false;
         if self.job.is_none() {
             self.restarts = 0;
             self.run(Job::Setup(SetupAction::Install), now);
@@ -213,6 +218,7 @@ impl NetMonitorClient {
         setup::stop();
         self.job = None;
         self.install_if_missing = false;
+        self.removing = true;
         self.restarts = 0;
         self.forget_helper();
         self.run(Job::Remove, now);
@@ -269,8 +275,9 @@ impl NetMonitorClient {
             }
         };
         self.job = None;
-        if self.wanted == Some(false) {
+        if self.removing {
             // The removal finished; whatever it did, nothing is shown or read.
+            self.removing = false;
             self.status = NetMonitorStatus::Idle;
             return;
         }

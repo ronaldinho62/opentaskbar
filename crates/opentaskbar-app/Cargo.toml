@@ -25,7 +25,11 @@ test = false
 workspace = true
 
 [features]
-store = ["opentaskbar-platform/store", "opentaskbar-shell/store", "opentaskbar-widgets/store"]
+store = [
+  "opentaskbar-platform/store",
+  "opentaskbar-shell/store",
+  "opentaskbar-widgets/store",
+]
 
 [dependencies]
 base64.workspace = true

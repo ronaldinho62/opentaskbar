@@ -2,13 +2,10 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::dynamic_island::{
     AnalyticsAtmosphereKind, AudioMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase,
-    NetworkMood, SkyTime, SurfaceAtmosphere, ThermalLoad, TimerMood,
+    SkyTime, SurfaceAtmosphere, TimerMood,
 };
 use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
-
-/// Stats flyout click id of the system info toggle.
-pub(crate) const STATS_SYSTEM_INFO_ID: u32 = 4;
 
 impl WidgetRuntime {
     pub(crate) fn stock_market_spec(display: &StockMarketDisplay, is_dark: bool) -> FlyoutSpec {
@@ -1354,138 +1351,98 @@ impl WidgetRuntime {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
+        let (cpu_model, gpu_model) = self
+            .system_info
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().map(|info| {
+                    (
+                        (!info.cpu.is_empty()).then(|| info.cpu.clone()),
+                        info.primary_gpu_name().map(str::to_owned),
+                    )
+                })
+            })
+            .unwrap_or((None, None));
         let (_, used_gib, total_gib) = telemetry::sample_ram_info();
         let cores = std::thread::available_parallelism()
             .map(|n| n.get() as u64)
             .unwrap_or(1);
+        let cores_label = loc::t_fmt("StatsLogicalCores", &[&cores.to_string()]);
         let cpu_col = threshold_color(&pal, self.cpu_pct, pal.widget_blue);
         let ram_col = threshold_color(&pal, self.ram_pct, pal.widget_accent);
-        let mut blocks = vec![
-            FlyoutBlock::Hero {
-                value: self.stats_uptime.clone(),
-                caption: Some(loc::t("StatsUptime")),
-                centered: false,
-                large: false,
-                right_meta: None,
-            },
-            FlyoutBlock::StatRow {
-                label: loc::t("StatsCpuShort"),
-                value: match self.cpu_temp_c {
-                    Some(temp) => format!(
-                        "{} · {} · {}",
-                        format_percent(self.cpu_pct),
-                        telemetry::format_temperature(f64::from(temp), weather_unit(settings)),
-                        loc::t_fmt("StatsLogicalCores", &[&cores.to_string()])
-                    ),
-                    None => format!(
-                        "{} · {}",
-                        format_percent(self.cpu_pct),
-                        loc::t_fmt("StatsLogicalCores", &[&cores.to_string()])
-                    ),
-                },
-            },
-            FlyoutBlock::StatRow {
-                label: loc::t("StatsRamShort"),
-                // Used / usable, as Task Manager shows it; the unit follows `format_bytes`.
-                value: format!(
-                    "{} · {used_gib:.1} / {total_gib:.1} GB",
-                    format_percent(self.ram_pct)
-                ),
-            },
-            // C2 `Chart` blocks with named CPU / RAM series (WS-C contract).
-            FlyoutBlock::Chart {
-                label: loc::t("StatsCpuShort"),
-                series: vec![(loc::t("StatsCpuShort"), self.stats.cpu_history.as_vec())],
-                accent: cpu_col,
-            },
-            FlyoutBlock::Chart {
-                label: loc::t_fmt(
-                    "StatsMemoryChart",
-                    &[&format!("{used_gib:.1}"), &format!("{total_gib:.0}")],
-                ),
-                series: vec![(loc::t("StatsRamShort"), self.stats.ram_history.as_vec())],
-                accent: ram_col,
-            },
-        ];
+        let gpu_col = threshold_color(&pal, self.gpu_pct, pal.success);
         let temp_unit = weather_unit(settings);
-        if let Some(temp) = self.cpu_temp_c {
-            // Right under the CPU chart, as the GPU temperature sits under the GPU's.
-            let cpu_chart = blocks
-                .iter()
-                .position(|block| matches!(block, FlyoutBlock::Chart { .. }))
-                .map_or(blocks.len(), |index| index + 1);
-            blocks.insert(
-                cpu_chart,
-                FlyoutBlock::ProgressBar {
-                    label: loc::t("CpuTemperature"),
-                    value_text: telemetry::format_temperature(f64::from(temp), temp_unit),
-                    ratio: (temp as f32 / 100.0).clamp(0.0, 1.0),
-                    tone: cpu_temperature_tone(temp),
-                },
-            );
+        let gpu_visible = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
+
+        let mut cpu_history = self.stats.cpu_history.as_vec();
+        if cpu_history.is_empty() {
+            cpu_history = vec![self.cpu_pct as f32 / 100.0; 2];
         }
-        if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
-            let gpu_history = if self.stats.gpu_history.as_vec().is_empty() {
+        let mut ram_history = self.stats.ram_history.as_vec();
+        if ram_history.is_empty() {
+            ram_history = vec![self.ram_pct as f32 / 100.0; 2];
+        }
+        let gpu_history = if gpu_visible {
+            let history = self.stats.gpu_history.as_vec();
+            if history.is_empty() {
                 vec![self.gpu_pct as f32 / 100.0; 45]
             } else {
-                self.stats.gpu_history.as_vec()
-            };
-            blocks.push(FlyoutBlock::Chart {
-                label: loc::t("StatsGpuShort"),
-                series: vec![(loc::t("StatsGpuShort"), gpu_history)],
-                accent: threshold_color(&pal, self.gpu_pct, pal.success),
-            });
-            if let Some(temp) = self.gpu_temp_c {
-                // Higher GPU temperature is worse (`Usage` turns amber/red at high ratios);
-                // `Level` is for battery-style low-is-critical bars and would invert thermal state.
-                let tone = match self.gpu_thermal_state {
-                    2 | 1 => BarTone::Usage,
-                    _ => BarTone::Accent,
-                };
-                blocks.push(FlyoutBlock::ProgressBar {
-                    label: loc::t("GpuTemperature"),
-                    value_text: telemetry::format_temperature(f64::from(temp), temp_unit),
-                    ratio: (temp as f32 / 100.0).clamp(0.0, 1.0),
-                    tone,
-                });
+                history
             }
-        }
-        // Flyout values come from the 1 Hz cache sampled by `tick`, not a second UI-thread
-        // probe — chip and flyout now always agree.
-        if settings.stats_meters & 16 != 0 && gpu_metrics_visible(self.gpu_samples, self.gpu_misses)
-        {
-            let value = if let Some(temp) = self.gpu_temp_c {
-                format!(
-                    "{} · {} · {}",
-                    format_percent(self.gpu_pct),
-                    telemetry::format_temperature(f64::from(temp), temp_unit),
-                    self.gpu_engine_name
-                )
-            } else {
-                format!(
-                    "{} · {}",
-                    format_percent(self.gpu_pct),
-                    self.gpu_engine_name
-                )
-            };
-            blocks.insert(
-                3,
-                FlyoutBlock::StatRow {
-                    label: loc::t("Gpu"),
-                    value,
+        } else {
+            Vec::new()
+        };
+        let gpu_temp_badge = self
+            .gpu_temp_c
+            .map(|temp| telemetry::format_temperature(f64::from(temp), temp_unit));
+        let uptime_meta = if gpu_visible && !self.gpu_engine_name.is_empty() {
+            format!("{cores_label} · {}", self.gpu_engine_name)
+        } else {
+            cores_label.clone()
+        };
+
+        let mut blocks = vec![FlyoutBlock::SparkCardGrid(vec![
+            flyout::SparkCard {
+                title: loc::t("StatsCpuShort"),
+                value: format_percent(self.cpu_pct),
+                subtitle: Some(cpu_model.unwrap_or(cores_label)),
+                badge: None,
+                series: cpu_history,
+                accent: cpu_col,
+            },
+            flyout::SparkCard {
+                title: loc::t("StatsGpuShort"),
+                value: if gpu_visible {
+                    format_percent(self.gpu_pct)
+                } else {
+                    "--".to_owned()
                 },
-            );
-        } else if settings.stats_meters & 32 != 0
-            && let Some(temp) = self.gpu_temp_c
-        {
-            blocks.insert(
-                3,
-                FlyoutBlock::StatRow {
-                    label: loc::t("GpuTemperature"),
-                    value: telemetry::format_temperature(f64::from(temp), temp_unit),
-                },
-            );
-        }
+                subtitle: gpu_model.or_else(|| {
+                    (gpu_visible && !self.gpu_engine_name.is_empty())
+                        .then(|| self.gpu_engine_name.clone())
+                }),
+                badge: gpu_temp_badge,
+                series: gpu_history,
+                accent: gpu_col,
+            },
+            flyout::SparkCard {
+                title: loc::t("StatsRamShort"),
+                value: format_percent(self.ram_pct),
+                subtitle: Some(format!("{used_gib:.1} / {total_gib:.1} GB")),
+                badge: None,
+                series: ram_history,
+                accent: ram_col,
+            },
+            flyout::SparkCard {
+                title: loc::t("StatsUptime"),
+                value: self.stats_uptime.clone(),
+                subtitle: Some(uptime_meta),
+                badge: None,
+                series: Vec::new(),
+                accent: pal.accent,
+            },
+        ])];
         blocks.push(FlyoutBlock::Separator);
         if top.is_empty() {
             // Wait for the background sampler; never do disk/process I/O on the UI thread.
@@ -1515,44 +1472,16 @@ impl WidgetRuntime {
             }
         }
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::GlyphActionRow {
-            id: STATS_SYSTEM_INFO_ID,
-            // Chevron up / down.
-            glyph: if self.system_info_open {
-                0xE70E
-            } else {
-                0xE70D
-            },
-            glyph_color: pal.text_secondary,
-            title: loc::t("SystemInfo"),
-            subtitle: None,
-            badge: None,
-        });
-        if self.system_info_open
-            && let Ok(guard) = self.system_info.lock()
-        {
-            if let Some(info) = guard.as_ref() {
-                blocks.extend(info.blocks());
-            } else {
-                blocks.push(FlyoutBlock::Note(loc::t("StatsSamplingProcesses")));
-            }
-        }
-        blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
             (1, loc::t("TaskManager"), false),
             (2, loc::t("ResourceMonitor"), false),
             (3, loc::t("AiUsageRefresh"), false),
         ]));
-        blocks.push(FlyoutBlock::Note(loc::t("StatsAvailabilityNote")));
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Thermal(ThermalLoad::from_metrics(
-                self.cpu_pct,
-                self.gpu_pct,
-                self.gpu_temp_c,
-            ))),
+            atmosphere: None,
             title: loc::t("WidgetSystemStats"),
             subtitle: None,
-            width_dips: 320.0,
+            width_dips: 420.0,
             blocks,
         }
     }
@@ -2168,86 +2097,69 @@ impl WidgetRuntime {
     }
 }
 
-/// NetSpeed flyout click id of the Windows network settings button; the speed
-/// test owns 1, 2, 4 and 6.
+/// NetSpeed flyout click id of the Windows network settings button.
 pub(crate) const NETWORK_SETTINGS_ID: u32 = 5;
-/// NetSpeed flyout click ids of the per-application section.
-pub(crate) const NET_APPS_NOW_ID: u32 = 20;
-pub(crate) const NET_APPS_LAST_HOUR_ID: u32 = 21;
+/// NetSpeed flyout click id of the per-application enable/update action.
 pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
-/// Applications listed in the NetSpeed flyout.
-const NET_APPS_LIMIT: usize = 5;
+/// Applications listed in the NetSpeed flyout (top 10 by network usage).
+const NET_APPS_LIMIT: usize = 10;
 
 impl WidgetRuntime {
-    /// The NetSpeed flyout: live throughput and session totals, the
-    /// per-application list when its setting is on, then the speed test.
-    pub(crate) fn netspeed_flyout(
-        &self,
-        settings: &DockSettings,
-        is_dark: bool,
-        panel: speedtest::SpeedTestPanel,
-        waiting: bool,
-    ) -> FlyoutSpec {
+    /// The NetSpeed flyout: live download/upload sparkline cards with session
+    /// totals, top-10 per-application usage list, and Windows network settings.
+    pub(crate) fn netspeed_flyout(&self, _settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
+        let pal = design::palette(is_dark);
         let net = &self.net;
-        let mut blocks = vec![FlyoutBlock::MetricTiles(vec![
-            (loc::t("NetworkDownload"), network_speed_text(net.rx_bps)),
-            (loc::t("NetworkUpload"), network_speed_text(net.tx_bps)),
-            (
-                loc::t("NetworkSessionReceived"),
-                network_total_text(net.session_rx, net.rx_bps.is_some()),
-            ),
-            (
-                loc::t("NetworkSessionSent"),
-                network_total_text(net.session_tx, net.tx_bps.is_some()),
-            ),
-        ])];
-        if let Some(since) = self.net_session_since {
-            blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                "NetworkSessionSince",
-                &[&time_of_day_text(since, settings.clock_24_hour)],
-            )));
-        }
-        blocks.push(FlyoutBlock::Separator);
-        if setting_bool(settings, NET_SPEED_PER_APP_SETTING, false) {
-            blocks.append(&mut self.net_apps_blocks(is_dark));
-            blocks.push(FlyoutBlock::Separator);
-        }
-        let choice = speedtest::SpeedTestChoice::from_setting(
-            setting_value(settings, NET_SPEED_TEST_SERVER_SETTING).as_ref(),
-        );
-        blocks.append(&mut speedtest::speedtest_blocks(
-            self.speedtest.state(),
-            self.speedtest.result(),
-            &speedtest::SpeedTestView {
-                panel,
-                choice: &choice,
-                servers: &self.speedtest_servers,
-                waiting,
-                is_dark,
+        let down_series: Vec<f32> = if self.net_down_history.is_empty() {
+            vec![net.rx_bps.unwrap_or(0) as f32; 2]
+        } else {
+            self.net_down_history.iter().map(|&v| v as f32).collect()
+        };
+        let up_series: Vec<f32> = if self.net_up_history.is_empty() {
+            vec![net.tx_bps.unwrap_or(0) as f32; 2]
+        } else {
+            self.net_up_history.iter().map(|&v| v as f32).collect()
+        };
+        let mut blocks = vec![FlyoutBlock::SparkCardGrid(vec![
+            flyout::SparkCard {
+                title: loc::t("NetworkDownload"),
+                value: network_speed_text(net.rx_bps),
+                subtitle: Some(format!(
+                    "{}: {}",
+                    loc::t("NetworkSessionReceived"),
+                    network_total_text(net.session_rx, net.rx_bps.is_some())
+                )),
+                badge: None,
+                series: down_series,
+                accent: pal.widget_blue,
             },
-        ));
+            flyout::SparkCard {
+                title: loc::t("NetworkUpload"),
+                value: network_speed_text(net.tx_bps),
+                subtitle: Some(format!(
+                    "{}: {}",
+                    loc::t("NetworkSessionSent"),
+                    network_total_text(net.session_tx, net.tx_bps.is_some())
+                )),
+                badge: None,
+                series: up_series,
+                accent: pal.widget_accent,
+            },
+        ])];
+        blocks.push(FlyoutBlock::Separator);
+        blocks.append(&mut self.net_apps_blocks(is_dark));
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![(
             NETWORK_SETTINGS_ID,
             loc::t("NetworkSettings"),
             false,
         )]));
-        let speedtest_active = matches!(
-            self.speedtest.state(),
-            speedtest::SpeedTestState::MeasuringPing
-                | speedtest::SpeedTestState::Downloading
-                | speedtest::SpeedTestState::Uploading
-        );
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Network(NetworkMood::from_sample(
-                net.rx_bps,
-                net.tx_bps,
-                speedtest_active,
-            ))),
+            atmosphere: None,
             title: loc::t("NetworkUsageTitle"),
             subtitle: (!net.adapter_name.is_empty())
                 .then(|| loc::t_fmt("NetworkAdapterLabel", &[&net.adapter_name])),
-            width_dips: 340.0,
+            width_dips: 420.0,
             blocks,
         }
     }
@@ -2284,46 +2196,19 @@ impl WidgetRuntime {
         }];
         match status {
             NetMonitorStatus::Running => {
-                let window = monitor.window();
-                blocks.push(FlyoutBlock::ButtonBar(vec![
-                    (
-                        NET_APPS_NOW_ID,
-                        loc::t("NetworkAppsNow"),
-                        window == TrafficWindow::Now,
-                    ),
-                    (
-                        NET_APPS_LAST_HOUR_ID,
-                        loc::t("NetworkAppsLastHour"),
-                        window == TrafficWindow::LastHour,
-                    ),
-                ]));
-                // The list always takes NET_APPS_LIMIT rows, so apps coming and
-                // going every second do not move the speed test below it.
-                let blank_rows = NET_APPS_LIMIT - rows.len().max(1);
                 if rows.is_empty() {
                     blocks.push(FlyoutBlock::GlyphStatRow {
                         glyph: 0xE7FC,
                         glyph_color: pal.text_secondary,
                         icon: None,
-                        label: loc::t(match window {
-                            TrafficWindow::Now => "NetworkAppsIdleNow",
-                            TrafficWindow::LastHour => "NetworkAppsIdleHour",
-                        }),
+                        label: loc::t("NetworkAppsIdleNow"),
                         detail: None,
                         value: String::new(),
                     });
                 }
                 for row in rows {
-                    let (received, sent) = match window {
-                        TrafficWindow::Now => (
-                            telemetry::format_speed(row.received.round() as u64),
-                            telemetry::format_speed(row.sent.round() as u64),
-                        ),
-                        TrafficWindow::LastHour => (
-                            telemetry::format_bytes(row.received.round() as u64),
-                            telemetry::format_bytes(row.sent.round() as u64),
-                        ),
-                    };
+                    let received = telemetry::format_speed(row.received.round() as u64);
+                    let sent = telemetry::format_speed(row.sent.round() as u64);
                     blocks.push(FlyoutBlock::GlyphStatRow {
                         glyph: 0xE7FC,
                         glyph_color: pal.accent,
@@ -2335,9 +2220,6 @@ impl WidgetRuntime {
                         detail: None,
                         value: loc::t_fmt("NetworkAppTraffic", &[&received, &sent]),
                     });
-                }
-                if blank_rows > 0 {
-                    blocks.push(FlyoutBlock::BlankRows(blank_rows));
                 }
             }
             NetMonitorStatus::NotInstalled | NetMonitorStatus::Failed => {

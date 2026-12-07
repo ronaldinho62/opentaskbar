@@ -1029,6 +1029,7 @@ impl WidgetRuntime {
         }
         let slot = Arc::clone(&self.system_info);
         let loading = Arc::clone(&self.system_info_loading);
+        let live_update = Arc::clone(&self.stats_live_update);
         let _ = std::thread::Builder::new()
             .name("otb-sysinfo".to_owned())
             .spawn(move || {
@@ -1037,6 +1038,11 @@ impl WidgetRuntime {
                     *guard = Some(info);
                 }
                 loading.store(false, Ordering::Release);
+                if let Ok(guard) = live_update.lock()
+                    && let Some(handle) = guard.as_ref()
+                {
+                    handle.notify();
+                }
             });
     }
 
@@ -2212,6 +2218,7 @@ impl WidgetRuntime {
     /// Starts a speed test outside the flyout (a chip action). An automatic choice
     /// whose servers are not ranked yet asks for the list for next time and tests
     /// against Cloudflare now, since nothing here waits for the ranking.
+    #[cfg(test)]
     pub(crate) fn start_speedtest(&mut self, settings: &DockSettings) {
         let choice = speedtest::SpeedTestChoice::from_setting(
             setting_value(settings, speedtest::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
@@ -2280,6 +2287,7 @@ impl WidgetRuntime {
                 loop {
                     let tag = generation.fetch_add(1, Ordering::AcqRel) + 1;
                     run_wireless_refresh(&cur_settings, cur_force || first_pass, &bt_cache, tag);
+                    crate::dock::notify_widget_data_ready();
                     first_pass = false;
                     let next = {
                         let mut q = queue

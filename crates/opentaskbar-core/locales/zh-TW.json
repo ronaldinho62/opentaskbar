@@ -200,7 +200,7 @@
     "SettingDescGlassBlur": "調整玻璃表面的背景模糊強度。",
     "SettingDescGlassSaturation": "調整半透明玻璃背後的色彩鮮豔度。",
     "SettingDescGlassEdgeGlow": "調整玻璃邊緣的高光亮度。",
-    "SettingDescGlassReadability": "防止玻璃後方的明亮視窗讓文字變淡。數值越高，明亮背景會被調暗得越多；深色背景保持不變。",
+    "SettingDescGlassReadability": "防止玻璃後方的明亮視窗使文字變淡。數值越高，明亮背景被調暗得越多；深色背景保持不變。",
     "SettingDescGlassPointerLight": "調整玻璃邊緣對游標移動的反光強度。",
     "SettingDescSurfaceDock": "選擇 Dock 的材質與背景樣式。",
     "SettingDescSurfaceMenu": "選擇彈出面板和選單的材質與背景樣式。",

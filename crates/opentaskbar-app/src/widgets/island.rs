@@ -1793,16 +1793,11 @@ impl WidgetRuntime {
                 spec
             }
             "netspeed" => {
-                let running = self.speedtest.state().is_running();
                 let down = network_speed_text(self.net.rx_bps);
                 let up = network_speed_text(self.net.tx_bps);
                 make_spec(
                     format!("↓ {down} · ↑ {up}"),
-                    if self.net.adapter_name.is_empty() {
-                        self.speedtest.state().label()
-                    } else {
-                        self.net.adapter_name.clone()
-                    },
+                    self.net.adapter_name.clone(),
                     vec![
                         row(loc::t("NetworkDownload"), down, None),
                         row(loc::t("NetworkUpload"), up, None),
@@ -1817,18 +1812,7 @@ impl WidgetRuntime {
                             None,
                         ),
                     ],
-                    vec![
-                        act(
-                            "speedtest",
-                            loc::t(if running {
-                                "SpeedTestCancel"
-                            } else {
-                                "SpeedTestStart"
-                            }),
-                            true,
-                        ),
-                        act("network_settings", loc::t("NetworkSettings"), false),
-                    ],
+                    vec![act("network_settings", loc::t("NetworkSettings"), true)],
                 )
             }
             "battery" => {
@@ -2748,14 +2732,6 @@ impl WidgetRuntime {
             }
             ("stats", "taskmgr") => {
                 pins::launch("taskmgr.exe".to_owned());
-                true
-            }
-            ("netspeed", "speedtest") => {
-                if self.speedtest.state().is_running() {
-                    self.speedtest.cancel();
-                } else {
-                    self.start_speedtest(settings);
-                }
                 true
             }
             ("netspeed", "network_settings") => {

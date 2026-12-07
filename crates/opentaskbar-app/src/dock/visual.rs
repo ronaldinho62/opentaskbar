@@ -621,6 +621,27 @@ impl DockState {
         self.set_animating(true);
     }
 
+    /// Schedules the next visual frame without painting synchronously.
+    /// Wheel handlers use this so a burst of notches coalesces into one
+    /// VSync frame instead of paying a full `update_visuals` per notch.
+    /// With animations off, `ensure_animation` snaps and paints inline.
+    pub(crate) fn wake_visuals(&mut self) {
+        if self.is_suspended() {
+            self.set_animating(false);
+            self.last_frame = None;
+            self.last_animation_request = None;
+            return;
+        }
+        if !self.animations_effective() {
+            self.ensure_animation();
+            return;
+        }
+        if self.last_frame.is_none() {
+            self.last_frame = Some(Instant::now());
+        }
+        self.set_animating(true);
+    }
+
     pub(crate) fn rebuild_visual_tree(&mut self) {
         self.dcomp.remove_all_children(&self.dcomp.root);
         self.dcomp.add_child(&self.dcomp.root, &self.pill.left);
@@ -1955,11 +1976,11 @@ impl DockState {
             design::theme::background_for_opacity(dock_background, self.settings.dock_opacity);
         let bg_alpha = match dock_background {
             SurfaceBackground::None => 0.0_f32,
-            SurfaceBackground::Solid => 0.98_f32,
+            SurfaceBackground::Solid => 1.0_f32,
             SurfaceBackground::Glass if glass_host_active => 0.0_f32,
             SurfaceBackground::Glass => match effective_background {
                 SurfaceBackground::None => 0.0_f32,
-                SurfaceBackground::Solid => 0.98_f32,
+                SurfaceBackground::Solid => 1.0_f32,
                 _ => (self.settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32,
             },
             SurfaceBackground::TrueBlack => 1.0_f32,
@@ -1988,7 +2009,9 @@ impl DockState {
                 (user_bd.0, user_bd.1, user_bd.2, bd_alpha),
                 dpi,
                 self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
-                true_black || self.settings.glass_rim_style == GlassRimStyle::None,
+                true_black
+                    || effective_background == SurfaceBackground::Solid
+                    || self.settings.glass_rim_style == GlassRimStyle::None,
             )
         };
         if let Ok(pill) = create_pill() {

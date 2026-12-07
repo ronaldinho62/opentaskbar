@@ -204,7 +204,6 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
         vec![
             (expected_wp, pack_v4_lparam(WM_RBUTTONDOWN, 42)),
             (expected_wp, pack_v4_lparam(WM_RBUTTONUP, 42)),
-            (expected_wp, pack_v4_lparam(WM_CONTEXTMENU, 42)),
         ]
     );
 }

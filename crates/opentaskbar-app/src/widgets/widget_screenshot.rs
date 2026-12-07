@@ -32,17 +32,34 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
         name: "Screenshot",
         name_key: "WidgetScreenshot",
         category: "Productivity",
-        width_dips: 84.0,
+        width_dips: 104.0,
         catalog: true,
         dock_descriptor: true,
         virtual_widget: false,
         live_preview: true,
-        has_flyout: true,
+        has_flyout: false,
         has_settings: false,
         shrink_priority: ShrinkPriority::Normal,
         hardware: HardwareNeed::None,
     }
 };
+
+/// Resolves which of the 3 inline buttons inside the Screenshot dock chip was
+/// hit (`0` = Instant Screenshot, `1` = Screen Record, `2` = Area Snip).
+#[must_use]
+pub fn screenshot_chip_zone(rel_x_dips: f32, width_dips: f32) -> u8 {
+    if width_dips <= 0.0 || !rel_x_dips.is_finite() {
+        return 0;
+    }
+    let ratio = (rel_x_dips / width_dips).clamp(0.0, 0.9999);
+    if ratio < 1.0 / 3.0 {
+        0
+    } else if ratio < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    }
+}
 
 /// Builds the quiet native menu flyout for the Screenshot widget
 /// (Instant Screenshot, Screen Record, Area Snip — no subtitles or visual clutter).
@@ -478,7 +495,12 @@ mod tests {
     fn screenshot_widget_descriptor_has_correct_category_and_flyout() {
         assert_eq!(SCREENSHOT_WIDGET_DESC.category, "Productivity");
         assert_eq!(SCREENSHOT_WIDGET_DESC.id, "screenshot");
-        const { assert!(SCREENSHOT_WIDGET_DESC.has_flyout) };
+        const { assert!(!SCREENSHOT_WIDGET_DESC.has_flyout) };
+        assert_eq!(screenshot_chip_zone(10.0, 104.0), 0);
+        assert_eq!(screenshot_chip_zone(52.0, 104.0), 1);
+        assert_eq!(screenshot_chip_zone(92.0, 104.0), 2);
+        assert_eq!(screenshot_chip_zone(-4.0, 104.0), 0);
+        assert_eq!(screenshot_chip_zone(200.0, 104.0), 2);
     }
 
     #[test]

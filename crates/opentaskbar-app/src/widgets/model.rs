@@ -316,9 +316,8 @@ pub struct WidgetRuntime {
     pub(crate) reminders: super::reminders::ReminderService,
     /// Reminder texts toasted but not yet shown across the dock; see `take_alerts`.
     pub(crate) pending_alerts: Vec<String>,
-    /// The stats flyout's system info section is unfolded.
-    pub(crate) system_info_open: bool,
-    /// Read once on a background thread the first time the section is unfolded.
+    /// Hardware summary loaded once in the background when the System Stats
+    /// flyout opens (CPU and primary GPU model names for the 2x2 cards).
     pub(crate) system_info: Arc<Mutex<Option<super::system_info::SystemInfo>>>,
     pub(crate) system_info_loading: Arc<AtomicBool>,
     pub(crate) shutdown_timer: super::shutdown_timer::ShutdownTimer,
@@ -502,7 +501,6 @@ impl WidgetRuntime {
             speedtest_servers: speedtest::SpeedTestServerList::default(),
             reminders: super::reminders::ReminderService::default(),
             pending_alerts: Vec::new(),
-            system_info_open: false,
             system_info: Arc::new(Mutex::new(None)),
             system_info_loading: Arc::new(AtomicBool::new(false)),
             shutdown_timer: super::shutdown_timer::ShutdownTimer::default(),

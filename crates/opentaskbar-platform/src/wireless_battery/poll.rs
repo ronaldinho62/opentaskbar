@@ -929,7 +929,7 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     }
     // WS-4: give cancelled probes a bounded grace period (woken by each probe's exit, no
     // polling), then join every finished thread.
-    let all_exited = completion.wait_all(Instant::now() + Duration::from_millis(400));
+    let all_exited = completion.wait_all(Instant::now() + Duration::from_millis(150));
     // Completed devices that arrived during the grace period are still published.
     while let Ok(items) = receiver.try_recv() {
         fresh.extend(items);

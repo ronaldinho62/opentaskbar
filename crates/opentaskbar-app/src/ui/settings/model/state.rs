@@ -415,8 +415,6 @@ impl SettingsView {
             prayer_city_picker_focus: cx.focus_handle(),
             prayer_reload_generation: 0,
             prayer_default_country: None,
-            speedtest_servers: Vec::new(),
-            speedtest_servers_loading: false,
             theme_category: 0,
             token_name: "AccentBrush".to_owned(),
             token_apply_status: loc::t("TokenApplyHint"),

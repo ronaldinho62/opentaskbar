@@ -525,6 +525,19 @@ pub enum BarTone {
 }
 
 /// Declarative content block rendered inside the shared reference parity `DockFlyout`.
+/// One card inside a 2-column [`FlyoutBlock::SparkCardGrid`]: title, primary readout,
+/// optional hardware/model subtitle, optional tinted badge (e.g. GPU temperature),
+/// and an inline sparkline series (when empty, renders the value as a hero readout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparkCard {
+    pub title: String,
+    pub value: String,
+    pub subtitle: Option<String>,
+    pub badge: Option<String>,
+    pub series: Vec<f32>,
+    pub accent: Rgb,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlyoutBlock {
     /// Prominent hero metric (Clock 28px, Focus 44px, Weather 24px) with optional right metadata.
@@ -593,6 +606,8 @@ pub enum FlyoutBlock {
     MetricColumns(Vec<(String, String)>),
     /// 2-column stat cards with leading tinted Segoe Fluent Icon badge (`(glyph, tint, label, value)`).
     IconMetricTiles(Vec<(u16, Rgb, String, String)>),
+    /// 2-column dashboard cards with title, readout, optional subtitle/badge, and inline sparkline.
+    SparkCardGrid(Vec<SparkCard>),
     /// Contribution/submission heatmap grid (`rows` x `cols`, column-major oldest-left to newest-right).
     HeatmapGrid {
         label: String,

@@ -1141,16 +1141,7 @@ impl WidgetRuntime {
                     primary_followers,
                 }
             }
-            "screenshot" => WidgetChipSpec::Icon {
-                icon: widget_icons::resolve_widget_icon(
-                    id,
-                    settings,
-                    WidgetIcon::PathData(
-                        crate::design::brand_paths::SCREENSHOT_CAPTURE_PATH.to_owned(),
-                    ),
-                ),
-                icon_color: pal.text_primary,
-            },
+            "screenshot" => WidgetChipSpec::Screenshot,
             "social_youtube" => {
                 let configured = telemetry::social_is_configured(
                     telemetry::SOCIAL_YOUTUBE_ID,
@@ -1414,6 +1405,12 @@ impl WidgetRuntime {
                     None => loc::t("WidgetQuickSettings"),
                 }
             }
+            "screenshot" => match sub {
+                Some(0) => loc::t("ScreenshotInstantTitle"),
+                Some(1) => loc::t("ScreenshotRecordTitle"),
+                Some(2) => loc::t("ScreenshotSnipTitle"),
+                _ => loc::t("WidgetScreenshot"),
+            },
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
                 |_| loc::t("LocalWidgetDataError"),
                 |store| {
@@ -2068,6 +2065,19 @@ impl WidgetRuntime {
                 launch("ms-settings:bluetooth");
                 DirectClickOutcome::Handled
             }
+            "screenshot" => {
+                let action_id =
+                    match widget_screenshot::screenshot_chip_zone(rel_x_dips, width_dips) {
+                        0 => widget_screenshot::SCREENSHOT_ACTION_INSTANT,
+                        1 => widget_screenshot::SCREENSHOT_ACTION_RECORD,
+                        _ => widget_screenshot::SCREENSHOT_ACTION_SNIP,
+                    };
+                if widget_screenshot::handle_screenshot_flyout_action(action_id) {
+                    DirectClickOutcome::Handled
+                } else {
+                    DirectClickOutcome::Failed
+                }
+            }
             "clock"
             | "worldclock"
             | "audio"
@@ -2097,7 +2107,6 @@ impl WidgetRuntime {
             | "githubactivity"
             | "email"
             | "social_youtube"
-            | "screenshot"
             | "uptime"
             | "colorpicker"
             | "calendar"

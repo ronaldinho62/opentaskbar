@@ -455,6 +455,8 @@ pub enum WidgetChipSpec {
     QuickSettings {
         pills: Vec<(crate::dock::layout::QuickChipItem, bool)>,
     },
+    /// Screenshot widget: 3 inline capture buttons (Instant Screenshot, Screen Record, Area Snip).
+    Screenshot,
     /// `KeyboardLayoutWidget.cs`: `[Keyboard 13px] [12px SemiBold TR/EN]`
     Keyboard { code: String },
     /// `AiUsageWidget.cs` dual-bar layout (Claude, Codex, single-row Cursor) with real `Brand.xaml` logo
@@ -1046,6 +1048,11 @@ impl WidgetChipSpec {
                     )
                 })
                 .collect(),
+            Self::Screenshot => vec![
+                line("ScreenshotInstantTitle", loc::t("ScreenshotInstantBadge")),
+                line("ScreenshotRecordTitle", "Win+Shift+R".to_owned()),
+                line("ScreenshotSnipTitle", "Win+Shift+S".to_owned()),
+            ],
             Self::Keyboard { code } => vec![line("Layout", code.clone())],
             Self::AiDual { rows, .. } => rows
                 .iter()

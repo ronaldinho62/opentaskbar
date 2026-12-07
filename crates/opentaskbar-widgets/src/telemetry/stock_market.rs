@@ -785,10 +785,9 @@ mod tests {
             ),
             (100.0, 105.0, 98.0, 103.0)
         );
-        assert!(
-            parse_stock_candles(&json!({ "s": "no_data" }))
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            parse_stock_candles(&json!({ "s": "no_data" })).unwrap(),
+            [] as [StockCandle; 0]
         );
         assert_eq!(
             parse_stock_candles(&json!({ "s": "ok" })),

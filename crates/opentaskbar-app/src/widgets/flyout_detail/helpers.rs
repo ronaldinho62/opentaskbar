@@ -67,15 +67,7 @@ impl WidgetRuntime {
                 self.tick_timers(settings);
                 self.build_countdown_spec()
             }
-            "netspeed" => {
-                self.speedtest.poll();
-                self.netspeed_flyout(
-                    settings,
-                    is_dark,
-                    speedtest::SpeedTestPanel::default(),
-                    false,
-                )
-            }
+            "netspeed" => self.netspeed_flyout(settings, is_dark),
             "filedrop" => self.local_widget_store.lock().map_or_else(
                 |_| FlyoutSpec {
                     atmosphere: None,

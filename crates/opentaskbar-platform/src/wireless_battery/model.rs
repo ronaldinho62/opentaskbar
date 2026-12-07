@@ -105,7 +105,7 @@ impl WirelessReading {
     }
 }
 
-pub const PROVIDER_TIMEOUT: Duration = Duration::from_millis(1200);
+pub const PROVIDER_TIMEOUT: Duration = Duration::from_millis(600);
 pub const STALE_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 // ---------------------------------------------------------------------------

@@ -708,6 +708,10 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             let rows = tiles.len().div_ceil(2) as i32;
             rows * s(50.0) + (rows - 1).max(0) * s(8.0) + s(6.0)
         }
+        FlyoutBlock::SparkCardGrid(cards) => {
+            let rows = cards.len().div_ceil(2) as i32;
+            rows * s(98.0) + (rows - 1).max(0) * s(8.0) + s(6.0)
+        }
         FlyoutBlock::HeatmapGrid { rows, cols, .. } => {
             heatmap_grid_metrics_px(*rows, *cols, content_w, dpi).3
         }
@@ -1021,6 +1025,12 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let tile_h = s(50.0);
                 let gap = s(8.0);
                 y += rows * tile_h + (rows - 1).max(0) * gap + s(6.0);
+            }
+            FlyoutBlock::SparkCardGrid(cards) => {
+                let rows = cards.len().div_ceil(2) as i32;
+                let card_h = s(98.0);
+                let gap = s(8.0);
+                y += rows * card_h + (rows - 1).max(0) * gap + s(6.0);
             }
             FlyoutBlock::HeatmapGrid { rows, cols, .. } => {
                 y += heatmap_grid_metrics_px(*rows, *cols, content_w, dpi).3;
@@ -1437,6 +1447,24 @@ mod height_parity_tests {
                 series: vec![("series".to_owned(), vec![1.0, 2.0])],
                 accent: (7, 7, 7),
             },
+            FlyoutBlock::SparkCardGrid(vec![
+                SparkCard {
+                    title: "CPU".to_owned(),
+                    value: "12%".to_owned(),
+                    subtitle: Some("Ryzen 7".to_owned()),
+                    badge: None,
+                    series: vec![0.1, 0.2, 0.15],
+                    accent: (7, 7, 7),
+                },
+                SparkCard {
+                    title: "GPU".to_owned(),
+                    value: "8%".to_owned(),
+                    subtitle: Some("RTX 3060".to_owned()),
+                    badge: Some("52°C".to_owned()),
+                    series: vec![0.05, 0.08],
+                    accent: (7, 7, 7),
+                },
+            ]),
             FlyoutBlock::Image {
                 glyph: 0xE9AA,
                 path: None,

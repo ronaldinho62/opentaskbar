@@ -944,12 +944,16 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_DISMISS => {
+            if !state.closing && screen_capture_window(unsafe { GetForegroundWindow() }) {
+                state.commit_editing();
+                state.begin_close();
+                return 0;
+            }
             if !state.closing
                 && !state.suppress_blur
                 && !state.stays_open
                 && state.dragging_slider.is_none()
                 && !external_context_menu_active()
-                && !screen_capture_window(unsafe { GetForegroundWindow() })
             {
                 let mut pt = POINT::default();
                 let mut rc = RECT::default();
@@ -1280,11 +1284,11 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 state.begin_close();
                 return 0;
             }
-            if !state.suppress_blur
-                && !state.stays_open
-                && !external_context_menu_active()
-                && !screen_capture_window(wparam as HWND)
-            {
+            if screen_capture_window(wparam as HWND) {
+                state.begin_close();
+                return 0;
+            }
+            if !state.suppress_blur && !state.stays_open && !external_context_menu_active() {
                 // Defer: a Win+Shift+S / Snipping Tool overlay claims the
                 // foreground a beat later. Closing immediately would drop the
                 // flyout from the screenshot, so re-check for the overlay from
@@ -1304,11 +1308,11 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 state.begin_close();
                 return 0;
             }
-            if !state.suppress_blur
-                && !state.stays_open
-                && !external_context_menu_active()
-                && !screen_capture_window(lparam as HWND)
-            {
+            if screen_capture_window(lparam as HWND) {
+                state.begin_close();
+                return 0;
+            }
+            if !state.suppress_blur && !state.stays_open && !external_context_menu_active() {
                 // SAFETY: arming a short one-shot timer on our own flyout window.
                 unsafe { SetTimer(hwnd, TIMER_BLUR_CLOSE, BLUR_CLOSE_DELAY_MS, None) };
             }
@@ -1329,10 +1333,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             // SAFETY: cancelling our own one-shot timer.
             unsafe { KillTimer(hwnd, TIMER_BLUR_CLOSE) };
             if !state.closing
-                && !state.suppress_blur
-                && !state.stays_open
-                && !external_context_menu_active()
-                && !screen_capture_window(unsafe { GetForegroundWindow() })
+                && (screen_capture_window(unsafe { GetForegroundWindow() })
+                    || (!state.suppress_blur
+                        && !state.stays_open
+                        && !external_context_menu_active()))
             {
                 state.begin_close();
             }

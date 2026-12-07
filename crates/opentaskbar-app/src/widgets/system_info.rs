@@ -9,8 +9,10 @@ use windows::core::Interface;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
 
+#[cfg(test)]
 use opentaskbar_core::i18n as loc;
 
+#[cfg(test)]
 use crate::ui::flyout::FlyoutBlock;
 
 mod memory;
@@ -52,6 +54,7 @@ impl GpuKind {
         }
     }
 
+    #[cfg(test)]
     fn label_key(self) -> &'static str {
         match self {
             Self::Discrete => "SystemInfoGpuDiscrete",
@@ -102,7 +105,18 @@ impl SystemInfo {
         }
     }
 
+    /// Preferred GPU display name for the System Stats card: picks the first
+    /// discrete adapter when present, otherwise the first non-empty GPU name.
+    pub fn primary_gpu_name(&self) -> Option<&str> {
+        self.gpus
+            .iter()
+            .find(|gpu| gpu.kind == GpuKind::Discrete && !gpu.name.is_empty())
+            .or_else(|| self.gpus.iter().find(|gpu| !gpu.name.is_empty()))
+            .map(|gpu| gpu.name.as_str())
+    }
+
     /// The section's rows; parts that could not be read are left out.
+    #[cfg(test)]
     pub fn blocks(&self) -> Vec<FlyoutBlock> {
         let mut blocks = Vec::new();
         let mut push_row = |label: String, value: String| {
@@ -154,6 +168,7 @@ impl SystemInfo {
 
 /// Whole gigabytes, as memory sizes are sold, or megabytes below one
 /// gigabyte (integrated graphics); the units follow `format_bytes`.
+#[cfg(test)]
 fn gigabytes(bytes: u64) -> String {
     let gigabytes = bytes as f64 / BYTES_PER_GB;
     if gigabytes < 1.0 {

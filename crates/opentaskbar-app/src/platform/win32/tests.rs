@@ -52,6 +52,62 @@ fn jump_list_cache_discards_entries_from_an_old_taskbar_generation() {
 }
 
 #[test]
+fn wait_for_pending_jump_list_wakes_immediately_when_guard_drops() {
+    use super::{JumpListPendingGuard, jump_list_pending, wait_for_pending_jump_list};
+    use std::time::{Duration, Instant};
+
+    let key = "test-pending-wake-immediate".to_owned();
+    jump_list_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.clone());
+
+    let guard_key = key.clone();
+    let releaser = std::thread::spawn(move || {
+        let _guard = JumpListPendingGuard(guard_key);
+        std::thread::sleep(Duration::from_millis(25));
+    });
+
+    let started = Instant::now();
+    wait_for_pending_jump_list(&key, Duration::from_secs(2));
+    let elapsed = started.elapsed();
+    let _ = releaser.join();
+
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "wait_for_pending_jump_list should wake on guard drop, took {elapsed:?}"
+    );
+    assert!(
+        !jump_list_pending()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key)
+    );
+}
+
+#[test]
+fn wait_for_pending_jump_list_respects_budget_when_worker_is_slow() {
+    use super::{JumpListPendingGuard, jump_list_pending, wait_for_pending_jump_list};
+    use std::time::{Duration, Instant};
+
+    let key = "test-pending-budget-cap".to_owned();
+    jump_list_pending()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.clone());
+    let _guard = JumpListPendingGuard(key.clone());
+
+    let started = Instant::now();
+    wait_for_pending_jump_list(&key, Duration::from_millis(30));
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "wait_for_pending_jump_list should return promptly when budget expires, took {elapsed:?}"
+    );
+}
+
+#[test]
 fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
     // Left-of-primary monitor: the virtual desktop origin is negative.
     let secondary = monitor_from_raw(

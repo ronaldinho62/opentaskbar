@@ -192,7 +192,12 @@ fn png_to_dib_v5(png: &[u8]) -> Option<Vec<u8>> {
     write_u32(&mut dib, 48, 0x0000_00FF)?;
     write_u32(&mut dib, 52, 0xFF00_0000)?;
     write_u32(&mut dib, 56, 0x7352_4742)?;
-    for (rgba, bgra) in pixels.chunks_exact(4).zip(dib[124..].chunks_exact_mut(4)) {
+    for (rgba, bgra) in pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dib[124..].as_chunks_mut::<4>().0.iter_mut())
+    {
         bgra.copy_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
     }
     Some(dib)
@@ -569,7 +574,9 @@ mod tests {
         let payload = clipboard_payload(&ClipboardEntryContent::Text("Açık".to_owned()))
             .expect("valid clipboard text should encode");
         let units = payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
             .collect::<Vec<_>>();
         assert_eq!(

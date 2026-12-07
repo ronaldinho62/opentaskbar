@@ -289,6 +289,7 @@ fn vertical_widget_summary(
             || (unavailable(), String::new(), None),
             |(label, value)| (value.clone(), label.clone(), None),
         ),
+        WidgetChipSpec::Screenshot => (loc::t("WidgetScreenshot"), String::new(), None),
         WidgetChipSpec::AiDual { .. }
         | WidgetChipSpec::AiOpenCode { .. }
         | WidgetChipSpec::AiCopilot { .. }
@@ -3201,6 +3202,54 @@ impl DcompEngine {
                         );
                         dc.PopAxisAlignedClip();
                         motif_res?;
+                    }
+                }
+                WidgetChipSpec::Screenshot => {
+                    draw_card(border_rgb)?;
+                    let pad = 6.0_f32;
+                    let gap = 4.0_f32;
+                    let inner_w = (width_dips - pad * 2.0 - gap * 2.0).max(24.0);
+                    let btn_w = inner_w / 3.0;
+                    let btn_h = 28.0_f32.min((height_dips - 8.0).max(16.0));
+                    let top = cy - btn_h * 0.5;
+                    let bot = cy + btn_h * 0.5;
+                    let record_rgb = if is_dark {
+                        (0xef, 0x44, 0x44)
+                    } else {
+                        (0xdc, 0x26, 0x26)
+                    };
+                    let buttons = [
+                        (WidgetIcon::Glyph(0xE722), pal.text_primary),
+                        (WidgetIcon::Glyph(0xEA3B), record_rgb),
+                        (WidgetIcon::Glyph(0xE7A8), pal.text_primary),
+                    ];
+                    let hover_bg = if is_dark {
+                        color_rgba(0xff, 0xff, 0xff, 0.14)
+                    } else {
+                        color_rgba(0x00, 0x00, 0x00, 0.09)
+                    };
+                    let hover_b = dc.CreateSolidColorBrush(&hover_bg, None)?;
+                    for (i, (icon, rgb)) in buttons.iter().enumerate() {
+                        let x0 = pad + i as f32 * (btn_w + gap);
+                        let x1 = x0 + btn_w;
+                        if active_sub == Some(i as u8) {
+                            let pill = D2D1_ROUNDED_RECT {
+                                rect: rect(x0, top, x1, bot),
+                                radiusX: 8.0,
+                                radiusY: 8.0,
+                            };
+                            dc.FillRoundedRectangle(&pill, &hover_b);
+                        }
+                        draw_chip_icon(
+                            self,
+                            &self.d2d_factory,
+                            dc,
+                            icon,
+                            (x0 + x1) * 0.5,
+                            cy,
+                            (height_dips * 0.34).clamp(12.5, 14.5),
+                            *rgb,
+                        )?;
                     }
                 }
                 WidgetChipSpec::QuickSettings { pills } => {
@@ -6635,7 +6684,7 @@ mod vertical_icon_tests {
         };
         let (_, _, primary, secondary, _) = vertical_widget_summary("currency", &currency, false);
         assert_eq!(primary, "42.5");
-        assert!(secondary.is_empty());
+        assert_eq!(secondary, "");
 
         let crypto = WidgetChipSpec::Crypto {
             icon: WidgetIcon::Glyph(0),
@@ -6650,7 +6699,7 @@ mod vertical_icon_tests {
         };
         let (_, _, primary, secondary, _) = vertical_widget_summary("crypto", &crypto, false);
         assert_eq!(primary, "92.5k");
-        assert!(secondary.is_empty());
+        assert_eq!(secondary, "");
         assert_eq!(vertical_primary_font_size("crypto"), 9.0);
 
         let stock = WidgetChipSpec::StockMarket {
