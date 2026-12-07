@@ -199,7 +199,10 @@ pub fn build_ai_flyout(
     let ai = ai_provider_meta(id);
     let mut name = ai.map_or(id, |m| m.name).to_owned();
     let claude = id.eq_ignore_ascii_case("aiusage_claude");
-    if claude && let Some(account) = telemetry::shown_claude_account() {
+    if claude
+        && telemetry::claude_account_wheel_enabled(settings)
+        && let Some(account) = telemetry::shown_claude_account()
+    {
         name = format!("{name} · {}", account.label);
     }
     let has_data = snap.balance_text.is_some() || !snap.windows.is_empty();

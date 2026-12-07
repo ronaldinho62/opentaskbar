@@ -288,11 +288,12 @@ impl WidgetRuntime {
                         rows,
                         session_row,
                         percent: telemetry::AiPercentMode::for_provider(settings, ai.id),
-                        account_badge: (ai.id == "aiusage_claude")
-                            .then(telemetry::shown_claude_account)
-                            .flatten()
-                            .and_then(|account| account.label.chars().next())
-                            .map(|initial| initial.to_uppercase().collect()),
+                        account_badge: (ai.id == "aiusage_claude"
+                            && telemetry::claude_account_wheel_enabled(settings))
+                        .then(telemetry::shown_claude_account)
+                        .flatten()
+                        .and_then(|account| account.label.chars().next())
+                        .map(|initial| initial.to_uppercase().collect()),
                     }
                 }
                 "aiusage_cursor" => {

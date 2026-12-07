@@ -1160,6 +1160,8 @@ pub struct ClaudeAccount {
     pub dir: PathBuf,
     /// Short name taken from the folder (`.claude-ana` -> `Ana`).
     pub label: String,
+    /// The account Claude Code signs in with right now (shown by default).
+    pub active: bool,
 }
 
 /// The Claude account the widget shows when the user scrolled away from the active one.
@@ -1167,6 +1169,23 @@ static CLAUDE_ACCOUNT_PICK: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Folder scan result, reused for a while: chips repaint far more often than accounts change.
 static CLAUDE_ACCOUNTS: Mutex<Option<(Instant, Vec<ClaudeAccount>)>> = Mutex::new(None);
 const CLAUDE_ACCOUNTS_TTL: Duration = Duration::from_secs(30);
+
+/// Settings key: the mouse wheel over the Claude chip switches between signed-in accounts.
+pub const AI_CLAUDE_ACCOUNT_WHEEL_SETTING: &str = "AiClaudeAccountWheel";
+
+/// Whether the wheel switches Claude accounts (on unless the user turned it off).
+#[must_use]
+pub fn claude_account_wheel_enabled(settings: &DockSettings) -> bool {
+    settings
+        .extra
+        .get(AI_CLAUDE_ACCOUNT_WHEEL_SETTING)
+        .and_then(|value| {
+            value
+                .as_bool()
+                .or_else(|| value.as_str().map(|s| s.eq_ignore_ascii_case("true")))
+        })
+        .unwrap_or(true)
+}
 
 /// Display name of the Claude config folder `dir`.
 #[must_use]
@@ -1211,8 +1230,9 @@ fn claude_account_key(dir: &Path, home: &Path) -> String {
     .unwrap_or_else(|| dir.to_string_lossy().to_lowercase())
 }
 
-/// Orders the found sign-ins (`(folder, account key)`): the folders Claude Code uses first, in
-/// their own order, the others by name; one entry per account.
+/// Orders the found sign-ins (`(folder, account key)`): one entry per account, the folder
+/// Claude Code uses standing for its account, then sorted by name so the wheel order stays
+/// fixed whichever account is active (scrolling up always reaches the same account).
 pub(crate) fn order_claude_accounts(
     active: &[PathBuf],
     mut found: Vec<(PathBuf, String)>,
@@ -1224,7 +1244,7 @@ pub(crate) fn order_claude_accounts(
         )
     });
     let mut keys: Vec<String> = Vec::new();
-    let mut accounts = Vec::new();
+    let mut accounts: Vec<ClaudeAccount> = Vec::new();
     for (dir, key) in found {
         if keys.contains(&key) {
             continue;
@@ -1232,9 +1252,11 @@ pub(crate) fn order_claude_accounts(
         keys.push(key);
         accounts.push(ClaudeAccount {
             label: claude_account_label(&dir),
+            active: accounts.is_empty() && active.contains(&dir),
             dir,
         });
     }
+    accounts.sort_by_key(|account| account.label.to_lowercase());
     accounts
 }
 
@@ -1264,7 +1286,7 @@ fn scan_claude_accounts() -> Vec<ClaudeAccount> {
     order_claude_accounts(&active, found)
 }
 
-/// Every Claude account signed in on this PC; the one Claude Code uses comes first.
+/// Every Claude account signed in on this PC, sorted by name.
 #[must_use]
 pub fn claude_accounts() -> Vec<ClaudeAccount> {
     let mut cached = CLAUDE_ACCOUNTS
@@ -1280,27 +1302,56 @@ pub fn claude_accounts() -> Vec<ClaudeAccount> {
     accounts
 }
 
+/// Index of the account Claude Code uses in `accounts` (the first one without it).
+fn active_claude_account_index(accounts: &[ClaudeAccount]) -> usize {
+    accounts
+        .iter()
+        .position(|account| account.active)
+        .unwrap_or(0)
+}
+
 /// Index of the shown account in `accounts`: the pick while it is still signed in, else the
 /// active one.
 pub(crate) fn shown_claude_account_index(accounts: &[ClaudeAccount], pick: Option<&Path>) -> usize {
     pick.and_then(|pick| accounts.iter().position(|account| account.dir == pick))
-        .unwrap_or(0)
+        .unwrap_or_else(|| active_claude_account_index(accounts))
+}
+
+/// The account one wheel step shows: the one above (`down == false`) or below the current one,
+/// stopping at the first and last account instead of wrapping around.
+#[must_use]
+pub(crate) fn claude_wheel_target(current: usize, count: usize, down: bool) -> usize {
+    if down {
+        (current + 1).min(count.saturating_sub(1))
+    } else {
+        current.saturating_sub(1)
+    }
+}
+
+fn current_claude_pick() -> Option<PathBuf> {
+    CLAUDE_ACCOUNT_PICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// The config folder the user scrolled to, when it is not the active account.
 fn claude_account_pick() -> Option<PathBuf> {
-    let pick = CLAUDE_ACCOUNT_PICK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
+    let pick = current_claude_pick()?;
     let accounts = claude_accounts();
-    (shown_claude_account_index(&accounts, Some(&pick)) > 0).then_some(pick)
+    let shown = shown_claude_account_index(&accounts, Some(&pick));
+    (shown != active_claude_account_index(&accounts)).then_some(pick)
 }
 
 /// Folder of the account the widget shows (`None` without any Claude sign-in).
 #[must_use]
 pub fn shown_claude_account_dir() -> Option<PathBuf> {
-    claude_account_pick().or_else(|| claude_accounts().first().map(|account| account.dir.clone()))
+    claude_account_pick().or_else(|| {
+        let accounts = claude_accounts();
+        accounts
+            .get(active_claude_account_index(&accounts))
+            .map(|account| account.dir.clone())
+    })
 }
 
 /// The account the Claude widget shows, when more than one is signed in (for its badge).
@@ -1310,49 +1361,72 @@ pub fn shown_claude_account() -> Option<ClaudeAccount> {
     if accounts.len() < 2 {
         return None;
     }
-    let pick = CLAUDE_ACCOUNT_PICK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let pick = current_claude_pick();
     accounts
         .get(shown_claude_account_index(&accounts, pick.as_deref()))
         .cloned()
 }
 
-/// Shows the next (or previous) Claude account. The readings of the account left behind are
-/// kept, so scrolling back shows them at once and the 5-minute limit holds per account.
-/// Returns the account now shown, or `None` with fewer than two accounts.
-pub fn cycle_claude_account(
+/// Shows `accounts[target]`. The readings of the account left behind are kept, so going back
+/// shows them at once and the 5-minute limit holds per account.
+fn show_claude_account(
     cache: &Arc<Mutex<AiUsageCache>>,
-    forward: bool,
-) -> Option<ClaudeAccount> {
-    let accounts = claude_accounts();
-    let count = accounts.len();
-    if count < 2 {
-        return None;
-    }
-    let mut pick = CLAUDE_ACCOUNT_PICK
+    accounts: &[ClaudeAccount],
+    current: usize,
+    target: usize,
+) {
+    *CLAUDE_ACCOUNT_PICK
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let current = shown_claude_account_index(&accounts, pick.as_deref());
-    let next = if forward {
-        (current + 1) % count
-    } else {
-        (current + count - 1) % count
-    };
-    *pick = (next > 0).then(|| accounts[next].dir.clone());
-    drop(pick);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        (target != active_claude_account_index(accounts)).then(|| accounts[target].dir.clone());
+    if target == current {
+        return;
+    }
     if let Ok(mut g) = cache.lock() {
         if let Some(left) = g.providers.remove("aiusage_claude") {
             g.claude_accounts
                 .insert(accounts[current].dir.clone(), left);
         }
-        if let Some(shown) = g.claude_accounts.remove(&accounts[next].dir) {
+        if let Some(shown) = g.claude_accounts.remove(&accounts[target].dir) {
             g.providers.insert("aiusage_claude".to_owned(), shown);
         }
     }
     refresh_ai_provider(cache, "aiusage_claude", false);
-    Some(accounts[next].clone())
+}
+
+/// One wheel step over the Claude chip: shows the account above (`down == false`) or below.
+/// Returns the account now shown (unchanged at the first or last one), or `None` with fewer
+/// than two accounts.
+pub fn cycle_claude_account(cache: &Arc<Mutex<AiUsageCache>>, down: bool) -> Option<ClaudeAccount> {
+    let accounts = claude_accounts();
+    if accounts.len() < 2 {
+        return None;
+    }
+    let current = shown_claude_account_index(&accounts, current_claude_pick().as_deref());
+    let target = claude_wheel_target(current, accounts.len(), down);
+    show_claude_account(cache, &accounts, current, target);
+    Some(accounts[target].clone())
+}
+
+/// Returns the widget to the account Claude Code uses (the wheel option was turned off).
+pub fn reset_claude_account(cache: &Arc<Mutex<AiUsageCache>>) {
+    let Some(pick) = current_claude_pick() else {
+        return;
+    };
+    let accounts = claude_accounts();
+    if accounts.is_empty() {
+        *CLAUDE_ACCOUNT_PICK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        return;
+    }
+    let current = shown_claude_account_index(&accounts, Some(&pick));
+    show_claude_account(
+        cache,
+        &accounts,
+        current,
+        active_claude_account_index(&accounts),
+    );
 }
 
 /// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.

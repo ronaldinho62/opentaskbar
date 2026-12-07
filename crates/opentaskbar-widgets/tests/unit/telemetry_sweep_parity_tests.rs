@@ -568,7 +568,7 @@ fn claude_account_labels_come_from_the_config_folder_name() {
 }
 
 #[test]
-fn claude_accounts_put_the_active_folder_first_and_merge_one_account_per_id() {
+fn claude_accounts_merge_one_account_per_id_and_keep_a_fixed_name_order() {
     let home = PathBuf::from("home");
     let yedek = home.join(".claude-yedek");
     let plain = home.join(".claude");
@@ -582,14 +582,28 @@ fn claude_accounts_put_the_active_folder_first_and_merge_one_account_per_id() {
         ],
     );
     let dirs: Vec<_> = accounts.iter().map(|a| a.dir.clone()).collect();
-    assert_eq!(dirs, [yedek, ana.clone()]);
-    assert_eq!(accounts[1].label, "Ana");
+    // Sorted by name: "Ana" above "Yedek"; the active folder stands for its account.
+    assert_eq!(dirs, [ana.clone(), yedek.clone()]);
+    assert!(!accounts[0].active);
+    assert!(accounts[1].active);
 
-    // The pick shows its account; a pick that is gone falls back to the active one.
-    assert_eq!(shown_claude_account_index(&accounts, Some(&ana)), 1);
+    // Without a pick the active account is shown; a pick that is gone falls back to it.
+    assert_eq!(shown_claude_account_index(&accounts, None), 1);
     assert_eq!(
         shown_claude_account_index(&accounts, Some(Path::new("gone"))),
-        0
+        1
     );
-    assert_eq!(shown_claude_account_index(&accounts, None), 0);
+    assert_eq!(shown_claude_account_index(&accounts, Some(&ana)), 0);
+}
+
+#[test]
+fn claude_wheel_stops_at_the_first_and_last_account() {
+    // Up from the second of two reaches the first and stays there.
+    assert_eq!(claude_wheel_target(1, 2, false), 0);
+    assert_eq!(claude_wheel_target(0, 2, false), 0);
+    // Down stops at the last one instead of wrapping around.
+    assert_eq!(claude_wheel_target(0, 2, true), 1);
+    assert_eq!(claude_wheel_target(1, 2, true), 1);
+    assert_eq!(claude_wheel_target(1, 3, true), 2);
+    assert_eq!(claude_wheel_target(0, 1, true), 0);
 }

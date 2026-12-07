@@ -741,6 +741,25 @@ impl SettingsView {
                 )
                 .into_any_element(),
             );
+            // Only meaningful with two or more Claude sign-ins on this PC.
+            if widgets::telemetry::claude_accounts().len() >= 2 {
+                rows.push(
+                    setting_row_desc(
+                        t,
+                        Some("\u{E8AB}"),
+                        loc::t("AiUsageClaudeAccountWheel"),
+                        loc::t("SettingDescAiUsageClaudeAccountWheel"),
+                        self.extra_bool_switch(
+                            "sw-ai-claude-account-wheel",
+                            t,
+                            widgets::telemetry::AI_CLAUDE_ACCOUNT_WHEEL_SETTING,
+                            true,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                );
+            }
         }
         rows
     }

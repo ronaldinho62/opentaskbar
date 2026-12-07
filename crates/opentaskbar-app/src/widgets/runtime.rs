@@ -1245,6 +1245,9 @@ impl WidgetRuntime {
         } else {
             self.battery_charging = false;
         }
+        if !telemetry::claude_account_wheel_enabled(settings) {
+            self.reset_claude_account();
+        }
         let claude_signed_in_again =
             settings.is_widget_enabled("aiusage_claude") && self.claude_credentials_rewritten();
         for ai in telemetry::AI_PROVIDERS {
@@ -1301,13 +1304,40 @@ impl WidgetRuntime {
             && self.battery_charging
     }
 
-    /// Wheel on the Claude chip: shows the next signed-in Claude account. The flyout detail of
-    /// the account left behind is kept, so scrolling back needs no new request.
-    pub fn cycle_claude_account(&mut self, forward: bool) -> bool {
+    /// Wheel on the Claude chip: shows the signed-in Claude account above or below the shown
+    /// one. Returns whether the wheel belongs to the chip (option on, two or more accounts). The
+    /// flyout detail of the account left behind is kept, so going back needs no new request.
+    pub fn cycle_claude_account(&mut self, settings: &DockSettings, down: bool) -> bool {
+        if !telemetry::claude_account_wheel_enabled(settings) {
+            return false;
+        }
         let left = telemetry::shown_claude_account();
-        let Some(shown) = telemetry::cycle_claude_account(&self.ai_usage, forward) else {
+        let Some(shown) = telemetry::cycle_claude_account(&self.ai_usage, down) else {
             return false;
         };
+        if left.as_ref().is_some_and(|left| left.dir == shown.dir) {
+            return true;
+        }
+        self.swap_claude_full_detail(left, &shown);
+        true
+    }
+
+    /// Shows the account Claude Code uses again once the wheel option is off.
+    fn reset_claude_account(&mut self) {
+        let left = telemetry::shown_claude_account();
+        telemetry::reset_claude_account(&self.ai_usage);
+        if let Some(shown) = telemetry::shown_claude_account()
+            && left.as_ref().is_some_and(|left| left.dir != shown.dir)
+        {
+            self.swap_claude_full_detail(left, &shown);
+        }
+    }
+
+    fn swap_claude_full_detail(
+        &mut self,
+        left: Option<telemetry::ClaudeAccount>,
+        shown: &telemetry::ClaudeAccount,
+    ) {
         if let Ok(mut full) = self.ai_full.lock() {
             if let (Some(left), Some(detail)) = (left, full.remove("aiusage_claude")) {
                 self.claude_full_stash.insert(left.dir, detail);
@@ -1322,7 +1352,6 @@ impl WidgetRuntime {
         // Another account means another credentials file: re-seed the sign-in watch so the
         // switch itself is not taken for a new sign-in (that would skip the 5-minute limit).
         self.claude_credentials_watch = (None, None);
-        true
     }
 
     pub fn cycle_keyboard_layout(&mut self, forward: bool) {

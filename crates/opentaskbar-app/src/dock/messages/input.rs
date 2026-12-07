@@ -1529,7 +1529,11 @@ impl DockState {
                     self.apply_volume_wheel(delta);
                     return;
                 }
-                Some("aiusage_claude") if self.widget_runtime.cycle_claude_account(delta < 0) => {
+                Some("aiusage_claude")
+                    if self
+                        .widget_runtime
+                        .cycle_claude_account(&self.settings, delta < 0) =>
+                {
                     let _ = self.refresh_widgets();
                     self.tooltip_cache = None;
                     self.update_visuals();
