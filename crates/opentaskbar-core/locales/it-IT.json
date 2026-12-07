@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Punti privacy di fotocamera e microfono",
     "QuickPowerActionsEnabled": "Azioni Blocca e Sospendi nelle Impostazioni rapide",
     "QuickSettingsKeyboardLayout": "Mostra i layout di tastiera",
+    "QuickSettingsChipItems": "Icone del widget",
+    "QuickSettingsChipItemsDescription": "Scegline fino a 3; seguono l'ordine del pannello Impostazioni rapide.",
     "QuickSettingsWheelVolume": "Regola il volume con la rotellina del mouse",
     "QuickSettingsWheelVolumeDescription": "Scorrere sul cursore del volume lo modifica dell'1% per scatto.",
     "HotkeyConflictWarning": "La scorciatoia è in conflitto con un'altra azione",

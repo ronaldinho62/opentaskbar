@@ -1971,9 +1971,6 @@ impl SettingsView {
                 }
             }
             WidgetChipSpec::QuickSettings { pills } => {
-                let (wifi_glyph, wifi_on) = pills[0].clone();
-                let (bt_glyph, bt_on) = pills[1].clone();
-                let (night_glyph, night_on) = pills[2].clone();
                 let accent = crate::design::gpui_rgba(pal.accent, 255);
                 let accent_soft =
                     crate::design::gpui_rgba(pal.accent, if is_dark { 40 } else { 30 });
@@ -2043,9 +2040,18 @@ impl SettingsView {
                         .border_color(rgba(outer_bd))
                         .px(px(4.0))
                         .py(px(4.0))
-                        .child(split(wifi_glyph, wifi_on))
-                        .child(split(bt_glyph, bt_on))
-                        .child(circle(night_glyph, night_on, true))
+                        .children(pills.iter().map(|&(item, on)| {
+                            let glyph = item.glyph_str().to_owned();
+                            if item.has_picker() {
+                                split(glyph, on)
+                            } else {
+                                circle(
+                                    glyph,
+                                    on,
+                                    item == crate::dock::layout::QuickChipItem::NightLight,
+                                )
+                            }
+                        }))
                         .child(circle("\u{E70E}".to_owned(), false, false)),
                 )
             }

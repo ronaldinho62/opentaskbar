@@ -451,8 +451,10 @@ pub enum WidgetChipSpec {
         primary_label: String,
         secondary_label: String,
     },
-    /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
-    QuickSettings { pills: [(String, bool); 3] },
+    /// Quick Settings chip: the chosen controls (in flyout order) and whether each is on.
+    QuickSettings {
+        pills: Vec<(crate::dock::layout::QuickChipItem, bool)>,
+    },
     /// `KeyboardLayoutWidget.cs`: `[Keyboard 13px] [12px SemiBold TR/EN]`
     Keyboard { code: String },
     /// `AiUsageWidget.cs` dual-bar layout (Claude, Codex, single-row Cursor) with real `Brand.xaml` logo
@@ -1031,23 +1033,19 @@ impl WidgetChipSpec {
                     line("PrivacyGuardCamera", cam_value),
                 ]
             }
-            Self::QuickSettings { pills } => {
-                const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];
-                pills
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, on))| {
-                        line(
-                            KEYS.get(i).copied().unwrap_or("WidgetQuickSettings"),
-                            if *on {
-                                loc::t("WidgetDetailOn")
-                            } else {
-                                loc::t("WidgetDetailOff")
-                            },
-                        )
-                    })
-                    .collect()
-            }
+            Self::QuickSettings { pills } => pills
+                .iter()
+                .map(|(item, on)| {
+                    line(
+                        item.label_key(),
+                        if *on {
+                            loc::t("WidgetDetailOn")
+                        } else {
+                            loc::t("WidgetDetailOff")
+                        },
+                    )
+                })
+                .collect(),
             Self::Keyboard { code } => vec![line("Layout", code.clone())],
             Self::AiDual { rows, .. } => rows
                 .iter()

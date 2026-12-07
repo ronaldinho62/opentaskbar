@@ -793,37 +793,93 @@ impl SettingsView {
                     ),
                 ]
             }
-            "quicksettings" => vec![
-                self.target_row(
-                    "QuickPowerActionsEnabled",
-                    t,
-                    Some("\u{E7E8}"),
-                    loc::t("QuickPowerActionsEnabled"),
-                    ios_switch(
-                        "sw-quick-power-actions",
+            "quicksettings" => {
+                let mut rows = vec![
+                    self.target_row(
+                        "QuickPowerActionsEnabled",
                         t,
-                        self.settings.quick_power_actions_enabled(),
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.settings.quick_power_actions_enabled();
-                            this.settings.set_quick_power_actions_enabled(next);
-                            this.auto_save(cx);
-                        }),
+                        Some("\u{E7E8}"),
+                        loc::t("QuickPowerActionsEnabled"),
+                        ios_switch(
+                            "sw-quick-power-actions",
+                            t,
+                            self.settings.quick_power_actions_enabled(),
+                            cx.listener(|this, _, _, cx| {
+                                let next = !this.settings.quick_power_actions_enabled();
+                                this.settings.set_quick_power_actions_enabled(next);
+                                this.auto_save(cx);
+                            }),
+                        ),
                     ),
-                ),
-                setting_row(
-                    t,
-                    Some("\u{E765}"),
-                    loc::t("QuickSettingsKeyboardLayout"),
-                    self.extra_bool_switch(
-                        "sw-quick-keyboard-layout",
+                    setting_row(
                         t,
-                        widgets::QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING,
-                        true,
-                        cx,
-                    ),
-                )
-                .into_any_element(),
-            ],
+                        Some("\u{E765}"),
+                        loc::t("QuickSettingsKeyboardLayout"),
+                        self.extra_bool_switch(
+                            "sw-quick-keyboard-layout",
+                            t,
+                            widgets::QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING,
+                            true,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                ];
+                // Fork: which controls the chip shows, at most three, in flyout order.
+                rows.push(
+                    setting_row_desc(
+                        t,
+                        Some("\u{E713}"),
+                        loc::t("QuickSettingsChipItems"),
+                        loc::t("QuickSettingsChipItemsDescription"),
+                        div(),
+                    )
+                    .into_any_element(),
+                );
+                const SWITCH_IDS: [&str; 9] = [
+                    "sw-qs-chip-wifi",
+                    "sw-qs-chip-bluetooth",
+                    "sw-qs-chip-nightlight",
+                    "sw-qs-chip-airplane",
+                    "sw-qs-chip-focus",
+                    "sw-qs-chip-hotspot",
+                    "sw-qs-chip-project",
+                    "sw-qs-chip-accessibility",
+                    "sw-qs-chip-microphone",
+                ];
+                let mask = widgets::quick_settings_chip_mask(&self.settings);
+                for (item, switch_id) in crate::dock::layout::QuickChipItem::ALL
+                    .into_iter()
+                    .zip(SWITCH_IDS)
+                {
+                    rows.push(
+                        setting_row(
+                            t,
+                            Some(item.glyph_str()),
+                            loc::t(item.label_key()),
+                            ios_switch(
+                                switch_id,
+                                t,
+                                mask & item.bit() != 0,
+                                cx.listener(move |this, _, _, cx| {
+                                    let next = widgets::quick_settings_chip_mask(&this.settings)
+                                        ^ item.bit();
+                                    let count = next.count_ones() as usize;
+                                    if count == 0
+                                        || count > crate::dock::layout::QuickChipItem::MAX_ON_CHIP
+                                    {
+                                        return;
+                                    }
+                                    widgets::set_quick_settings_chip_mask(&mut this.settings, next);
+                                    this.auto_save(cx);
+                                }),
+                            ),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                rows
+            }
             "audio" => vec![
                 setting_row_desc(
                     t,

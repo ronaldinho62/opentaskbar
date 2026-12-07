@@ -90,10 +90,10 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
     );
 
     let qs = WidgetChipSpec::QuickSettings {
-        pills: [
-            ("\u{E701}".to_owned(), true),
-            ("\u{E702}".to_owned(), false),
-            ("\u{E708}".to_owned(), true),
+        pills: vec![
+            (crate::dock::layout::QuickChipItem::Wifi, true),
+            (crate::dock::layout::QuickChipItem::Bluetooth, false),
+            (crate::dock::layout::QuickChipItem::NightLight, true),
         ],
     };
     let qs_lines = qs.details_lines();

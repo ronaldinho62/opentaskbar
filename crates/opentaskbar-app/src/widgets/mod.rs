@@ -130,7 +130,8 @@ pub use catalog_ops::{
     MEDIA_PLAYER_FLYOUT_SETTING, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, VOLUME_WHEEL_STEP_MAX,
     VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog, compact_id,
     installed_catalog_widget_ids, is_widget_installed, kick_channels, kick_chip_label,
-    media_hide_when_idle, media_player_flyout_enabled, quick_settings_keyboard_layout_enabled,
+    media_hide_when_idle, media_player_flyout_enabled, quick_settings_chip_items,
+    quick_settings_chip_mask, quick_settings_keyboard_layout_enabled, set_quick_settings_chip_mask,
     set_setting, setting_bool, setting_f64, setting_i64, setting_str, setting_string_list,
     setting_value, setting_value_from, volume_wheel_step,
 };

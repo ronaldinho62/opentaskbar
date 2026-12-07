@@ -601,43 +601,257 @@ pub fn move_widget_in_order(
     Some(out)
 }
 
-/// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
-/// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
-pub const QUICK_SETTINGS_ZONES: u8 = 6;
+/// Controls the Quick Settings chip can show, in the flyout's 3x3 grid order (the chip
+/// keeps that order, so a selection is fully described by a bit mask).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuickChipItem {
+    Wifi,
+    Bluetooth,
+    NightLight,
+    Airplane,
+    Focus,
+    Hotspot,
+    Project,
+    Accessibility,
+    Microphone,
+}
 
-pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+impl QuickChipItem {
+    pub const ALL: [Self; 9] = [
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::NightLight,
+        Self::Airplane,
+        Self::Focus,
+        Self::Hotspot,
+        Self::Project,
+        Self::Accessibility,
+        Self::Microphone,
+    ];
+    /// The chip has room for three controls next to the flyout chevron.
+    pub const MAX_ON_CHIP: usize = 3;
+
+    #[must_use]
+    pub const fn bit(self) -> u16 {
+        1 << self as u16
+    }
+
+    /// Stable settings key.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Wifi => "wifi",
+            Self::Bluetooth => "bluetooth",
+            Self::NightLight => "nightlight",
+            Self::Airplane => "airplane",
+            Self::Focus => "focus",
+            Self::Hotspot => "hotspot",
+            Self::Project => "project",
+            Self::Accessibility => "accessibility",
+            Self::Microphone => "microphone",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.key().eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// Localization key of the control's name.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Wifi => "WiFi",
+            Self::Bluetooth => "Bluetooth",
+            Self::NightLight => "NightLight",
+            Self::Airplane => "QuickAirplaneMode",
+            Self::Focus => "Focus",
+            Self::Hotspot => "QuickMobileHotspot",
+            Self::Project => "QuickProject",
+            Self::Accessibility => "QuickAccessibility",
+            Self::Microphone => "Microphone",
+        }
+    }
+
+    /// Segoe Fluent glyph shared by the chip and the flyout grid.
+    #[must_use]
+    pub const fn glyph(self) -> u16 {
+        match self {
+            Self::Wifi => 0xE701,
+            Self::Bluetooth => 0xE702,
+            Self::NightLight => 0xE708,
+            Self::Airplane => 0xF71D,
+            Self::Focus => 0xE7ED,
+            Self::Hotspot => 0xE704,
+            Self::Project => 0xEC15,
+            Self::Accessibility => 0xE776,
+            Self::Microphone => 0xE720,
+        }
+    }
+
+    /// The glyph as a one-character string, for text-based icon slots.
+    #[must_use]
+    pub const fn glyph_str(self) -> &'static str {
+        match self {
+            Self::Wifi => "\u{E701}",
+            Self::Bluetooth => "\u{E702}",
+            Self::NightLight => "\u{E708}",
+            Self::Airplane => "\u{F71D}",
+            Self::Focus => "\u{E7ED}",
+            Self::Hotspot => "\u{E704}",
+            Self::Project => "\u{EC15}",
+            Self::Accessibility => "\u{E776}",
+            Self::Microphone => "\u{E720}",
+        }
+    }
+
+    /// Button id of the control in the Quick Settings flyout grid.
+    #[must_use]
+    pub const fn flyout_id(self) -> u32 {
+        match self {
+            Self::Wifi => 100,
+            Self::Bluetooth => 101,
+            Self::NightLight => 102,
+            Self::Airplane => 103,
+            Self::Focus => 110,
+            Self::Hotspot => 114,
+            Self::Project => 113,
+            Self::Accessibility => 115,
+            Self::Microphone => 120,
+        }
+    }
+
+    /// Wi-Fi and Bluetooth carry a picker chevron beside their toggle.
+    #[must_use]
+    pub const fn has_picker(self) -> bool {
+        matches!(self, Self::Wifi | Self::Bluetooth)
+    }
+}
+
+/// Wi-Fi, Bluetooth and Night light: the chip's controls before it was configurable.
+pub const QUICK_CHIP_DEFAULT_MASK: u16 = 0b111;
+
+static QUICK_CHIP_MASK: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(QUICK_CHIP_DEFAULT_MASK);
+
+/// Chip controls for a selection mask, in flyout order, at most [`QuickChipItem::MAX_ON_CHIP`];
+/// an empty selection falls back to the default trio.
+#[must_use]
+pub fn quick_chip_items_from_mask(mask: u16) -> Vec<QuickChipItem> {
+    let pick = |mask: u16| -> Vec<QuickChipItem> {
+        QuickChipItem::ALL
+            .into_iter()
+            .filter(|item| mask & item.bit() != 0)
+            .take(QuickChipItem::MAX_ON_CHIP)
+            .collect()
+    };
+    let items = pick(mask);
+    if items.is_empty() {
+        pick(QUICK_CHIP_DEFAULT_MASK)
+    } else {
+        items
+    }
+}
+
+/// Publishes the selection the chip was last built with, for hit-testing paths that do not
+/// carry the settings (hover zones, tooltips anchored by the island geometry).
+pub fn set_quick_chip_mask(mask: u16) {
+    QUICK_CHIP_MASK.store(mask, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Controls currently shown on the chip.
+#[must_use]
+pub fn quick_chip_items() -> Vec<QuickChipItem> {
+    quick_chip_items_from_mask(QUICK_CHIP_MASK.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Hover/click zone of the full-flyout chevron. Slot `i` uses zone `2 * i` for its
+/// toggle and `2 * i + 1` for its picker chevron.
+pub const QUICK_SETTINGS_PANEL_ZONE: u8 = 6;
+pub const QUICK_SETTINGS_PAD: f32 = 4.0;
+pub const QUICK_SETTINGS_GAP: f32 = 10.0;
+pub const QUICK_SETTINGS_ICON_WIDTH: f32 = 32.0;
+pub const QUICK_SETTINGS_CHEVRON_WIDTH: f32 = 18.0;
+/// Round single-control button (Night light and every control without a picker).
+pub const QUICK_SETTINGS_SINGLE_WIDTH: f32 = 30.0;
+pub const QUICK_SETTINGS_PANEL_WIDTH: f32 = 30.0;
+
+/// Horizontal layout of the chip's segmented control group, shared by paint and hit-test.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickChipGeometry {
+    pub start: f32,
+    pub total: f32,
+    /// `(left, icon_width, chevron_width)` per slot; `chevron_width` is `0` without a picker.
+    pub slots: Vec<(f32, f32, f32)>,
+    pub panel_left: f32,
+}
+
+#[must_use]
+pub fn quick_settings_geometry(items: &[QuickChipItem], width: f32) -> QuickChipGeometry {
     let w = if width.is_finite() && width > 1.0 {
         width
     } else {
         1.0
     };
+    let widths: Vec<(f32, f32)> = items
+        .iter()
+        .map(|item| {
+            if item.has_picker() {
+                (QUICK_SETTINGS_ICON_WIDTH, QUICK_SETTINGS_CHEVRON_WIDTH)
+            } else {
+                (QUICK_SETTINGS_SINGLE_WIDTH, 0.0)
+            }
+        })
+        .collect();
+    let total = widths.iter().map(|(icon, chev)| icon + chev).sum::<f32>()
+        + QUICK_SETTINGS_GAP * widths.len() as f32
+        + QUICK_SETTINGS_PANEL_WIDTH;
+    let start = ((w - total) * 0.5).max(4.0 + QUICK_SETTINGS_PAD);
+    let mut left = start;
+    let slots = widths
+        .into_iter()
+        .map(|(icon, chev)| {
+            let slot = (left, icon, chev);
+            left += icon + chev + QUICK_SETTINGS_GAP;
+            slot
+        })
+        .collect();
+    QuickChipGeometry {
+        start,
+        total,
+        slots,
+        panel_left: left,
+    }
+}
+
+/// Zone under `rel_x` for the controls currently on the chip.
+#[must_use]
+pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+    quick_settings_zone_for(&quick_chip_items(), rel_x, width)
+}
+
+/// Zone under `rel_x` for `items`: the gap before a control belongs to it, and everything
+/// right of the last control opens the full flyout.
+#[must_use]
+pub fn quick_settings_zone_for(items: &[QuickChipItem], rel_x: f32, width: f32) -> u8 {
     let x = if rel_x.is_finite() {
         rel_x.max(0.0)
     } else {
         0.0
     };
-    let gap = 10.0_f32;
-    let pad = 4.0_f32;
-    let icon_w = 32.0_f32;
-    let chev_w = 18.0_f32;
-    let split_w = icon_w + chev_w;
-    let night_w = 30.0_f32;
-    let up_w = 30.0_f32;
-    let total = split_w * 2.0 + gap * 3.0 + night_w + up_w;
-    let start = ((w - total) * 0.5).max(4.0 + pad);
-    if x < start + icon_w {
-        0
-    } else if x < start + split_w {
-        1
-    } else if x < start + split_w + gap + icon_w {
-        2
-    } else if x < start + split_w + gap + split_w {
-        3
-    } else if x < start + split_w * 2.0 + gap * 2.0 + night_w {
-        4
-    } else {
-        5
+    let geometry = quick_settings_geometry(items, width);
+    for (index, (left, icon, chev)) in geometry.slots.into_iter().enumerate() {
+        let zone = (index * 2) as u8;
+        if x < left + icon {
+            return zone;
+        }
+        if chev > 0.0 && x < left + icon + chev {
+            return zone + 1;
+        }
     }
+    QUICK_SETTINGS_PANEL_ZONE
 }
 
 // ---------------------------------------------------------------------------

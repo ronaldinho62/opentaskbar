@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Camera & microphone privacy dots",
     "QuickPowerActionsEnabled": "Lock & sleep actions in Quick Settings",
     "QuickSettingsKeyboardLayout": "Show keyboard layouts",
+    "QuickSettingsChipItems": "Icons on the widget",
+    "QuickSettingsChipItemsDescription": "Pick up to 3; they keep the order of the Quick Settings panel.",
     "QuickSettingsWheelVolume": "Change volume with the mouse wheel",
     "QuickSettingsWheelVolumeDescription": "Scrolling over the volume slider changes it by 1% per step.",
     "HotkeyConflictWarning": "Shortcut conflicts with another action",

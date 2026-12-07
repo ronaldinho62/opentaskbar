@@ -247,6 +247,49 @@ pub fn quick_settings_keyboard_layout_enabled(settings: &DockSettings) -> bool {
     setting_bool(settings, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, true)
 }
 
+/// Settings key of the controls shown on the Quick Settings chip (`QuickChipItem` keys).
+pub const QUICK_SETTINGS_CHIP_ITEMS_SETTING: &str = "QuickSettingsChipItems";
+
+/// Selection mask of the Quick Settings chip controls; unset or empty means the default trio.
+pub fn quick_settings_chip_mask(settings: &DockSettings) -> u16 {
+    use crate::dock::layout::{QUICK_CHIP_DEFAULT_MASK, QuickChipItem};
+    if setting_value(settings, QUICK_SETTINGS_CHIP_ITEMS_SETTING).is_none() {
+        return QUICK_CHIP_DEFAULT_MASK;
+    }
+    let mask = setting_string_list(settings, QUICK_SETTINGS_CHIP_ITEMS_SETTING)
+        .iter()
+        .filter_map(|key| QuickChipItem::from_key(key))
+        .fold(0, |mask, item| mask | item.bit());
+    if mask == 0 {
+        QUICK_CHIP_DEFAULT_MASK
+    } else {
+        mask
+    }
+}
+
+/// Controls the Quick Settings chip shows, in flyout order. Also publishes the selection for
+/// the hover hit-test paths that do not carry the settings.
+pub fn quick_settings_chip_items(
+    settings: &DockSettings,
+) -> Vec<crate::dock::layout::QuickChipItem> {
+    let mask = quick_settings_chip_mask(settings);
+    crate::dock::layout::set_quick_chip_mask(mask);
+    crate::dock::layout::quick_chip_items_from_mask(mask)
+}
+
+pub fn set_quick_settings_chip_mask(settings: &mut DockSettings, mask: u16) {
+    let keys = crate::dock::layout::QuickChipItem::ALL
+        .into_iter()
+        .filter(|item| mask & item.bit() != 0)
+        .map(|item| serde_json::Value::String(item.key().to_owned()))
+        .collect();
+    set_setting(
+        settings,
+        QUICK_SETTINGS_CHIP_ITEMS_SETTING,
+        serde_json::Value::Array(keys),
+    );
+}
+
 /// Settings key of the opt-in player flyout opened by clicking the Media widget body.
 pub const MEDIA_PLAYER_FLYOUT_SETTING: &str = "MediaPlayerFlyout";
 

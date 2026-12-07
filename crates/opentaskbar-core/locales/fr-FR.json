@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Points de confidentialité caméra et microphone",
     "QuickPowerActionsEnabled": "Actions Verrouiller et Veille dans les Paramètres rapides",
     "QuickSettingsKeyboardLayout": "Afficher les dispositions de clavier",
+    "QuickSettingsChipItems": "Icônes du widget",
+    "QuickSettingsChipItemsDescription": "Choisissez-en jusqu'à 3 ; ils suivent l'ordre du panneau Paramètres rapides.",
     "QuickSettingsWheelVolume": "Régler le volume avec la molette",
     "QuickSettingsWheelVolumeDescription": "Faire défiler sur le curseur de volume le modifie de 1 % par cran.",
     "HotkeyConflictWarning": "Le raccourci entre en conflit avec une autre action",

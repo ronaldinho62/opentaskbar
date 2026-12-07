@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Индикаторы конфиденциальности камеры и микрофона",
     "QuickPowerActionsEnabled": "Действия блокировки и сна в быстрых настройках",
     "QuickSettingsKeyboardLayout": "Показывать раскладки клавиатуры",
+    "QuickSettingsChipItems": "Значки на виджете",
+    "QuickSettingsChipItemsDescription": "Выберите до 3; они идут в порядке панели быстрых настроек.",
     "QuickSettingsWheelVolume": "Менять громкость колесом мыши",
     "QuickSettingsWheelVolumeDescription": "Прокрутка над ползунком громкости меняет её на 1% за шаг.",
     "HotkeyConflictWarning": "Сочетание клавиш конфликтует с другим действием",

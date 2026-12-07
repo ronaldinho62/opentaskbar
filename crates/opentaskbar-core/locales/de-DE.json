@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Datenschutzpunkte für Kamera & Mikrofon",
     "QuickPowerActionsEnabled": "Sperren und Ruhezustand in den Schnelleinstellungen",
     "QuickSettingsKeyboardLayout": "Tastaturlayouts anzeigen",
+    "QuickSettingsChipItems": "Symbole im Widget",
+    "QuickSettingsChipItemsDescription": "Bis zu 3 auswählen; sie folgen der Reihenfolge der Schnelleinstellungen.",
     "QuickSettingsWheelVolume": "Lautstärke mit dem Mausrad ändern",
     "QuickSettingsWheelVolumeDescription": "Scrollen über dem Lautstärkeregler ändert ihn um 1 % pro Schritt.",
     "HotkeyConflictWarning": "Tastenkürzel steht im Konflikt mit einer anderen Aktion",

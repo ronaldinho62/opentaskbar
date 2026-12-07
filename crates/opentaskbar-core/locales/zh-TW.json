@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "攝像頭和麥克風隱私指示點",
     "QuickPowerActionsEnabled": "快速設定中的鎖定和睡眠操作",
     "QuickSettingsKeyboardLayout": "顯示鍵盤佈局",
+    "QuickSettingsChipItems": "小工具上的圖示",
+    "QuickSettingsChipItemsDescription": "最多選擇 3 個，順序與快速設定面板一致。",
     "QuickSettingsWheelVolume": "用滑鼠滾輪調節音量",
     "QuickSettingsWheelVolumeDescription": "在音量滑塊上滾動時，每格調整 1%。",
     "HotkeyConflictWarning": "快捷鍵與其他操作衝突",

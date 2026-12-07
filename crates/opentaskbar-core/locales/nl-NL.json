@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Privacystippen voor camera en microfoon",
     "QuickPowerActionsEnabled": "Vergrendel- en slaapacties in Snelinstellingen",
     "QuickSettingsKeyboardLayout": "Toetsenbordindelingen tonen",
+    "QuickSettingsChipItems": "Pictogrammen op de widget",
+    "QuickSettingsChipItemsDescription": "Kies er maximaal 3; ze volgen de volgorde van het snelle-instellingenpaneel.",
     "QuickSettingsWheelVolume": "Volume wijzigen met het muiswiel",
     "QuickSettingsWheelVolumeDescription": "Scrollen boven de volumeschuif wijzigt deze met 1% per stap.",
     "HotkeyConflictWarning": "Snelkoppeling conflicteert met een andere actie",

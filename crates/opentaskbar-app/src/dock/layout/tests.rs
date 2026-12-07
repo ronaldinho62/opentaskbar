@@ -2239,9 +2239,48 @@ fn quick_settings_has_four_equal_zones_with_the_chevron_last() {
     assert_eq!(quick_settings_zone(85.0, 216.0), 2);
     assert_eq!(quick_settings_zone(112.0, 216.0), 3);
     assert_eq!(quick_settings_zone(145.0, 216.0), 4);
-    assert_eq!(quick_settings_zone(185.0, 216.0), 5);
-    assert_eq!(quick_settings_zone(500.0, 216.0), 5);
+    assert_eq!(quick_settings_zone(185.0, 216.0), QUICK_SETTINGS_PANEL_ZONE);
+    assert_eq!(quick_settings_zone(500.0, 216.0), QUICK_SETTINGS_PANEL_ZONE);
     assert_eq!(quick_settings_zone(-5.0, 216.0), 0);
+}
+
+#[test]
+fn quick_settings_zones_follow_the_chosen_chip_controls() {
+    // Night light 23..53, Focus 63..93, Bluetooth 103..135 + chevron 135..153.
+    let items = [
+        QuickChipItem::NightLight,
+        QuickChipItem::Focus,
+        QuickChipItem::Bluetooth,
+    ];
+    assert_eq!(quick_settings_zone_for(&items, 30.0, 216.0), 0);
+    assert_eq!(quick_settings_zone_for(&items, 58.0, 216.0), 2);
+    assert_eq!(quick_settings_zone_for(&items, 120.0, 216.0), 4);
+    assert_eq!(quick_settings_zone_for(&items, 140.0, 216.0), 5);
+    assert_eq!(
+        quick_settings_zone_for(&items, 160.0, 216.0),
+        QUICK_SETTINGS_PANEL_ZONE
+    );
+}
+
+#[test]
+fn quick_chip_selection_keeps_flyout_order_and_caps_at_three() {
+    assert_eq!(
+        quick_chip_items_from_mask(0),
+        vec![
+            QuickChipItem::Wifi,
+            QuickChipItem::Bluetooth,
+            QuickChipItem::NightLight
+        ]
+    );
+    let mask = QuickChipItem::Microphone.bit() | QuickChipItem::Wifi.bit();
+    assert_eq!(
+        quick_chip_items_from_mask(mask),
+        vec![QuickChipItem::Wifi, QuickChipItem::Microphone]
+    );
+    assert_eq!(quick_chip_items_from_mask(u16::MAX).len(), 3);
+    for item in QuickChipItem::ALL {
+        assert_eq!(QuickChipItem::from_key(item.key()), Some(item));
+    }
 }
 
 #[test]

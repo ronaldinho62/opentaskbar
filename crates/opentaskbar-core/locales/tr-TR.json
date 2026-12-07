@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Kamera ve mikrofon gizlilik noktaları",
     "QuickPowerActionsEnabled": "Hızlı Ayarlarda kilitle ve uyku düğmeleri",
     "QuickSettingsKeyboardLayout": "Klavye düzenlerini göster",
+    "QuickSettingsChipItems": "Widget'ta gösterilen simgeler",
+    "QuickSettingsChipItemsDescription": "En fazla 3 tane seçin; sıralama Hızlı Ayarlar panelindeki sırayı izler.",
     "QuickSettingsWheelVolume": "Fare tekerleğiyle ses ayarı",
     "QuickSettingsWheelVolumeDescription": "Ses kaydırıcısının üzerinde tekerleği çevirmek sesi her adımda %1 değiştirir.",
     "HotkeyConflictWarning": "Kısayol başka bir eylemle çakışıyor",

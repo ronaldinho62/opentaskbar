@@ -869,7 +869,10 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
     assert!(tip(2).starts_with(&loc::t_fmt("RadioBluetoothStatus", &[""])));
     assert_eq!(tip(3), loc::t("BluetoothDevices"));
     assert!(tip(4).starts_with(&loc::t_fmt("NightLightStatus", &[""])));
-    assert_eq!(tip(5), loc::t("QuickSettingsPanel"));
+    assert_eq!(
+        tip(crate::dock::layout::QUICK_SETTINGS_PANEL_ZONE),
+        loc::t("QuickSettingsPanel")
+    );
 }
 
 #[test]

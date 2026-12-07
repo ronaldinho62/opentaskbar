@@ -3207,15 +3207,14 @@ impl DcompEngine {
                     draw_card(border_rgb)?;
                     // One segmented surface groups both split radio controls with the
                     // Night light and flyout buttons, matching the Quick Toggles card.
-                    let gap = 10.0_f32;
-                    let pad = 4.0_f32;
-                    let icon_w = 32.0_f32;
-                    let chev_w = 18.0_f32;
-                    let split_w = icon_w + chev_w;
-                    let night_w = 30.0_f32;
-                    let up_w = 30.0_f32;
-                    let total = split_w * 2.0 + gap * 3.0 + night_w + up_w;
-                    let start_x = ((width_dips - total) * 0.5).max(4.0 + pad);
+                    let chip_items: Vec<crate::dock::layout::QuickChipItem> =
+                        pills.iter().map(|(item, _)| *item).collect();
+                    let geo = crate::dock::layout::quick_settings_geometry(&chip_items, width_dips);
+                    let pad = crate::dock::layout::QUICK_SETTINGS_PAD;
+                    let up_w = crate::dock::layout::QUICK_SETTINGS_PANEL_WIDTH;
+                    let total = geo.total;
+                    let start_x = geo.start;
+                    let mut single_slots = Vec::new();
                     let sz = 32.0_f32.min(height_dips - 10.0);
                     let side = sz * 0.5;
                     let container = D2D1_ROUNDED_RECT {
@@ -3241,12 +3240,22 @@ impl DcompEngine {
                         None,
                     );
 
-                    for i in 0..2usize {
-                        let x0 = start_x + i as f32 * (split_w + gap);
-                        let x1 = x0 + split_w;
-                        let active = pills.get(i).is_some_and(|(_, active)| *active);
-                        let icon_hover = active_sub == Some(if i == 0 { 0 } else { 2 });
-                        let chev_hover = active_sub == Some(if i == 0 { 1 } else { 3 });
+                    for (i, (&(item, active), (x0, icon_w, chev_w))) in
+                        pills.iter().zip(geo.slots.iter().copied()).enumerate()
+                    {
+                        let icon_zone = (i * 2) as u8;
+                        if chev_w <= 0.0 {
+                            single_slots.push((
+                                item,
+                                active,
+                                x0 + icon_w * 0.5,
+                                active_sub == Some(icon_zone),
+                            ));
+                            continue;
+                        }
+                        let x1 = x0 + icon_w + chev_w;
+                        let icon_hover = active_sub == Some(icon_zone);
+                        let chev_hover = active_sub == Some(icon_zone + 1);
                         let accent =
                             color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
 
@@ -3334,7 +3343,7 @@ impl DcompEngine {
                             color_rgba(0x18, 0x18, 0x1b, if icon_hover { 0.82 } else { 0.50 })
                         };
                         let ib = dc.CreateSolidColorBrush(&icon_color, None)?;
-                        if i == 0 {
+                        if item == crate::dock::layout::QuickChipItem::Wifi {
                             let oy = cy + 4.8;
                             let (a0, a1) = (
                                 -std::f32::consts::FRAC_PI_4 * 3.0,
@@ -3410,11 +3419,9 @@ impl DcompEngine {
                         )?;
                     }
 
-                    let night_center =
-                        start_x + split_w * 2.0 + gap * 2.0 + night_w * 0.5;
-                    let hov = active_sub == Some(4);
-                    let active = pills.get(2).is_some_and(|(_, active)| *active);
-                    let r = night_w * 0.5;
+                    for (item, active, night_center, hov) in single_slots {
+                    let is_night = item == crate::dock::layout::QuickChipItem::NightLight;
+                    let r = crate::dock::layout::QUICK_SETTINGS_SINGLE_WIDTH * 0.5;
                     let ell = D2D1_ELLIPSE {
                         point: Vector2 {
                             X: night_center,
@@ -3430,10 +3437,11 @@ impl DcompEngine {
                     };
                     dc.FillEllipse(&ell, &dc.CreateSolidColorBrush(&circle_base, None)?);
                     if active {
+                        let tint = if is_night { pal.warning } else { pal.accent };
                         let fill = color_rgba(
-                            pal.warning.0,
-                            pal.warning.1,
-                            pal.warning.2,
+                            tint.0,
+                            tint.1,
+                            tint.2,
                             if is_dark { 0.18 } else { 0.15 },
                         );
                         let fb = dc.CreateSolidColorBrush(&fill, None)?;
@@ -3446,6 +3454,22 @@ impl DcompEngine {
                         };
                         let hb = dc.CreateSolidColorBrush(&fill, None)?;
                         dc.FillEllipse(&ell, &hb);
+                    }
+                    if !is_night {
+                        draw_glyph(
+                            item.glyph_str(),
+                            rect(night_center - r, cy - side, night_center + r, cy + side),
+                            13.0,
+                            if active { pal.accent } else { pal.text_primary },
+                            if active {
+                                1.0
+                            } else if hov {
+                                0.78
+                            } else {
+                                0.5
+                            },
+                        )?;
+                        continue;
                     }
                     let moon_color = if active {
                         if is_dark {
@@ -3513,12 +3537,9 @@ impl DcompEngine {
                         dc.DrawGeometry(&path, &ib, 1.55, Some(&stroke));
                     }
 
-                    let up_center = start_x
-                        + split_w * 2.0
-                        + gap * 3.0
-                        + night_w
-                        + up_w * 0.5;
-                    let up_hover = active_sub == Some(5);
+                    }
+                    let up_center = geo.panel_left + up_w * 0.5;
+                    let up_hover = active_sub == Some(crate::dock::layout::QUICK_SETTINGS_PANEL_ZONE);
                     let up_ell = D2D1_ELLIPSE {
                         point: Vector2 {
                             X: up_center,

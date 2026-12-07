@@ -1043,11 +1043,22 @@ impl WidgetRuntime {
                     (self.wifi_on, self.bluetooth_on)
                 };
                 WidgetChipSpec::QuickSettings {
-                    pills: [
-                        ("\u{E701}".to_owned(), wifi),
-                        ("\u{E702}".to_owned(), bt),
-                        ("\u{E708}".to_owned(), self.night_light_on),
-                    ],
+                    pills: super::quick_settings_chip_items(settings)
+                        .into_iter()
+                        .map(|item| {
+                            use crate::dock::layout::QuickChipItem;
+                            let on = match item {
+                                QuickChipItem::Wifi => wifi,
+                                QuickChipItem::Bluetooth => bt,
+                                QuickChipItem::NightLight => self.night_light_on,
+                                QuickChipItem::Microphone => {
+                                    telemetry::get_mic_state().is_some_and(|(_, muted)| muted)
+                                }
+                                _ => false,
+                            };
+                            (item, on)
+                        })
+                        .collect(),
                 }
             }
             "quicknotes" | "todo" | "filedrop" => {
@@ -1372,30 +1383,37 @@ impl WidgetRuntime {
                     }
                 }
             }
-            // Zones follow `quick_settings_zone`: each radio toggle is followed by its
-            // picker chevron, then Night light and the full-flyout chevron.
-            "quicksettings" => match sub {
-                Some(0) => loc::t_fmt(
-                    "RadioWifiStatus",
-                    &[&radio_label(self.wifi_on, self.radio_loading)],
-                ),
-                Some(1) => loc::t("QuickAvailableNetworks"),
-                Some(2) => loc::t_fmt(
-                    "RadioBluetoothStatus",
-                    &[&radio_label(self.bluetooth_on, self.radio_loading)],
-                ),
-                Some(3) => loc::t("BluetoothDevices"),
-                Some(4) => loc::t_fmt(
-                    "NightLightStatus",
-                    &[&if self.night_light_on {
-                        loc::t("QuickOn")
-                    } else {
-                        loc::t("QuickOff")
-                    }],
-                ),
-                Some(5) => loc::t("QuickSettingsPanel"),
-                _ => loc::t("WidgetQuickSettings").to_owned(),
-            },
+            // Slot `i` owns zone `2 * i` (its toggle) and `2 * i + 1` (its picker chevron).
+            "quicksettings" => {
+                use crate::dock::layout::{QUICK_SETTINGS_PANEL_ZONE, QuickChipItem};
+                let items = super::quick_settings_chip_items(settings);
+                match sub {
+                    Some(QUICK_SETTINGS_PANEL_ZONE) => loc::t("QuickSettingsPanel"),
+                    Some(zone) => match (items.get(usize::from(zone / 2)), zone % 2 == 1) {
+                        (Some(QuickChipItem::Wifi), true) => loc::t("QuickAvailableNetworks"),
+                        (Some(QuickChipItem::Bluetooth), true) => loc::t("BluetoothDevices"),
+                        (Some(QuickChipItem::Wifi), false) => loc::t_fmt(
+                            "RadioWifiStatus",
+                            &[&radio_label(self.wifi_on, self.radio_loading)],
+                        ),
+                        (Some(QuickChipItem::Bluetooth), false) => loc::t_fmt(
+                            "RadioBluetoothStatus",
+                            &[&radio_label(self.bluetooth_on, self.radio_loading)],
+                        ),
+                        (Some(QuickChipItem::NightLight), _) => loc::t_fmt(
+                            "NightLightStatus",
+                            &[&if self.night_light_on {
+                                loc::t("QuickOn")
+                            } else {
+                                loc::t("QuickOff")
+                            }],
+                        ),
+                        (Some(item), _) => loc::t(item.label_key()),
+                        (None, _) => loc::t("WidgetQuickSettings"),
+                    },
+                    None => loc::t("WidgetQuickSettings"),
+                }
+            }
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
                 |_| loc::t("LocalWidgetDataError"),
                 |store| {
@@ -1965,20 +1983,31 @@ impl WidgetRuntime {
                 }
             }
             "quicksettings" => {
-                // Six independent zones: Wi-Fi toggle/picker, Bluetooth toggle/picker,
-                // Night light, and the full-flyout chevron.
-                match crate::dock::layout::quick_settings_zone(rel_x_dips, width_dips) {
-                    0 => {
+                use crate::dock::layout::{QUICK_SETTINGS_PANEL_ZONE, QuickChipItem};
+                // Each chosen control acts in place; the radios' chevrons open their picker
+                // and everything right of the controls opens the full flyout.
+                let items = super::quick_settings_chip_items(settings);
+                let zone =
+                    crate::dock::layout::quick_settings_zone_for(&items, rel_x_dips, width_dips);
+                let item = (zone != QUICK_SETTINGS_PANEL_ZONE)
+                    .then(|| items.get(usize::from(zone / 2)).copied())
+                    .flatten();
+                match (item, zone % 2 == 1) {
+                    (Some(QuickChipItem::Wifi), true) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi)
+                    }
+                    (Some(QuickChipItem::Bluetooth), true) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth)
+                    }
+                    (Some(QuickChipItem::Wifi), false) => {
                         self.toggle_radio("wifi");
                         DirectClickOutcome::Handled
                     }
-                    1 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi),
-                    2 => {
+                    (Some(QuickChipItem::Bluetooth), false) => {
                         self.toggle_radio("bluetooth");
                         DirectClickOutcome::Handled
                     }
-                    3 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth),
-                    4 => {
+                    (Some(QuickChipItem::NightLight), _) => {
                         if telemetry::toggle_night_light() {
                             self.night_light_on =
                                 telemetry::read_night_light().unwrap_or(!self.night_light_on);
@@ -1988,7 +2017,15 @@ impl WidgetRuntime {
                         }
                         DirectClickOutcome::Handled
                     }
-                    _ => DirectClickOutcome::OpenFlyout,
+                    (Some(QuickChipItem::Microphone), _) => {
+                        telemetry::toggle_mic_mute();
+                        DirectClickOutcome::Handled
+                    }
+                    (Some(item), _) => {
+                        launch(super::island::shortcut_uri(item.flyout_id()));
+                        DirectClickOutcome::Handled
+                    }
+                    (None, _) => DirectClickOutcome::OpenFlyout,
                 }
             }
             "stopwatch" => {

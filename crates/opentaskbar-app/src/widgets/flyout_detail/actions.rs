@@ -3373,97 +3373,101 @@ impl WidgetRuntime {
                 return false;
             }
             "quicksettings" => {
-                let build_qs_spec =
-                    |runtime: &Self, qs_settings: &DockSettings, output_picker_open: bool| {
-                        let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
-                        let (out_vol, out_muted) = get_audio_state();
-                        let out_name = telemetry::default_audio_device_name(false)
-                            .unwrap_or_else(|| loc::t("Speakers"));
-                        let mut blocks = vec![
-                            FlyoutBlock::IconBar {
-                                // One compact 3x3 grid: each control appears exactly once.
-                                buttons: vec![
-                                    (100, loc::t("WiFi"), 0xE701, runtime.wifi_on),
-                                    (101, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
-                                    (102, loc::t("NightLight"), 0xE708, runtime.night_light_on),
-                                    (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
-                                    (110, loc::t("Focus"), 0xE7ED, false),
-                                    (114, loc::t("QuickMobileHotspot"), 0xE704, false),
-                                    (113, loc::t("QuickProject"), 0xEC15, false),
-                                    (115, loc::t("QuickAccessibility"), 0xE776, false),
-                                    (120, loc::t("Microphone"), 0xE720, mic_muted),
-                                ],
-                                columns: 3,
+                let build_qs_spec = |runtime: &Self,
+                                     qs_settings: &DockSettings,
+                                     output_picker_open: bool| {
+                    let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
+                    let (out_vol, out_muted) = get_audio_state();
+                    let out_name = telemetry::default_audio_device_name(false)
+                        .unwrap_or_else(|| loc::t("Speakers"));
+                    let mut blocks = vec![
+                        FlyoutBlock::IconBar {
+                            // One compact 3x3 grid: each control appears exactly once.
+                            buttons: crate::dock::layout::QuickChipItem::ALL
+                                .into_iter()
+                                .map(|item| {
+                                    use crate::dock::layout::QuickChipItem;
+                                    let on = match item {
+                                        QuickChipItem::Wifi => runtime.wifi_on,
+                                        QuickChipItem::Bluetooth => runtime.bluetooth_on,
+                                        QuickChipItem::NightLight => runtime.night_light_on,
+                                        QuickChipItem::Microphone => mic_muted,
+                                        _ => false,
+                                    };
+                                    (item.flyout_id(), loc::t(item.label_key()), item.glyph(), on)
+                                })
+                                .collect(),
+                            columns: 3,
+                        },
+                        FlyoutBlock::Separator,
+                        FlyoutBlock::AudioSliderSection {
+                            label: loc::t("AudioOutput"),
+                            device_name: out_name.clone(),
+                            value_text: if out_muted {
+                                format_percent(0)
+                            } else {
+                                format_percent(out_vol)
                             },
-                            FlyoutBlock::Separator,
-                            FlyoutBlock::AudioSliderSection {
-                                label: loc::t("AudioOutput"),
-                                device_name: out_name.clone(),
-                                value_text: if out_muted {
-                                    format_percent(0)
-                                } else {
-                                    format_percent(out_vol)
-                                },
-                                ratio: out_vol.min(100) as f32 / 100.0,
-                                muted: out_muted,
-                                mute_id: 1,
-                                slider_id: 2,
-                                icon: None,
-                                compact: false,
-                            },
-                        ];
-                        let devices = audio_output_devices();
-                        if output_picker_open && devices.len() > 1 {
+                            ratio: out_vol.min(100) as f32 / 100.0,
+                            muted: out_muted,
+                            mute_id: 1,
+                            slider_id: 2,
+                            icon: None,
+                            compact: false,
+                        },
+                    ];
+                    let devices = audio_output_devices();
+                    if output_picker_open && devices.len() > 1 {
+                        blocks.push(FlyoutBlock::StatRow {
+                            label: loc::t("AudioOutputDevices"),
+                            value: String::new(),
+                        });
+                        for (index, (_, name)) in devices.iter().take(6).enumerate() {
+                            blocks.push(FlyoutBlock::BadgeRow {
+                                id: 200 + index as u32,
+                                code: "\u{E7F5}".to_owned(),
+                                title: name.clone(),
+                                active: name.eq_ignore_ascii_case(&out_name),
+                            });
+                        }
+                    }
+                    // Fork: the installed keyboard layouts, one click to switch (a single
+                    // layout has nothing to switch to).
+                    if quick_settings_keyboard_layout_enabled(qs_settings) {
+                        let layouts = telemetry::installed_keyboard_layouts();
+                        if layouts.len() >= 2 {
+                            blocks.push(FlyoutBlock::Separator);
                             blocks.push(FlyoutBlock::StatRow {
-                                label: loc::t("AudioOutputDevices"),
+                                label: loc::t("WidgetKeyboardLayout"),
                                 value: String::new(),
                             });
-                            for (index, (_, name)) in devices.iter().take(6).enumerate() {
-                                blocks.push(FlyoutBlock::BadgeRow {
-                                    id: 200 + index as u32,
-                                    code: "\u{E7F5}".to_owned(),
-                                    title: name.clone(),
-                                    active: name.eq_ignore_ascii_case(&out_name),
-                                });
-                            }
+                            blocks.extend(
+                                runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
+                            );
                         }
-                        // Fork: the installed keyboard layouts, one click to switch (a single
-                        // layout has nothing to switch to).
-                        if quick_settings_keyboard_layout_enabled(qs_settings) {
-                            let layouts = telemetry::installed_keyboard_layouts();
-                            if layouts.len() >= 2 {
-                                blocks.push(FlyoutBlock::Separator);
-                                blocks.push(FlyoutBlock::StatRow {
-                                    label: loc::t("WidgetKeyboardLayout"),
-                                    value: String::new(),
-                                });
-                                blocks.extend(
-                                    runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
-                                );
-                            }
-                        }
-                        if qs_settings.quick_power_actions_enabled() {
-                            blocks.push(FlyoutBlock::Separator);
-                            blocks.extend(runtime.shutdown_timer.blocks(
-                                telemetry::local_seconds_of_day(),
-                                Instant::now(),
-                                qs_settings.clock_24_hour,
-                                is_dark,
-                            ));
-                        }
-                        FlyoutSpec {
-                            atmosphere: Some(
-                                crate::dock::dynamic_island::SurfaceAtmosphere::ControlCenter {
-                                    night_light: runtime.night_light_on,
-                                    focus: qs_settings.focus_mode,
-                                },
-                            ),
-                            title: loc::t("WidgetQuickSettings"),
-                            subtitle: runtime.radio_loading.then(|| loc::t("QuickLoading")),
-                            width_dips: 320.0,
-                            blocks,
-                        }
-                    };
+                    }
+                    if qs_settings.quick_power_actions_enabled() {
+                        blocks.push(FlyoutBlock::Separator);
+                        blocks.extend(runtime.shutdown_timer.blocks(
+                            telemetry::local_seconds_of_day(),
+                            Instant::now(),
+                            qs_settings.clock_24_hour,
+                            is_dark,
+                        ));
+                    }
+                    FlyoutSpec {
+                        atmosphere: Some(
+                            crate::dock::dynamic_island::SurfaceAtmosphere::ControlCenter {
+                                night_light: runtime.night_light_on,
+                                focus: qs_settings.focus_mode,
+                            },
+                        ),
+                        title: loc::t("WidgetQuickSettings"),
+                        subtitle: runtime.radio_loading.then(|| loc::t("QuickLoading")),
+                        width_dips: 320.0,
+                        blocks,
+                    }
+                };
                 let mut output_picker_open = false;
                 let init = build_qs_spec(self, settings, output_picker_open);
                 // Fork: the wheel over the volume slider steps 1% at a time.

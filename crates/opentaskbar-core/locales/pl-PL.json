@@ -834,6 +834,8 @@
     "PrivacyIndicatorsEnabled": "Kropki prywatności kamery i mikrofonu",
     "QuickPowerActionsEnabled": "Akcje blokowania i uśpienia w Szybkich ustawieniach",
     "QuickSettingsKeyboardLayout": "Pokazuj układy klawiatury",
+    "QuickSettingsChipItems": "Ikony na widżecie",
+    "QuickSettingsChipItemsDescription": "Wybierz maksymalnie 3; zachowują kolejność panelu szybkich ustawień.",
     "QuickSettingsWheelVolume": "Zmieniaj głośność kółkiem myszy",
     "QuickSettingsWheelVolumeDescription": "Przewijanie nad suwakiem głośności zmienia ją o 1% na krok.",
     "HotkeyConflictWarning": "Skrót koliduje z inną akcją",
