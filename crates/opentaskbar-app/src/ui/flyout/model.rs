@@ -702,6 +702,9 @@ pub enum FlyoutBlock {
     },
     /// Horizontal button row: `(id, label, primary_selected_style)`.
     ButtonBar(Vec<(u32, String, bool)>),
+    /// Centered round icon buttons, like a music player's transport row:
+    /// `(id, Segoe Fluent glyph, primary)`. A primary button is a larger filled circle.
+    TransportBar(Vec<(u32, u16, bool)>),
 
     // ---- C2 contract blocks (widget flyouts consume these verbatim) ----
     /// Media / timeline scrubber. `ratio` is authoritative for rendering; the

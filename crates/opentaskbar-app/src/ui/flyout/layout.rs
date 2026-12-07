@@ -491,6 +491,47 @@ pub fn button_bar_item_width(content_w: i32, count: usize, gap: i32) -> i32 {
     ((content_w - gap * (count - 1)) / count).max(1)
 }
 
+/// Height of a `TransportBar` row (DIPs), including its bottom gap.
+pub const TRANSPORT_BAR_HEIGHT_DIPS: f32 = 60.0;
+const TRANSPORT_PRIMARY_DIPS: f32 = 48.0;
+const TRANSPORT_SECONDARY_DIPS: f32 = 38.0;
+const TRANSPORT_GAP_DIPS: f32 = 22.0;
+
+/// Square button boxes `(left, top, size)` of a `TransportBar` starting at `top`,
+/// centered in `content_w`; shared by paint and hit-test.
+#[must_use]
+pub fn transport_bar_boxes(
+    primaries: &[bool],
+    pad: i32,
+    content_w: i32,
+    top: i32,
+    dpi: f32,
+) -> Vec<(i32, i32, i32)> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let sizes: Vec<i32> = primaries
+        .iter()
+        .map(|primary| {
+            s(if *primary {
+                TRANSPORT_PRIMARY_DIPS
+            } else {
+                TRANSPORT_SECONDARY_DIPS
+            })
+        })
+        .collect();
+    let gap = s(TRANSPORT_GAP_DIPS);
+    let total: i32 = sizes.iter().sum::<i32>() + gap * (sizes.len() as i32 - 1).max(0);
+    let mut left = pad + ((content_w - total) / 2).max(0);
+    let row_h = s(TRANSPORT_PRIMARY_DIPS);
+    sizes
+        .into_iter()
+        .map(|size| {
+            let item = (left, top + (row_h - size) / 2, size);
+            left += size + gap;
+            item
+        })
+        .collect()
+}
+
 /// Shared column width for `IconBar` so paint and hit-test never overflow `content_w`.
 #[must_use]
 pub fn icon_bar_item_width(content_w: i32, cols: u8, gap: i32) -> i32 {
@@ -704,6 +745,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }
         FlyoutBlock::AppRow { .. } => s(42.0) + s(3.0),
         FlyoutBlock::ButtonBar(_) => s(34.0) + s(6.0),
+        FlyoutBlock::TransportBar(_) => s(TRANSPORT_BAR_HEIGHT_DIPS),
         FlyoutBlock::SeekSlider { .. } => s(44.0),
         FlyoutBlock::TextInput { .. } => s(56.0),
         FlyoutBlock::TextArea { value, .. } => text_area_height_px(value, dpi, content_w),
@@ -1138,6 +1180,19 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     targets.push(HitTarget::click(*id, rect_i32(left, y, left + bw, y + h)));
                 }
                 y += h + s(6.0);
+            }
+            FlyoutBlock::TransportBar(buttons) => {
+                let primaries: Vec<bool> = buttons.iter().map(|b| b.2).collect();
+                for ((id, _, _), (left, top, size)) in buttons
+                    .iter()
+                    .zip(transport_bar_boxes(&primaries, pad, content_w, y, dpi))
+                {
+                    targets.push(HitTarget::click(
+                        *id,
+                        rect_i32(left, top, left + size, top + size),
+                    ));
+                }
+                y += s(TRANSPORT_BAR_HEIGHT_DIPS);
             }
             // ---- C2 blocks ----
             FlyoutBlock::SeekSlider { id, .. } => {

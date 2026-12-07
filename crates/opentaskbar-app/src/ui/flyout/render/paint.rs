@@ -202,6 +202,7 @@ impl FlyoutState<'_> {
                     | SurfaceAtmosphere::Analytics(_)
                     | SurfaceAtmosphere::Uptime(_)
                     | SurfaceAtmosphere::ColorSwatch { .. }
+                    | SurfaceAtmosphere::MediaCover { .. }
                     | SurfaceAtmosphere::Calendar(_)
                     | SurfaceAtmosphere::Privacy(_),
             )
@@ -2679,6 +2680,50 @@ impl FlyoutState<'_> {
                             );
                         }
                         y += h + s(6.0);
+                    }
+                    FlyoutBlock::TransportBar(buttons) => {
+                        let primaries: Vec<bool> = buttons.iter().map(|b| b.2).collect();
+                        // The primary button is an inverted disc (light on dark, dark on
+                        // light), as music players draw play / pause.
+                        let disc_fg = if is_dark {
+                            d2d_rgba((0x14, 0x14, 0x16), 1.0)
+                        } else {
+                            d2d_rgba((0xff, 0xff, 0xff), 1.0)
+                        };
+                        for ((id, glyph, primary), (left, top, size)) in buttons
+                            .iter()
+                            .zip(transport_bar_boxes(&primaries, pad, content_w, y, dpi))
+                        {
+                            let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                            let (l, t, sz) = (left as f32, top as f32, size as f32);
+                            let (cx, cy, r) = (l + sz * 0.5, t + sz * 0.5, sz * 0.5);
+                            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E768}');
+                            if *primary {
+                                d2d.fill_circle(
+                                    cx,
+                                    cy,
+                                    if hovered { r + sf(1.5) } else { r },
+                                    text_fg,
+                                );
+                                d2d.draw_glyph(
+                                    ch,
+                                    d2d_rect(l, t, l + sz, t + sz),
+                                    sf(18.0),
+                                    disc_fg,
+                                );
+                            } else {
+                                if hovered {
+                                    d2d.fill_circle(cx, cy, r, hover_bg);
+                                }
+                                d2d.draw_glyph(
+                                    ch,
+                                    d2d_rect(l, t, l + sz, t + sz),
+                                    sf(17.0),
+                                    if hovered { text_fg } else { muted_fg },
+                                );
+                            }
+                        }
+                        y += s(TRANSPORT_BAR_HEIGHT_DIPS);
                     }
                     FlyoutBlock::SeekSlider {
                         id,

@@ -233,6 +233,10 @@ pub enum SurfaceAtmosphere {
     ColorSwatch {
         rgb: (u8, u8, u8),
     },
+    /// Media player wash tinted with the most vivid color of the current album cover.
+    MediaCover {
+        rgb: (u8, u8, u8),
+    },
     Calendar(crate::widgets::telemetry::CalendarMood),
     /// Broadcast-reactive Kick wash: neon-green forest canopy while any configured
     /// channel is live, quiet slate standby when all channels are offline.
@@ -283,6 +287,8 @@ impl SurfaceAtmosphere {
     pub const fn header_band_dips(self) -> f32 {
         match self {
             Self::Analytics(_) => 72.0,
+            // Reaches past the cover and title so the whole player reads as tinted.
+            Self::MediaCover { .. } => 380.0,
             _ => 150.0,
         }
     }
@@ -298,7 +304,7 @@ impl SurfaceAtmosphere {
             Self::Privacy(mood) => return privacy_ambient_palette(mood, dark),
             Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
-            Self::ColorSwatch { rgb } => {
+            Self::ColorSwatch { rgb } | Self::MediaCover { rgb } => {
                 // The entire wash morphs to the exact picked color; the derived
                 // stops already preserve AA ink contrast in both themes.
                 return crate::widgets::color_math::swatch_ambient_palette(rgb, dark);

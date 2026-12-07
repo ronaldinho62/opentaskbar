@@ -3,16 +3,58 @@
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
 use super::media_ext::{AudioAppSession, MediaDetails, format_time, progress_ratio, seek_ratio};
+
+type CoverPixels = Arc<(u32, u32, Vec<u8>)>;
+
+thread_local! {
+    /// Last cover and its wash color, so live ticks do not re-sample the same artwork.
+    static COVER_TINT: RefCell<Option<(CoverPixels, Option<(u8, u8, u8)>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Most vivid of the cover's dominant colors, or `None` for a monochrome cover.
+fn cover_tint(details: &MediaDetails) -> Option<(u8, u8, u8)> {
+    let pixels = details.cover_pixels.clone().or_else(|| {
+        details
+            .cover_path
+            .as_ref()
+            .and_then(|path| super::widget_icons::load_bgra(std::path::Path::new(path)))
+    })?;
+    COVER_TINT.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached, tint)) = cache.as_ref()
+            && (Arc::ptr_eq(cached, &pixels) || cached.2 == pixels.2)
+        {
+            return *tint;
+        }
+        let (w, h, bgra) = &*pixels;
+        let tint = super::media_ambient::extract_ambient_palette(*w, *h, bgra)
+            .filter(|palette| !palette.is_monochrome)
+            .and_then(|palette| {
+                palette.colors.into_iter().max_by_key(|&(r, g, b)| {
+                    let hi = r.max(g).max(b);
+                    let lo = r.min(g).min(b);
+                    hi - lo
+                })
+            });
+        *cache = Some((pixels, tint));
+        tint
+    })
+}
 
 /// Full media flyout: cover + tint header, C2 `SeekSlider`, transport controls, vertical volume
 /// section and interactive per-app sessions.
 pub fn build_media_flyout(
     details: &MediaDetails,
     sessions: &[AudioAppSession],
-    _settings: &DockSettings,
+    settings: &DockSettings,
 ) -> FlyoutSpec {
     // Player-style header: large centered cover (music-note placeholder without artwork).
     const COVER_DIPS: f32 = 160.0;
@@ -93,18 +135,12 @@ pub fn build_media_flyout(
             value: format_time(details.duration_secs),
         });
     }
-    blocks.push(FlyoutBlock::ButtonBar(vec![
-        (1, loc::t("MediaPrevious"), false),
-        (
-            2,
-            if details.playing {
-                loc::t("FocusPause")
-            } else {
-                loc::t("MediaPlay")
-            },
-            true,
-        ),
-        (3, loc::t("MediaNext"), false),
+    // Icon transport row as music players draw it: previous, a filled play / pause
+    // disc, next.
+    blocks.push(FlyoutBlock::TransportBar(vec![
+        (1, 0xE892, false),
+        (2, if details.playing { 0xE769 } else { 0xE768 }, true),
+        (3, 0xE893, false),
     ]));
 
     // Vertical volume popover (`MediaWidget.VolumeFlyout`), stacked as an AudioSliderSection.
@@ -160,7 +196,10 @@ pub fn build_media_flyout(
         }
     }
     FlyoutSpec {
-        atmosphere: None,
+        atmosphere: (settings.media_color_intensity() > 0 && !details.title.is_empty())
+            .then(|| cover_tint(details))
+            .flatten()
+            .map(|rgb| SurfaceAtmosphere::MediaCover { rgb }),
         title: loc::t("DynamicIslandShortMedia"),
         subtitle: None,
         width_dips: 312.0,
