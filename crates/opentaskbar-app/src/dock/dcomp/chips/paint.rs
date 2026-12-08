@@ -3264,6 +3264,17 @@ impl DcompEngine {
                     let total = geo.total;
                     let start_x = geo.start;
                     let mut single_slots = Vec::new();
+                    // Ink of an active toggle: the accent pushed towards white (dark) or
+                    // black (light), so the icon stands out of its accent-tinted pill.
+                    let mix = |c: (u8, u8, u8), toward: u8, t: f32| {
+                        let m = |v: u8| (f32::from(v) + (f32::from(toward) - f32::from(v)) * t).round() as u8;
+                        (m(c.0), m(c.1), m(c.2))
+                    };
+                    let active_ink = if is_dark {
+                        mix(pal.accent, 0xff, 0.55)
+                    } else {
+                        mix(pal.accent, 0x00, 0.30)
+                    };
                     let sz = 32.0_f32.min(height_dips - 10.0);
                     let side = sz * 0.5;
                     let container = D2D1_ROUNDED_RECT {
@@ -3318,7 +3329,7 @@ impl DcompEngine {
                                 pal.accent.0,
                                 pal.accent.1,
                                 pal.accent.2,
-                                if is_dark { 0.16 } else { 0.12 },
+                                if is_dark { 0.24 } else { 0.14 },
                             );
                             dc.FillRoundedRectangle(
                                 &split_rect,
@@ -3380,7 +3391,7 @@ impl DcompEngine {
 
                         let center = x0 + icon_w * 0.5;
                         let icon_color = if active {
-                            accent
+                            color_rgba(active_ink.0, active_ink.1, active_ink.2, 1.0)
                         } else if is_dark {
                             color_rgba(
                                 pal.text_primary.0,
@@ -3455,7 +3466,7 @@ impl DcompEngine {
                         let chev_color = if chev_hover {
                             pal.text_primary
                         } else if active {
-                            pal.accent
+                            active_ink
                         } else {
                             pal.text_secondary
                         };
@@ -3518,7 +3529,7 @@ impl DcompEngine {
                             if active && item.warns_when_on() {
                                 pal.danger
                             } else if active {
-                                pal.accent
+                                active_ink
                             } else {
                                 pal.text_primary
                             },
