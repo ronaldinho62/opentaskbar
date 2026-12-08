@@ -484,6 +484,10 @@ const WORKER_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 struct WorkerRequest {
     window_hwnd: usize,
     shortcut_path: Option<String>,
+    /// The app's UI language: the helper process starts with the Windows one,
+    /// so its group titles ("Frequent", "Pinned destinations") follow this.
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -531,7 +535,12 @@ pub fn run_worker() {
     let response = if read_ok && input.len() as u64 <= WORKER_REQUEST_MAX_BYTES {
         serde_json::from_slice::<WorkerRequest>(&input)
             .ok()
-            .and_then(|request| worker_read(request.window_hwnd, request.shortcut_path.as_deref()))
+            .and_then(|request| {
+                if let Some(language) = request.language.as_deref() {
+                    loc::set_language(language);
+                }
+                worker_read(request.window_hwnd, request.shortcut_path.as_deref())
+            })
     } else {
         None
     };

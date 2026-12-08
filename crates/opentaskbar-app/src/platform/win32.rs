@@ -613,6 +613,7 @@ fn run_jump_list_worker_at(
     let input = if let Ok(input) = serde_json::to_vec(&serde_json::json!({
         "window_hwnd": request.window_hwnd,
         "shortcut_path": request.shortcut_path,
+        "language": loc::language(),
     })) {
         input
     } else {
