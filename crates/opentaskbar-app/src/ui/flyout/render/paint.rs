@@ -396,15 +396,34 @@ impl FlyoutState<'_> {
                                 ))
                             .min(content_wf * 0.5)
                         });
-                        // A meta starting with U+E001 is a profile hero: the channel
-                        // picture of that YT Studio page beside the channel name.
+                        // A meta starting with U+E001 is a profile hero of a YT Studio
+                        // page: `page<US>count<US>count label`. The channel picture leads,
+                        // the channel name follows, and the count stands on the right.
                         let profile = right_meta
                             .as_deref()
-                            .and_then(|m| m.strip_prefix('\u{E001}'));
+                            .and_then(|m| m.strip_prefix('\u{E001}'))
+                            .map(|m| {
+                                let mut parts = m.split('\u{1F}');
+                                (
+                                    parts.next().unwrap_or_default(),
+                                    parts.next().unwrap_or_default(),
+                                    parts.next().unwrap_or_default(),
+                                )
+                            });
+                        let profile_count_w = profile.map(|(_, count, label)| {
+                            d2d.measure_text_width(count, sf(22.0), DWRITE_FONT_WEIGHT_BOLD, true)
+                                .max(d2d.measure_text_width(
+                                    label,
+                                    sf(11.5),
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    true,
+                                ))
+                                .min(content_wf * 0.4)
+                        });
                         let right_limit = if let Some(w) = brand_pill_w {
                             pad_f + content_wf - w - sf(6.0)
-                        } else if profile.is_some() {
-                            pad_f + content_wf
+                        } else if let Some(w) = profile_count_w {
+                            pad_f + content_wf - w - sf(12.0)
                         } else if right_meta.is_some() {
                             pad_f + content_wf - sf(68.0)
                         } else {
@@ -436,7 +455,7 @@ impl FlyoutState<'_> {
                             value_left += side + sf(10.0);
                         }
                         let mut pt = pt;
-                        if let Some(page) = profile {
+                        if let Some((page, count, count_label)) = profile {
                             let kick = page == "kick";
                             let avatar = crate::widgets::telemetry::yt_studio_cache()
                                 .lock()
@@ -482,7 +501,40 @@ impl FlyoutState<'_> {
                                 sf(1.5),
                             );
                             value_left = pad_f + side + sf(12.0);
-                            // A long channel name shrinks to fit before it is cut short.
+                            // The count on the right, its label under it.
+                            let count_left = right_limit + sf(12.0);
+                            let mid = yf + side * 0.5;
+                            d2d.draw_text(
+                                count,
+                                d2d_rect(
+                                    count_left,
+                                    mid - sf(17.0),
+                                    pad_f + content_wf,
+                                    mid + sf(5.0),
+                                ),
+                                sf(22.0),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                TextAlign::Right,
+                                hero_fg,
+                                true,
+                            );
+                            d2d.draw_text(
+                                count_label,
+                                d2d_rect(
+                                    count_left,
+                                    mid + sf(5.0),
+                                    pad_f + content_wf,
+                                    mid + sf(20.0),
+                                ),
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Right,
+                                hero_sub,
+                                true,
+                            );
+                            // The channel name sits beside the picture at a calmer size and
+                            // shrinks to fit before it is cut short.
+                            pt = 26.0;
                             let room = right_limit - value_left;
                             let wide = d2d.measure_text_width(
                                 value,
@@ -543,7 +595,8 @@ impl FlyoutState<'_> {
                                 },
                                 true,
                             );
-                        } else if let Some(meta) = right_meta {
+                        } else if let Some(meta) = right_meta.as_ref().filter(|_| profile.is_none())
+                        {
                             let pill_w = sf(64.0).min(content_wf * 0.35);
                             let pill_h = sf(22.0);
                             let pl = pad_f + content_wf - pill_w;

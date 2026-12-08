@@ -38,7 +38,7 @@ pub(crate) fn sample_value(id: &str) -> String {
     }
 }
 
-fn currency_symbol(currency: &str) -> &'static str {
+pub(crate) fn currency_symbol(currency: &str) -> &'static str {
     match currency.trim().to_ascii_uppercase().as_str() {
         "EUR" => "€",
         "GBP" => "£",

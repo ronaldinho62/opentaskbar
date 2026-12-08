@@ -2625,31 +2625,58 @@ fn yt_compact(n: u64) -> String {
     crate::widgets::yt_studio_compact(n)
 }
 
+/// Whole-unit amount in the UI language's style: `30.903₺` in Turkish (symbol last,
+/// no cents), `30.903 €` in other comma-decimal languages, `$30,903` otherwise.
 fn yt_money(value: f64, currency: &str) -> String {
-    crate::widgets::finance::format_money_exact(value, currency)
+    let amount = yt_grouped(value.abs().round() as u64);
+    let sign = if value < 0.0 { "-" } else { "" };
+    let symbol = crate::widgets::finance::currency_symbol(currency);
+    let language = loc::language();
+    if language.starts_with("tr") {
+        format!("{sign}{amount}{symbol}")
+    } else if yt_decimal_comma() && !language.starts_with("pt") {
+        format!("{sign}{amount} {symbol}")
+    } else {
+        format!("{sign}{symbol}{amount}")
+    }
 }
 
-/// A 28-day summary row: a green up / red down arrow and the change against the
-/// previous 28 days, so the arrow never reads as a warning sign.
-fn yt_trend_row(label: String, value: String, current: f64, previous: Option<f64>) -> FlyoutBlock {
-    let (glyph, color, detail) = match previous {
+/// Whether the UI language writes decimals with a comma (and groups thousands with a dot).
+fn yt_decimal_comma() -> bool {
+    loc::t("FinanceDecimal").contains(',')
+}
+
+/// Thousands-grouped count in the UI language: `120.835` in Turkish, `120,835` in English.
+fn yt_grouped(n: u64) -> String {
+    let grouped = telemetry::format_grouped_count(n);
+    if yt_decimal_comma() {
+        grouped.replace(',', ".")
+    } else {
+        grouped
+    }
+}
+
+/// A 28-day summary row: the statistic's own glyph, green when it rose and red when
+/// it fell against the previous 28 days, with the change as a small arrow and percent.
+fn yt_trend_row(
+    glyph: u16,
+    label: String,
+    value: String,
+    current: f64,
+    previous: Option<f64>,
+) -> FlyoutBlock {
+    let (color, detail) = match previous {
         Some(prev) if prev > 0.0 => {
             let pct = ((current - prev) / prev * 100.0).round() as i64;
-            let (sign, glyph, color) = match pct.signum() {
-                1 => ("+", 0xE74A, (0x22, 0xC5, 0x5E)),
-                -1 => ("−", 0xE74B, (0xEF, 0x44, 0x44)),
-                _ => ("", 0xE738, (0x9C, 0xA3, 0xAF)),
+            let (arrow, color) = match pct.signum() {
+                1 => ("▲", (0x22, 0xC5, 0x5E)),
+                -1 => ("▼", (0xEF, 0x44, 0x44)),
+                _ => ("", (0x9C, 0xA3, 0xAF)),
             };
-            let text = loc::t_fmt(
-                "YtStudioVsPrev",
-                &[&format!(
-                    "{sign}{}",
-                    loc::t_fmt("Percent", &[&pct.unsigned_abs().to_string()])
-                )],
-            );
-            (glyph, color, Some(text))
+            let percent = loc::t_fmt("Percent", &[&pct.unsigned_abs().to_string()]);
+            (color, Some(format!("{arrow} {percent}").trim().to_owned()))
         }
-        _ => (0xE738, (0x9C, 0xA3, 0xAF), None),
+        _ => ((0x9C, 0xA3, 0xAF), None),
     };
     FlyoutBlock::GlyphStatRow {
         glyph,
@@ -2695,23 +2722,15 @@ fn push_yt_top_detail(
             ));
         }
     }
-    rows.push((
-        0xE7B3,
-        loc::t("YtStudioViews"),
-        telemetry::format_grouped_count(video.views),
-    ));
+    rows.push((0xE7B3, loc::t("YtStudioViews"), yt_grouped(video.views)));
     // Analytics reports only views for channel posts (their likes, comments and
     // subscribers read as zero), so a post shows its views alone.
     if video.kind == telemetry::YtStudioContentKind::Video {
-        rows.push((
-            0xE8E1,
-            loc::t("YtStudioLikes"),
-            telemetry::format_grouped_count(video.likes),
-        ));
+        rows.push((0xE8E1, loc::t("YtStudioLikes"), yt_grouped(video.likes)));
         rows.push((
             0xE8BD,
             loc::t("YtStudioComments"),
-            telemetry::format_grouped_count(video.comments),
+            yt_grouped(video.comments),
         ));
         rows.push((
             0xE916,
@@ -2726,7 +2745,7 @@ fn push_yt_top_detail(
         rows.push((
             0xE8FA,
             loc::t("YtStudioSubsGained"),
-            telemetry::format_grouped_count(video.subscribers_gained),
+            yt_grouped(video.subscribers_gained),
         ));
     }
     for (glyph, label, value) in rows {
@@ -2754,7 +2773,11 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
     blocks.push(FlyoutBlock::Hero {
         value: data.title.clone(),
         caption: None,
-        right_meta: Some("\u{E001}youtube".to_owned()),
+        right_meta: Some(format!(
+            "\u{E001}youtube\u{1F}{}\u{1F}{}",
+            yt_compact(data.subscribers),
+            loc::t("SocialSubscribers")
+        )),
         centered: false,
         large: true,
     });
@@ -2762,32 +2785,28 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
         || "—".to_owned(),
         |s| {
             let sign = if s.subscribers_net >= 0 { "+" } else { "−" };
-            format!(
-                "{sign}{}",
-                telemetry::format_grouped_count(s.subscribers_net.unsigned_abs())
-            )
+            format!("{sign}{}", yt_grouped(s.subscribers_net.unsigned_abs()))
         },
     );
     blocks.push(FlyoutBlock::MetricTiles(vec![
-        (loc::t("SocialSubscribers"), yt_compact(data.subscribers)),
+        (loc::t("SocialSubscribers"), yt_grouped(data.subscribers)),
         (loc::t("YtStudioSubscribers28"), gained),
         (loc::t("SocialTotalViews"), yt_compact(data.total_views)),
-        (
-            loc::t("SocialVideos"),
-            telemetry::format_grouped_count(data.videos),
-        ),
+        (loc::t("SocialVideos"), yt_grouped(data.videos)),
     ]));
     if let Some(now) = &data.current {
         let prev = data.previous.as_ref();
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::Note(loc::t("YtStudioSummary28")));
         blocks.push(yt_trend_row(
+            0xE7B3,
             loc::t("YtStudioViews"),
             yt_compact(now.views),
             now.views as f64,
             prev.map(|p| p.views as f64),
         ));
         blocks.push(yt_trend_row(
+            0xE916,
             loc::t("YtStudioWatchHours"),
             yt_compact(now.watch_hours.round() as u64),
             now.watch_hours,
@@ -2795,6 +2814,7 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
         ));
         if let Some(revenue) = now.revenue {
             blocks.push(yt_trend_row(
+                0xE8C7,
                 loc::t("YtStudioRevenue"),
                 yt_money(revenue, &data.currency),
                 revenue,
@@ -2883,7 +2903,11 @@ fn push_kick_page(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
     blocks.push(FlyoutBlock::Hero {
         value: kick.display_name.clone(),
         caption: Some(status),
-        right_meta: Some("\u{E001}kick".to_owned()),
+        right_meta: Some(format!(
+            "\u{E001}kick\u{1F}{}\u{1F}{}",
+            kick.followers.map_or_else(|| "—".to_owned(), yt_compact),
+            loc::t("YtStudioKickFollowersTile")
+        )),
         centered: false,
         large: true,
     });
@@ -2891,7 +2915,7 @@ fn push_kick_page(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
     blocks.push(FlyoutBlock::MetricTiles(vec![
         (
             loc::t("YtStudioKickFollowersTile"),
-            kick.followers.map_or_else(|| "—".to_owned(), yt_compact),
+            kick.followers.map_or_else(|| "—".to_owned(), yt_grouped),
         ),
         (loc::t("YtStudioKickStreams28"), count.to_string()),
         (loc::t("YtStudioKickHours28"), format!("{hours:.1}")),
@@ -2903,7 +2927,7 @@ fn push_kick_page(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
         icon: None,
         label: loc::t("YtStudioKickVodViews28"),
         detail: None,
-        value: telemetry::format_grouped_count(views),
+        value: yt_grouped(views),
     });
     if kick.is_live {
         blocks.push(FlyoutBlock::Separator);
@@ -2976,13 +3000,9 @@ fn push_kick_vod_detail(blocks: &mut Vec<FlyoutBlock>, idx: usize, vod: &telemet
         (
             0xE716,
             loc::t("YtStudioKickViewers"),
-            telemetry::format_grouped_count(vod.viewers),
+            yt_grouped(vod.viewers),
         ),
-        (
-            0xE7B3,
-            loc::t("YtStudioViews"),
-            telemetry::format_grouped_count(vod.views),
-        ),
+        (0xE7B3, loc::t("YtStudioViews"), yt_grouped(vod.views)),
     ];
     if !vod.category.is_empty() {
         rows.push((0xE8EC, loc::t("YtStudioKickCategory"), vod.category.clone()));
