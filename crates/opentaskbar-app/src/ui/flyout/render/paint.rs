@@ -385,16 +385,52 @@ impl FlyoutState<'_> {
                         let brand_meta = right_meta
                             .as_deref()
                             .and_then(|m| m.strip_prefix('\u{E000}'));
-                        let right_limit = if brand_meta.is_some() {
-                            pad_f + content_wf - sf(96.0)
+                        // Sized to the brand text so "YouTube" is never cut short.
+                        let brand_pill_w = brand_meta.map(|brand| {
+                            (sf(8.0 + 17.0 + 5.0 + 10.0)
+                                + d2d.measure_text_width(
+                                    brand,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_BOLD,
+                                    true,
+                                ))
+                            .min(content_wf * 0.5)
+                        });
+                        let right_limit = if let Some(w) = brand_pill_w {
+                            pad_f + content_wf - w - sf(6.0)
                         } else if right_meta.is_some() {
                             pad_f + content_wf - sf(68.0)
                         } else {
                             pad_f + content_wf
                         };
+                        // The YT Studio brand hero leads with the channel picture.
+                        let mut value_left = pad_f;
+                        if brand_meta.is_some()
+                            && let Some(avatar) = crate::widgets::telemetry::yt_studio_cache()
+                                .lock()
+                                .ok()
+                                .and_then(|c| c.data.as_ref().and_then(|d| d.avatar.clone()))
+                        {
+                            let (w, h, bgra) = &*avatar;
+                            let side = val_h as f32;
+                            d2d.draw_premultiplied_bgra_bitmap(
+                                *w,
+                                *h,
+                                bgra,
+                                d2d_rect(pad_f, yf, pad_f + side, yf + side),
+                            );
+                            d2d.stroke_circle(
+                                pad_f + side * 0.5,
+                                yf + side * 0.5,
+                                side * 0.5,
+                                d2d_rgba((0xff, 0x00, 0x33), 0.55),
+                                sf(1.5),
+                            );
+                            value_left += side + sf(10.0);
+                        }
                         d2d.draw_text(
                             value,
-                            d2d_rect(pad_f, yf, right_limit, yf + val_h as f32),
+                            d2d_rect(value_left, yf, right_limit, yf + val_h as f32),
                             sf(pt),
                             DWRITE_FONT_WEIGHT_BOLD,
                             align,
@@ -402,7 +438,7 @@ impl FlyoutState<'_> {
                             true,
                         );
                         if let Some(brand) = brand_meta {
-                            let pill_w = sf(92.0).min(content_wf * 0.4);
+                            let pill_w = brand_pill_w.unwrap_or(sf(92.0));
                             let pill_h = sf(24.0);
                             let pl = pad_f + content_wf - pill_w;
                             let pt_y = yf + ((val_h as f32) - pill_h) * 0.5;
@@ -430,12 +466,7 @@ impl FlyoutState<'_> {
                             );
                             d2d.draw_text(
                                 brand,
-                                d2d_rect(
-                                    lx + lw + sf(5.0),
-                                    pt_y,
-                                    pl + pill_w - sf(4.0),
-                                    pt_y + pill_h,
-                                ),
+                                d2d_rect(lx + lw + sf(5.0), pt_y, pl + pill_w, pt_y + pill_h),
                                 sf(12.0),
                                 DWRITE_FONT_WEIGHT_BOLD,
                                 TextAlign::Left,

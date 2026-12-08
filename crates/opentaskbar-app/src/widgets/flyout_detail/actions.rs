@@ -1729,6 +1729,8 @@ impl WidgetRuntime {
             "yt_studio" => {
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));
+                super::spec::YT_STUDIO_EXPANDED
+                    .store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
                 let init = self.yt_studio_flyout(settings);
                 show_live!("yt_studio", init, |ev| match ev {
                     LiveEvent::Click(1) => {
@@ -1743,6 +1745,25 @@ impl WidgetRuntime {
                     LiveEvent::Click(2) => {
                         crate::dock::spawn_settings_for_widget("yt_studio");
                         LiveOutcome::Close
+                    }
+                    // Top content rows expand in place unless the user prefers links.
+                    LiveEvent::Click(id)
+                        if (super::spec::YT_STUDIO_TOP_ID..super::spec::YT_STUDIO_TOP_OPEN_ID)
+                            .contains(&id)
+                            && !crate::widgets::setting_bool(
+                                settings,
+                                telemetry::YT_STUDIO_OPEN_LINKS_SETTING,
+                                false,
+                            ) =>
+                    {
+                        let idx = (id - super::spec::YT_STUDIO_TOP_ID) as usize;
+                        let slot = &super::spec::YT_STUDIO_EXPANDED;
+                        let now = slot.load(std::sync::atomic::Ordering::Relaxed);
+                        slot.store(
+                            if now == idx { usize::MAX } else { idx },
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                        LiveOutcome::Update(self.yt_studio_flyout(settings))
                     }
                     LiveEvent::Click(id) => match self.yt_studio_link(id) {
                         Some(url) => {

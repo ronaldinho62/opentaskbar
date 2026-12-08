@@ -21,6 +21,8 @@ pub const YT_STUDIO_CLIENT_SECRET_KEY: &str = "ytstudio_client_secret";
 const YT_STUDIO_REFRESH_TOKEN_KEY: &str = "ytstudio_refresh_token";
 /// `settings.extra` key of the user's own Kick channel slug.
 pub const YT_STUDIO_KICK_SETTING: &str = "ytstudio_kick_channel";
+/// `settings.extra` key: top content rows open YouTube on click (else they expand).
+pub const YT_STUDIO_OPEN_LINKS_SETTING: &str = "ytstudio_open_links";
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_HOST: &str = "oauth2.googleapis.com";
@@ -41,12 +43,29 @@ pub struct YtStudioSummary {
     pub revenue: Option<f64>,
 }
 
-/// One of the most viewed videos of the recent window.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a top-content entry is: a regular upload or a channel post (which the Data
+/// API does not list, so it has no snippet).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum YtStudioContentKind {
+    #[default]
+    Video,
+    Post,
+}
+
+/// One of the most viewed items of the recent window, with its window metrics.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct YtStudioTopVideo {
     pub id: String,
     pub title: String,
+    pub kind: YtStudioContentKind,
+    /// Publish date as `YYYY-MM-DD`, when the Data API knows it.
+    pub published: Option<String>,
     pub views: u64,
+    pub likes: u64,
+    pub comments: u64,
+    pub watch_minutes: f64,
+    pub avg_view_secs: u64,
+    pub subscribers_gained: u64,
 }
 
 /// Everything the widget shows.
@@ -65,6 +84,10 @@ pub struct YtStudioData {
     /// Hours the `top` list covers (48 normally, longer while Analytics lags).
     pub top_window_hours: u16,
     pub kick: Option<KickChannelStatus>,
+    /// Channel picture URL from the Data API snippet.
+    pub avatar_url: String,
+    /// Channel picture cut to a circle, premultiplied BGRA.
+    pub avatar: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +424,14 @@ pub fn parse_yt_studio_channel(json: &Value) -> Option<YtStudioData> {
         subscribers: number(stats.get("subscriberCount")).unwrap_or(0.0) as u64,
         total_views: number(stats.get("viewCount")).unwrap_or(0.0) as u64,
         videos: number(stats.get("videoCount")).unwrap_or(0.0) as u64,
+        avatar_url: ["medium", "default"]
+            .iter()
+            .find_map(|size| {
+                item.pointer(&format!("/snippet/thumbnails/{size}/url"))?
+                    .as_str()
+            })
+            .unwrap_or_default()
+            .to_owned(),
         ..YtStudioData::default()
     })
 }
@@ -441,15 +472,52 @@ pub fn parse_yt_studio_summary(json: &Value) -> Option<YtStudioSummary> {
     })
 }
 
-/// `(video id, views)` rows of a `dimensions=video` report.
-pub fn parse_yt_studio_top(json: &Value) -> Vec<(String, u64)> {
+/// Rows of a `dimensions=video` report; titles are filled in later.
+pub fn parse_yt_studio_top(json: &Value) -> Vec<YtStudioTopVideo> {
     report_rows(json)
         .iter()
         .filter_map(|row| {
             let id = row.get("video")?.as_str()?.to_owned();
-            Some((id, number(row.get("views")).unwrap_or(0.0) as u64))
+            let get = |k: &str| number(row.get(k)).unwrap_or(0.0);
+            Some(YtStudioTopVideo {
+                title: id.clone(),
+                id,
+                views: get("views") as u64,
+                likes: get("likes") as u64,
+                comments: get("comments") as u64,
+                watch_minutes: get("estimatedMinutesWatched"),
+                avg_view_secs: get("averageViewDuration") as u64,
+                subscribers_gained: get("subscribersGained") as u64,
+                ..YtStudioTopVideo::default()
+            })
         })
         .collect()
+}
+
+/// First non-empty line of a title (post texts run over several lines).
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Public oEmbed title of an item the Data API does not list (a channel post).
+fn oembed_title(id: &str) -> Option<String> {
+    let (status, body, _) = winhttp_json(
+        "GET",
+        "www.youtube.com",
+        &format!("/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{id}&format=json"),
+        &[("Accept", "application/json")],
+        None,
+    )?;
+    if !(200..=299).contains(&status) {
+        return None;
+    }
+    let json: Value = serde_json::from_str(&body).ok()?;
+    let title = first_line(json.get("title")?.as_str()?);
+    (!title.is_empty()).then_some(title)
 }
 
 fn civil(days: i64) -> String {
@@ -526,41 +594,91 @@ fn top_videos(token: &str, today: i64) -> Result<(Vec<YtStudioTopVideo>, u16), Y
             &report_path(
                 today - days,
                 today,
-                "dimensions=video&metrics=views&sort=-views&maxResults=3",
+                "dimensions=video&metrics=views%2Clikes%2Ccomments%2CestimatedMinutesWatched%2CaverageViewDuration%2CsubscribersGained&sort=-views&maxResults=3",
             ),
             token,
         )?;
-        let rows = parse_yt_studio_top(&json);
+        let mut rows = parse_yt_studio_top(&json);
         if rows.is_empty() {
             continue;
         }
-        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
-        let titles = google_get(
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        let snippets = google_get(
             YOUTUBE_API_HOST,
             &format!("/youtube/v3/videos?part=snippet&id={}", ids.join("%2C")),
             token,
         )?;
-        let title_of = |id: &str| {
-            titles
-                .get("items")?
-                .as_array()?
-                .iter()
-                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?
-                .pointer("/snippet/title")?
-                .as_str()
-                .map(str::to_owned)
-        };
-        let top = rows
-            .iter()
-            .map(|(id, views)| YtStudioTopVideo {
-                title: title_of(id).unwrap_or_else(|| id.clone()),
-                id: id.clone(),
-                views: *views,
-            })
-            .collect();
-        return Ok((top, hours));
+        for row in &mut rows {
+            let snippet = snippets
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(&row.id))
+                })
+                .and_then(|item| item.get("snippet"));
+            if let Some(snippet) = snippet {
+                if let Some(title) = snippet.get("title").and_then(Value::as_str) {
+                    row.title = first_line(title);
+                }
+                row.published = snippet
+                    .get("publishedAt")
+                    .and_then(Value::as_str)
+                    .and_then(|at| at.get(..10))
+                    .map(str::to_owned);
+            } else {
+                row.kind = YtStudioContentKind::Post;
+                if let Some(title) = oembed_title(&row.id) {
+                    row.title = title;
+                }
+            }
+        }
+        return Ok((rows, hours));
     }
     Ok((Vec::new(), 48))
+}
+
+/// Edge of the decoded channel picture, in pixels.
+const AVATAR_PX: u32 = 112;
+
+/// Downloads the channel picture and cuts it to an anti-aliased circle.
+fn fetch_avatar(url: &str) -> Option<std::sync::Arc<(u32, u32, Vec<u8>)>> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let mut cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
+    cfg.port = HTTPS_PORT;
+    cfg.follow_redirects = true;
+    cfg.max_response_bytes = Some(2 * 1024 * 1024);
+    let mut bytes = Vec::new();
+    let (status, _) =
+        opentaskbar_platform::http::request_with_meta(&cfg, host, path, "GET", false, |chunk| {
+            bytes.extend_from_slice(chunk);
+            true
+        })?;
+    if !(200..=299).contains(&status) {
+        return None;
+    }
+    let img = image::load_from_memory(&bytes).ok()?;
+    let mut img = image::imageops::resize(
+        &img.to_rgba8(),
+        AVATAR_PX,
+        AVATAR_PX,
+        image::imageops::FilterType::Triangle,
+    );
+    circle_mask(&mut img);
+    Some(crate::artwork::rgba_to_premultiplied_bgra(img))
+}
+
+/// Clears everything outside the inscribed circle, with a one-pixel soft edge.
+fn circle_mask(img: &mut image::RgbaImage) {
+    let r = img.width().min(img.height()) as f32 / 2.0;
+    let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+        let cover = (r - d + 0.5).clamp(0.0, 1.0);
+        px.0[3] = (f32::from(px.0[3]) * cover).round() as u8;
+    }
 }
 
 fn fetch_yt_studio(kick_slug: &str) -> Result<YtStudioData, YtStudioError> {
@@ -580,6 +698,17 @@ fn fetch_yt_studio(kick_slug: &str) -> Result<YtStudioData, YtStudioError> {
     data.top = top;
     data.top_window_hours = hours;
     data.kick = normalize_kick_channel(kick_slug).and_then(|slug| fetch_kick_channel_status(&slug));
+    // The picture rarely changes: reuse the decoded one while its URL stays the same.
+    let cached = yt_studio_cache().lock().ok().and_then(|cache| {
+        cache
+            .data
+            .as_ref()
+            .map(|d| (d.avatar_url.clone(), d.avatar.clone()))
+    });
+    data.avatar = match cached {
+        Some((url, Some(avatar))) if url == data.avatar_url => Some(avatar),
+        _ => fetch_avatar(&data.avatar_url),
+    };
     Ok(data)
 }
 
@@ -673,6 +802,14 @@ mod tests {
     }
 
     #[test]
+    fn the_avatar_mask_keeps_the_center_and_clears_the_corners() {
+        let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        circle_mask(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0[3], 0);
+        assert_eq!(img.get_pixel(4, 4).0[3], 255);
+    }
+
+    #[test]
     fn parses_reports() {
         let json: Value = serde_json::from_str(
             r#"{"columnHeaders":[{"name":"views"},{"name":"estimatedMinutesWatched"},{"name":"subscribersGained"},{"name":"subscribersLost"}],"rows":[[2300000,6276000,1500,200]]}"#,
@@ -693,9 +830,21 @@ mod tests {
             r#"{"columnHeaders":[{"name":"video"},{"name":"views"}],"rows":[["abc",4100],["def",2300]]}"#,
         )
         .unwrap();
+        let rows = parse_yt_studio_top(&top);
         assert_eq!(
-            parse_yt_studio_top(&top),
-            vec![("abc".to_owned(), 4_100), ("def".to_owned(), 2_300)]
+            rows.iter()
+                .map(|r| (r.id.as_str(), r.views))
+                .collect::<Vec<_>>(),
+            vec![("abc", 4_100), ("def", 2_300)]
+        );
+        assert_eq!(
+            first_line(
+                "
+ GTA Online 
+
+more"
+            ),
+            "GTA Online"
         );
     }
 }

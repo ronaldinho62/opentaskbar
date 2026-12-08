@@ -190,6 +190,24 @@ impl SettingsView {
             ));
         }
 
+        // Top content rows: open YouTube, or expand their details in the flyout.
+        rows.push(
+            setting_row_desc(
+                t,
+                Some("\u{E71B}"),
+                loc::t("YtStudioOpenLinks"),
+                loc::t("YtStudioOpenLinksDesc"),
+                self.extra_bool_switch(
+                    "sw-ytstudio-open-links",
+                    t,
+                    telemetry::YT_STUDIO_OPEN_LINKS_SETTING,
+                    false,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        );
+
         // Optional own Kick channel.
         let kick_now = crate::widgets::yt_studio_kick_slug(&self.settings);
         let kick_placeholder = if kick_now.is_empty() {

@@ -593,7 +593,10 @@ impl WidgetRuntime {
             },
         ));
         FlyoutSpec {
-            atmosphere: None,
+            // A soft YouTube-red wash over the header.
+            atmosphere: Some(SurfaceAtmosphere::MediaCover {
+                rgb: (0xC8, 0x1E, 0x2A),
+            }),
             title,
             subtitle: None,
             width_dips: 340.0,
@@ -612,6 +615,10 @@ impl WidgetRuntime {
             YT_STUDIO_KICK_ID => data
                 .kick
                 .map(|kick| format!("https://kick.com/{}", kick.slug)),
+            _ if id >= YT_STUDIO_TOP_OPEN_ID => {
+                let video = data.top.get((id - YT_STUDIO_TOP_OPEN_ID) as usize)?;
+                Some(format!("https://www.youtube.com/watch?v={}", video.id))
+            }
             _ if id >= YT_STUDIO_TOP_ID => {
                 let video = data.top.get((id - YT_STUDIO_TOP_ID) as usize)?;
                 Some(format!("https://www.youtube.com/watch?v={}", video.id))
@@ -2431,25 +2438,142 @@ fn cpu_temperature_tone(celsius: u32) -> BarTone {
 pub(crate) const YT_STUDIO_OPEN_ID: u32 = 3;
 pub(crate) const YT_STUDIO_KICK_ID: u32 = 4;
 pub(crate) const YT_STUDIO_TOP_ID: u32 = 10;
+/// "Open on YouTube" row under an expanded top content entry (`+ index`).
+pub(crate) const YT_STUDIO_TOP_OPEN_ID: u32 = 20;
+/// Index of the expanded top content row, `usize::MAX` when none is.
+pub(crate) static YT_STUDIO_EXPANDED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
 
 /// Compact count in the UI language (`2,3 Mn` in Turkish, `2.3M` in English).
 fn yt_compact(n: u64) -> String {
+    // "120 B" -> "120B": the hero and badges read as one token.
     crate::widgets::finance::format_money_compact(n as f64, "")
         .trim_start_matches('$')
-        .to_owned()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{202F}'))
+        .collect()
 }
 
 fn yt_money(value: f64, currency: &str) -> String {
     crate::widgets::finance::format_money_exact(value, currency)
 }
 
-/// "▲" / "▼" against the previous 28 days.
-fn yt_trend(current: f64, previous: Option<f64>) -> &'static str {
-    match previous {
-        Some(prev) if current > prev => " ▲",
-        Some(prev) if current < prev => " ▼",
-        _ => "",
+/// A 28-day summary row: a green up / red down arrow and the change against the
+/// previous 28 days, so the arrow never reads as a warning sign.
+fn yt_trend_row(label: String, value: String, current: f64, previous: Option<f64>) -> FlyoutBlock {
+    let (glyph, color, detail) = match previous {
+        Some(prev) if prev > 0.0 => {
+            let pct = ((current - prev) / prev * 100.0).round() as i64;
+            let (sign, glyph, color) = match pct.signum() {
+                1 => ("+", 0xE74A, (0x22, 0xC5, 0x5E)),
+                -1 => ("−", 0xE74B, (0xEF, 0x44, 0x44)),
+                _ => ("", 0xE738, (0x9C, 0xA3, 0xAF)),
+            };
+            let text = loc::t_fmt(
+                "YtStudioVsPrev",
+                &[&format!(
+                    "{sign}{}",
+                    loc::t_fmt("Percent", &[&pct.unsigned_abs().to_string()])
+                )],
+            );
+            (glyph, color, Some(text))
+        }
+        _ => (0xE738, (0x9C, 0xA3, 0xAF), None),
+    };
+    FlyoutBlock::GlyphStatRow {
+        glyph,
+        glyph_color: color,
+        icon: None,
+        label,
+        detail,
+        value,
     }
+}
+
+/// `m:ss` (or `h:mm:ss`) of a view duration.
+fn yt_duration(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Window metrics of an expanded top content row.
+fn push_yt_top_detail(
+    blocks: &mut Vec<FlyoutBlock>,
+    idx: usize,
+    video: &telemetry::YtStudioTopVideo,
+) {
+    let mut rows: Vec<(u16, String, String)> = Vec::new();
+    if let Some(date) = video.published.as_deref() {
+        let parts: Vec<&str> = date.split('-').collect();
+        if let [y, m, d] = parts.as_slice()
+            && let (Ok(y), Ok(m), Ok(d)) = (y.parse(), m.parse(), d.parse())
+        {
+            rows.push((
+                0xE787,
+                loc::t("YtStudioPublished"),
+                telemetry::format_date_parts(
+                    y,
+                    m,
+                    d,
+                    opentaskbar_core::settings::ClockDateFormat::System,
+                ),
+            ));
+        }
+    }
+    rows.push((
+        0xE7B3,
+        loc::t("YtStudioViews"),
+        telemetry::format_grouped_count(video.views),
+    ));
+    rows.push((
+        0xE8E1,
+        loc::t("YtStudioLikes"),
+        telemetry::format_grouped_count(video.likes),
+    ));
+    rows.push((
+        0xE8BD,
+        loc::t("YtStudioComments"),
+        telemetry::format_grouped_count(video.comments),
+    ));
+    if video.kind == telemetry::YtStudioContentKind::Video {
+        rows.push((
+            0xE916,
+            loc::t("YtStudioWatchHours"),
+            format!("{:.1}", video.watch_minutes / 60.0),
+        ));
+        rows.push((
+            0xE823,
+            loc::t("YtStudioAvgView"),
+            yt_duration(video.avg_view_secs),
+        ));
+    }
+    rows.push((
+        0xE8FA,
+        loc::t("YtStudioSubsGained"),
+        telemetry::format_grouped_count(video.subscribers_gained),
+    ));
+    for (glyph, label, value) in rows {
+        blocks.push(FlyoutBlock::GlyphStatRow {
+            glyph,
+            glyph_color: (0xF0, 0x3E, 0x3E),
+            icon: None,
+            label,
+            detail: None,
+            value,
+        });
+    }
+    blocks.push(FlyoutBlock::GlyphActionRow {
+        id: YT_STUDIO_TOP_OPEN_ID + idx as u32,
+        glyph: 0xE8A7,
+        glyph_color: (0xF0, 0x3E, 0x3E),
+        title: loc::t("YtStudioOpenOnYouTube"),
+        subtitle: None,
+        badge: None,
+    });
 }
 
 fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData) {
@@ -2482,31 +2606,25 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
         let prev = data.previous.as_ref();
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::Note(loc::t("YtStudioSummary28")));
-        blocks.push(FlyoutBlock::StatRow {
-            label: loc::t("YtStudioViews"),
-            value: format!(
-                "{}{}",
-                yt_compact(now.views),
-                yt_trend(now.views as f64, prev.map(|p| p.views as f64))
-            ),
-        });
-        blocks.push(FlyoutBlock::StatRow {
-            label: loc::t("YtStudioWatchHours"),
-            value: format!(
-                "{}{}",
-                yt_compact(now.watch_hours.round() as u64),
-                yt_trend(now.watch_hours, prev.map(|p| p.watch_hours))
-            ),
-        });
+        blocks.push(yt_trend_row(
+            loc::t("YtStudioViews"),
+            yt_compact(now.views),
+            now.views as f64,
+            prev.map(|p| p.views as f64),
+        ));
+        blocks.push(yt_trend_row(
+            loc::t("YtStudioWatchHours"),
+            yt_compact(now.watch_hours.round() as u64),
+            now.watch_hours,
+            prev.map(|p| p.watch_hours),
+        ));
         if let Some(revenue) = now.revenue {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("YtStudioRevenue"),
-                value: format!(
-                    "{}{}",
-                    yt_money(revenue, &data.currency),
-                    yt_trend(revenue, prev.and_then(|p| p.revenue))
-                ),
-            });
+            blocks.push(yt_trend_row(
+                loc::t("YtStudioRevenue"),
+                yt_money(revenue, &data.currency),
+                revenue,
+                prev.and_then(|p| p.revenue),
+            ));
         }
     }
     if !data.top.is_empty() {
@@ -2523,15 +2641,20 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
             "{} · {window}",
             loc::t("YtStudioTopContent")
         )));
+        let expanded = YT_STUDIO_EXPANDED.load(std::sync::atomic::Ordering::Relaxed);
         for (idx, video) in data.top.iter().enumerate() {
+            let post = video.kind == telemetry::YtStudioContentKind::Post;
             blocks.push(FlyoutBlock::GlyphActionRow {
                 id: YT_STUDIO_TOP_ID + idx as u32,
-                glyph: 0xE714,
+                glyph: if post { 0xE8BD } else { 0xE714 },
                 glyph_color: (0xF0, 0x3E, 0x3E),
                 title: video.title.clone(),
-                subtitle: None,
+                subtitle: post.then(|| loc::t("YtStudioPost")),
                 badge: Some(yt_compact(video.views)),
             });
+            if expanded == idx {
+                push_yt_top_detail(blocks, idx, video);
+            }
         }
     }
     if let Some(kick) = &data.kick {
