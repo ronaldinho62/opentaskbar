@@ -700,3 +700,23 @@ fn a_weather_place_changes_the_request_key_of_its_city() {
     // No city means no request at all, whatever the place.
     assert_eq!(weather_request_key("", Some(&place)), "");
 }
+
+#[test]
+fn a_district_request_is_tracked_under_its_own_key() {
+    // Regression: the worker compared its reply against the bare city label while
+    // the cache held the district key, so every district forecast was dropped.
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+    let place = opentaskbar_core::settings::WeatherPlace {
+        name: "Gürpınar".to_owned(),
+        latitude: 40.992,
+        longitude: 28.603,
+    };
+    refresh_weather_with_spawner(&cache, "İstanbul, Turkey", Some(&place), false, |_, _| {
+        Ok(())
+    });
+    let mut g = cache.lock().unwrap();
+    let key = weather_request_key("İstanbul, Turkey", Some(&place));
+    assert_eq!(g.requested_city, key);
+    assert!(!is_current_weather_request(&mut g, "İstanbul, Turkey"));
+    assert!(is_current_weather_request(&mut g, &key));
+}

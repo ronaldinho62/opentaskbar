@@ -507,8 +507,11 @@ pub(crate) fn refresh_weather_with_spawner<S>(
         }
         return;
     }
+    // The worker checks its answer against this same key, so a reply for the
+    // city centre never lands on a district request (or the other way round).
+    let request_key = weather_request_key(city, place);
     let should = if let Ok(mut g) = cache.lock() {
-        let changed = set_requested_city(&mut g, &weather_request_key(city, place));
+        let changed = set_requested_city(&mut g, &request_key);
         let stale = g.last_fetch.is_none_or(|t| t.elapsed().as_secs() >= 1800);
         if !g.loading && (force || stale || changed) {
             g.loading = true;
@@ -654,7 +657,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
 
             if let Ok(mut g) = worker_cache.lock() {
                 // A cleared location or released widget must not receive an old response.
-                if !is_current_weather_request(&mut g, &city_owned) {
+                if !is_current_weather_request(&mut g, &request_key) {
                     return;
                 }
                 g.loading = false;
