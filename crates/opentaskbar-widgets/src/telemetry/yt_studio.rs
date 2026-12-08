@@ -56,12 +56,20 @@ pub enum YtStudioContentType {
 impl YtStudioContentType {
     pub const ALL: [Self; 3] = [Self::Shorts, Self::Video, Self::Live];
 
+    /// The documentation spells values `VIDEO_ON_DEMAND`; reports answer
+    /// `videoOnDemand`. Both forms match.
     #[must_use]
     pub fn from_api(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "VIDEO_ON_DEMAND" => Some(Self::Video),
-            "SHORTS" => Some(Self::Shorts),
-            "LIVE_STREAM" => Some(Self::Live),
+        let key: String = value
+            .trim()
+            .chars()
+            .filter(|c| *c != '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match key.as_str() {
+            "videoondemand" => Some(Self::Video),
+            "shorts" => Some(Self::Shorts),
+            "livestream" => Some(Self::Live),
             _ => None,
         }
     }
@@ -990,7 +998,7 @@ mod tests {
 
         let types: Value = serde_json::from_str(
             r#"{"columnHeaders":[{"name":"creatorContentType"},{"name":"views"},{"name":"estimatedMinutesWatched"}],
-                "rows":[["VIDEO_ON_DEMAND",4100,900],["SHORTS",9000,300],["UNSPECIFIED",50,0],["STORY",20,0]]}"#,
+                "rows":[["videoOnDemand",4100,900],["shorts",9000,300],["LIVE_STREAM",30,5],["unspecified",50,0],["story",20,0]]}"#,
         )
         .unwrap();
         let rows = parse_yt_studio_types(&types);
@@ -999,7 +1007,7 @@ mod tests {
             vec![
                 (YtStudioContentType::Shorts, 9_000),
                 (YtStudioContentType::Video, 4_100),
-                (YtStudioContentType::Live, 0),
+                (YtStudioContentType::Live, 30),
             ]
         );
     }
