@@ -1222,6 +1222,40 @@ pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
     }
 }
 
+/// Narrowest full Prayer chip: below this the chip paints its compact one-line layout.
+pub const PRAYER_FULL_MIN_WIDTH_DIPS: f32 = 120.0;
+
+/// Prayer chip width fitted to the longest text it can show in the current language
+/// and clock format: every prayer name with a time on the first line, the longest
+/// countdown on the second. It only changes with the language or settings, never
+/// from minute to minute, and never exceeds [`prayer_width_dips_for`].
+pub fn prayer_fitted_width_dips(settings: &DockSettings, compact: bool, hours: bool) -> f32 {
+    use super::telemetry::{PrayerPeriod, format_prayer_time, prayer_remaining_text};
+    use crate::ui::menu::estimate_text_width_dips;
+    let cap = prayer_width_dips_for(compact, hours);
+    if compact {
+        return cap;
+    }
+    // Leading crescent pocket, the chip's right padding, and room for the bolder face.
+    const TEXT_LEFT: f32 = 28.0;
+    const TEXT_RIGHT: f32 = 12.0;
+    const SEMIBOLD: f32 = 1.08;
+    let time = format_prayer_time(22 * 60 + 58, 0, settings.clock_24_hour);
+    let primary = PrayerPeriod::ALL
+        .iter()
+        .map(|period| {
+            estimate_text_width_dips(&format!("{} · {time}", period.localized()), 11.0) * SEMIBOLD
+        })
+        .fold(0.0_f32, f32::max);
+    let countdown = estimate_text_width_dips(&prayer_remaining_text(settings, 23 * 60 + 59), 10.0);
+    (TEXT_LEFT + primary.max(countdown) + TEXT_RIGHT)
+        .ceil()
+        .clamp(
+            PRAYER_FULL_MIN_WIDTH_DIPS,
+            cap.max(PRAYER_FULL_MIN_WIDTH_DIPS),
+        )
+}
+
 /// Dynamic Calendar chip width (`156` full two-line layout, `104` compact single line).
 pub fn calendar_width_dips(compact: bool) -> f32 {
     if compact { 104.0 } else { 156.0 }

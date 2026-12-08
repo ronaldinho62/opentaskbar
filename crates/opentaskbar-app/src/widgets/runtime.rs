@@ -1156,7 +1156,7 @@ impl WidgetRuntime {
             || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                 == WidgetDensityMode::Compact;
         let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
-        self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
+        self.prayer_width = prayer_fitted_width_dips(settings, prayer_compact, prayer_hours);
         self.brightness_width = brightness_width_dips(settings.brightness_show_percent());
         self.privacy_width = privacy_width_dips(privacy_compact(settings));
         let netspeed_is_compact = netspeed_compact(settings);
@@ -1777,7 +1777,7 @@ impl WidgetRuntime {
                         == WidgetDensityMode::Compact;
                 let hours =
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
-                prayer_width_dips_for(compact, hours)
+                prayer_fitted_width_dips(settings, compact, hours)
             }
             "calendar" => {
                 let compact =

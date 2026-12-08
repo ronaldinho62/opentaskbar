@@ -35,7 +35,7 @@ fn preview_width_for_spec(
                 widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
                 false,
             );
-            widgets::prayer_width_dips_for(compact, hours)
+            widgets::prayer_fitted_width_dips(settings, compact, hours)
         }
         WidgetChipSpec::Calendar { .. } => {
             let compact =

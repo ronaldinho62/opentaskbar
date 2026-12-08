@@ -294,3 +294,18 @@ fn netspeed_compact_uses_one_decision_for_switch_and_density() {
     assert!(netspeed_compact(&settings));
     assert!(netspeed_width_dips(netspeed_compact(&settings)) < 110.0);
 }
+
+#[test]
+fn prayer_chip_fits_its_longest_text_within_the_old_widths() {
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.extra.insert(
+        crate::widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    let fitted = prayer_fitted_width_dips(&settings, false, true);
+    assert!((PRAYER_FULL_MIN_WIDTH_DIPS..=prayer_width_dips_for(false, true)).contains(&fitted));
+    // Compact keeps its single-line width.
+    assert_eq!(prayer_fitted_width_dips(&settings, true, true), 90.0);
+    // Stable: the same settings always give the same width.
+    assert_eq!(fitted, prayer_fitted_width_dips(&settings, false, true));
+}
