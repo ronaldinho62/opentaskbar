@@ -1464,8 +1464,8 @@ impl DockState {
                 .tooltip_cache
                 .as_ref()
                 .is_none_or(|c| c.text != text.as_ref());
-            if needs_redraw
-                && let Ok((surf, w_dips, h_dips)) = self.dcomp.create_tooltip_surface(
+            if needs_redraw {
+                match self.dcomp.create_tooltip_surface(
                     text.as_ref(),
                     dpi,
                     self.is_dark,
@@ -1475,14 +1475,26 @@ impl DockState {
                         .and_then(design::parse_hex_rgb)
                         .unwrap_or(design::palette(self.is_dark).border_rgb),
                     self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
-                )
-            {
-                self.tooltip_node.set_content(Some(&surf));
-                self.tooltip_cache = Some(TooltipCache {
-                    text: text.into_owned(),
-                    width_dips: w_dips,
-                    height_dips: h_dips,
-                });
+                ) {
+                    Ok((surf, w_dips, h_dips)) => {
+                        self.tooltip_node.set_content(Some(&surf));
+                        self.tooltip_cache = Some(TooltipCache {
+                            text: text.into_owned(),
+                            width_dips: w_dips,
+                            height_dips: h_dips,
+                        });
+                    }
+                    Err(error) => {
+                        // Never move the previous label over the newly hovered item:
+                        // it would describe a different widget.
+                        opentaskbar_core::log::warn(format!(
+                            "Dock tooltip surface could not be drawn: {error}"
+                        ));
+                        self.tooltip_cache = None;
+                        self.tooltip_node.set_content(None);
+                        self.tooltip_node.hide();
+                    }
+                }
             }
             if let Some(ref tc) = self.tooltip_cache {
                 let tx = (center_x - tc.width_dips * 0.5)
