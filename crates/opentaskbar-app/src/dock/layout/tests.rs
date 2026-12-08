@@ -2664,14 +2664,16 @@ fn urgent_window_snapshots_force_a_fresh_pass() {
 #[test]
 fn quick_settings_chip_width_fits_the_chosen_controls() {
     let trio = quick_chip_items_from_mask(QUICK_CHIP_DEFAULT_MASK);
-    assert!((quick_settings_chip_width(&trio) - 216.0).abs() < 0.01);
     let one = &trio[..1];
     let two = &trio[..2];
     assert!(quick_settings_chip_width(one) < quick_settings_chip_width(two));
     assert!(quick_settings_chip_width(two) < quick_settings_chip_width(&trio));
-    // The group stays centred with the same margin on both sides.
-    let width = quick_settings_chip_width(one);
-    let geometry = quick_settings_geometry(one, width);
-    let right = width - (geometry.start + geometry.total);
-    assert!((geometry.start - right).abs() < 0.01);
+    // The group's container (the group plus its padding) fills the chip edge to edge.
+    for items in [one, two, &trio[..]] {
+        let width = quick_settings_chip_width(items);
+        let geometry = quick_settings_geometry(items, width);
+        assert!((geometry.start - QUICK_SETTINGS_PAD).abs() < 0.01);
+        let right = width - (geometry.start + geometry.total);
+        assert!((right - QUICK_SETTINGS_PAD).abs() < 0.01);
+    }
 }

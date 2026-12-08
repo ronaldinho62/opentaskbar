@@ -834,7 +834,7 @@ pub fn quick_settings_geometry(items: &[QuickChipItem], width: f32) -> QuickChip
     let total = widths.iter().map(|(icon, chev)| icon + chev).sum::<f32>()
         + QUICK_SETTINGS_GAP * widths.len() as f32
         + QUICK_SETTINGS_PANEL_WIDTH;
-    let start = ((w - total) * 0.5).max(4.0 + QUICK_SETTINGS_PAD);
+    let start = ((w - total) * 0.5).max(QUICK_SETTINGS_PAD);
     let mut left = start;
     let slots = widths
         .into_iter()
@@ -852,13 +852,11 @@ pub fn quick_settings_geometry(items: &[QuickChipItem], width: f32) -> QuickChip
     }
 }
 
-/// Chip width that fits `items`: the control group plus the same side margin the
-/// default trio has in the catalog width (216 DIPs), so one or two chosen
-/// controls do not leave empty space at the chip's ends.
+/// Chip width that fits `items` exactly: the control group's container reaches
+/// the chip's edges, so no empty space is left at either end.
 #[must_use]
 pub fn quick_settings_chip_width(items: &[QuickChipItem]) -> f32 {
-    const SIDE_MARGIN: f32 = 13.0;
-    quick_settings_geometry(items, 1.0).total + SIDE_MARGIN * 2.0
+    quick_settings_geometry(items, 1.0).total + QUICK_SETTINGS_PAD * 2.0
 }
 
 /// Zone under `rel_x` for the controls currently on the chip.
