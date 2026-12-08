@@ -108,7 +108,7 @@ fn paint_precipitation_at(
                     * (5.0 + 5.0 * depth)
                     * dpi;
                 let x = unit_hash(i, 1) * width + sway;
-                let alpha = 0.28 + 0.42 * depth;
+                let alpha = 0.12 + 0.22 * depth;
                 d2d.fill_circle(x, y, radius, d2d_rgba(color, alpha));
             }
         }
@@ -123,11 +123,13 @@ fn paint_precipitation_at(
             for i in 0..drops {
                 let depth = unit_hash(i, 3);
                 let length = (8.0 + 8.0 * depth) * dpi;
-                let speed = (250.0 + 140.0 * depth) * dpi * if storm { 1.25 } else { 1.0 };
+                let speed = (70.0 + 40.0 * depth) * dpi * if storm { 1.4 } else { 1.0 };
                 let span = height + length * 2.0;
                 let y = (unit_hash(i, 2) * span + t * speed) % span - length;
                 let slant = length * if storm { 0.32 } else { 0.18 };
-                let x = unit_hash(i, 1) * (width + slant) + (t * speed * 0.18) % (slant + 1.0);
+                // Each drop travels along its own slant, so it never jumps sideways.
+                let drift = slant / length;
+                let x = unit_hash(i, 1) * (width + span * drift) - (y + length) * drift + slant;
                 let alpha = 0.18 + 0.27 * depth;
                 d2d.draw_line(
                     x,
