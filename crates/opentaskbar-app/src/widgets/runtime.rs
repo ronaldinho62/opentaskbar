@@ -1801,6 +1801,9 @@ impl WidgetRuntime {
             "storage" => self.storage_width,
             "bluetoothbattery" => self.bt_width,
             "brightness" => self.brightness_width,
+            "quicksettings" => crate::dock::layout::quick_settings_chip_width(
+                &crate::dock::layout::quick_chip_items(),
+            ),
             _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
         }
     }
@@ -1832,6 +1835,9 @@ impl WidgetRuntime {
             "privacy" => privacy_width_dips(privacy_compact(settings)),
             "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
+            "quicksettings" => {
+                crate::dock::layout::quick_settings_chip_width(&quick_settings_chip_items(settings))
+            }
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => {
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);

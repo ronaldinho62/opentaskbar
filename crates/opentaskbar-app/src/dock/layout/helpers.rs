@@ -852,6 +852,15 @@ pub fn quick_settings_geometry(items: &[QuickChipItem], width: f32) -> QuickChip
     }
 }
 
+/// Chip width that fits `items`: the control group plus the same side margin the
+/// default trio has in the catalog width (216 DIPs), so one or two chosen
+/// controls do not leave empty space at the chip's ends.
+#[must_use]
+pub fn quick_settings_chip_width(items: &[QuickChipItem]) -> f32 {
+    const SIDE_MARGIN: f32 = 13.0;
+    quick_settings_geometry(items, 1.0).total + SIDE_MARGIN * 2.0
+}
+
 /// Zone under `rel_x` for the controls currently on the chip.
 #[must_use]
 pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
