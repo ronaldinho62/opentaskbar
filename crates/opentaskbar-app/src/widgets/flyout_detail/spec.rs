@@ -405,7 +405,8 @@ impl WidgetRuntime {
                     loc::t("PrayerNext"),
                     moment.next.localized()
                 )),
-                right_meta: Some(telemetry::prayer_remaining_text(
+                // The hero pill is narrow: "3h 21m" fits where "3h 21m left" was cut off.
+                right_meta: Some(telemetry::prayer_remaining_short_text(
                     settings,
                     moment.remaining_min,
                 )),
@@ -1456,8 +1457,13 @@ impl WidgetRuntime {
                 "StatsTopProcessesEmpty"
             })));
         } else {
+            // The list ranks processes by memory, so the heading says which measure.
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("StatsTopProcesses"),
+                label: format!(
+                    "{} ({})",
+                    loc::t("StatsTopProcesses"),
+                    loc::t("StatsRamShort")
+                ),
                 value: String::new(),
             });
             for (name, icon, bytes) in top {
