@@ -161,7 +161,7 @@ fn dynamic_width_helpers_adapt_to_settings_and_counts() {
     assert!(clock_width_dips(&s) <= 122.0);
     assert_eq!(weather_width_dips(false), 196.0);
     assert_eq!(weather_width_dips(true), 84.0);
-    assert_eq!(prayer_width_dips(false), 152.0);
+    assert_eq!(prayer_width_dips(false), 134.0);
     assert_eq!(prayer_width_dips(true), 90.0);
     // The full chip keeps the sparkline lanes (painted from 110 DIPs up); compact drops them.
     assert_eq!(
@@ -202,8 +202,8 @@ fn social_youtube_descriptor_lives_under_productivity_with_flyout_and_inline_set
 
 #[test]
 fn prayer_width_grows_for_the_hours_countdown() {
-    assert_eq!(prayer_width_dips_for(false, false), 152.0);
-    assert_eq!(prayer_width_dips_for(false, true), 176.0);
+    assert_eq!(prayer_width_dips_for(false, false), 134.0);
+    assert_eq!(prayer_width_dips_for(false, true), 158.0);
     // Compact keeps its single-line width even in hours mode.
     assert_eq!(prayer_width_dips_for(true, true), 90.0);
 }

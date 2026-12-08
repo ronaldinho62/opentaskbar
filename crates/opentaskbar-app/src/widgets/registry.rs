@@ -1205,19 +1205,20 @@ pub fn brightness_width_dips(show_percent: bool) -> f32 {
     if show_percent { 84.0 } else { 48.0 }
 }
 
-/// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).
+/// Dynamic Prayer chip width (`134` full two-line layout, `90` compact single time line).
 pub fn prayer_width_dips(compact: bool) -> f32 {
     prayer_width_dips_for(compact, false)
 }
 
 /// Prayer chip width; the localized hours+minutes countdown needs extra room.
+/// No trailing sky motif, so the text runs to the chip's right padding.
 pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
     if compact {
         90.0
     } else if hours {
-        176.0
+        158.0
     } else {
-        152.0
+        134.0
     }
 }
 

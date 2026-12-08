@@ -412,7 +412,7 @@ impl WidgetRuntime {
             netspeed_width: 156.0,
             storage_width: 124.0,
             bt_width: 78.0,
-            prayer_width: 152.0,
+            prayer_width: prayer_width_dips(false),
             brightness_width: brightness_width_dips(settings.brightness_show_percent()),
             brightness: Arc::new(brightness::BrightnessController::new()),
             brightness_live_update: Arc::new(Mutex::new(None)),

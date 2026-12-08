@@ -3645,7 +3645,7 @@ impl DcompEngine {
                 }
                 WidgetChipSpec::Prayer {
                     available,
-                    period,
+                    period: _,
                     next_name,
                     next_time,
                     countdown,
@@ -3694,15 +3694,8 @@ impl DcompEngine {
                             crescent_col,
                             crescent_a,
                         )?;
-                        // Reserve trailing breathing room for the micro-celestial motif.
-                        let has_motif =
-                            pal6.is_some() && width_dips >= 120.0 && chrome != ChipChrome::Bare;
                         let text_l = 28.0;
-                        let text_r = if has_motif {
-                            (width_dips - 26.0).max(40.0)
-                        } else {
-                            width_dips - 8.0
-                        };
+                        let text_r = width_dips - 8.0;
                         let avail_w = (text_r - text_l).max(0.0);
                         let time_w = measure_text_w(next_time, &fmt_11_b_l).max(0.0);
                         let sep_w = measure_text_w(" · ", &fmt_11_b_l).max(4.0);
@@ -3782,29 +3775,6 @@ impl DcompEngine {
                                     );
                                 }
                             }
-                        }
-                        // Trailing micro-celestial motif (Full density, dock chrome only):
-                        // a static miniature of the period's sky in the trailing pocket.
-                        if has_motif
-                            && let Some(pal6) = pal6.as_ref()
-                            && let Some(period) = period
-                        {
-                            dc.PushAxisAlignedClip(
-                                &rect(0.0, 0.0, width_dips, height_dips),
-                                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                            );
-                            let motif_res = draw_atmosphere_motif(
-                                &self.d2d_factory,
-                                dc,
-                                width_dips - 18.0,
-                                height_dips * 0.5,
-                                SurfaceAtmosphere::Prayer(*period),
-                                *pal6,
-                                dark_sky,
-                                0.22,
-                            );
-                            dc.PopAxisAlignedClip();
-                            motif_res?;
                         }
                     }
                 }

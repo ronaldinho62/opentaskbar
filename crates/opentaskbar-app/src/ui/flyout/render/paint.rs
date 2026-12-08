@@ -356,28 +356,6 @@ impl FlyoutState<'_> {
                 );
             }
 
-            // Reserve a pocket beside (and scrolling with) the first hero's right-hand value
-            // for Clock (Date) and Weather only.
-            let hero_motif = |d2d: &DcD2d, right: f32, center_y: f32| {
-                if let Some((
-                    scene @ (SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::Weather(..)),
-                    sky,
-                )) = atmosphere
-                    && content_wf >= sf(250.0)
-                {
-                    let _painted = draw_header_motif(
-                        d2d,
-                        (right - sf(18.0), center_y),
-                        sf(1.4),
-                        scene,
-                        sky,
-                        is_dark,
-                    );
-                    sf(36.0)
-                } else {
-                    0.0
-                }
-            };
             let hero_fg = d2d_rgba(header_ink.unwrap_or(pal.text_primary), 1.0);
             let hero_sub = d2d_rgba(header_ink.unwrap_or(pal.text_secondary), 1.0);
             let mut y = content_top_px - scroll_y;
@@ -408,8 +386,6 @@ impl FlyoutState<'_> {
                         } else {
                             pad_f + content_wf
                         };
-                        let right_limit =
-                            right_limit - hero_motif(d2d, right_limit, yf + val_h as f32 * 0.5);
                         d2d.draw_text(
                             value,
                             d2d_rect(pad_f, yf, right_limit, yf + val_h as f32),
@@ -520,7 +496,6 @@ impl FlyoutState<'_> {
                         let text_r =
                             (pad_f + content_wf - right_w - art_reserve).max(text_l + sf(40.0));
                         let value_l = text_r;
-                        let text_r = text_r - hero_motif(d2d, text_r, yf + well * 0.5);
                         if let Some(sub) = subtitle {
                             d2d.draw_text(
                                 title,
