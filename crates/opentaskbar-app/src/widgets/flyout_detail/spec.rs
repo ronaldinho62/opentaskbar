@@ -419,12 +419,13 @@ impl WidgetRuntime {
                 "WeatherTomorrow"
             });
             blocks.push(FlyoutBlock::Note(format!("{day_label} · {}", day.d)));
-            for period in telemetry::PrayerPeriod::ALL {
-                blocks.push(FlyoutBlock::StatRow {
-                    label: period.localized(),
-                    value: format(period),
-                });
-            }
+            // The six times sit in tiles, like the weather details, instead of bare rows.
+            blocks.push(FlyoutBlock::MetricTiles(
+                telemetry::PrayerPeriod::ALL
+                    .into_iter()
+                    .map(|period| (period.localized(), format(period)))
+                    .collect(),
+            ));
             if let Some(key) = telemetry::prayer_method_key(cache.m) {
                 blocks.push(FlyoutBlock::StatRow {
                     label: loc::t("PrayerMethodLabel"),
