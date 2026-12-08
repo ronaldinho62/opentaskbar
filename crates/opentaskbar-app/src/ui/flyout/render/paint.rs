@@ -2379,19 +2379,45 @@ impl FlyoutState<'_> {
                             .clamp(sf(78.0), (row_w * 0.62).max(sf(78.0)))
                         };
                         let mid_r = (pad_f + content_wf - val_w).max(text_l + sf(40.0));
-                        let combined = match detail {
-                            Some(d) if !d.is_empty() => format!("{label} · {d}"),
-                            _ => label.clone(),
-                        };
+                        // The detail (a short change such as "▲ %12") stays whole; a long
+                        // label is what gets cut short.
+                        let detail = detail
+                            .as_deref()
+                            .filter(|d| !d.is_empty())
+                            .map(|d| format!(" · {d}"));
+                        let detail_w = detail.as_deref().map_or(0.0, |d| {
+                            d2d.measure_text_width(d, sf(12.0), DWRITE_FONT_WEIGHT_MEDIUM, false)
+                                .min((mid_r - text_l) * 0.6)
+                        });
+                        let label_r = (mid_r - detail_w).max(text_l + sf(24.0));
                         d2d.draw_text(
-                            &combined,
-                            d2d_rect(text_l, yf, mid_r, yf + hf),
+                            label,
+                            d2d_rect(text_l, yf, label_r, yf + hf),
                             sf(12.0),
                             DWRITE_FONT_WEIGHT_MEDIUM,
                             TextAlign::Left,
                             text_fg,
-                            false,
+                            true,
                         );
+                        if let Some(detail) = detail.as_deref() {
+                            let label_w = d2d
+                                .measure_text_width(
+                                    label,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    false,
+                                )
+                                .min(label_r - text_l);
+                            d2d.draw_text(
+                                detail,
+                                d2d_rect(text_l + label_w, yf, mid_r, yf + hf),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                        }
                         d2d.draw_text(
                             value,
                             d2d_rect(mid_r, yf, pad_f + content_wf, yf + hf),

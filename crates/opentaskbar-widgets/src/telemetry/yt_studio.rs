@@ -43,29 +43,42 @@ pub struct YtStudioSummary {
     pub revenue: Option<f64>,
 }
 
-/// What a top-content entry is: a regular upload or a channel post (which the Data
-/// API does not list, so it has no snippet).
+/// What a slice of the channel's views was: YouTube Analytics' `creatorContentType`.
+/// Channel posts have no content type of their own, so they fall under `Other`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum YtStudioContentKind {
+pub enum YtStudioContentType {
     #[default]
     Video,
-    Post,
+    Shorts,
+    Live,
+    Story,
+    Other,
 }
 
-/// One of the most viewed items of the recent window, with its window metrics.
+impl YtStudioContentType {
+    #[must_use]
+    pub fn from_api(value: &str) -> Self {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "VIDEO_ON_DEMAND" => Self::Video,
+            "SHORTS" => Self::Shorts,
+            "LIVE_STREAM" => Self::Live,
+            "STORY" => Self::Story,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// 28-day metrics of one content type.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct YtStudioTopVideo {
-    pub id: String,
-    pub title: String,
-    pub kind: YtStudioContentKind,
-    /// Publish date as `YYYY-MM-DD`, when the Data API knows it.
-    pub published: Option<String>,
+pub struct YtStudioTypeStats {
+    pub kind: YtStudioContentType,
     pub views: u64,
-    pub likes: u64,
-    pub comments: u64,
     pub watch_minutes: f64,
     pub avg_view_secs: u64,
-    pub subscribers_gained: u64,
+    pub likes: u64,
+    pub shares: u64,
+    /// Views of the previous 28 days, when that report answered.
+    pub previous_views: Option<u64>,
 }
 
 /// One past Kick broadcast (its VOD).
@@ -232,9 +245,11 @@ pub struct YtStudioData {
     pub previous: Option<YtStudioSummary>,
     /// ISO 4217 code of `YtStudioSummary::revenue`.
     pub currency: String,
-    pub top: Vec<YtStudioTopVideo>,
-    /// Hours the `top` list covers (48 normally, longer while Analytics lags).
-    pub top_window_hours: u16,
+    /// Views by content type over the summary window, most viewed first.
+    pub content_types: Vec<YtStudioTypeStats>,
+    /// Subscriber count from the lifetime Analytics totals, kept only when it agrees
+    /// with the Data API's rounded `subscribers`.
+    pub subscribers_exact: Option<u64>,
     pub kick: Option<KickChannelStatus>,
     /// The Kick page's picture, broadcasts and live start (with `kick`).
     pub kick_profile: Option<KickProfile>,
@@ -626,52 +641,56 @@ pub fn parse_yt_studio_summary(json: &Value) -> Option<YtStudioSummary> {
     })
 }
 
-/// Rows of a `dimensions=video` report; titles are filled in later.
-pub fn parse_yt_studio_top(json: &Value) -> Vec<YtStudioTopVideo> {
-    report_rows(json)
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("video")?.as_str()?.to_owned();
-            let get = |k: &str| number(row.get(k)).unwrap_or(0.0);
-            Some(YtStudioTopVideo {
-                title: id.clone(),
-                id,
-                views: get("views") as u64,
-                likes: get("likes") as u64,
-                comments: get("comments") as u64,
-                watch_minutes: get("estimatedMinutesWatched"),
+/// Rows of a `dimensions=creatorContentType` report, one per type, most viewed first.
+pub fn parse_yt_studio_types(json: &Value) -> Vec<YtStudioTypeStats> {
+    let mut types: Vec<YtStudioTypeStats> = Vec::new();
+    for row in report_rows(json) {
+        let kind = YtStudioContentType::from_api(
+            row.get("creatorContentType")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        let get = |k: &str| number(row.get(k)).unwrap_or(0.0);
+        let (views, minutes) = (get("views") as u64, get("estimatedMinutesWatched"));
+        // Unknown values all land in `Other`: add them up.
+        match types.iter_mut().find(|t| t.kind == kind) {
+            Some(entry) => {
+                entry.views += views;
+                entry.watch_minutes += minutes;
+                entry.likes += get("likes") as u64;
+                entry.shares += get("shares") as u64;
+                entry.avg_view_secs = if entry.views == 0 {
+                    0
+                } else {
+                    (entry.watch_minutes * 60.0 / entry.views as f64).round() as u64
+                };
+            }
+            None => types.push(YtStudioTypeStats {
+                kind,
+                views,
+                watch_minutes: minutes,
                 avg_view_secs: get("averageViewDuration") as u64,
-                subscribers_gained: get("subscribersGained") as u64,
-                ..YtStudioTopVideo::default()
-            })
-        })
-        .collect()
-}
-
-/// First non-empty line of a title (post texts run over several lines).
-fn first_line(text: &str) -> String {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// Public oEmbed title of an item the Data API does not list (a channel post).
-fn oembed_title(id: &str) -> Option<String> {
-    let (status, body, _) = winhttp_json(
-        "GET",
-        "www.youtube.com",
-        &format!("/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{id}&format=json"),
-        &[("Accept", "application/json")],
-        None,
-    )?;
-    if !(200..=299).contains(&status) {
-        return None;
+                likes: get("likes") as u64,
+                shares: get("shares") as u64,
+                previous_views: None,
+            }),
+        }
     }
-    let json: Value = serde_json::from_str(&body).ok()?;
-    let title = first_line(json.get("title")?.as_str()?);
-    (!title.is_empty()).then_some(title)
+    types.retain(|t| t.views > 0);
+    types.sort_by_key(|t| std::cmp::Reverse(t.views));
+    types
+}
+
+/// Whether `exact` (lifetime subscribers gained minus lost) agrees with the Data
+/// API's `rounded` count, which keeps three significant digits and drops the rest.
+#[must_use]
+pub fn plausible_exact_subscribers(exact: u64, rounded: u64) -> bool {
+    if rounded < 1000 {
+        return exact == rounded;
+    }
+    let digits = rounded.to_string().len() as u32;
+    let step = 10u64.pow(digits.saturating_sub(3));
+    exact >= rounded && exact < rounded + step
 }
 
 fn civil(days: i64) -> String {
@@ -740,57 +759,38 @@ fn summary(
     Ok(summary)
 }
 
-fn top_videos(token: &str, today: i64) -> Result<(Vec<YtStudioTopVideo>, u16), YtStudioError> {
-    // Analytics lags a day or two; widen the window until it has data.
-    for (days, hours) in [(1, 48u16), (6, 168), (27, 672)] {
-        let json = google_get(
-            YT_ANALYTICS_HOST,
-            &report_path(
-                today - days,
-                today,
-                "dimensions=video&metrics=views%2Clikes%2Ccomments%2CestimatedMinutesWatched%2CaverageViewDuration%2CsubscribersGained&sort=-views&maxResults=3",
-            ),
-            token,
-        )?;
-        let mut rows = parse_yt_studio_top(&json);
-        if rows.is_empty() {
-            continue;
-        }
-        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-        let snippets = google_get(
-            YOUTUBE_API_HOST,
-            &format!("/youtube/v3/videos?part=snippet&id={}", ids.join("%2C")),
-            token,
-        )?;
-        for row in &mut rows {
-            let snippet = snippets
-                .get("items")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .find(|item| item.get("id").and_then(Value::as_str) == Some(&row.id))
-                })
-                .and_then(|item| item.get("snippet"));
-            if let Some(snippet) = snippet {
-                if let Some(title) = snippet.get("title").and_then(Value::as_str) {
-                    row.title = first_line(title);
-                }
-                row.published = snippet
-                    .get("publishedAt")
-                    .and_then(Value::as_str)
-                    .and_then(|at| at.get(..10))
-                    .map(str::to_owned);
-            } else {
-                row.kind = YtStudioContentKind::Post;
-                if let Some(title) = oembed_title(&row.id) {
-                    row.title = title;
-                }
-            }
-        }
-        return Ok((rows, hours));
-    }
-    Ok((Vec::new(), 48))
+fn content_types(token: &str, start: i64, end: i64) -> Vec<YtStudioTypeStats> {
+    google_get(
+        YT_ANALYTICS_HOST,
+        &report_path(
+            start,
+            end,
+            "dimensions=creatorContentType&metrics=views%2CestimatedMinutesWatched%2CaverageViewDuration%2Clikes%2Cshares&sort=-views",
+        ),
+        token,
+    )
+    .map(|json| parse_yt_studio_types(&json))
+    .unwrap_or_default()
+}
+
+/// 2006-01-01 in days since the Unix epoch: the lifetime report's start.
+const LIFETIME_START_DAYS: i64 = 13_149;
+
+fn exact_subscribers(token: &str, today: i64, rounded: u64) -> Option<u64> {
+    let json = google_get(
+        YT_ANALYTICS_HOST,
+        &report_path(
+            LIFETIME_START_DAYS,
+            today,
+            "metrics=subscribersGained%2CsubscribersLost",
+        ),
+        token,
+    )
+    .ok()?;
+    let row = report_rows(&json).into_iter().next()?;
+    let net = number(row.get("subscribersGained"))? - number(row.get("subscribersLost"))?;
+    let exact = net.max(0.0).round() as u64;
+    plausible_exact_subscribers(exact, rounded).then_some(exact)
 }
 
 /// Edge of the decoded channel picture, in pixels.
@@ -848,9 +848,16 @@ fn fetch_yt_studio(kick_slug: &str) -> Result<YtStudioData, YtStudioError> {
     data.current = Some(summary(&token, today - 27, today, &currency)?);
     data.previous = summary(&token, today - 55, today - 28, &currency).ok();
     data.currency = currency;
-    let (top, hours) = top_videos(&token, today).unwrap_or_default();
-    data.top = top;
-    data.top_window_hours = hours;
+    let mut types = content_types(&token, today - 27, today);
+    let previous = content_types(&token, today - 55, today - 28);
+    for entry in &mut types {
+        entry.previous_views = previous
+            .iter()
+            .find(|p| p.kind == entry.kind)
+            .map(|p| p.views);
+    }
+    data.content_types = types;
+    data.subscribers_exact = exact_subscribers(&token, today, data.subscribers);
     // The pictures rarely change: reuse the decoded ones while their URLs stay the same.
     let cached = yt_studio_cache().lock().ok().and_then(|cache| {
         cache.data.as_ref().map(|d| {
@@ -990,26 +997,30 @@ mod tests {
             Some(YtStudioSummary::default())
         );
 
-        let top: Value = serde_json::from_str(
-            r#"{"columnHeaders":[{"name":"video"},{"name":"views"}],"rows":[["abc",4100],["def",2300]]}"#,
+        let types: Value = serde_json::from_str(
+            r#"{"columnHeaders":[{"name":"creatorContentType"},{"name":"views"},{"name":"estimatedMinutesWatched"}],
+                "rows":[["VIDEO_ON_DEMAND",4100,900],["SHORTS",9000,300],["UNSPECIFIED",50,0],["NEW_KIND",25,0],["STORY",0,0]]}"#,
         )
         .unwrap();
-        let rows = parse_yt_studio_top(&top);
+        let rows = parse_yt_studio_types(&types);
         assert_eq!(
-            rows.iter()
-                .map(|r| (r.id.as_str(), r.views))
-                .collect::<Vec<_>>(),
-            vec![("abc", 4_100), ("def", 2_300)]
+            rows.iter().map(|r| (r.kind, r.views)).collect::<Vec<_>>(),
+            vec![
+                (YtStudioContentType::Shorts, 9_000),
+                (YtStudioContentType::Video, 4_100),
+                (YtStudioContentType::Other, 75),
+            ]
         );
-        assert_eq!(
-            first_line(
-                "
- GTA Online 
+    }
 
-more"
-            ),
-            "GTA Online"
-        );
+    #[test]
+    fn exact_subscribers_must_round_to_the_public_count() {
+        assert!(plausible_exact_subscribers(120_835, 120_000));
+        assert!(!plausible_exact_subscribers(121_002, 120_000));
+        assert!(!plausible_exact_subscribers(119_990, 120_000));
+        assert!(plausible_exact_subscribers(1_234_567, 1_230_000));
+        assert!(!plausible_exact_subscribers(1_240_000, 1_230_000));
+        assert!(plausible_exact_subscribers(987, 987));
     }
 
     #[test]

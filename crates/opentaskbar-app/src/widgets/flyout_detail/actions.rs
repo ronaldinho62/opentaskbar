@@ -1861,7 +1861,7 @@ impl WidgetRuntime {
                         );
                         LiveOutcome::Update(self.yt_studio_flyout(settings))
                     }
-                    // Kick broadcast rows expand like the top content rows below.
+                    // Kick broadcast rows expand in place unless the user prefers links.
                     LiveEvent::Click(id)
                         if (super::spec::YT_STUDIO_KICK_VOD_ID
                             ..super::spec::YT_STUDIO_KICK_VOD_OPEN_ID)
@@ -1881,17 +1881,12 @@ impl WidgetRuntime {
                         );
                         LiveOutcome::Update(self.yt_studio_flyout(settings))
                     }
-                    // Top content rows expand in place unless the user prefers links.
+                    // Content type rows expand in place.
                     LiveEvent::Click(id)
-                        if (super::spec::YT_STUDIO_TOP_ID..super::spec::YT_STUDIO_TOP_OPEN_ID)
-                            .contains(&id)
-                            && !crate::widgets::setting_bool(
-                                settings,
-                                telemetry::YT_STUDIO_OPEN_LINKS_SETTING,
-                                false,
-                            ) =>
+                        if (super::spec::YT_STUDIO_TYPE_ID..super::spec::YT_STUDIO_TYPE_END_ID)
+                            .contains(&id) =>
                     {
-                        let idx = (id - super::spec::YT_STUDIO_TOP_ID) as usize;
+                        let idx = (id - super::spec::YT_STUDIO_TYPE_ID) as usize;
                         let slot = &super::spec::YT_STUDIO_EXPANDED;
                         let now = slot.load(std::sync::atomic::Ordering::Relaxed);
                         slot.store(
