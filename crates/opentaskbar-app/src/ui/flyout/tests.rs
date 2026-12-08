@@ -692,7 +692,9 @@ fn live_update_event_rebuilds_the_widget_spec() {
     };
     match respond(LiveEvent::Update) {
         LiveOutcome::Update(rebuilt) => assert_eq!(rebuilt.title, "clock"),
-        LiveOutcome::Close => panic!("live tick must request a spec update"),
+        LiveOutcome::Close | LiveOutcome::Unchanged => {
+            panic!("live tick must request a spec update")
+        }
     }
 }
 

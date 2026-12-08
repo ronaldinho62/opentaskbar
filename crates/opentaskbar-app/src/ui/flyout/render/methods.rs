@@ -347,7 +347,12 @@ pub fn show_flyout_impl<'a>(
             break;
         }
         if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == TIMER_BACKGROUND_TICK {
-            run_background_tick();
+            match state.on_live.as_deref_mut() {
+                Some(on_live) if options.background_tick == BackgroundTickRoute::LiveCallback => {
+                    let _ = on_live(LiveEvent::Background);
+                }
+                _ => run_background_tick(),
+            }
             continue;
         }
         unsafe {

@@ -22,6 +22,16 @@ pub const TIMER_WEATHER_FX: usize = 5;
 pub const TIMER_BACKGROUND_TICK: usize = 6;
 pub const BACKGROUND_TICK_MS: u32 = 1000;
 
+/// Where a flyout's background tick goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackgroundTickRoute {
+    /// The hook installed by [`with_background_tick`].
+    #[default]
+    Hook,
+    /// The live callback, as [`LiveEvent::Background`].
+    LiveCallback,
+}
+
 thread_local! {
     /// Thin pointer to the installed hook's `&mut dyn FnMut()` (see
     /// [`with_background_tick`]); null when none is installed.
@@ -210,6 +220,9 @@ pub struct FlyoutOptions {
     /// Opt-in mouse-wheel stepping for any slider in the flyout (`ratio per detent`),
     /// emitting `LiveEvent::Wheel` for the hovered slider instead of scrolling the popup.
     pub wheel_any_slider_step: Option<f32>,
+    /// Who answers the once-a-second background tick (see
+    /// [`with_background_tick`]).
+    pub background_tick: BackgroundTickRoute,
 }
 
 /// Window class of every dock flyout.
@@ -227,6 +240,7 @@ impl Default for FlyoutOptions {
             shadow_rings: 4,
             wheel_slider: None,
             wheel_any_slider_step: None,
+            background_tick: BackgroundTickRoute::Hook,
         }
     }
 }
@@ -250,6 +264,13 @@ impl FlyoutOptions {
             stays_open: false,
             ..Self::default()
         }
+    }
+
+    /// Fluent builder: the live callback answers [`LiveEvent::Background`].
+    #[must_use]
+    pub const fn with_background_events(mut self) -> Self {
+        self.background_tick = BackgroundTickRoute::LiveCallback;
+        self
     }
 
     /// Fluent builder: anchor the popup to the invoking dock `edge`. The explicit
@@ -475,6 +496,11 @@ pub enum LiveEvent {
     /// Periodic WM_TIMER tick for widgets with time-varying state (WS-7). The
     /// callback answers with `LiveOutcome::Update(spec)` from `live_spec()`.
     Update,
+    /// Once-a-second background tick, sent only to callbacks that opted in with
+    /// [`FlyoutOptions::with_background_events`]: the owner refreshes what its
+    /// own timers would while the modal flyout runs. The flyout content stays
+    /// as it is, so the callback answers [`LiveOutcome::Unchanged`].
+    Background,
     Slider {
         id: u32,
         ratio: f32,
@@ -537,6 +563,8 @@ pub enum LiveEvent {
 pub enum LiveOutcome {
     Update(FlyoutSpec),
     Close,
+    /// Keep the current content (the answer to [`LiveEvent::Background`]).
+    Unchanged,
 }
 
 /// Pure half of `dispatch_live`: resolves an outcome to the next spec. `None`
@@ -556,6 +584,7 @@ pub fn resolve_live_outcome(
             Some(spec)
         }
         LiveOutcome::Close => None,
+        LiveOutcome::Unchanged => Some(current.clone()),
     }
 }
 

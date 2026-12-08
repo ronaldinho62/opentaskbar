@@ -193,6 +193,7 @@ mod island;
 mod model;
 mod net_monitor_client;
 mod runtime;
+pub use runtime::ChipSpecSource;
 mod stock_market;
 
 pub use self::chips::*;

@@ -1941,27 +1941,57 @@ impl DockState {
         let edge = self.dock_flyout_edge();
         self.hover_flyout_open = true;
         // The dock's own handlers wait while the flyout runs, so a flyout whose
-        // values change repaints its chip through this callback instead.
+        // values change repaints its chip through `refresh_chip`, and the
+        // runtime's once-a-second background poll repaints every chip through
+        // `refresh_all`.
+        let open_id: Option<&'static str> = self
+            .widget_visuals
+            .iter()
+            .map(|wv| wv.id)
+            .find(|chip_id| *chip_id == id);
         let paint = self.chip_paint();
         let engine = &self.dcomp;
         let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
-        let repaint = |chip_id: &str, spec: &dcomp::WidgetChipSpec, key: &mut String| {
+        let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
+        let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
             let mut visuals = visuals.borrow_mut();
-            if let Some(wv) = visuals.iter_mut().find(|wv| wv.id == chip_id)
-                && paint.repaint(engine, wv, spec, WidgetInteraction::Idle, key)
+            let mut keys = keys.borrow_mut();
+            visuals
+                .iter_mut()
+                .find(|wv| wv.id == chip_id)
+                .is_some_and(|wv| {
+                    paint.repaint(
+                        engine,
+                        wv,
+                        spec,
+                        WidgetInteraction::Idle,
+                        keys.entry(chip_id).or_default(),
+                    )
+                })
+        };
+        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| {
+            if let Some(chip_id) = open_id
+                && repaint(chip_id, spec)
             {
                 engine.commit();
             }
         };
-        let mut key = String::new();
-        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| repaint(id, spec, &mut key);
-        // The dock clock keeps moving while any other widget's flyout is open.
+        let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
+            let ids: Vec<&'static str> = visuals.borrow().iter().map(|wv| wv.id).collect();
+            let mut changed = false;
+            for chip_id in ids {
+                changed |= repaint(chip_id, &spec_for(chip_id));
+            }
+            if changed {
+                engine.commit();
+            }
+        };
+        // Fallback for a flyout that cannot reach the runtime: the dock clock
+        // needs nothing but the settings and the local time.
         let clock_settings = self.settings.clone();
-        let mut clock_key = String::new();
         let mut background_tick = || {
-            if id != "clock" {
-                let spec = crate::widgets::clock_chip_spec(&clock_settings);
-                repaint("clock", &spec, &mut clock_key);
+            if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
+                engine.commit();
             }
         };
         let changed = {
@@ -1979,6 +2009,7 @@ impl DockState {
                     edge,
                     settings,
                     &mut refresh_chip,
+                    &mut refresh_all,
                 )
             })
         };
