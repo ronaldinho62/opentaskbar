@@ -81,6 +81,8 @@ pub struct FlyoutState<'a> {
     pub(crate) hover_since: Instant,
     /// Set by `paint` while a hovered label scrolls, so the animation timer keeps running.
     pub(crate) marquee_active: bool,
+    /// Rain, storm or snow is falling in the Weather flyout; its frame timer runs.
+    pub(crate) weather_fx: bool,
     /// A pressed row of a drag group, until the button is released.
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
@@ -102,6 +104,7 @@ pub struct FlyoutState<'a> {
 mod helpers;
 mod methods;
 mod paint;
+pub(crate) mod weather_fx;
 
 pub use self::helpers::*;
 pub use self::methods::*;

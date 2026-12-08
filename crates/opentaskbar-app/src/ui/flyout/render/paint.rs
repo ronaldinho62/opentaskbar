@@ -238,6 +238,11 @@ impl FlyoutState<'_> {
         } else {
             d2d_rgba((0xdc, 0xe1, 0xe8), 1.0)
         };
+        // Falling rain/snow only with the OS animation preference on and no
+        // high-contrast colours forced.
+        let precipitation = super::weather_fx::precipitation(spec)
+            .filter(|_| system_ink.is_none() && !self.closing)
+            .filter(|_| crate::platform::win32::client_area_animations_enabled());
         let thumb_core = d2d_rgba((0xff, 0xff, 0xff), 1.0);
         let thumb_halo = d2d_rgba(pal.widget_accent, 0.22);
 
@@ -255,6 +260,12 @@ impl FlyoutState<'_> {
                 d2d.clear(surface_c);
             }
 
+            if let Some((SurfaceAtmosphere::Weather(..), sky)) = atmosphere {
+                super::weather_fx::paint_body_tint(d2d, wf, h as f32, &sky, is_dark);
+                if let Some(kind) = precipitation {
+                    super::weather_fx::paint_precipitation(d2d, wf, h as f32, dpi, kind, is_dark);
+                }
+            }
             if let Some((scene, sky)) = atmosphere {
                 let progress = builtin_motif_progress(spec);
                 // SAFETY: all brushes and the temporary layer belong to the current DC render target.
@@ -3841,6 +3852,7 @@ impl FlyoutState<'_> {
         };
         paint_buffered_d2d(self.hwnd, &mut self.buffer, self.dcomp_fg.as_mut(), draw);
         self.marquee_active = marquee_running;
+        self.sync_weather_fx(precipitation.is_some());
         if marquee_running {
             self.sync_hover_animation();
         }

@@ -1236,3 +1236,46 @@ fn a_long_check_row_grows_so_its_whole_text_shows() {
     assert_eq!(short, 38);
     assert!(long > short);
 }
+
+#[test]
+fn only_rain_storm_and_snow_fall_in_the_weather_flyout() {
+    use super::render::weather_fx::{Precipitation, precipitation};
+    use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
+    use crate::widgets::WeatherKind;
+    let spec = |atmosphere| FlyoutSpec {
+        atmosphere,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 240.0,
+        blocks: Vec::new(),
+    };
+    let weather = |kind| {
+        spec(Some(SurfaceAtmosphere::Weather(
+            kind,
+            SkyTime::from_minutes(600),
+        )))
+    };
+    assert_eq!(
+        precipitation(&weather(WeatherKind::Snow)),
+        Some(Precipitation::Snow)
+    );
+    assert_eq!(
+        precipitation(&weather(WeatherKind::Rain)),
+        Some(Precipitation::Rain)
+    );
+    assert_eq!(
+        precipitation(&weather(WeatherKind::Storm)),
+        Some(Precipitation::Storm)
+    );
+    assert_eq!(precipitation(&weather(WeatherKind::Clear)), None);
+    assert_eq!(precipitation(&weather(WeatherKind::Cloudy)), None);
+    assert_eq!(precipitation(&spec(None)), None);
+}
+
+#[test]
+fn precipitation_particles_spread_over_the_whole_unit_range() {
+    use super::render::weather_fx::unit_hash;
+    let values: Vec<f32> = (0..64).map(|i| unit_hash(i, 1)).collect();
+    assert!(values.iter().all(|v| (0.0..1.0).contains(v)));
+    assert!(values.iter().any(|v| *v < 0.25) && values.iter().any(|v| *v > 0.75));
+}

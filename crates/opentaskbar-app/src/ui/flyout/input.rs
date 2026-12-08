@@ -265,6 +265,27 @@ impl FlyoutState<'_> {
     /// Keeps the animation timer running while hover intensities settle. The timer interval
     /// reuses the flyout animation cadence and is stopped once everything is at rest, so an
     /// idle flyout does not render continuously.
+    /// Runs the precipitation frame timer only while rain or snow is drawn.
+    pub(crate) fn sync_weather_fx(&mut self, active: bool) {
+        if active == self.weather_fx {
+            return;
+        }
+        self.weather_fx = active;
+        // SAFETY: plain timer id on this flyout's own window.
+        unsafe {
+            if active {
+                SetTimer(
+                    self.hwnd,
+                    TIMER_WEATHER_FX,
+                    super::render::weather_fx::WEATHER_FX_INTERVAL_MS,
+                    None,
+                );
+            } else {
+                KillTimer(self.hwnd, TIMER_WEATHER_FX);
+            }
+        }
+    }
+
     pub(crate) fn sync_hover_animation(&mut self) {
         if !self.hover_anim && !self.closing {
             self.hover_frame = Instant::now();
@@ -921,6 +942,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                         KillTimer(hwnd, TIMER_ANIM);
                     }
                 }
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_WEATHER_FX => {
+            unsafe {
+                InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0
         }
