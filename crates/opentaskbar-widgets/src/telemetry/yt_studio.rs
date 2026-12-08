@@ -43,27 +43,26 @@ pub struct YtStudioSummary {
     pub revenue: Option<f64>,
 }
 
-/// What a slice of the channel's views was: YouTube Analytics' `creatorContentType`.
-/// Channel posts have no content type of their own, so they fall under `Other`.
+/// The content types the flyout breaks views into, from YouTube Analytics'
+/// `creatorContentType`. Stories and untyped views (channel posts among them) are left out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum YtStudioContentType {
     #[default]
     Video,
     Shorts,
     Live,
-    Story,
-    Other,
 }
 
 impl YtStudioContentType {
+    pub const ALL: [Self; 3] = [Self::Shorts, Self::Video, Self::Live];
+
     #[must_use]
-    pub fn from_api(value: &str) -> Self {
+    pub fn from_api(value: &str) -> Option<Self> {
         match value.trim().to_ascii_uppercase().as_str() {
-            "VIDEO_ON_DEMAND" => Self::Video,
-            "SHORTS" => Self::Shorts,
-            "LIVE_STREAM" => Self::Live,
-            "STORY" => Self::Story,
-            _ => Self::Other,
+            "VIDEO_ON_DEMAND" => Some(Self::Video),
+            "SHORTS" => Some(Self::Shorts),
+            "LIVE_STREAM" => Some(Self::Live),
+            _ => None,
         }
     }
 }
@@ -641,42 +640,34 @@ pub fn parse_yt_studio_summary(json: &Value) -> Option<YtStudioSummary> {
     })
 }
 
-/// Rows of a `dimensions=creatorContentType` report, one per type, most viewed first.
+/// Rows of a `dimensions=creatorContentType` report: always the three types of
+/// [`YtStudioContentType::ALL`], most viewed first.
 pub fn parse_yt_studio_types(json: &Value) -> Vec<YtStudioTypeStats> {
-    let mut types: Vec<YtStudioTypeStats> = Vec::new();
+    let mut types: Vec<YtStudioTypeStats> = YtStudioContentType::ALL
+        .iter()
+        .map(|&kind| YtStudioTypeStats {
+            kind,
+            ..YtStudioTypeStats::default()
+        })
+        .collect();
     for row in report_rows(json) {
-        let kind = YtStudioContentType::from_api(
+        let Some(kind) = YtStudioContentType::from_api(
             row.get("creatorContentType")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
-        );
+        ) else {
+            continue;
+        };
         let get = |k: &str| number(row.get(k)).unwrap_or(0.0);
-        let (views, minutes) = (get("views") as u64, get("estimatedMinutesWatched"));
-        // Unknown values all land in `Other`: add them up.
-        match types.iter_mut().find(|t| t.kind == kind) {
-            Some(entry) => {
-                entry.views += views;
-                entry.watch_minutes += minutes;
-                entry.likes += get("likes") as u64;
-                entry.shares += get("shares") as u64;
-                entry.avg_view_secs = if entry.views == 0 {
-                    0
-                } else {
-                    (entry.watch_minutes * 60.0 / entry.views as f64).round() as u64
-                };
-            }
-            None => types.push(YtStudioTypeStats {
-                kind,
-                views,
-                watch_minutes: minutes,
-                avg_view_secs: get("averageViewDuration") as u64,
-                likes: get("likes") as u64,
-                shares: get("shares") as u64,
-                previous_views: None,
-            }),
+        if let Some(entry) = types.iter_mut().find(|t| t.kind == kind) {
+            entry.views = get("views") as u64;
+            entry.watch_minutes = get("estimatedMinutesWatched");
+            entry.avg_view_secs = get("averageViewDuration") as u64;
+            entry.likes = get("likes") as u64;
+            entry.shares = get("shares") as u64;
         }
     }
-    types.retain(|t| t.views > 0);
+    // A stable sort keeps the `ALL` order among equal counts.
     types.sort_by_key(|t| std::cmp::Reverse(t.views));
     types
 }
@@ -999,7 +990,7 @@ mod tests {
 
         let types: Value = serde_json::from_str(
             r#"{"columnHeaders":[{"name":"creatorContentType"},{"name":"views"},{"name":"estimatedMinutesWatched"}],
-                "rows":[["VIDEO_ON_DEMAND",4100,900],["SHORTS",9000,300],["UNSPECIFIED",50,0],["NEW_KIND",25,0],["STORY",0,0]]}"#,
+                "rows":[["VIDEO_ON_DEMAND",4100,900],["SHORTS",9000,300],["UNSPECIFIED",50,0],["STORY",20,0]]}"#,
         )
         .unwrap();
         let rows = parse_yt_studio_types(&types);
@@ -1008,7 +999,7 @@ mod tests {
             vec![
                 (YtStudioContentType::Shorts, 9_000),
                 (YtStudioContentType::Video, 4_100),
-                (YtStudioContentType::Other, 75),
+                (YtStudioContentType::Live, 0),
             ]
         );
     }

@@ -125,9 +125,12 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map_or_else(|| slug.clone(), str::to_owned);
-    let followers = obj
-        .get("followers_count")
-        .and_then(serde_json::Value::as_u64);
+    // Kick has sent this both as a number and as a numeric string.
+    let followers = obj.get("followers_count").and_then(|value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+    });
 
     let stream = obj
         .get("livestream")
@@ -570,7 +573,7 @@ mod tests {
 
         let offline_body = serde_json::json!({
             "slug": "elraenn",
-            "followers_count": 1_546_197_u64,
+            "followers_count": "1546197",
             "user": { "username": "Elraenn" },
             "livestream": null
         })

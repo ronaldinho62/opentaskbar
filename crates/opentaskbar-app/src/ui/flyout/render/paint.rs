@@ -2385,9 +2385,12 @@ impl FlyoutState<'_> {
                             .as_deref()
                             .filter(|d| !d.is_empty())
                             .map(|d| format!(" · {d}"));
+                        // A few DIPs of slack: a box exactly as wide as the measured
+                        // text makes DirectWrite trim its last character.
                         let detail_w = detail.as_deref().map_or(0.0, |d| {
-                            d2d.measure_text_width(d, sf(12.0), DWRITE_FONT_WEIGHT_MEDIUM, false)
-                                .min((mid_r - text_l) * 0.6)
+                            (d2d.measure_text_width(d, sf(12.0), DWRITE_FONT_WEIGHT_MEDIUM, false)
+                                + sf(4.0))
+                            .min((mid_r - text_l) * 0.7)
                         });
                         let label_r = (mid_r - detail_w).max(text_l + sf(24.0));
                         d2d.draw_text(

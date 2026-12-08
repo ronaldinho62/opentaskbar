@@ -2702,8 +2702,6 @@ fn yt_type_label(kind: telemetry::YtStudioContentType) -> (u16, String) {
         T::Video => (0xE714, loc::t("YtStudioTypeVideos")),
         T::Shorts => (0xE8EA, "Shorts".to_owned()),
         T::Live => (0xE93E, loc::t("YtStudioTypeLive")),
-        T::Story => (0xE8B9, loc::t("YtStudioTypeStories")),
-        T::Other => (0xE8BD, loc::t("YtStudioTypeOther")),
     }
 }
 
