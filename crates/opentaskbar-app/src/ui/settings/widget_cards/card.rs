@@ -293,6 +293,11 @@ impl SettingsView {
                     })
                 }
             }
+            "yt_studio" => Some(if widgets::telemetry::yt_studio_signed_in() {
+                loc::t("SocialStatusConnected")
+            } else {
+                loc::t("SocialStatusConfigure")
+            }),
             "social_youtube" => {
                 let channel = self.settings.youtube_channel_id.trim();
                 let has_key = widgets::telemetry::has_dpapi_secret(

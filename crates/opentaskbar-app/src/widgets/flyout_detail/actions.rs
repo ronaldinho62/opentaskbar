@@ -1726,6 +1726,34 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
+            "yt_studio" => {
+                let live_handle = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(live_handle.clone()));
+                let init = self.yt_studio_flyout(settings);
+                show_live!("yt_studio", init, |ev| match ev {
+                    LiveEvent::Click(1) => {
+                        let notify_handle = live_handle.clone();
+                        telemetry::refresh_yt_studio(
+                            &crate::widgets::yt_studio_kick_slug(settings),
+                            true,
+                            Some(Box::new(move || notify_handle.notify())),
+                        );
+                        LiveOutcome::Update(self.yt_studio_flyout(settings))
+                    }
+                    LiveEvent::Click(2) => {
+                        crate::dock::spawn_settings_for_widget("yt_studio");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id) => match self.yt_studio_link(id) {
+                        Some(url) => {
+                            pins::launch(url);
+                            LiveOutcome::Close
+                        }
+                        None => LiveOutcome::Update(self.yt_studio_flyout(settings)),
+                    },
+                    _ => LiveOutcome::Update(self.yt_studio_flyout(settings)),
+                });
+            }
             "social_youtube" => {
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));
@@ -1745,13 +1773,6 @@ impl WidgetRuntime {
                         crate::dock::spawn_settings_for_widget("social_youtube");
                         LiveOutcome::Close
                     }
-                    LiveEvent::Click(id) => match self.youtube_flyout_link(id) {
-                        Some(url) => {
-                            pins::launch(url);
-                            LiveOutcome::Close
-                        }
-                        None => LiveOutcome::Update(self.social_youtube_flyout(settings)),
-                    },
                     _ => LiveOutcome::Update(self.social_youtube_flyout(settings)),
                 });
             }

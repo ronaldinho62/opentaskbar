@@ -551,25 +551,70 @@ impl WidgetRuntime {
         }
     }
 
-    /// Opens the YouTube page behind a flyout row: an upload, a comment thread or Studio.
-    pub(crate) fn youtube_flyout_link(&self, id: u32) -> Option<String> {
-        let stats = self.social.lock().ok()?.youtube.data.clone()?;
-        match id {
-            YOUTUBE_STUDIO_ID => Some(if stats.channel_id.is_empty() {
-                "https://studio.youtube.com/".to_owned()
+    /// YT Studio flyout: subscribers, the 28-day Studio summary with trends, the most
+    /// viewed videos of the last 48 hours and the user's Kick channel.
+    pub(crate) fn yt_studio_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
+        let cache = telemetry::yt_studio_cache()
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let mut blocks = Vec::new();
+        let title = if let Some(data) = &cache.data {
+            push_yt_studio(&mut blocks, data);
+            data.title.clone()
+        } else {
+            let key = if cache.loading {
+                "AiUsageStatusLoading"
             } else {
-                format!("https://studio.youtube.com/channel/{}", stats.channel_id)
-            }),
-            _ if (YOUTUBE_VIDEO_ROW_ID..YOUTUBE_COMMENT_ROW_ID).contains(&id) => {
-                let video = stats.videos.get((id - YOUTUBE_VIDEO_ROW_ID) as usize)?;
+                cache.error.map_or(
+                    "SocialStatusConfigure",
+                    telemetry::YtStudioError::status_key,
+                )
+            };
+            blocks.push(FlyoutBlock::Note(loc::t(key)));
+            loc::t("WidgetYtStudio")
+        };
+        if cache.data.is_some()
+            && let Some(err) = cache.error
+        {
+            blocks.push(FlyoutBlock::Note(loc::t(err.status_key())));
+        }
+        let _ = settings;
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(
+            if telemetry::yt_studio_signed_in() {
+                vec![
+                    (1, loc::t("AiUsageRefresh"), true),
+                    (YT_STUDIO_OPEN_ID, loc::t("YtStudioOpen"), false),
+                    (2, loc::t("Settings"), false),
+                ]
+            } else {
+                vec![(2, loc::t("Settings"), true)]
+            },
+        ));
+        FlyoutSpec {
+            atmosphere: None,
+            title,
+            subtitle: None,
+            width_dips: 340.0,
+            blocks,
+        }
+    }
+
+    /// The page behind a YT Studio flyout row or button.
+    pub(crate) fn yt_studio_link(&self, id: u32) -> Option<String> {
+        let data = telemetry::yt_studio_cache().lock().ok()?.data.clone()?;
+        match id {
+            YT_STUDIO_OPEN_ID => Some(format!(
+                "https://studio.youtube.com/channel/{}",
+                data.channel_id
+            )),
+            YT_STUDIO_KICK_ID => data
+                .kick
+                .map(|kick| format!("https://kick.com/{}", kick.slug)),
+            _ if id >= YT_STUDIO_TOP_ID => {
+                let video = data.top.get((id - YT_STUDIO_TOP_ID) as usize)?;
                 Some(format!("https://www.youtube.com/watch?v={}", video.id))
-            }
-            _ if id >= YOUTUBE_COMMENT_ROW_ID => {
-                let comment = stats.comments.get((id - YOUTUBE_COMMENT_ROW_ID) as usize)?;
-                Some(format!(
-                    "https://www.youtube.com/watch?v={}&lc={}",
-                    comment.video_id, comment.id
-                ))
             }
             _ => None,
         }
@@ -616,7 +661,10 @@ impl WidgetRuntime {
                     telemetry::format_grouped_count(stats.video_count),
                 ),
             ]));
-            push_youtube_recent(&mut blocks, &stats);
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("SocialTotalViews"),
+                value: telemetry::format_grouped_count(stats.view_count),
+            });
             if let Some(err) = snap.error {
                 blocks.push(FlyoutBlock::Note(loc::t(err.status_key())));
             }
@@ -646,7 +694,6 @@ impl WidgetRuntime {
         let buttons = if configured {
             vec![
                 (1, loc::t("AiUsageRefresh"), true),
-                (YOUTUBE_STUDIO_ID, loc::t("SocialYoutubeStudio"), false),
                 (2, loc::t("Settings"), false),
             ]
         } else {
@@ -1585,8 +1632,8 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
             // The window refreshes itself while open, so no Refresh button.
-            (1, format!("\u{E9D9} {}", loc::t("TaskManager")), false),
-            (2, format!("\u{E9D2} {}", loc::t("ResourceMonitor")), false),
+            (1, loc::t("TaskManager"), false),
+            (2, loc::t("ResourceMonitor"), false),
         ]));
         FlyoutSpec {
             atmosphere: None,
@@ -2380,103 +2427,136 @@ fn cpu_temperature_tone(celsius: u32) -> BarTone {
     }
 }
 
-/// Flyout action ids of the YouTube widget.
-pub(crate) const YOUTUBE_STUDIO_ID: u32 = 3;
-pub(crate) const YOUTUBE_VIDEO_ROW_ID: u32 = 10;
-pub(crate) const YOUTUBE_COMMENT_ROW_ID: u32 = 20;
+/// Flyout action ids of the YT Studio widget.
+pub(crate) const YT_STUDIO_OPEN_ID: u32 = 3;
+pub(crate) const YT_STUDIO_KICK_ID: u32 = 4;
+pub(crate) const YT_STUDIO_TOP_ID: u32 = 10;
 
-/// "5 min ago" / "3 h ago" / "2 d ago" for a Unix time.
-fn youtube_age_text(unix: Option<i64>) -> Option<String> {
-    let secs = telemetry::now_unix_sec()?.saturating_sub(unix?).max(0);
-    Some(if secs < 60 {
-        loc::t("SocialAgoNow")
-    } else if secs < 3_600 {
-        loc::t_fmt("SocialAgoMinutes", &[&(secs / 60).to_string()])
-    } else if secs < 86_400 {
-        loc::t_fmt("SocialAgoHours", &[&(secs / 3_600).to_string()])
-    } else {
-        loc::t_fmt("SocialAgoDays", &[&(secs / 86_400).to_string()])
-    })
+/// Compact count in the UI language (`2,3 Mn` in Turkish, `2.3M` in English).
+fn yt_compact(n: u64) -> String {
+    crate::widgets::finance::format_money_compact(n as f64, "")
+        .trim_start_matches('$')
+        .to_owned()
 }
 
-/// Latest upload with its numbers, the uploads before it, and its newest comments.
-fn push_youtube_recent(blocks: &mut Vec<FlyoutBlock>, stats: &telemetry::YouTubeStats) {
-    const RED: Rgb = (0xF0, 0x3E, 0x3E);
-    const BLUE: Rgb = (0x4C, 0x9A, 0xF0);
-    let Some(latest) = stats.videos.first() else {
-        return;
-    };
-    let count =
-        |n: Option<u64>| n.map_or_else(|| "—".to_owned(), telemetry::format_social_compact_count);
-    blocks.push(FlyoutBlock::Separator);
-    blocks.push(FlyoutBlock::Note(loc::t("SocialLatestVideo")));
-    blocks.push(FlyoutBlock::GlyphActionRow {
-        id: YOUTUBE_VIDEO_ROW_ID,
-        glyph: 0xE714,
-        glyph_color: RED,
-        title: latest.title.clone(),
-        subtitle: youtube_age_text(latest.published_unix),
-        badge: None,
+fn yt_money(value: f64, currency: &str) -> String {
+    crate::widgets::finance::format_money_exact(value, currency)
+}
+
+/// "▲" / "▼" against the previous 28 days.
+fn yt_trend(current: f64, previous: Option<f64>) -> &'static str {
+    match previous {
+        Some(prev) if current > prev => " ▲",
+        Some(prev) if current < prev => " ▼",
+        _ => "",
+    }
+}
+
+fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData) {
+    blocks.push(FlyoutBlock::Hero {
+        value: yt_compact(data.subscribers),
+        caption: Some(loc::t("SocialSubscribers")),
+        right_meta: Some("\u{E000}YouTube".to_owned()),
+        centered: false,
+        large: true,
     });
-    blocks.push(FlyoutBlock::IconMetricTiles(vec![
+    let gained = data.current.as_ref().map_or_else(
+        || "—".to_owned(),
+        |s| {
+            let sign = if s.subscribers_net >= 0 { "+" } else { "−" };
+            format!(
+                "{sign}{}",
+                telemetry::format_grouped_count(s.subscribers_net.unsigned_abs())
+            )
+        },
+    );
+    blocks.push(FlyoutBlock::MetricTiles(vec![
+        (loc::t("YtStudioSubscribers28"), gained),
+        (loc::t("SocialTotalViews"), yt_compact(data.total_views)),
         (
-            0xE7B3,
-            BLUE,
-            loc::t("SocialViews"),
-            telemetry::format_grouped_count(latest.views),
-        ),
-        (0xE8E1, RED, loc::t("SocialLikes"), count(latest.likes)),
-        (
-            0xE90A,
-            BLUE,
-            loc::t("SocialComments"),
-            count(latest.comments),
-        ),
-        (
-            0xE823,
-            BLUE,
-            loc::t("SocialPublished"),
-            youtube_age_text(latest.published_unix).unwrap_or_else(|| "—".to_owned()),
+            loc::t("SocialVideos"),
+            telemetry::format_grouped_count(data.videos),
         ),
     ]));
-    for (idx, video) in stats.videos.iter().enumerate().skip(1) {
-        let mut subtitle = loc::t_fmt(
-            "SocialViewsCount",
-            &[&telemetry::format_social_compact_count(video.views)],
-        );
-        if let Some(age) = youtube_age_text(video.published_unix) {
-            subtitle = format!("{subtitle} · {age}");
+    if let Some(now) = &data.current {
+        let prev = data.previous.as_ref();
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::Note(loc::t("YtStudioSummary28")));
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("YtStudioViews"),
+            value: format!(
+                "{}{}",
+                yt_compact(now.views),
+                yt_trend(now.views as f64, prev.map(|p| p.views as f64))
+            ),
+        });
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("YtStudioWatchHours"),
+            value: format!(
+                "{}{}",
+                yt_compact(now.watch_hours.round() as u64),
+                yt_trend(now.watch_hours, prev.map(|p| p.watch_hours))
+            ),
+        });
+        if let Some(revenue) = now.revenue {
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("YtStudioRevenue"),
+                value: format!(
+                    "{}{}",
+                    yt_money(revenue, &data.currency),
+                    yt_trend(revenue, prev.and_then(|p| p.revenue))
+                ),
+            });
+        }
+    }
+    if !data.top.is_empty() {
+        blocks.push(FlyoutBlock::Separator);
+        let window = if data.top_window_hours <= 48 {
+            loc::t("YtStudioLast48h")
+        } else {
+            loc::t_fmt(
+                "YtStudioLastDays",
+                &[&(data.top_window_hours / 24).to_string()],
+            )
+        };
+        blocks.push(FlyoutBlock::Note(format!(
+            "{} · {window}",
+            loc::t("YtStudioTopContent")
+        )));
+        for (idx, video) in data.top.iter().enumerate() {
+            blocks.push(FlyoutBlock::GlyphActionRow {
+                id: YT_STUDIO_TOP_ID + idx as u32,
+                glyph: 0xE714,
+                glyph_color: (0xF0, 0x3E, 0x3E),
+                title: video.title.clone(),
+                subtitle: None,
+                badge: Some(yt_compact(video.views)),
+            });
+        }
+    }
+    if let Some(kick) = &data.kick {
+        blocks.push(FlyoutBlock::Separator);
+        let mut parts = vec![if kick.is_live {
+            loc::t_fmt("YtStudioKickLive", &[&yt_compact(kick.viewers)])
+        } else {
+            loc::t("YtStudioKickOffline")
+        }];
+        if kick.is_live && !kick.category_name.is_empty() {
+            parts.push(kick.category_name.clone());
         }
         blocks.push(FlyoutBlock::GlyphActionRow {
-            id: YOUTUBE_VIDEO_ROW_ID + idx as u32,
-            glyph: 0xE714,
-            glyph_color: RED,
-            title: video.title.clone(),
-            subtitle: Some(subtitle),
-            badge: None,
-        });
-    }
-    if stats.comments.is_empty() {
-        return;
-    }
-    blocks.push(FlyoutBlock::Separator);
-    blocks.push(FlyoutBlock::Note(loc::t("SocialLatestComments")));
-    for (idx, comment) in stats.comments.iter().enumerate() {
-        let text: String = if comment.text.chars().count() > 90 {
-            format!(
-                "{}…",
-                comment.text.chars().take(89).collect::<String>().trim_end()
-            )
-        } else {
-            comment.text.clone()
-        };
-        blocks.push(FlyoutBlock::GlyphActionRow {
-            id: YOUTUBE_COMMENT_ROW_ID + idx as u32,
-            glyph: 0xE90A,
-            glyph_color: BLUE,
-            title: comment.author.clone(),
-            subtitle: Some(text),
-            badge: youtube_age_text(comment.published_unix),
+            id: YT_STUDIO_KICK_ID,
+            glyph: 0xEA3A,
+            glyph_color: if kick.is_live {
+                (0x53, 0xFC, 0x18)
+            } else {
+                (0x9C, 0xA3, 0xAF)
+            },
+            title: format!("Kick · {}", kick.display_name),
+            subtitle: Some(parts.join(" · ")),
+            badge: kick
+                .followers
+                .map(|f| loc::t_fmt("KickFollowers", &[&telemetry::format_kick_count(f)])),
         });
     }
 }

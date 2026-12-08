@@ -896,6 +896,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         ShrinkPriority::Normal,
     ),
     catalog_wd(
+        "yt_studio",
+        "YT Studio",
+        "WidgetYtStudio",
+        "Productivity",
+        112.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
         "kick",
         "Kick",
         "WidgetKick",
@@ -1063,6 +1074,7 @@ pub fn widget_has_inline_settings(id: &str) -> bool {
                 | "currency"
                 | "crypto"
                 | "social_youtube"
+                | "yt_studio"
                 | "markets"
                 | "uptime"
                 | "calendar"

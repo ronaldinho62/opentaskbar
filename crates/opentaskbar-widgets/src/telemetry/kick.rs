@@ -245,6 +245,13 @@ fn fetch_kick_channel_http(slug: &str) -> Option<(u32, String, Option<u32>)> {
     winhttp_json("GET", KICK_API_HOST, &path, &headers, None)
 }
 
+/// Fetches one channel's public status (blocking; call it off the UI thread).
+pub fn fetch_kick_channel_status(slug: &str) -> Option<KickChannelStatus> {
+    let (status, body, _) = fetch_kick_channel_http(slug)?;
+    (status == 200).then_some(())?;
+    parse_kick_channel_json(&body, slug)
+}
+
 /// Refreshes the Kick cache off the UI thread. Returns immediately (touching no network)
 /// while unconfigured, cooling down after a failure/rate-limit, or before the three-minute
 /// polling interval elapses.

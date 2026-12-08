@@ -1600,6 +1600,9 @@ impl WidgetRuntime {
         if settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID) {
             telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, false);
         }
+        if settings.is_widget_enabled(telemetry::YT_STUDIO_ID) {
+            telemetry::refresh_yt_studio(&yt_studio_kick_slug(settings), false, None);
+        }
     }
 
     /// Triggers an opt-in background refresh for one Developer analytics widget and wakes

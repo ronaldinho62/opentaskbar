@@ -187,6 +187,11 @@ impl SettingsView {
             .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
             .chain(DEVELOPER_ACCOUNT_FIELDS)
             .chain([CALENDAR_SOURCE_INPUT_KEY, widgets::KICK_CHANNELS_SETTING])
+            .chain([
+                widgets::telemetry::YT_STUDIO_CLIENT_ID_KEY,
+                widgets::telemetry::YT_STUDIO_CLIENT_SECRET_KEY,
+                widgets::telemetry::YT_STUDIO_KICK_SETTING,
+            ])
         {
             widget_input_focus
                 .entry(key)

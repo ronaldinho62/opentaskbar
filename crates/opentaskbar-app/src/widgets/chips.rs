@@ -1142,6 +1142,26 @@ impl WidgetRuntime {
                 }
             }
             "screenshot" => WidgetChipSpec::Screenshot,
+            "yt_studio" => {
+                let cache = telemetry::yt_studio_cache()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let (label, value_text) = match cache.data {
+                    Some(data) => (
+                        data.title,
+                        telemetry::format_social_compact_count(data.subscribers),
+                    ),
+                    None => (loc::t("WidgetYtStudio"), "—".to_owned()),
+                };
+                WidgetChipSpec::Social {
+                    widget_id: telemetry::YT_STUDIO_ID,
+                    brand_color: ai_provider_color_for_theme(telemetry::YT_STUDIO_ID, is_dark),
+                    label,
+                    value_text,
+                    configured: telemetry::yt_studio_signed_in(),
+                }
+            }
             "social_youtube" => {
                 let configured = telemetry::social_is_configured(
                     telemetry::SOCIAL_YOUTUBE_ID,
@@ -1761,6 +1781,28 @@ impl WidgetRuntime {
                     loc::t("PrayerChooseCity").to_owned()
                 }
             }
+            "yt_studio" => {
+                let cache = telemetry::yt_studio_cache()
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                match (cache.data, cache.error) {
+                    (Some(data), _) => format!(
+                        "{} · {} {}",
+                        data.title,
+                        telemetry::format_social_compact_count(data.subscribers),
+                        loc::t("SocialSubscribers")
+                    ),
+                    (None, Some(err)) => {
+                        format!(
+                            "{} · {}",
+                            loc::t("WidgetYtStudio"),
+                            loc::t(err.status_key())
+                        )
+                    }
+                    (None, None) => loc::t("WidgetYtStudio"),
+                }
+            }
             "social_youtube" => {
                 let snap = self
                     .social
@@ -2107,6 +2149,7 @@ impl WidgetRuntime {
             | "githubactivity"
             | "email"
             | "social_youtube"
+            | "yt_studio"
             | "uptime"
             | "colorpicker"
             | "calendar"
@@ -2282,6 +2325,10 @@ impl WidgetRuntime {
             }
             "social_youtube" => {
                 telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, true);
+                true
+            }
+            "yt_studio" => {
+                telemetry::refresh_yt_studio(&yt_studio_kick_slug(settings), true, None);
                 true
             }
             "awake" => {

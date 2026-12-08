@@ -161,6 +161,7 @@ impl SettingsView {
                 self.render_analytics_provider_drawer(wid, t, window, cx)
             }
             "social_youtube" => self.render_social_widget_drawer(wid, t, window, cx),
+            "yt_studio" => self.render_yt_studio_drawer(t, window, cx),
             id if let Some(widget) = widgets::telemetry::FinanceWidget::from_id(id) => {
                 self.render_finance_drawer(widget, t, window, cx)
             }

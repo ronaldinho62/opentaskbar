@@ -79,14 +79,7 @@ pub fn format_temperature(
 /// Wind speed in km/h with the unit written as the UI language does (Turkish
 /// "km/s", Russian "км/ч", ...).
 pub fn format_wind_kmh(kmh: f64) -> String {
-    let lang = loc::language();
-    let unit = match lang.get(..2).unwrap_or_default() {
-        "tr" => "km/s",
-        "ru" => "км/ч",
-        "uk" => "км/год",
-        _ => "km/h",
-    };
-    format!("{} {unit}", kmh.round() as i32)
+    loc::t_fmt("WeatherWindSpeed", &[&(kmh.round() as i32).to_string()])
 }
 
 impl WeatherCache {
@@ -95,9 +88,10 @@ impl WeatherCache {
         if let Some(kmh) = self.wind_kmh_val {
             match unit {
                 opentaskbar_core::settings::TemperatureUnit::Celsius => format_wind_kmh(kmh),
-                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
-                    format!("{} mph", (kmh * 0.621_371).round() as i32)
-                }
+                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => loc::t_fmt(
+                    "WeatherWindSpeedMph",
+                    &[&((kmh * 0.621_371).round() as i32).to_string()],
+                ),
             }
         } else {
             self.wind.clone()

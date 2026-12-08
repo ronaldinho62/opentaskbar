@@ -108,6 +108,7 @@ mod stock_market;
 mod uptime;
 mod weather;
 mod worldclock;
+mod yt_studio;
 
 pub use self::ai::*;
 pub use self::ai_key_format::*;
@@ -142,6 +143,7 @@ pub use self::stock_market::*;
 pub use self::uptime::*;
 pub use self::weather::*;
 pub use self::worldclock::*;
+pub use self::yt_studio::*;
 
 #[cfg(test)]
 #[path = "../tests/unit/telemetry_night_light_tests.rs"]

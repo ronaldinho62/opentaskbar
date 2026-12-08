@@ -32,7 +32,7 @@ fn youtube_query_builder_switches_between_for_handle_and_id_without_embedding_ke
     let by_id = build_youtube_channels_path("UC_x5XG1OV2P6uZZ5FSM9Ttw").expect("channel ID path");
     assert_eq!(
         by_id,
-        "/youtube/v3/channels?part=snippet,statistics,contentDetails&id=UC_x5XG1OV2P6uZZ5FSM9Ttw"
+        "/youtube/v3/channels?part=snippet,statistics&id=UC_x5XG1OV2P6uZZ5FSM9Ttw"
     );
     assert!(!by_id.contains("forHandle="));
     assert!(!by_id.contains("key="));
@@ -40,7 +40,7 @@ fn youtube_query_builder_switches_between_for_handle_and_id_without_embedding_ke
     let by_handle = build_youtube_channels_path("  @GoogleDevelopers  ").expect("handle path");
     assert_eq!(
         by_handle,
-        "/youtube/v3/channels?part=snippet,statistics,contentDetails&forHandle=GoogleDevelopers"
+        "/youtube/v3/channels?part=snippet,statistics&forHandle=GoogleDevelopers"
     );
     assert!(!by_handle.contains("&id="));
     assert!(!by_handle.contains("key="));
@@ -198,7 +198,6 @@ fn refresh_gate_enforces_ten_minute_poll_backoff_and_config_requirement() {
             view_count: 500_000,
             video_count: 40,
             hidden_subscriber_count: false,
-            ..YouTubeStats::default()
         }),
         t0,
     );
@@ -278,34 +277,4 @@ fn secret_keys_match_dpapi_contract() {
         Some("social_youtube_api_key")
     );
     assert_eq!(social_secret_key("unknown"), None);
-}
-
-#[test]
-fn youtube_recent_uploads_and_comments_parse() {
-    let playlist = r#"{"items":[{"contentDetails":{"videoId":"vid_A-1"}},{"contentDetails":{"videoId":"bad id"}},{"contentDetails":{"videoId":"vidB"}}]}"#;
-    let ids = parse_youtube_playlist_video_ids(playlist);
-    assert_eq!(ids, vec!["vid_A-1".to_owned(), "vidB".to_owned()]);
-
-    // The API may answer in any order; the playlist order is kept.
-    let videos = r#"{"items":[
-        {"id":"vidB","snippet":{"title":"Second","publishedAt":"2026-12-01T10:00:00Z"},"statistics":{"viewCount":"50"}},
-        {"id":"vid_A-1","snippet":{"title":" First ","publishedAt":"2026-12-07T18:30:00Z"},"statistics":{"viewCount":"1200","likeCount":"85","commentCount":"9"}}
-    ]}"#;
-    let parsed = parse_youtube_videos(videos, &ids);
-    assert_eq!(parsed.len(), 2);
-    assert_eq!(parsed[0].title, "First");
-    assert_eq!(parsed[0].views, 1_200);
-    assert_eq!(parsed[0].likes, Some(85));
-    assert_eq!(parsed[0].comments, Some(9));
-    assert!(parsed[0].published_unix.is_some());
-    assert_eq!(parsed[1].likes, None);
-    assert_eq!(parsed[1].comments, None);
-
-    let comments = r#"{"items":[{"snippet":{"topLevelComment":{"id":"c1","snippet":{"videoId":"vid_A-1","authorDisplayName":"@viewer","textDisplay":"Great\nvideo  !","publishedAt":"2026-12-08T09:00:00Z","likeCount":3}}}}]}"#;
-    let parsed = parse_youtube_comments(comments);
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].author, "@viewer");
-    assert_eq!(parsed[0].text, "Great video !");
-    assert_eq!(parsed[0].likes, 3);
-    assert_eq!(parsed[0].video_id, "vid_A-1");
 }

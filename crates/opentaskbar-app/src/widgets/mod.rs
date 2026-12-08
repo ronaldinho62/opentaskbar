@@ -133,7 +133,7 @@ pub use catalog_ops::{
     media_hide_when_idle, media_player_flyout_enabled, quick_settings_chip_items,
     quick_settings_chip_mask, quick_settings_keyboard_layout_enabled, set_quick_settings_chip_mask,
     set_setting, setting_bool, setting_f64, setting_i64, setting_str, setting_string_list,
-    setting_value, setting_value_from, volume_wheel_step,
+    setting_value, setting_value_from, volume_wheel_step, yt_studio_kick_slug,
 };
 #[allow(unused_imports)]
 pub use focus_break::{

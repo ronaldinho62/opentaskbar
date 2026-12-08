@@ -311,6 +311,13 @@ pub fn media_hide_when_idle(settings: &DockSettings) -> bool {
 pub const KICK_CHANNELS_SETTING: &str = "KickChannels";
 
 /// Normalized Kick channel slugs configured by the user (`[a-z0-9_-]{1,32}`, max 12).
+/// The user's own Kick channel shown by the YT Studio widget (empty when unset).
+pub fn yt_studio_kick_slug(settings: &DockSettings) -> String {
+    setting_value(settings, super::telemetry::YT_STUDIO_KICK_SETTING)
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 pub fn kick_channels(settings: &DockSettings) -> Vec<String> {
     super::telemetry::kick_channels_from_value(
         setting_value(settings, KICK_CHANNELS_SETTING).as_ref(),

@@ -79,6 +79,7 @@ const RULES: &[(&str, &[&str])] = &[
             "Hud",
             "Notification",
             "Prayer",
+            "YtStudio",
             "QuickNotes",
             "Currency",
             "Crypto",

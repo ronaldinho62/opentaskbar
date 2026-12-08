@@ -381,7 +381,13 @@ impl FlyoutState<'_> {
                         } else {
                             TextAlign::Left
                         };
-                        let right_limit = if right_meta.is_some() {
+                        // A meta starting with U+E000 is a brand badge (YouTube logo).
+                        let brand_meta = right_meta
+                            .as_deref()
+                            .and_then(|m| m.strip_prefix('\u{E000}'));
+                        let right_limit = if brand_meta.is_some() {
+                            pad_f + content_wf - sf(96.0)
+                        } else if right_meta.is_some() {
                             pad_f + content_wf - sf(68.0)
                         } else {
                             pad_f + content_wf
@@ -395,7 +401,52 @@ impl FlyoutState<'_> {
                             hero_fg,
                             true,
                         );
-                        if let Some(meta) = right_meta {
+                        if let Some(brand) = brand_meta {
+                            let pill_w = sf(92.0).min(content_wf * 0.4);
+                            let pill_h = sf(24.0);
+                            let pl = pad_f + content_wf - pill_w;
+                            let pt_y = yf + ((val_h as f32) - pill_h) * 0.5;
+                            let red = (0xff, 0x00, 0x33);
+                            d2d.fill_rrect_bordered(
+                                pl,
+                                pt_y,
+                                pl + pill_w,
+                                pt_y + pill_h,
+                                sf(7.0),
+                                d2d_rgba(red, if is_dark { 0.16 } else { 0.10 }),
+                                d2d_rgba(red, 0.55),
+                                1.0,
+                            );
+                            // The YouTube mark: a red rounded tile with a white play triangle.
+                            let (lw, lh) = (sf(17.0), sf(12.0));
+                            let lx = pl + sf(8.0);
+                            let ly = pt_y + (pill_h - lh) * 0.5;
+                            d2d.fill_rrect(lx, ly, lx + lw, ly + lh, sf(3.5), d2d_rgba(red, 1.0));
+                            d2d.draw_glyph(
+                                '\u{F5B0}',
+                                d2d_rect(lx, ly, lx + lw, ly + lh),
+                                sf(7.0),
+                                d2d_rgba((0xff, 0xff, 0xff), 1.0),
+                            );
+                            d2d.draw_text(
+                                brand,
+                                d2d_rect(
+                                    lx + lw + sf(5.0),
+                                    pt_y,
+                                    pl + pill_w - sf(4.0),
+                                    pt_y + pill_h,
+                                ),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                TextAlign::Left,
+                                if is_dark {
+                                    d2d_rgba((0xff, 0xff, 0xff), 0.95)
+                                } else {
+                                    d2d_rgba((0x0f, 0x0f, 0x0f), 0.95)
+                                },
+                                true,
+                            );
+                        } else if let Some(meta) = right_meta {
                             let pill_w = sf(64.0).min(content_wf * 0.35);
                             let pill_h = sf(22.0);
                             let pl = pad_f + content_wf - pill_w;
@@ -2872,15 +2923,10 @@ impl FlyoutState<'_> {
                                 bd,
                                 border_w,
                             );
-                            // A label that starts with a Fluent glyph and a space draws
-                            // that glyph as a small icon before the centred text.
-                            let icon = label
-                                .chars()
-                                .next()
-                                .filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c))
-                                .filter(|_| label[3..].starts_with(' '));
-                            if let Some(glyph) = icon {
-                                let text = &label[4..];
+                            // Known actions (Refresh, Settings, ...) get a small Fluent icon
+                            // before the centred text.
+                            if let Some(glyph) = button_bar_glyph(label) {
+                                let text = label.as_str();
                                 let icon_w = sf(14.0);
                                 let gap_w = sf(6.0);
                                 let text_w = d2d
@@ -4032,4 +4078,59 @@ fn draw_header_motif_with_progress(
         target.SetTransform(&previous);
         motif
     }
+}
+
+/// Fluent icon of a flyout button, looked up by its localized label.
+fn button_bar_glyph(label: &str) -> Option<char> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    const ICONS: &[(&str, char)] = &[
+        ("AiUsageRefresh", '\u{E72C}'),
+        ("LocalWidgetRetry", '\u{E72C}'),
+        ("WirelessBatteryRefresh", '\u{E72C}'),
+        ("Settings", '\u{E713}'),
+        ("FinanceConfigure", '\u{E713}'),
+        ("Cancel", '\u{E711}'),
+        ("AiUsageOpenDashboard", '\u{E8A7}'),
+        ("GitStatusOpenRepository", '\u{E8A7}'),
+        ("GitHubActivityOpenRepository", '\u{E8A7}'),
+        ("Reset", '\u{E777}'),
+        ("FocusReset", '\u{E777}'),
+        ("FocusSkip", '\u{E893}'),
+        ("QuickNotesDiscard", '\u{E74D}'),
+        ("FileDropClear", '\u{E74D}'),
+        ("ClipboardClear", '\u{E74D}'),
+        ("QuickBluetoothSettings", '\u{E702}'),
+        ("NetworkSettings", '\u{E701}'),
+        ("PrivacyGuardMicSettings", '\u{E720}'),
+        ("PrivacyGuardCamSettings", '\u{E722}'),
+        ("PrayerChooseCity", '\u{E707}'),
+        ("QuickOpenLocationSettings", '\u{E707}'),
+        ("GoToToday", '\u{E8D1}'),
+        ("EmailOpenInbox", '\u{E715}'),
+        ("StopwatchLap", '\u{E916}'),
+        ("TimedWidgetPause", '\u{E769}'),
+        ("MediaSwitchSource", '\u{E8AB}'),
+        ("EyedropperCopyHex", '\u{E8C8}'),
+        ("EyedropperCopyRgb", '\u{E8C8}'),
+        ("TaskManager", '\u{E9D9}'),
+        ("ResourceMonitor", '\u{E9D2}'),
+        ("WindowsTray", '\u{E712}'),
+        ("YtStudioOpen", '\u{E714}'),
+    ];
+    thread_local! {
+        static TABLE: RefCell<(String, HashMap<String, char>)> = RefCell::default();
+    }
+    TABLE.with(|table| {
+        let mut table = table.borrow_mut();
+        let lang = opentaskbar_core::i18n::language();
+        if table.0 != lang || table.1.is_empty() {
+            table.1 = ICONS
+                .iter()
+                .map(|(key, glyph)| (opentaskbar_core::i18n::t(key), *glyph))
+                .collect();
+            lang.clone_into(&mut table.0);
+        }
+        table.1.get(label).copied()
+    })
 }

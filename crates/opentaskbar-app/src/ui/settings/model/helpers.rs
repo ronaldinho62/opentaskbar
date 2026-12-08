@@ -462,6 +462,7 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("dev_datafast", "\u{E9F9}"),
     ("dev_dub", "\u{E71B}"),
     ("social_youtube", "\u{E714}"),
+    ("yt_studio", "\u{E8B2}"),
     ("stickynotes", "\u{E70F}"),
     ("markets", "\u{EB05}"),
     ("uptime", "\u{E95E}"),

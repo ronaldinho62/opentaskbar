@@ -62,6 +62,7 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("dev_datafast", "Developer"),
     ("dev_dub", "Developer"),
     ("social_youtube", "Productivity"),
+    ("yt_studio", "Productivity"),
     ("markets", "Finance"),
     ("colorpicker", "Productivity"),
     ("calendar", "Productivity"),
@@ -2456,7 +2457,6 @@ fn social_youtube_widget_builds_chip_island_detail_and_flyout_from_cached_stats(
             view_count: 1_200_000,
             video_count: 88,
             hidden_subscriber_count: false,
-            ..Default::default()
         });
     }
 

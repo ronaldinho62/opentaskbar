@@ -15,6 +15,7 @@ mod github_activity;
 mod helpers;
 mod preview;
 mod stock_market;
+mod yt_studio_drawer;
 
 pub use self::ai_drawer::*;
 pub use self::analytics_drawer::*;
