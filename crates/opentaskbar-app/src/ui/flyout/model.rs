@@ -17,6 +17,56 @@ pub const TIMER_LIVE: usize = 3;
 pub const TIMER_BLUR_CLOSE: usize = 4;
 /// Frame timer of the Weather flyout's falling rain or snow.
 pub const TIMER_WEATHER_FX: usize = 5;
+/// Once-a-second tick of the owner's background repaint hook (see
+/// [`with_background_tick`]); handled by the message loop itself.
+pub const TIMER_BACKGROUND_TICK: usize = 6;
+pub const BACKGROUND_TICK_MS: u32 = 1000;
+
+thread_local! {
+    /// Thin pointer to the installed hook's `&mut dyn FnMut()` (see
+    /// [`with_background_tick`]); null when none is installed.
+    static BACKGROUND_TICK: std::cell::Cell<*mut ()> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Runs `body` with `tick` installed as the background hook: while a flyout's
+/// modal loop runs inside `body`, it calls `tick` about once a second, so the
+/// owner can keep time-driven surfaces (the dock clock) moving even though its
+/// own timers wait for the flyout to close.
+pub fn with_background_tick<R>(mut tick: &mut dyn FnMut(), body: impl FnOnce() -> R) -> R {
+    struct Restore(*mut ());
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BACKGROUND_TICK.with(|hook| hook.set(self.0));
+        }
+    }
+    let ptr = (&raw mut tick).cast::<()>();
+    let _restore = Restore(BACKGROUND_TICK.with(|hook| hook.replace(ptr)));
+    body()
+}
+
+pub(crate) fn has_background_tick() -> bool {
+    BACKGROUND_TICK.with(|hook| !hook.get().is_null())
+}
+
+/// Calls the background hook once. The hook is taken out while it runs, so a
+/// flyout opened from inside it cannot re-enter it.
+pub(crate) fn run_background_tick() {
+    let ptr = BACKGROUND_TICK.with(|hook| hook.replace(std::ptr::null_mut()));
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: a non-null hook points at the `&mut dyn FnMut()` local of a
+    // `with_background_tick` frame further up this thread's stack, which stays
+    // alive (and otherwise unused) until that frame restores the previous hook.
+    let tick = unsafe { &mut *ptr.cast::<&mut dyn FnMut()>() };
+    tick();
+    BACKGROUND_TICK.with(|hook| {
+        if hook.get().is_null() {
+            hook.set(ptr);
+        }
+    });
+}
+
 /// One second matches the clock's second hand, the stopwatch/countdown display,
 /// stats sampling and the network speed-test progress (no sub-second repaint).
 pub const LIVE_TICK_MS: u32 = 1000;

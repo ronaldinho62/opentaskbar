@@ -1944,27 +1944,43 @@ impl DockState {
         // values change repaints its chip through this callback instead.
         let paint = self.chip_paint();
         let engine = &self.dcomp;
-        let visuals = &mut self.widget_visuals;
-        let mut key = String::new();
-        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| {
-            if let Some(wv) = visuals.iter_mut().find(|wv| wv.id == id)
-                && paint.repaint(engine, wv, spec, WidgetInteraction::Idle, &mut key)
+        let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
+        let repaint = |chip_id: &str, spec: &dcomp::WidgetChipSpec, key: &mut String| {
+            let mut visuals = visuals.borrow_mut();
+            if let Some(wv) = visuals.iter_mut().find(|wv| wv.id == chip_id)
+                && paint.repaint(engine, wv, spec, WidgetInteraction::Idle, key)
             {
                 engine.commit();
             }
         };
+        let mut key = String::new();
+        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| repaint(id, spec, &mut key);
+        // The dock clock keeps moving while any other widget's flyout is open.
+        let clock_settings = self.settings.clone();
+        let mut clock_key = String::new();
+        let mut background_tick = || {
+            if id != "clock" {
+                let spec = crate::widgets::clock_chip_spec(&clock_settings);
+                repaint("clock", &spec, &mut clock_key);
+            }
+        };
         let changed = {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            self.widget_runtime.open_widget_flyout_with_chip_refresh(
-                id,
-                self.hwnd,
-                self.is_dark,
-                ax,
-                ay,
-                edge,
-                &mut self.settings,
-                &mut refresh_chip,
-            )
+            let runtime = &mut self.widget_runtime;
+            let settings = &mut self.settings;
+            let (hwnd, is_dark) = (self.hwnd, self.is_dark);
+            crate::ui::flyout::with_background_tick(&mut background_tick, || {
+                runtime.open_widget_flyout_with_chip_refresh(
+                    id,
+                    hwnd,
+                    is_dark,
+                    ax,
+                    ay,
+                    edge,
+                    settings,
+                    &mut refresh_chip,
+                )
+            })
         };
         self.hover_flyout_open = false;
         changed

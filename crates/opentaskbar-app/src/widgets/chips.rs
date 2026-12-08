@@ -454,22 +454,7 @@ impl WidgetRuntime {
                     hour_bucket: now.hour,
                 }
             }
-            "clock" => {
-                let info = telemetry::local_clock_info();
-                let (time, date) = telemetry::format_clock(&info, settings);
-                set_chip_clock_below(settings.clock_date_layout == ClockDateLayout::Below);
-                let weekday = if clock_weekday_is_redundant(&date, &info.weekday_short) {
-                    String::new()
-                } else {
-                    info.weekday_short
-                };
-                WidgetChipSpec::Clock {
-                    sky_time: SkyTime::from_minutes(info.hour * 60 + info.minute),
-                    time,
-                    date,
-                    weekday,
-                }
-            }
+            "clock" => clock_chip_spec(settings),
             "weather" => {
                 let snap = self
                     .weather
@@ -2411,6 +2396,25 @@ impl WidgetRuntime {
             }
             _ => None,
         }
+    }
+}
+
+/// The Clock chip, which needs nothing but the settings and the local time, so
+/// the dock can repaint it while a widget flyout holds the widget runtime.
+pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
+    let info = telemetry::local_clock_info();
+    let (time, date) = telemetry::format_clock(&info, settings);
+    set_chip_clock_below(settings.clock_date_layout == ClockDateLayout::Below);
+    let weekday = if clock_weekday_is_redundant(&date, &info.weekday_short) {
+        String::new()
+    } else {
+        info.weekday_short
+    };
+    WidgetChipSpec::Clock {
+        sky_time: SkyTime::from_minutes(info.hour * 60 + info.minute),
+        time,
+        date,
+        weekday,
     }
 }
 
