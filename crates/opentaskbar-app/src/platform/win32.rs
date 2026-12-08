@@ -1943,6 +1943,16 @@ pub fn configure_native_dock_hwnd(hwnd_val: usize) {
         };
         let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins);
 
+        // Like the Windows taskbar, the dock stays on screen during Aero Peek so
+        // the cursor can keep moving between thumbnails.
+        let excluded_from_peek: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK as u32,
+            (&excluded_from_peek as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
         let corner = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,

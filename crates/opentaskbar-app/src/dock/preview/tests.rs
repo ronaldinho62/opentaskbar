@@ -82,13 +82,10 @@ fn peek_timing_matches_reference() {
 }
 
 #[test]
-fn peek_never_cloaks_desktop_or_shell_classes() {
-    assert!(super::is_peek_exempt_class("Progman"));
-    assert!(super::is_peek_exempt_class("WorkerW"));
-    assert!(super::is_peek_exempt_class("Shell_TrayWnd"));
-    assert!(super::is_peek_exempt_class("Shell_SecondaryTrayWnd"));
-    assert!(!super::is_peek_exempt_class("Notepad"));
-    assert!(!super::is_peek_exempt_class("CabinetWClass"));
+fn live_preview_is_found_by_ordinal_in_dwmapi() {
+    // Regression: looking the export up by name always failed, and cloaking other
+    // processes' windows is refused by DWM, so peek never showed anything.
+    assert!(super::live_preview_fn().is_some());
 }
 
 /// Regression: the first-hover preview grace must stay a small debounce, far
