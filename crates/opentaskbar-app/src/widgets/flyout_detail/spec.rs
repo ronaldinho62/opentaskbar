@@ -387,6 +387,84 @@ impl WidgetRuntime {
         }
     }
 
+    /// Religious days of the coming week, and the bayram prayer time a couple of days
+    /// ahead, as one section under the day's prayer times.
+    fn push_religious_days(
+        &self,
+        blocks: &mut Vec<FlyoutBlock>,
+        settings: &DockSettings,
+        cache: &telemetry::PrayerCache,
+    ) {
+        let Some(now_sec) = telemetry::now_unix_sec() else {
+            return;
+        };
+        let Some(today) =
+            telemetry::prayer_city_today(Some(&cache.tz), now_sec, cache.isha_offset())
+        else {
+            return;
+        };
+        let Some((y, m, d)) = telemetry::parse_civil_date(&today) else {
+            return;
+        };
+        let today_day = opentaskbar_core::days_from_civil(y, m as i64, d as i64);
+        let live_update = std::sync::Arc::clone(&self.prayer_live_update);
+        let Some(calendar) = telemetry::religious_calendar(&today, cache.m, move || {
+            if let Ok(slot) = live_update.lock()
+                && let Some(handle) = slot.as_ref()
+            {
+                handle.notify();
+            }
+        }) else {
+            return;
+        };
+        let events = telemetry::upcoming_religious_days(
+            &calendar,
+            today_day,
+            telemetry::RELIGIOUS_HORIZON_DAYS,
+        );
+        if events.is_empty() {
+            return;
+        }
+        blocks.push(FlyoutBlock::Separator);
+        for event in &events {
+            blocks.push(FlyoutBlock::StatRow {
+                label: event.kind.localized(),
+                value: telemetry::religious_day_when_text(event),
+            });
+        }
+        // Bayram prayer: from the first known sunrise, shown from two days before until
+        // an hour after it begins.
+        let sunrise = cache.days.iter().find_map(|day| {
+            let (y, m, d) = telemetry::parse_civil_date(&day.d)?;
+            let (utc, offset) = day.event(telemetry::PrayerPeriod::Sunrise);
+            Some((
+                opentaskbar_core::days_from_civil(y, m as i64, d as i64),
+                utc,
+                offset,
+            ))
+        });
+        if let Some((sun_day, sun_utc, offset)) = sunrise
+            && let Some(event) = events.iter().find(|e| {
+                e.kind.is_bayram_prayer_day()
+                    && e.days_from_today <= telemetry::BAYRAM_PRAYER_LEAD_DAYS
+            })
+        {
+            let at = telemetry::bayram_prayer_utc_min(sun_day, sun_utc, event.day);
+            if now_sec.div_euclid(60) <= at + 60 {
+                blocks.push(FlyoutBlock::StatRow {
+                    label: loc::t("PrayerReligiousBayramPrayer"),
+                    value: loc::t_fmt(
+                        "PrayerReligiousBayramPrayerTime",
+                        &[
+                            &telemetry::format_prayer_time(at, offset, settings.clock_24_hour),
+                            &telemetry::religious_day_when_text(event),
+                        ],
+                    ),
+                });
+            }
+        }
+    }
+
     pub(crate) fn prayer_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
         let mut blocks = Vec::new();
         let mut buttons = Vec::new();
@@ -427,6 +505,7 @@ impl WidgetRuntime {
                     value: format(period),
                 });
             }
+            self.push_religious_days(&mut blocks, settings, &cache);
             if let Some(key) = telemetry::prayer_method_key(cache.m) {
                 blocks.push(FlyoutBlock::Separator);
                 blocks.push(FlyoutBlock::StatRow {
