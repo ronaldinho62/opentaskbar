@@ -335,13 +335,11 @@ pub(super) fn set_requested_city(cache: &mut WeatherCache, city: &str) -> bool {
     true
 }
 
+/// Whether a finished request still answers the current location. A newer
+/// location owns `loading` (its own request is in flight), so a stale reply
+/// leaves it alone.
 pub(super) fn is_current_weather_request(cache: &mut WeatherCache, city: &str) -> bool {
-    if cache.requested_city.eq_ignore_ascii_case(city) {
-        true
-    } else {
-        cache.loading = false;
-        false
-    }
+    cache.requested_city.eq_ignore_ascii_case(city)
 }
 
 /// Districts and neighbourhoods offered by the Weather settings place search.
@@ -513,7 +511,9 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     let should = if let Ok(mut g) = cache.lock() {
         let changed = set_requested_city(&mut g, &request_key);
         let stale = g.last_fetch.is_none_or(|t| t.elapsed().as_secs() >= 1800);
-        if !g.loading && (force || stale || changed) {
+        // A new location always fetches, even while an older request is in
+        // flight: that reply no longer matches the key and is dropped.
+        if changed || (!g.loading && (force || stale)) {
             g.loading = true;
             true
         } else {

@@ -371,7 +371,8 @@ fn weather_city_change_rejects_an_in_flight_old_response() {
     assert!(!super::weather::is_current_weather_request(
         &mut cache, "Istanbul"
     ));
-    assert!(!cache.loading);
+    // The new city's own request is the one in flight now.
+    assert!(cache.loading);
 }
 
 #[test]

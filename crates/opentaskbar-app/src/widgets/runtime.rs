@@ -1268,11 +1268,14 @@ impl WidgetRuntime {
             telemetry::poll_uptime(&self.uptime, &urls, false);
         }
         if settings.is_widget_enabled("weather") {
-            if !self
-                .weather_last_city
-                .eq_ignore_ascii_case(&settings.weather_city)
-            {
-                self.weather_last_city = settings.weather_city.clone();
+            // A new district counts as a new location too, so it is fetched at
+            // once instead of after the 2-30 minute retry interval.
+            let location = telemetry::weather_request_key(
+                &settings.weather_city,
+                settings.weather_place.as_ref(),
+            );
+            if !self.weather_last_city.eq_ignore_ascii_case(&location) {
+                self.weather_last_city = location;
                 self.weather_retry_at = None;
             }
             let can_fetch = self.weather_retry_at.is_none_or(|at| now >= at);

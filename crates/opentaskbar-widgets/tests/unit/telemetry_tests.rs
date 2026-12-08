@@ -720,3 +720,30 @@ fn a_district_request_is_tracked_under_its_own_key() {
     assert!(!is_current_weather_request(&mut g, "İstanbul, Turkey"));
     assert!(is_current_weather_request(&mut g, &key));
 }
+
+#[test]
+fn a_new_location_fetches_even_while_the_previous_one_is_in_flight() {
+    // Regression: switching district while the old request still ran spawned
+    // nothing, the old reply was dropped as stale and the widget stayed empty.
+    let cache = Arc::new(Mutex::new(WeatherCache::default()));
+    let mut spawned = 0usize;
+    refresh_weather_with_spawner(&cache, "Erzurum, Turkey", None, false, |_, _| {
+        spawned += 1;
+        Ok(())
+    });
+    let place = opentaskbar_core::settings::WeatherPlace {
+        name: "Gürpınar".to_owned(),
+        latitude: 40.992,
+        longitude: 28.603,
+    };
+    refresh_weather_with_spawner(&cache, "İstanbul, Turkey", Some(&place), false, |_, _| {
+        spawned += 1;
+        Ok(())
+    });
+    assert_eq!(spawned, 2);
+    let mut g = cache.lock().unwrap();
+    // The Erzurum reply is no longer current and must not end the new request.
+    assert!(!is_current_weather_request(&mut g, "Erzurum, Turkey"));
+    assert!(g.loading);
+    drop(g);
+}
