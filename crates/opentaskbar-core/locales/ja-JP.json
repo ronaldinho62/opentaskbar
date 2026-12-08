@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "残り時間を時間と分で表示",
     "PrayerRemainingHoursLeft": "あと{0}時間{1}分",
     "PrayerRemainingMinutesLeft": "あと{0}分",
+    "PrayerRemainingHoursShort": "{0}時間{1}分",
+    "PrayerRemainingMinutesShort": "{0}分",
     "PrayerUnavailable": "時刻を取得できません",
     "PrayerChooseCity": "都市を選択",
     "PrayerMethodLabel": "計算方法",

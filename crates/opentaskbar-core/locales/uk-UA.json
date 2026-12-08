@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "Показувати залишок часу в годинах і хвилинах",
     "PrayerRemainingHoursLeft": "залишилося {0} год {1} хв",
     "PrayerRemainingMinutesLeft": "залишилося {0} хв",
+    "PrayerRemainingHoursShort": "{0} год {1} хв",
+    "PrayerRemainingMinutesShort": "{0} хв",
     "PrayerUnavailable": "Часи недоступні",
     "PrayerChooseCity": "Вибрати місто",
     "PrayerMethodLabel": "Метод обчислення",

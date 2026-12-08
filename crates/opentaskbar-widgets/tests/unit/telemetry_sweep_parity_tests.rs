@@ -184,6 +184,27 @@ fn prayer_countdown_switches_between_minutes_and_hours() {
 }
 
 #[test]
+fn prayer_short_countdown_drops_the_left_wording() {
+    let mut settings = DockSettings::default();
+    assert_eq!(
+        super::prayer::prayer_remaining_short_text(&settings, 251),
+        loc::t_fmt("PrayerRemainingMinutesShort", &["251"])
+    );
+    settings.extra.insert(
+        PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
+        serde_json::json!(true),
+    );
+    assert_eq!(
+        super::prayer::prayer_remaining_short_text(&settings, 201),
+        loc::t_fmt("PrayerRemainingHoursShort", &["3", "21"])
+    );
+    assert_eq!(
+        super::prayer::prayer_remaining_short_text(&settings, 59),
+        loc::t_fmt("PrayerRemainingMinutesShort", &["59"])
+    );
+}
+
+#[test]
 fn ai_reset_watch_fires_once_per_passed_future_reset() {
     let now = 1_800_000_000_000;
     let mut watch = AiResetWatch::default();

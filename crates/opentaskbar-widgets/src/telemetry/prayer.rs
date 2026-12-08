@@ -542,6 +542,26 @@ pub fn prayer_remaining_text(settings: &DockSettings, remaining_min: u16) -> Str
     }
 }
 
+/// Bare time left without the "left" wording (`3h 21m`), for tight pills where the
+/// context already says it is a countdown. Hours appear only in the hours mode.
+pub fn prayer_remaining_short_text(settings: &DockSettings, remaining_min: u16) -> String {
+    let show_hours = settings
+        .extra
+        .get(PRAYER_COUNTDOWN_HOURS_SETTING)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let (hours, minutes) = (remaining_min / 60, remaining_min % 60);
+    if show_hours && hours > 0 {
+        loc::t_fmt(
+            "PrayerRemainingHoursShort",
+            &[&hours.to_string(), &minutes.to_string()],
+        )
+    } else {
+        let total = if show_hours { minutes } else { remaining_min };
+        loc::t_fmt("PrayerRemainingMinutesShort", &[&total.to_string()])
+    }
+}
+
 // ---- Period selection ----
 
 /// Everything every Prayer surface needs about "now": the period already underway and the

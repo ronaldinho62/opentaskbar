@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "Kalan süreyi saat ve dakika olarak göster",
     "PrayerRemainingHoursLeft": "{0}s {1}dk kaldı",
     "PrayerRemainingMinutesLeft": "{0}dk kaldı",
+    "PrayerRemainingHoursShort": "{0}s {1}dk",
+    "PrayerRemainingMinutesShort": "{0}dk",
     "PrayerUnavailable": "Vakitler alınamıyor",
     "PrayerChooseCity": "Şehir seç",
     "PrayerMethodLabel": "Hesaplama yöntemi",

@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "以小时和分钟显示剩余时间",
     "PrayerRemainingHoursLeft": "还剩 {0} 小时 {1} 分钟",
     "PrayerRemainingMinutesLeft": "还剩 {0} 分钟",
+    "PrayerRemainingHoursShort": "{0} 小时 {1} 分钟",
+    "PrayerRemainingMinutesShort": "{0} 分钟",
     "PrayerUnavailable": "时间不可用",
     "PrayerChooseCity": "选择城市",
     "PrayerMethodLabel": "计算方法",

@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "Afficher le temps restant en heures et minutes",
     "PrayerRemainingHoursLeft": "encore {0} h {1} min",
     "PrayerRemainingMinutesLeft": "encore {0} min",
+    "PrayerRemainingHoursShort": "{0} h {1} min",
+    "PrayerRemainingMinutesShort": "{0} min",
     "PrayerUnavailable": "Horaires indisponibles",
     "PrayerChooseCity": "Choisir une ville",
     "PrayerMethodLabel": "Méthode de calcul",

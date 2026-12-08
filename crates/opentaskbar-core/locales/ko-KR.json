@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "남은 시간을 시간과 분으로 표시",
     "PrayerRemainingHoursLeft": "{0}시간 {1}분 남음",
     "PrayerRemainingMinutesLeft": "{0}분 남음",
+    "PrayerRemainingHoursShort": "{0}시간 {1}분",
+    "PrayerRemainingMinutesShort": "{0}분",
     "PrayerUnavailable": "시간을 가져올 수 없음",
     "PrayerChooseCity": "도시 선택",
     "PrayerMethodLabel": "계산 방법",

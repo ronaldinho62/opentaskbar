@@ -1626,6 +1626,8 @@
     "PrayerCountdownHours": "Restzeit in Stunden und Minuten anzeigen",
     "PrayerRemainingHoursLeft": "noch {0} Std. {1} Min.",
     "PrayerRemainingMinutesLeft": "noch {0} Min.",
+    "PrayerRemainingHoursShort": "{0} Std. {1} Min.",
+    "PrayerRemainingMinutesShort": "{0} Min.",
     "PrayerUnavailable": "Zeiten nicht verfügbar",
     "PrayerChooseCity": "Stadt wählen",
     "PrayerMethodLabel": "Berechnungsmethode",
