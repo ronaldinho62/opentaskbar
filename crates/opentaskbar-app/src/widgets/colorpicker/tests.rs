@@ -120,6 +120,7 @@ fn empty_flyout_keeps_a_neutral_atmosphere_and_hint() {
 }
 
 #[test]
+#[ignore = "writes to the real clipboard, so every test run lands in the user's clipboard history"]
 fn clipboard_write_is_synchronous_and_reported() {
     // On a CI machine the clipboard may be contended; the contract to verify is
     // that the call neither panics nor blocks, and reports a bool.
