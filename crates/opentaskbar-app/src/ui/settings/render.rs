@@ -15,46 +15,6 @@ fn caption_minimize_icon(color: u32) -> impl IntoElement {
     div().w(px(10.0)).h(px(1.0)).bg(rgba(color))
 }
 
-fn caption_maximize_icon(color: u32) -> impl IntoElement {
-    div()
-        .w(px(9.0))
-        .h(px(9.0))
-        .border_1()
-        .border_color(rgba(color))
-}
-
-/// Restore glyph: two overlapping squares, matching the native maximize/restore pair.
-fn caption_restore_icon(color: u32) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let left = f32::from(bounds.origin.x);
-            let top = f32::from(bounds.origin.y);
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            let mut back = gpui::PathBuilder::stroke(px(1.0));
-            back.move_to(gpui::point(px(left + width * 0.3), px(top)));
-            back.line_to(gpui::point(px(left + width), px(top)));
-            back.line_to(gpui::point(px(left + width), px(top + height * 0.7)));
-            back.line_to(gpui::point(px(left + width * 0.7), px(top + height * 0.7)));
-            if let Ok(path) = back.build() {
-                window.paint_path(path, rgba(color));
-            }
-            let mut front = gpui::PathBuilder::stroke(px(1.0));
-            front.move_to(gpui::point(px(left), px(top + height * 0.3)));
-            front.line_to(gpui::point(px(left + width * 0.7), px(top + height * 0.3)));
-            front.line_to(gpui::point(px(left + width * 0.7), px(top + height)));
-            front.line_to(gpui::point(px(left), px(top + height)));
-            front.line_to(gpui::point(px(left), px(top + height * 0.3)));
-            if let Ok(path) = front.build() {
-                window.paint_path(path, rgba(color));
-            }
-        },
-    )
-    .w(px(9.0))
-    .h(px(9.0))
-}
-
 pub(crate) fn caption_close_icon(color: u32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
@@ -251,6 +211,7 @@ impl Render for SettingsView {
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass
         // host's optical rim when it is active, otherwise a GPUI border on the root.
+        // A border thickness of 0 draws none at all (DWM's frame edge remains).
         let corner_radius = if maximized {
             0.0
         } else {
@@ -266,8 +227,10 @@ impl Render for SettingsView {
             );
             cfg.enabled && cfg.edge_glow > 0.0
         };
-        let root_border_width = if settings_root_draws_border(glass_rim_active) {
-            Some(self.settings.settings_border_thickness.clamp(1.0, 8.0) as f32)
+        let root_border_width = if settings_root_draws_border(glass_rim_active)
+            && self.settings.settings_border_thickness > 0.0
+        {
+            Some(self.settings.settings_border_thickness.clamp(0.1, 8.0) as f32)
         } else {
             None
         };
@@ -1026,31 +989,6 @@ impl Render for SettingsView {
                             .hover(move |s| s.bg(rgba(hover_cap)))
                             .on_click(|_, window, _| window.minimize_window())
                             .child(caption_minimize_icon(t.text_primary)),
-                    )
-                    .child(
-                        div()
-                            .id("cap-max")
-                            .w(px(46.0))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgba(hover_cap)))
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                if window.is_maximized() {
-                                    window_chrome::restore_window(Self::window_hwnd(window));
-                                } else {
-                                    window.zoom_window();
-                                }
-                                cx.notify();
-                            }))
-                            .when(maximized, |button| {
-                                button.child(caption_restore_icon(t.text_primary))
-                            })
-                            .when(!maximized, |button| {
-                                button.child(caption_maximize_icon(t.text_primary))
-                            }),
                     )
                     .child(
                         div()

@@ -13,8 +13,7 @@
 //! along X, so a full 90-degree visual rotation of the pill contents remains a follow-up.
 //!
 //! Integration notes:
-//! - `window_picker::show(...)` is opened from app-click, group-member and
-//!   secondary-mirror activation paths.
+//! - Multi-window app clicks activate/cycle windows directly (no picker screen).
 //! - `settings::{effective_width, effective_height, effective_top_gap,
 //!   effective_bottom_gap, widget_density_for}` are resolved once per settings
 //!   load into `EffectiveMetrics` so the mouse hot path never re-reads disk.

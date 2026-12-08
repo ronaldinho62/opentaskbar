@@ -567,28 +567,6 @@ impl SettingsView {
                         .child(self.startup_status.clone())
                         .into_any_element(),
                     self.target_row_desc(
-                        "WindowPickerTitle",
-                        t,
-                        Some("\u{E7C4}"),
-                        loc::t("WindowPickerTitle"),
-                        loc::t("WindowPickerEnabledDesc"),
-                        ios_switch(
-                            "sw-window-picker",
-                            t,
-                            extra_number(&self.settings, "WindowPickerEnabled", 1) != 0,
-                            cx.listener(|this, _, _, cx| {
-                                let next =
-                                    extra_number(&this.settings, "WindowPickerEnabled", 1) == 0;
-                                set_extra_number(
-                                    &mut this.settings,
-                                    "WindowPickerEnabled",
-                                    i32::from(next),
-                                );
-                                this.auto_save(cx);
-                            }),
-                        ),
-                    ),
-                    self.target_row_desc(
                         "CommandPaletteCompat",
                         t,
                         Some("\u{E756}"),

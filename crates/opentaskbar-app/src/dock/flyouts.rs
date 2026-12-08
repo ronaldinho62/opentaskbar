@@ -1675,10 +1675,11 @@ impl DockState {
             preview.show(&key, &items, anchor_x, anchor_bottom_y, self.is_dark);
             // DWM Aero Peek is user-controlled: HKCU\...\DWM\EnableAeroPeek = 0
             // means no live preview even though the thumbnails still render.
-            if preview::aero_peek_enabled()
-                && let Some(first) = items.first()
-            {
-                preview::activate_live_preview(first);
+            // Resolved once per show; card hovers reuse it for peek activation.
+            let aero_peek = preview::aero_peek_enabled();
+            preview.set_live_preview_enabled(aero_peek);
+            if aero_peek && let Some(first) = items.first() {
+                preview.activate_peek(first);
             }
             unsafe {
                 SetTimer(
@@ -1713,65 +1714,6 @@ impl DockState {
                 self.monitor.bottom,
             ))
         }
-    }
-
-    pub(crate) fn picker_monitor_index(&self) -> usize {
-        self.all_monitors
-            .iter()
-            .position(|monitor| monitor.handle == self.monitor.handle)
-            .unwrap_or(0)
-    }
-
-    /// Promotes preview items to the full `RunningWindow` shape the picker
-    /// orders by monitor/AUMID, borrowing the freshest async snapshot we have.
-    pub(crate) fn picker_windows(
-        &self,
-        previews: &[PreviewItem],
-        launch_path: &str,
-    ) -> Vec<RunningWindow> {
-        previews
-            .iter()
-            .map(|item| {
-                self.running_windows
-                    .iter()
-                    .find(|window| window.hwnd == item.hwnd && window.pid == item.pid)
-                    .cloned()
-                    .unwrap_or_else(|| RunningWindow {
-                        hwnd: item.hwnd,
-                        pid: item.pid,
-                        title: item.title.clone(),
-                        exe_path: launch_path.to_owned(),
-                        aumid: String::new(),
-                        is_foreground: false,
-                    })
-            })
-            .collect()
-    }
-
-    /// WS-10: a multi-window application click opens the native window picker
-    /// instead of blindly toggling the first window. Reached from the primary
-    /// app-click path and, unchanged, from the secondary dock's mirror slot.
-    pub(crate) fn show_picker_for_windows(
-        &self,
-        previews: &[PreviewItem],
-        launch_path: &str,
-    ) -> bool {
-        if previews.len() < 2
-            || !self.settings.previews_enabled
-            || !window_picker::enabled()
-            || !extra_flag(&self.settings, "WindowPickerEnabled", true)
-        {
-            return false;
-        }
-        let windows = self.picker_windows(previews, launch_path);
-        if windows.len() < 2 {
-            return false;
-        }
-        window_picker::show(
-            self.picker_monitor_index(),
-            windows,
-            self.dock_screen_rect(),
-        )
     }
 
     /// Ctrl+right-click on a running app exposes that app's own menu commands
@@ -1966,30 +1908,7 @@ impl DockState {
             Some(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
                 let index = (id - GROUP_FLYOUT_ROW_ID_BASE) as usize;
                 if let Some(path) = group.executable_paths.get(index).cloned() {
-                    let previews: Vec<PreviewItem> = self
-                        .running_windows
-                        .iter()
-                        .filter(|window| group_member_matches_window(&path, window))
-                        .map(|window| PreviewItem {
-                            hwnd: window.hwnd,
-                            pid: window.pid,
-                            title: window.title.clone(),
-                        })
-                        .collect();
-                    if previews.len() >= 2
-                        && self.settings.previews_enabled
-                        && window_picker::enabled()
-                        && extra_flag(&self.settings, "WindowPickerEnabled", true)
-                    {
-                        let windows = self.picker_windows(&previews, &path);
-                        window_picker::show(
-                            self.picker_monitor_index(),
-                            windows,
-                            self.dock_screen_rect(),
-                        );
-                    } else {
-                        pins::launch_app(path, None, false);
-                    }
+                    pins::launch_app(path, None, false);
                 }
             }
             _ => {}

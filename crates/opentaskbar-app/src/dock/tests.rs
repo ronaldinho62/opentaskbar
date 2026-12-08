@@ -1430,7 +1430,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
 }
 
 #[test]
-fn window_picker_is_wired_to_app_click_group_row_and_secondary_slot() {
+fn multi_window_click_activates_windows_without_picker() {
     let src = concat!(
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
@@ -1490,16 +1490,11 @@ fn window_picker_is_wired_to_app_click_group_row_and_secondary_slot() {
         include_str!("dynamic_island/strip.rs"),
         include_str!("mod.rs"),
     );
-    assert!(src.contains("window_picker::show("));
-    // App click (also the secondary dock mirror) and keyboard slot activation.
-    assert!(src.contains("!shift && self.show_picker_for_windows(&slot_windows, &launch_path)"));
-    assert!(src.contains(
-        "let picker_opened = self.show_picker_for_windows(&slot_windows, &launch_path);"
-    ));
-    // Group flyout row: its own picker call keyed by the dock's monitor.
+    // The picker screen was removed: no click path opens it; multi-window
+    // clicks activate/cycle windows directly.
+    assert!(!src.contains("show_picker_for_windows"));
+    assert!(!src.contains("window_picker::show("));
     assert!(src.contains("self.open_group_flyout(gidx, &slot.launch_path)"));
-    assert!(src.contains("window_picker::show("));
-    assert!(src.contains("self.picker_monitor_index(),"));
     // Group flyouts open away from the dock edge like every other dock flyout.
     assert!(src.contains("FlyoutOptions::stack().with_edge(self.dock_flyout_edge())"));
 }

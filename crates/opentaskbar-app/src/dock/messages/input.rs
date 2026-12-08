@@ -1229,7 +1229,6 @@ impl DockState {
             let shift = win32::is_shift_down();
             let ctrl = win32::is_ctrl_down();
             let hwnds = slot.hwnds();
-            let slot_windows = slot.windows.clone();
             let launch_path = slot.launch_path.clone();
             let identities: Vec<(usize, u32)> =
                 slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
@@ -1263,15 +1262,9 @@ impl DockState {
                 return;
             }
 
-            // WS-10: a multi-window click opens the picker on this dock's monitor.
-            // A secondary dock instance reaches the exact same path with its own
-            // HWND/monitor, so the mirror slot is wired without a special case.
+            // Multi-window clicks activate/cycle the app's windows directly.
             // Shift+click keeps the classic "launch a new instance" behaviour.
-            let picker_opened = !shift && self.show_picker_for_windows(&slot_windows, &launch_path);
-            if picker_opened {
-                self.reassert_taskbar_hidden_after_modal();
-            }
-            if !picker_opened && (shift || !self.activate_dock_windows(idx, &identities)) {
+            if shift || !self.activate_dock_windows(idx, &identities) {
                 pins::launch_app(launch_path, hwnds.first().copied(), ctrl && shift);
             }
         } else {

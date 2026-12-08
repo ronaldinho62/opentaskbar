@@ -81,6 +81,16 @@ fn peek_timing_matches_reference() {
     assert_eq!(super::super::layout::PREVIEW_FADE_MS, 140);
 }
 
+#[test]
+fn peek_never_cloaks_desktop_or_shell_classes() {
+    assert!(super::is_peek_exempt_class("Progman"));
+    assert!(super::is_peek_exempt_class("WorkerW"));
+    assert!(super::is_peek_exempt_class("Shell_TrayWnd"));
+    assert!(super::is_peek_exempt_class("Shell_SecondaryTrayWnd"));
+    assert!(!super::is_peek_exempt_class("Notepad"));
+    assert!(!super::is_peek_exempt_class("CabinetWClass"));
+}
+
 /// Regression: the first-hover preview grace must stay a small debounce, far
 /// below the old 250 ms that made thumbnails feel late, but never zero so
 /// fast pointer sweeps across the dock do not flicker a preview per icon.

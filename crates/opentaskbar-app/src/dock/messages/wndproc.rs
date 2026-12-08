@@ -2123,7 +2123,6 @@ impl DockState {
         let Some(slot) = self.slots.get_mut(idx) else {
             return;
         };
-        let slot_windows = slot.windows.clone();
         let identities: Vec<(usize, u32)> = slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
         let launch_path = slot.launch_path.clone();
         let hwnds = slot.hwnds();
@@ -2143,9 +2142,7 @@ impl DockState {
         }
         self.ensure_animation();
         self.update_visuals();
-        // Keyboard activation of a secondary dock slot uses the same picker path.
-        let picker_opened = self.show_picker_for_windows(&slot_windows, &launch_path);
-        if !picker_opened && !self.activate_dock_windows(idx, &identities) {
+        if !self.activate_dock_windows(idx, &identities) {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         }
     }

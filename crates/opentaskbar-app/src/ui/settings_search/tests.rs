@@ -115,7 +115,6 @@ fn new_runtime_rows_are_searchable() {
         "AwakeKeepDisplay",
         "AwakeDefaultMinutes",
         "AiUsageRingLabel",
-        "WindowPickerTitle",
         "CommandPaletteCompat",
         "ShowSearchButton",
         "ShowTaskViewButton",

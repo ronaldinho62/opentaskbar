@@ -36,62 +36,114 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
-    DWMWA_BORDER_COLOR, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+    DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize,
+    DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties,
 };
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, PostMessageW,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetWindowPos,
-    ShowWindow, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowW, GWLP_USERDATA,
+    GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
+    IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::platform::win32;
 
-type DwmActivateFn = unsafe extern "system" fn(HWND, u32, i32, u32) -> i32;
-type DwmDeactivateFn = unsafe extern "system" fn() -> i32;
-
-// Resolve optional DWM live-preview exports dynamically so linking succeeds against standard
-// Windows SDK `dwmapi.lib`, which does not export these symbols by name.
-fn dwm_live_preview_fns() -> (Option<DwmActivateFn>, Option<DwmDeactivateFn>) {
-    static FNS: OnceLock<(Option<DwmActivateFn>, Option<DwmDeactivateFn>)> = OnceLock::new();
-    *FNS.get_or_init(|| unsafe {
-        let dll: Vec<u16> = "dwmapi.dll\0".encode_utf16().collect();
-        let hmod = GetModuleHandleW(dll.as_ptr());
-        if hmod.is_null() {
-            return (None, None);
-        }
-        let act = GetProcAddress(hmod, c"DwmActivateLivePreview".as_ptr().cast())
-            .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmActivateFn>(f));
-        let deact = GetProcAddress(hmod, c"DwmDeactivateLivePreview".as_ptr().cast()).map(|f| {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmDeactivateFn>(f)
-        });
-        (act, deact)
-    })
+// Aero Peek by cloaking: the undocumented `DwmActivateLivePreview` export no
+// longer exists in current Windows dwmapi.dll, so peek cloaks every other
+// top-level window (the approach the C# original used via ManagedShell).
+// One peek is active at a time (single hovered popup), so the registry is
+// thread-local; the window picker ends a peek through the free function.
+thread_local! {
+    static PEEK_CLOAKED: std::cell::RefCell<(Vec<usize>, usize)> =
+        const { std::cell::RefCell::new((Vec::new(), 0)) };
 }
 
-/// Activates Aero Peek on the first thumbnail's source window when the export is present.
-pub fn activate_live_preview(item: &PreviewItem) -> bool {
-    let Some(f) = dwm_live_preview_fns().0 else {
-        return false;
-    };
-    item.is_current() && unsafe { f(item.hwnd as HWND, 0, 0, 0) == 0 }
+/// Shell/desktop classes Aero Peek must never cloak.
+fn is_peek_exempt_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
 }
 
-pub fn deactivate_live_preview() {
-    if let Some(f) = dwm_live_preview_fns().1 {
-        unsafe {
-            let _ = f();
+fn explorer_pid() -> u32 {
+    let class = wide("Shell_TrayWnd");
+    // SAFETY: valid class-name string; null window name matches by class only.
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return 0;
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: `pid` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
+struct PeekEnumCtx {
+    target: HWND,
+    own_pid: u32,
+    explorer_pid: u32,
+    out: Vec<HWND>,
+}
+
+/// `EnumWindows` callback collecting the top-level windows peek should cloak.
+unsafe extern "system" fn collect_peek_candidates(hwnd: HWND, lparam: LPARAM) -> i32 {
+    // SAFETY: lparam points to a live PeekEnumCtx for the synchronous call.
+    let ctx = unsafe { &mut *(lparam as *mut PeekEnumCtx) };
+    // SAFETY: hwnd comes from EnumWindows; queries are read-only.
+    if hwnd != ctx.target && unsafe { IsWindowVisible(hwnd) } != 0 {
+        let mut pid: u32 = 0;
+        // SAFETY: `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != ctx.own_pid && pid != ctx.explorer_pid {
+            let mut buf = [0u16; 64];
+            // SAFETY: `buf` is a valid class-name buffer.
+            let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if n > 0 {
+                let class = String::from_utf16_lossy(&buf[..n as usize]);
+                if !is_peek_exempt_class(&class) {
+                    ctx.out.push(hwnd);
+                }
+            }
         }
     }
+    1
+}
+
+fn uncloak_windows(cloaked: &mut Vec<usize>) {
+    let off: u32 = 0;
+    for hwnd in cloaked.drain(..) {
+        // SAFETY: hwnd was cloaked by activate_peek; validity is re-checked.
+        if unsafe { IsWindow(hwnd as HWND) } != 0 {
+            // SAFETY: correctly sized cloak attribute value.
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd as HWND,
+                    DWMWA_CLOAK as u32,
+                    &raw const off as *const core::ffi::c_void,
+                    size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+}
+
+/// Ends any active Aero Peek (used by the window picker activation path).
+pub fn deactivate_live_preview() {
+    PEEK_CLOAKED.with(|cell| {
+        let (cloaked, peeked) = &mut *cell.borrow_mut();
+        uncloak_windows(cloaked);
+        *peeked = 0;
+    });
 }
 
 /// Honours the user's `HKCU\Software\Microsoft\Windows\DWM\EnableAeroPeek`
@@ -223,6 +275,7 @@ pub struct PreviewPopup {
     overflow_count: usize,
     hovered_card: Option<usize>,
     hovered_close: Option<usize>,
+    live_preview_enabled: bool,
     on_pointer_leave: Box<dyn FnMut()>,
 }
 
@@ -341,10 +394,17 @@ impl PreviewPopup {
             overflow_count: 0,
             hovered_card: None,
             hovered_close: None,
+            live_preview_enabled: false,
             on_pointer_leave: Box::new(on_pointer_leave),
         }));
         set_window_long_ptr(hwnd, GWLP_USERDATA, Rc::as_ptr(&popup) as isize);
         Some(popup)
+    }
+
+    /// Whether hovering a card activates that window's live preview (Aero Peek).
+    /// Resolved once per preview show by the dock (registry read), never per move.
+    pub fn set_live_preview_enabled(&mut self, enabled: bool) {
+        self.live_preview_enabled = enabled;
     }
 
     pub fn set_glass_config(&mut self, config: SpatialGlassConfig) {
@@ -417,7 +477,70 @@ impl PreviewPopup {
         }
     }
 
+    /// Aero Peek by cloaking: hide every top-level window except the target,
+    /// this popup, our own process's windows, Explorer's shell windows, and
+    /// the desktop, until `deactivate_peek`.
+    pub fn activate_peek(&mut self, item: &PreviewItem) -> bool {
+        if !item.is_current() {
+            return false;
+        }
+        let target = item.hwnd;
+        if PEEK_CLOAKED.with(|cell| cell.borrow().1) == target {
+            return true;
+        }
+        self.deactivate_peek();
+        let mut ctx = PeekEnumCtx {
+            target: target as HWND,
+            own_pid: std::process::id(),
+            explorer_pid: explorer_pid(),
+            out: Vec::new(),
+        };
+        // SAFETY: `ctx` outlives the synchronous EnumWindows call.
+        unsafe {
+            EnumWindows(Some(collect_peek_candidates), &raw mut ctx as LPARAM);
+        }
+        let mut cloaked = Vec::new();
+        for hwnd in ctx.out {
+            let mut state: u32 = 0;
+            // SAFETY: hwnd came from EnumWindows on this thread; buffers are sized.
+            let already_cloaked = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAKED as u32,
+                    &raw mut state as *mut core::ffi::c_void,
+                    size_of::<u32>() as u32,
+                )
+            } == 0
+                && state != 0;
+            if already_cloaked {
+                continue;
+            }
+            let on: u32 = 1;
+            // SAFETY: correctly sized cloak attribute value.
+            if unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAK as u32,
+                    &raw const on as *const core::ffi::c_void,
+                    size_of::<u32>() as u32,
+                )
+            } == 0
+            {
+                cloaked.push(hwnd as usize);
+            }
+        }
+        PEEK_CLOAKED.with(|cell| {
+            *cell.borrow_mut() = (cloaked, target);
+        });
+        true
+    }
+
+    pub fn deactivate_peek(&mut self) {
+        deactivate_live_preview();
+    }
+
     pub fn hide(&mut self) {
+        self.deactivate_peek();
         if !self.visible && self.cards.is_empty() {
             return;
         }
@@ -448,6 +571,7 @@ impl PreviewPopup {
             return;
         }
 
+        self.deactivate_peek();
         self.clear_thumbnails();
         self.is_dark = is_dark;
         let pal = design::active_palette(is_dark);
@@ -766,6 +890,14 @@ impl PreviewPopup {
         if next_card != self.hovered_card || next_close != self.hovered_close {
             self.hovered_card = next_card;
             self.hovered_close = next_close;
+            // Bring the newly hovered card's window to the front as a live
+            // preview, matching the native taskbar thumbnail behavior.
+            if self.live_preview_enabled
+                && let Some(idx) = next_card
+            {
+                let item = self.cards[idx].item.clone();
+                let _ = self.activate_peek(&item);
+            }
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
@@ -845,6 +977,7 @@ impl PreviewPopup {
 
 impl Drop for PreviewPopup {
     fn drop(&mut self) {
+        self.deactivate_peek();
         set_window_long_ptr(self.hwnd, GWLP_USERDATA, 0);
         self.clear_thumbnails();
         self.dcomp_fg = None;

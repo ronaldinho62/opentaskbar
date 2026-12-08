@@ -72,15 +72,18 @@ struct QuickBluetoothRow {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // distinct per-radio loading/scanned flags
 struct QuickNetworkSnapshot {
     wifi: Vec<quick_network::WifiNetwork>,
     bluetooth: Vec<QuickBluetoothRow>,
     wifi_access_denied: bool,
     loading: bool,
+    bluetooth_loading: bool,
     message: Option<String>,
     update: Option<flyout::LiveUpdateHandle>,
     scanned: bool,
     refreshed: Option<Instant>,
+    bluetooth_refreshed: Option<Instant>,
     /// Radio state when the cached list was produced; a toggle invalidates it.
     radios: (bool, bool),
 }
@@ -122,68 +125,124 @@ fn quick_bluetooth_rows(
 }
 
 static QUICK_NETWORK_SCANNING: AtomicBool = AtomicBool::new(false);
+static QUICK_BLUETOOTH_SCANNING: AtomicBool = AtomicBool::new(false);
 
 fn start_quick_network_scan(update: flyout::LiveUpdateHandle, wifi_on: bool, bluetooth_on: bool) {
-    let silent = {
+    // Wi-Fi and Bluetooth scans run on separate supervised threads: a hung
+    // Bluetooth enumeration must not block the Wi-Fi list (or wedge the
+    // scanning flag) forever.
+    let (start_wifi, start_bluetooth, wifi_silent, bluetooth_silent) = {
         let mut state = quick_network_snapshot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let radios_changed = state.radios != (wifi_on, bluetooth_on);
-        let stale = state
+        let wifi_stale = state
             .refreshed
             .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
-        if state.scanned && !radios_changed && !stale {
-            return;
-        }
+        let bluetooth_stale = state
+            .bluetooth_refreshed
+            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
         state.update = Some(update);
         state.message = None;
-        let silent = state.scanned;
-        if !silent {
+        let start_wifi = radios_changed || wifi_stale;
+        let start_bluetooth = radios_changed || bluetooth_stale;
+        if start_wifi && state.refreshed.is_none() {
             state.loading = true;
         }
-        silent
+        if start_bluetooth && state.bluetooth_refreshed.is_none() {
+            state.bluetooth_loading = true;
+        }
+        (
+            start_wifi,
+            start_bluetooth,
+            state.refreshed.is_some(),
+            state.bluetooth_refreshed.is_some(),
+        )
     };
-    if QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-quick-network".to_owned())
-        .spawn(move || {
-            let scan = quick_network::scan_wifi();
-            let battery = telemetry::query_bluetooth_battery_pnp().unwrap_or_default();
-            let bluetooth = quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
-            let (update, changed) = {
-                let mut state = quick_network_snapshot()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let changed = state.wifi != scan.networks
-                    || state.bluetooth != bluetooth
-                    || state.wifi_access_denied
-                        != (scan.access == quick_network::WifiAccess::Denied);
-                state.wifi = scan.networks;
-                state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
-                state.bluetooth = bluetooth;
-                state.loading = false;
-                state.scanned = true;
-                state.refreshed = Some(Instant::now());
-                state.radios = (wifi_on, bluetooth_on);
-                (state.update.take(), changed)
-            };
+    if start_wifi && !QUICK_NETWORK_SCANNING.swap(true, Ordering::SeqCst) {
+        let spawned = std::thread::Builder::new()
+            .name("opentaskbar-quick-network".to_owned())
+            .spawn(move || {
+                let scan = quick_network::scan_wifi();
+                let (handle, changed) = {
+                    let mut state = quick_network_snapshot()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let changed = state.wifi != scan.networks
+                        || state.wifi_access_denied
+                            != (scan.access == quick_network::WifiAccess::Denied);
+                    state.wifi = scan.networks;
+                    state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
+                    state.loading = false;
+                    state.scanned = true;
+                    state.refreshed = Some(Instant::now());
+                    state.radios = (wifi_on, bluetooth_on);
+                    (state.update.clone(), changed)
+                };
+                QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
+                if let Some(update) = handle
+                    && (changed || !wifi_silent)
+                {
+                    update.notify();
+                }
+            });
+        if spawned.is_err() {
             QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-            if let Some(update) = update
-                && (changed || !silent)
-            {
-                update.notify();
+            let mut state = quick_network_snapshot()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.loading = false;
+            if !wifi_silent {
+                state.message = Some(loc::t("QuickUnavailable"));
             }
-        });
-    if spawned.is_err() {
-        QUICK_NETWORK_SCANNING.store(false, Ordering::SeqCst);
-        let mut state = quick_network_snapshot()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.loading = false;
-        if !silent {
-            state.message = Some(loc::t("QuickUnavailable"));
+        }
+    }
+    if start_bluetooth && !QUICK_BLUETOOTH_SCANNING.swap(true, Ordering::SeqCst) {
+        let spawned = std::thread::Builder::new()
+            .name("opentaskbar-quick-bluetooth".to_owned())
+            .spawn(move || {
+                // Supervised scan: enumeration can hang inside WinRT (observed
+                // on Windows 11, where the async status query never returns),
+                // so the inner thread is abandoned on timeout instead of
+                // wedging this flag (and the Wi-Fi list) forever.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let inner = std::thread::Builder::new()
+                    .name("opentaskbar-quick-bluetooth-scan".to_owned())
+                    .spawn(move || {
+                        let battery = telemetry::query_bluetooth_battery_pnp().unwrap_or_default();
+                        let rows = quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
+                        let _ = tx.send(rows);
+                    });
+                let rows = match inner {
+                    Ok(_) => rx.recv_timeout(Duration::from_secs(12)).ok(),
+                    Err(_) => None,
+                };
+                let (handle, changed) = {
+                    let mut state = quick_network_snapshot()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let changed = rows.as_ref().is_some_and(|rows| state.bluetooth != *rows);
+                    if let Some(rows) = rows {
+                        state.bluetooth = rows;
+                    }
+                    state.bluetooth_loading = false;
+                    state.bluetooth_refreshed = Some(Instant::now());
+                    state.radios = (wifi_on, bluetooth_on);
+                    (state.update.clone(), changed)
+                };
+                QUICK_BLUETOOTH_SCANNING.store(false, Ordering::SeqCst);
+                if let Some(update) = handle
+                    && (changed || !bluetooth_silent)
+                {
+                    update.notify();
+                }
+            });
+        if spawned.is_err() {
+            QUICK_BLUETOOTH_SCANNING.store(false, Ordering::SeqCst);
+            let mut state = quick_network_snapshot()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.bluetooth_loading = false;
         }
     }
 }
@@ -269,7 +328,7 @@ impl WidgetRuntime {
                     });
                 }
             }
-        } else if state.loading {
+        } else if state.bluetooth_loading {
             blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
         } else if state.bluetooth.is_empty() {
             blocks.push(FlyoutBlock::Note(loc::t("BluetoothNoDevices")));
