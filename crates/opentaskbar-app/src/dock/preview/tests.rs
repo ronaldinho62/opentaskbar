@@ -81,6 +81,13 @@ fn peek_timing_matches_reference() {
     assert_eq!(super::super::layout::PREVIEW_FADE_MS, 140);
 }
 
+#[test]
+fn live_preview_is_found_by_ordinal_in_dwmapi() {
+    // Regression: looking the export up by name always failed, and cloaking other
+    // processes' windows is refused by DWM, so peek never showed anything.
+    assert!(super::live_preview_fn().is_some());
+}
+
 /// Regression: the first-hover preview grace must stay a small debounce, far
 /// below the old 250 ms that made thumbnails feel late, but never zero so
 /// fast pointer sweeps across the dock do not flicker a preview per icon.
@@ -97,4 +104,11 @@ fn preview_grace_is_short_but_nonzero() {
         grace <= OLD_GRACE_MS / 2,
         "grace must be meaningfully below the old {OLD_GRACE_MS} ms, got {grace}"
     );
+}
+
+/// Peek waits for the pointer to rest on a thumbnail card, but not so long
+/// that it feels unresponsive (the Windows taskbar waits a fraction of a second).
+#[test]
+fn peek_waits_briefly_on_a_card_before_showing() {
+    assert!((200..=800).contains(&super::PEEK_HOVER_DELAY_MS));
 }

@@ -2531,17 +2531,19 @@ fn push_yt_top_detail(
         loc::t("YtStudioViews"),
         telemetry::format_grouped_count(video.views),
     ));
-    rows.push((
-        0xE8E1,
-        loc::t("YtStudioLikes"),
-        telemetry::format_grouped_count(video.likes),
-    ));
-    rows.push((
-        0xE8BD,
-        loc::t("YtStudioComments"),
-        telemetry::format_grouped_count(video.comments),
-    ));
+    // Analytics reports only views for channel posts (their likes, comments and
+    // subscribers read as zero), so a post shows its views alone.
     if video.kind == telemetry::YtStudioContentKind::Video {
+        rows.push((
+            0xE8E1,
+            loc::t("YtStudioLikes"),
+            telemetry::format_grouped_count(video.likes),
+        ));
+        rows.push((
+            0xE8BD,
+            loc::t("YtStudioComments"),
+            telemetry::format_grouped_count(video.comments),
+        ));
         rows.push((
             0xE916,
             loc::t("YtStudioWatchHours"),
@@ -2552,12 +2554,12 @@ fn push_yt_top_detail(
             loc::t("YtStudioAvgView"),
             yt_duration(video.avg_view_secs),
         ));
+        rows.push((
+            0xE8FA,
+            loc::t("YtStudioSubsGained"),
+            telemetry::format_grouped_count(video.subscribers_gained),
+        ));
     }
-    rows.push((
-        0xE8FA,
-        loc::t("YtStudioSubsGained"),
-        telemetry::format_grouped_count(video.subscribers_gained),
-    ));
     for (glyph, label, value) in rows {
         blocks.push(FlyoutBlock::GlyphStatRow {
             glyph,
