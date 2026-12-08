@@ -559,9 +559,27 @@ impl WidgetRuntime {
             .map(|g| g.clone())
             .unwrap_or_default();
         let mut blocks = Vec::new();
+        let kick_page = cache.data.as_ref().is_some_and(|d| d.kick.is_some())
+            && YT_STUDIO_PAGE.load(std::sync::atomic::Ordering::Relaxed) == 1;
         let title = if let Some(data) = &cache.data {
-            push_yt_studio(&mut blocks, data);
-            data.title.clone()
+            // With a Kick channel the flyout is two pages, switched by these tabs.
+            if data.kick.is_some() {
+                blocks.push(FlyoutBlock::ButtonBar(vec![
+                    (
+                        YT_STUDIO_TAB_YOUTUBE_ID,
+                        "\u{E000}YouTube".to_owned(),
+                        !kick_page,
+                    ),
+                    (YT_STUDIO_TAB_KICK_ID, "\u{E000}Kick".to_owned(), kick_page),
+                ]));
+            }
+            if kick_page {
+                push_kick_page(&mut blocks, data);
+            } else {
+                push_yt_studio(&mut blocks, data);
+            }
+            // The channel name leads the page itself.
+            String::new()
         } else {
             let key = if cache.loading {
                 "AiUsageStatusLoading"
@@ -585,7 +603,11 @@ impl WidgetRuntime {
             if telemetry::yt_studio_signed_in() {
                 vec![
                     (1, loc::t("AiUsageRefresh"), true),
-                    (YT_STUDIO_OPEN_ID, loc::t("YtStudioOpen"), false),
+                    if kick_page {
+                        (YT_STUDIO_KICK_ID, loc::t("YtStudioOpenOnKick"), false)
+                    } else {
+                        (YT_STUDIO_OPEN_ID, loc::t("YtStudioOpen"), false)
+                    },
                     (2, loc::t("Settings"), false),
                 ]
             } else {
@@ -593,9 +615,13 @@ impl WidgetRuntime {
             },
         ));
         FlyoutSpec {
-            // A soft YouTube-red wash over the header.
+            // A soft wash in the page's brand colour: YouTube red or Kick green.
             atmosphere: Some(SurfaceAtmosphere::MediaCover {
-                rgb: (0xC8, 0x1E, 0x2A),
+                rgb: if kick_page {
+                    (0x3A, 0xA8, 0x12)
+                } else {
+                    (0xC8, 0x1E, 0x2A)
+                },
             }),
             title,
             subtitle: None,
@@ -615,6 +641,21 @@ impl WidgetRuntime {
             YT_STUDIO_KICK_ID => data
                 .kick
                 .map(|kick| format!("https://kick.com/{}", kick.slug)),
+            _ if id >= YT_STUDIO_KICK_VOD_ID => {
+                let kick = data.kick?;
+                let index = (id
+                    - if id >= YT_STUDIO_KICK_VOD_OPEN_ID {
+                        YT_STUDIO_KICK_VOD_OPEN_ID
+                    } else {
+                        YT_STUDIO_KICK_VOD_ID
+                    }) as usize;
+                let vod = data.kick_profile?.vods.get(index)?.clone();
+                Some(if vod.video_uuid.is_empty() {
+                    format!("https://kick.com/{}", kick.slug)
+                } else {
+                    format!("https://kick.com/{}/videos/{}", kick.slug, vod.video_uuid)
+                })
+            }
             _ if id >= YT_STUDIO_TOP_OPEN_ID => {
                 let video = data.top.get((id - YT_STUDIO_TOP_OPEN_ID) as usize)?;
                 Some(format!("https://www.youtube.com/watch?v={}", video.id))
@@ -2560,6 +2601,21 @@ pub(crate) const YT_STUDIO_KICK_ID: u32 = 4;
 pub(crate) const YT_STUDIO_TOP_ID: u32 = 10;
 /// "Open on YouTube" row under an expanded top content entry (`+ index`).
 pub(crate) const YT_STUDIO_TOP_OPEN_ID: u32 = 20;
+/// Page tabs shown when a Kick channel is set.
+pub(crate) const YT_STUDIO_TAB_YOUTUBE_ID: u32 = 5;
+pub(crate) const YT_STUDIO_TAB_KICK_ID: u32 = 6;
+/// Kick broadcast rows (`+ index`) and their "Open on Kick" rows.
+pub(crate) const YT_STUDIO_KICK_VOD_ID: u32 = 100;
+pub(crate) const YT_STUDIO_KICK_VOD_OPEN_ID: u32 = 200;
+/// Broadcasts the Kick page lists.
+const YT_STUDIO_KICK_ROWS: usize = 6;
+/// Kick green, for the Kick page's glyphs.
+const KICK_GREEN: Rgb = (0x53, 0xFC, 0x18);
+/// Page the flyout shows: `0` YouTube, `1` Kick. Kept between openings.
+pub(crate) static YT_STUDIO_PAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Index of the expanded Kick broadcast row, `usize::MAX` when none is.
+pub(crate) static YT_STUDIO_KICK_EXPANDED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
 /// Index of the expanded top content row, `usize::MAX` when none is.
 pub(crate) static YT_STUDIO_EXPANDED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(usize::MAX);
@@ -2694,10 +2750,11 @@ fn push_yt_top_detail(
 }
 
 fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData) {
+    // U+E001 marks a profile hero: the channel picture beside the channel name.
     blocks.push(FlyoutBlock::Hero {
-        value: yt_compact(data.subscribers),
-        caption: Some(loc::t("SocialSubscribers")),
-        right_meta: Some("\u{E000}YouTube".to_owned()),
+        value: data.title.clone(),
+        caption: None,
+        right_meta: Some("\u{E001}youtube".to_owned()),
         centered: false,
         large: true,
     });
@@ -2712,6 +2769,7 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
         },
     );
     blocks.push(FlyoutBlock::MetricTiles(vec![
+        (loc::t("SocialSubscribers"), yt_compact(data.subscribers)),
         (loc::t("YtStudioSubscribers28"), gained),
         (loc::t("SocialTotalViews"), yt_compact(data.total_views)),
         (
@@ -2774,31 +2832,179 @@ fn push_yt_studio(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData)
             }
         }
     }
-    if let Some(kick) = &data.kick {
+}
+
+/// `YYYY-MM-DD`-style local date (in the clock's format) and `HH:MM` of a UTC instant.
+fn kick_local_date_time(unix: i64) -> String {
+    let local = unix + telemetry::local_utc_offset_secs();
+    let (y, m, d) = opentaskbar_core::civil_from_days(local.div_euclid(86_400));
+    let rem = local.rem_euclid(86_400);
+    format!(
+        "{} {:02}:{:02}",
+        telemetry::format_date_parts(
+            y as i32,
+            m as u32,
+            d as u32,
+            opentaskbar_core::settings::ClockDateFormat::System,
+        ),
+        rem / 3600,
+        rem / 60 % 60
+    )
+}
+
+/// Broadcast totals over the last 28 days: `(count, hours, average viewers, recording views)`.
+fn kick_window_totals(vods: &[telemetry::KickVod], now_unix: i64) -> (usize, f64, u64, u64) {
+    let recent: Vec<&telemetry::KickVod> = vods
+        .iter()
+        .filter(|vod| now_unix - vod.started_unix <= 28 * 86_400)
+        .collect();
+    let count = recent.len();
+    let hours = recent.iter().map(|v| v.duration_secs as f64).sum::<f64>() / 3600.0;
+    let average = if count == 0 {
+        0
+    } else {
+        recent.iter().map(|v| v.viewers).sum::<u64>() / count as u64
+    };
+    (count, hours, average, recent.iter().map(|v| v.views).sum())
+}
+
+/// The Kick page: profile hero, 28-day totals, the running broadcast and recent ones.
+fn push_kick_page(blocks: &mut Vec<FlyoutBlock>, data: &telemetry::YtStudioData) {
+    let Some(kick) = &data.kick else {
+        return;
+    };
+    let profile = data.kick_profile.clone().unwrap_or_default();
+    let now = telemetry::now_unix_secs();
+    let status = if kick.is_live {
+        loc::t_fmt("YtStudioKickLive", &[&yt_compact(kick.viewers)])
+    } else {
+        loc::t("YtStudioKickOffline")
+    };
+    blocks.push(FlyoutBlock::Hero {
+        value: kick.display_name.clone(),
+        caption: Some(status),
+        right_meta: Some("\u{E001}kick".to_owned()),
+        centered: false,
+        large: true,
+    });
+    let (count, hours, average, views) = kick_window_totals(&profile.vods, now);
+    blocks.push(FlyoutBlock::MetricTiles(vec![
+        (
+            loc::t("YtStudioKickFollowersTile"),
+            kick.followers.map_or_else(|| "—".to_owned(), yt_compact),
+        ),
+        (loc::t("YtStudioKickStreams28"), count.to_string()),
+        (loc::t("YtStudioKickHours28"), format!("{hours:.1}")),
+        (loc::t("YtStudioKickAvgViewers"), yt_compact(average)),
+    ]));
+    blocks.push(FlyoutBlock::GlyphStatRow {
+        glyph: 0xE7B3,
+        glyph_color: KICK_GREEN,
+        icon: None,
+        label: loc::t("YtStudioKickVodViews28"),
+        detail: None,
+        value: telemetry::format_grouped_count(views),
+    });
+    if kick.is_live {
         blocks.push(FlyoutBlock::Separator);
-        let mut parts = vec![if kick.is_live {
-            loc::t_fmt("YtStudioKickLive", &[&yt_compact(kick.viewers)])
-        } else {
-            loc::t("YtStudioKickOffline")
-        }];
-        if kick.is_live && !kick.category_name.is_empty() {
+        let mut parts = Vec::new();
+        if !kick.category_name.is_empty() {
             parts.push(kick.category_name.clone());
+        }
+        if let Some(started) = profile.live_started_unix {
+            parts.push(loc::t_fmt(
+                "YtStudioKickLiveFor",
+                &[&yt_duration((now - started).max(0) as u64)],
+            ));
         }
         blocks.push(FlyoutBlock::GlyphActionRow {
             id: YT_STUDIO_KICK_ID,
-            glyph: 0xEA3A,
-            glyph_color: if kick.is_live {
-                (0x53, 0xFC, 0x18)
+            glyph: 0xE714,
+            glyph_color: KICK_GREEN,
+            title: if kick.title.is_empty() {
+                kick.display_name.clone()
             } else {
-                (0x9C, 0xA3, 0xAF)
+                kick.title.clone()
             },
-            title: format!("Kick · {}", kick.display_name),
-            subtitle: Some(parts.join(" · ")),
-            badge: kick
-                .followers
-                .map(|f| loc::t_fmt("KickFollowers", &[&telemetry::format_kick_count(f)])),
+            subtitle: (!parts.is_empty()).then(|| parts.join(" · ")),
+            badge: Some(yt_compact(kick.viewers)),
         });
     }
+    blocks.push(FlyoutBlock::Separator);
+    blocks.push(FlyoutBlock::Note(loc::t("YtStudioKickRecent")));
+    if profile.vods.is_empty() {
+        blocks.push(FlyoutBlock::Note(loc::t("YtStudioKickNoStreams")));
+        return;
+    }
+    let expanded = YT_STUDIO_KICK_EXPANDED.load(std::sync::atomic::Ordering::Relaxed);
+    for (idx, vod) in profile.vods.iter().take(YT_STUDIO_KICK_ROWS).enumerate() {
+        blocks.push(FlyoutBlock::GlyphActionRow {
+            id: YT_STUDIO_KICK_VOD_ID + idx as u32,
+            glyph: 0xE714,
+            glyph_color: KICK_GREEN,
+            title: if vod.title.is_empty() {
+                vod.category.clone()
+            } else {
+                vod.title.clone()
+            },
+            subtitle: Some(format!(
+                "{} · {}",
+                kick_local_date_time(vod.started_unix),
+                yt_duration(vod.duration_secs)
+            )),
+            badge: Some(yt_compact(vod.views)),
+        });
+        if expanded == idx {
+            push_kick_vod_detail(blocks, idx, vod);
+        }
+    }
+}
+
+/// Details of an expanded Kick broadcast row.
+fn push_kick_vod_detail(blocks: &mut Vec<FlyoutBlock>, idx: usize, vod: &telemetry::KickVod) {
+    let mut rows = vec![
+        (
+            0xE787,
+            loc::t("YtStudioKickStarted"),
+            kick_local_date_time(vod.started_unix),
+        ),
+        (
+            0xE916,
+            loc::t("YtStudioKickDuration"),
+            yt_duration(vod.duration_secs),
+        ),
+        (
+            0xE716,
+            loc::t("YtStudioKickViewers"),
+            telemetry::format_grouped_count(vod.viewers),
+        ),
+        (
+            0xE7B3,
+            loc::t("YtStudioViews"),
+            telemetry::format_grouped_count(vod.views),
+        ),
+    ];
+    if !vod.category.is_empty() {
+        rows.push((0xE8EC, loc::t("YtStudioKickCategory"), vod.category.clone()));
+    }
+    for (glyph, label, value) in rows {
+        blocks.push(FlyoutBlock::GlyphStatRow {
+            glyph,
+            glyph_color: KICK_GREEN,
+            icon: None,
+            label,
+            detail: None,
+            value,
+        });
+    }
+    blocks.push(FlyoutBlock::GlyphActionRow {
+        id: YT_STUDIO_KICK_VOD_OPEN_ID + idx as u32,
+        glyph: 0xE8A7,
+        glyph_color: KICK_GREEN,
+        title: loc::t("YtStudioOpenOnKick"),
+        subtitle: None,
+        badge: None,
+    });
 }
 
 #[cfg(test)]

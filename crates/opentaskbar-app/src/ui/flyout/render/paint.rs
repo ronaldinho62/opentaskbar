@@ -396,8 +396,15 @@ impl FlyoutState<'_> {
                                 ))
                             .min(content_wf * 0.5)
                         });
+                        // A meta starting with U+E001 is a profile hero: the channel
+                        // picture of that YT Studio page beside the channel name.
+                        let profile = right_meta
+                            .as_deref()
+                            .and_then(|m| m.strip_prefix('\u{E001}'));
                         let right_limit = if let Some(w) = brand_pill_w {
                             pad_f + content_wf - w - sf(6.0)
+                        } else if profile.is_some() {
+                            pad_f + content_wf
                         } else if right_meta.is_some() {
                             pad_f + content_wf - sf(68.0)
                         } else {
@@ -427,6 +434,65 @@ impl FlyoutState<'_> {
                                 sf(1.5),
                             );
                             value_left += side + sf(10.0);
+                        }
+                        let mut pt = pt;
+                        if let Some(page) = profile {
+                            let kick = page == "kick";
+                            let avatar = crate::widgets::telemetry::yt_studio_cache()
+                                .lock()
+                                .ok()
+                                .and_then(|c| {
+                                    c.data.as_ref().and_then(|d| {
+                                        if kick {
+                                            d.kick_profile.as_ref()?.avatar.clone()
+                                        } else {
+                                            d.avatar.clone()
+                                        }
+                                    })
+                                });
+                            let side = val_h as f32;
+                            let ring = if kick {
+                                (0x53, 0xfc, 0x18)
+                            } else {
+                                (0xff, 0x00, 0x33)
+                            };
+                            if let Some(avatar) = avatar {
+                                let (w, h, bgra) = &*avatar;
+                                d2d.draw_premultiplied_bgra_bitmap(
+                                    *w,
+                                    *h,
+                                    bgra,
+                                    d2d_rect(pad_f, yf, pad_f + side, yf + side),
+                                );
+                            } else {
+                                d2d.fill_rrect(
+                                    pad_f,
+                                    yf,
+                                    pad_f + side,
+                                    yf + side,
+                                    side * 0.5,
+                                    d2d_rgba(ring, 0.18),
+                                );
+                            }
+                            d2d.stroke_circle(
+                                pad_f + side * 0.5,
+                                yf + side * 0.5,
+                                side * 0.5,
+                                d2d_rgba(ring, 0.65),
+                                sf(1.5),
+                            );
+                            value_left = pad_f + side + sf(12.0);
+                            // A long channel name shrinks to fit before it is cut short.
+                            let room = right_limit - value_left;
+                            let wide = d2d.measure_text_width(
+                                value,
+                                sf(pt),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                true,
+                            );
+                            if wide > room && wide > 0.0 {
+                                pt = (pt * room / wide).max(20.0);
+                            }
                         }
                         d2d.draw_text(
                             value,
@@ -2929,6 +2995,93 @@ impl FlyoutState<'_> {
                         for (i, (id, label, primary)) in buttons.iter().enumerate() {
                             let left = (pad + (i as i32) * (bw + gap)) as f32;
                             let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                            // A label starting with U+E000 is a brand page tab (YT Studio's
+                            // YouTube / Kick pages): the brand mark and the brand colour.
+                            if let Some(brand) = label.strip_prefix('\u{E000}') {
+                                let kick = brand == "Kick";
+                                let tone = if kick {
+                                    (0x53, 0xfc, 0x18)
+                                } else {
+                                    (0xff, 0x00, 0x33)
+                                };
+                                let (fill, bd) = if *primary {
+                                    (
+                                        d2d_rgba(tone, if is_dark { 0.20 } else { 0.14 }),
+                                        d2d_rgba(tone, 0.70),
+                                    )
+                                } else if hovered {
+                                    (hover_bg, border_col)
+                                } else {
+                                    (card_bg, subtle_border)
+                                };
+                                d2d.fill_rrect_bordered(
+                                    left,
+                                    yf,
+                                    left + bwf,
+                                    yf + hf,
+                                    pill_r,
+                                    fill,
+                                    bd,
+                                    border_w,
+                                );
+                                let mark_alpha = if *primary || hovered { 1.0 } else { 0.55 };
+                                let (lw, lh) = if kick {
+                                    (sf(14.0), sf(14.0))
+                                } else {
+                                    (sf(17.0), sf(12.0))
+                                };
+                                let text_w = d2d
+                                    .measure_text_width(
+                                        brand,
+                                        sf(12.5),
+                                        DWRITE_FONT_WEIGHT_BOLD,
+                                        false,
+                                    )
+                                    .min(bwf - sf(20.0) - lw);
+                                let lx = left + ((bwf - lw - sf(7.0) - text_w) * 0.5).max(sf(6.0));
+                                let ly = yf + (hf - lh) * 0.5;
+                                d2d.fill_rrect(
+                                    lx,
+                                    ly,
+                                    lx + lw,
+                                    ly + lh,
+                                    sf(3.5),
+                                    d2d_rgba(tone, mark_alpha),
+                                );
+                                if kick {
+                                    d2d.draw_text(
+                                        "K",
+                                        d2d_rect(lx, ly, lx + lw, ly + lh),
+                                        sf(10.5),
+                                        DWRITE_FONT_WEIGHT_BOLD,
+                                        TextAlign::Center,
+                                        d2d_rgba((0x0b, 0x0e, 0x0f), 1.0),
+                                        false,
+                                    );
+                                } else {
+                                    d2d.draw_glyph(
+                                        '\u{F5B0}',
+                                        d2d_rect(lx, ly, lx + lw, ly + lh),
+                                        sf(7.0),
+                                        d2d_rgba((0xff, 0xff, 0xff), 1.0),
+                                    );
+                                }
+                                let text_fg = if *primary || hovered {
+                                    text_fg
+                                } else {
+                                    d2d_rgba(pal.text_secondary, 1.0)
+                                };
+                                d2d.draw_text(
+                                    brand,
+                                    d2d_rect(lx + lw + sf(7.0), yf, left + bwf - sf(6.0), yf + hf),
+                                    sf(12.5),
+                                    DWRITE_FONT_WEIGHT_BOLD,
+                                    TextAlign::Left,
+                                    text_fg,
+                                    true,
+                                );
+                                continue;
+                            }
                             let (fill, bd, fg) = if *primary {
                                 (
                                     if hovered && is_dark {

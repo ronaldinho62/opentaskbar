@@ -68,6 +68,158 @@ pub struct YtStudioTopVideo {
     pub subscribers_gained: u64,
 }
 
+/// One past Kick broadcast (its VOD).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KickVod {
+    pub title: String,
+    /// UTC start, Unix seconds.
+    pub started_unix: i64,
+    pub duration_secs: u64,
+    /// Viewer count Kick reports for the broadcast.
+    pub viewers: u64,
+    /// Views of the recording.
+    pub views: u64,
+    pub category: String,
+    /// Id of the recording page (`kick.com/<slug>/videos/<uuid>`).
+    pub video_uuid: String,
+}
+
+/// The extra Kick data the widget's Kick page shows next to [`KickChannelStatus`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KickProfile {
+    pub verified: bool,
+    pub avatar_url: String,
+    /// Profile picture cut to a circle, premultiplied BGRA.
+    pub avatar: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
+    /// UTC start of the running broadcast, Unix seconds.
+    pub live_started_unix: Option<i64>,
+    /// Latest broadcasts first.
+    pub vods: Vec<KickVod>,
+}
+
+/// Broadcasts the Kick page lists at most.
+pub const KICK_VOD_LIMIT: usize = 20;
+
+/// Reads the verified mark, the profile picture and the running broadcast's start
+/// from a `/api/v2/channels/<slug>` body.
+#[must_use]
+pub fn parse_kick_profile(body: &str) -> Option<KickProfile> {
+    let root: serde_json::Value = serde_json::from_str(body).ok()?;
+    let avatar_url = root
+        .get("user")
+        .and_then(|user| user.get("profile_pic"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| url.starts_with("https://"))
+        .unwrap_or_default()
+        .to_owned();
+    let live_started_unix = root
+        .get("livestream")
+        .filter(|stream| stream.is_object())
+        .and_then(|stream| {
+            stream
+                .get("start_time")
+                .or_else(|| stream.get("created_at"))
+        })
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_iso8601_unix_secs);
+    Some(KickProfile {
+        verified: root
+            .get("verified")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        avatar_url,
+        avatar: None,
+        live_started_unix,
+        vods: Vec::new(),
+    })
+}
+
+/// Reads finished broadcasts from a `/api/v2/channels/<slug>/videos` body, latest first.
+#[must_use]
+pub fn parse_kick_vods(body: &str) -> Vec<KickVod> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(body)
+    else {
+        return Vec::new();
+    };
+    let text = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let number = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
+            .unwrap_or(0)
+    };
+    let mut vods: Vec<KickVod> = items
+        .iter()
+        .filter(|item| item.get("is_live").and_then(serde_json::Value::as_bool) != Some(true))
+        .filter_map(|item| {
+            let started_unix = item
+                .get("start_time")
+                .or_else(|| item.get("created_at"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(parse_iso8601_unix_secs)?;
+            let video = item.get("video");
+            Some(KickVod {
+                title: text(item, "session_title"),
+                started_unix,
+                // Kick reports the duration in milliseconds.
+                duration_secs: number(item, "duration") / 1000,
+                viewers: number(item, "viewer_count"),
+                views: video
+                    .map_or(0, |v| number(v, "views"))
+                    .max(number(item, "views")),
+                category: item
+                    .get("categories")
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|list| list.first())
+                    .map(|c| text(c, "name"))
+                    .unwrap_or_default(),
+                video_uuid: video.map(|v| text(v, "uuid")).unwrap_or_default(),
+            })
+        })
+        .collect();
+    vods.sort_by_key(|vod| std::cmp::Reverse(vod.started_unix));
+    vods.truncate(KICK_VOD_LIMIT);
+    vods
+}
+
+fn kick_get(path: &str) -> Option<String> {
+    let (status, body, _) = winhttp_json(
+        "GET",
+        KICK_API_HOST,
+        path,
+        &[("Accept", "application/json")],
+        None,
+    )?;
+    (status == 200).then_some(body)
+}
+
+/// Fetches the channel status and the Kick page's profile, reusing `previous`'s decoded
+/// picture while its URL is unchanged.
+fn fetch_kick_page(
+    slug: &str,
+    previous: Option<&KickProfile>,
+) -> Option<(KickChannelStatus, KickProfile)> {
+    let body = kick_get(&format!("/api/v2/channels/{slug}"))?;
+    let status = parse_kick_channel_json(&body, slug)?;
+    let mut profile = parse_kick_profile(&body).unwrap_or_default();
+    profile.vods = kick_get(&format!("/api/v2/channels/{slug}/videos"))
+        .map(|body| parse_kick_vods(&body))
+        .unwrap_or_default();
+    profile.avatar = match previous {
+        Some(prev) if prev.avatar_url == profile.avatar_url && prev.avatar.is_some() => {
+            prev.avatar.clone()
+        }
+        _ if profile.avatar_url.is_empty() => None,
+        _ => fetch_avatar(&profile.avatar_url),
+    };
+    Some((status, profile))
+}
+
 /// Everything the widget shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct YtStudioData {
@@ -84,6 +236,8 @@ pub struct YtStudioData {
     /// Hours the `top` list covers (48 normally, longer while Analytics lags).
     pub top_window_hours: u16,
     pub kick: Option<KickChannelStatus>,
+    /// The Kick page's picture, broadcasts and live start (with `kick`).
+    pub kick_profile: Option<KickProfile>,
     /// Channel picture URL from the Data API snippet.
     pub avatar_url: String,
     /// Channel picture cut to a circle, premultiplied BGRA.
@@ -697,14 +851,24 @@ fn fetch_yt_studio(kick_slug: &str) -> Result<YtStudioData, YtStudioError> {
     let (top, hours) = top_videos(&token, today).unwrap_or_default();
     data.top = top;
     data.top_window_hours = hours;
-    data.kick = normalize_kick_channel(kick_slug).and_then(|slug| fetch_kick_channel_status(&slug));
-    // The picture rarely changes: reuse the decoded one while its URL stays the same.
+    // The pictures rarely change: reuse the decoded ones while their URLs stay the same.
     let cached = yt_studio_cache().lock().ok().and_then(|cache| {
-        cache
-            .data
-            .as_ref()
-            .map(|d| (d.avatar_url.clone(), d.avatar.clone()))
+        cache.data.as_ref().map(|d| {
+            (
+                d.avatar_url.clone(),
+                d.avatar.clone(),
+                d.kick_profile.clone(),
+            )
+        })
     });
+    let previous_kick = cached.as_ref().and_then(|(_, _, kick)| kick.clone());
+    if let Some((status, profile)) = normalize_kick_channel(kick_slug)
+        .and_then(|slug| fetch_kick_page(&slug, previous_kick.as_ref()))
+    {
+        data.kick = Some(status);
+        data.kick_profile = Some(profile);
+    }
+    let cached = cached.map(|(url, avatar, _)| (url, avatar));
     data.avatar = match cached {
         Some((url, Some(avatar))) if url == data.avatar_url => Some(avatar),
         _ => fetch_avatar(&data.avatar_url),
@@ -846,5 +1010,45 @@ more"
             ),
             "GTA Online"
         );
+    }
+
+    #[test]
+    fn kick_vods_are_finished_broadcasts_latest_first() {
+        let body = r#"[
+            {"session_title": "Older", "start_time": "2026-12-01 10:00:00", "is_live": false,
+             "duration": 7200000, "viewer_count": 40, "views": 0,
+             "video": {"uuid": "aaa", "views": 300},
+             "categories": [{"name": "Just Chatting"}]},
+            {"session_title": "Running", "start_time": "2026-12-08 10:00:00", "is_live": true,
+             "duration": 0, "viewer_count": 99},
+            {"session_title": "Newer", "start_time": "2026-12-05 21:30:00", "is_live": false,
+             "duration": "5400000", "viewer_count": 12, "views": 50}
+        ]"#;
+        let vods = parse_kick_vods(body);
+        assert_eq!(vods.len(), 2);
+        assert_eq!(vods[0].title, "Newer");
+        assert_eq!(vods[0].duration_secs, 5400);
+        assert_eq!(vods[0].views, 50);
+        assert_eq!(vods[1].title, "Older");
+        assert_eq!(vods[1].views, 300);
+        assert_eq!(vods[1].category, "Just Chatting");
+        assert_eq!(vods[1].video_uuid, "aaa");
+        assert_eq!(parse_kick_vods("{}"), Vec::new());
+    }
+
+    #[test]
+    fn kick_profile_reads_the_picture_and_live_start() {
+        let live = r#"{"verified": true,
+            "user": {"profile_pic": "https://files.kick.com/images/user/1/profile.webp"},
+            "livestream": {"start_time": "2026-12-08 18:00:00"}}"#;
+        let profile = parse_kick_profile(live).unwrap_or_default();
+        assert!(profile.verified);
+        assert!(profile.avatar_url.starts_with("https://files.kick.com/"));
+        assert!(profile.live_started_unix.is_some());
+
+        let offline = r#"{"user": {"profile_pic": "http://insecure/pic.png"}, "livestream": null}"#;
+        let profile = parse_kick_profile(offline).unwrap_or_default();
+        assert_eq!(profile.avatar_url, "");
+        assert_eq!(profile.live_started_unix, None);
     }
 }
