@@ -1148,10 +1148,7 @@ impl WidgetRuntime {
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 let (label, value_text) = match cache.data {
-                    Some(data) => (
-                        data.title,
-                        telemetry::format_social_compact_count(data.subscribers),
-                    ),
+                    Some(data) => (data.title, yt_studio_compact(data.subscribers)),
                     None => (loc::t("WidgetYtStudio"), "—".to_owned()),
                 };
                 WidgetChipSpec::Social {
@@ -1788,10 +1785,12 @@ impl WidgetRuntime {
                     .unwrap_or_default();
                 match (cache.data, cache.error) {
                     (Some(data), _) => format!(
-                        "{} · {} {}",
+                        "{} · {}",
                         data.title,
-                        telemetry::format_social_compact_count(data.subscribers),
-                        loc::t("SocialSubscribers")
+                        loc::t_fmt(
+                            "YtStudioSubscribersCount",
+                            &[&yt_studio_compact(data.subscribers)]
+                        )
                     ),
                     (None, Some(err)) => {
                         format!(

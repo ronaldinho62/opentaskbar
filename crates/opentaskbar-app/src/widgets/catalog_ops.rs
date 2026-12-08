@@ -200,6 +200,16 @@ pub fn setting_str(settings: &DockSettings, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// YT Studio compact count in the UI language's own units ("120B" in Turkish), with no
+/// space between the number and the unit.
+pub fn yt_studio_compact(n: u64) -> String {
+    crate::widgets::finance::format_money_compact(n as f64, "")
+        .trim_start_matches('$')
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{202F}'))
+        .collect()
+}
+
 pub fn setting_bool(settings: &DockSettings, key: &str, default: bool) -> bool {
     setting_value(settings, key)
         .and_then(|v| v.as_bool())

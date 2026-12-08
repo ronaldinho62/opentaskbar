@@ -113,6 +113,11 @@ fn set_live_preview(target: Option<HWND>) -> bool {
             0,
         )
     };
+    opentaskbar_core::log::info(format!(
+        "Aero Peek {} {:#x}: hr={hr:#010x}",
+        if target.is_some() { "on" } else { "off" },
+        target.map_or(0, |h| h as usize),
+    ));
     hr >= 0
 }
 

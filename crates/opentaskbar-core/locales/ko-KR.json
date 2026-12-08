@@ -1864,6 +1864,7 @@
     "YtStudioSignInAgain": "로그인이 만료되었습니다. 다시 로그인하세요",
     "YtStudioOpen": "YT Studio",
     "YtStudioSubscribers28": "구독자(28일)",
+    "YtStudioSubscribersCount": "구독자 {0}명",
     "YtStudioSummary28": "요약 · 지난 28일",
     "YtStudioViews": "조회수",
     "YtStudioWatchHours": "시청 시간(시간)",

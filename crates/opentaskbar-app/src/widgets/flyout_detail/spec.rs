@@ -2448,12 +2448,7 @@ pub(crate) static YT_STUDIO_EXPANDED: std::sync::atomic::AtomicUsize =
 
 /// Compact count in the UI language (`2,3 Mn` in Turkish, `2.3M` in English).
 fn yt_compact(n: u64) -> String {
-    // "120 B" -> "120B": the hero and badges read as one token.
-    crate::widgets::finance::format_money_compact(n as f64, "")
-        .trim_start_matches('$')
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{00A0}' | '\u{202F}'))
-        .collect()
+    crate::widgets::yt_studio_compact(n)
 }
 
 fn yt_money(value: f64, currency: &str) -> String {
