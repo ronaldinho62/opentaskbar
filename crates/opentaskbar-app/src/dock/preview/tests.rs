@@ -105,3 +105,10 @@ fn preview_grace_is_short_but_nonzero() {
         "grace must be meaningfully below the old {OLD_GRACE_MS} ms, got {grace}"
     );
 }
+
+/// Peek waits for the pointer to rest on a thumbnail card, but not so long
+/// that it feels unresponsive (the Windows taskbar waits a fraction of a second).
+#[test]
+fn peek_waits_briefly_on_a_card_before_showing() {
+    assert!((200..=800).contains(&super::PEEK_HOVER_DELAY_MS));
+}

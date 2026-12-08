@@ -49,10 +49,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowW, GWLP_USERDATA,
     GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE,
+    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::platform::win32;
@@ -73,6 +73,12 @@ type LivePreviewFn = unsafe extern "system" fn(i32, HWND, HWND, u32, usize) -> i
 
 /// Live-preview kind used by the taskbar's thumbnail peek.
 const LIVE_PREVIEW_TASKBAR: u32 = 1;
+
+/// Popup timer that starts a peek once the pointer rests on a thumbnail card.
+const PEEK_TIMER_ID: usize = 0x5045;
+/// How long the pointer rests on a card before the first peek, like the
+/// Windows taskbar; later cards switch the peek at once.
+pub(crate) const PEEK_HOVER_DELAY_MS: u32 = 400;
 
 fn live_preview_fn() -> Option<LivePreviewFn> {
     static FN: OnceLock<usize> = OnceLock::new();
@@ -467,6 +473,10 @@ impl PreviewPopup {
     }
 
     pub fn deactivate_peek(&mut self) {
+        // SAFETY: plain timer id on this popup's own window.
+        unsafe {
+            KillTimer(self.hwnd, PEEK_TIMER_ID);
+        }
         deactivate_live_preview();
     }
 
@@ -819,15 +829,26 @@ impl PreviewPopup {
             .position(|c| pt_in_rect(&c.card_rect, x, y));
         let next_close = next_card.filter(|&i| pt_in_rect(&self.cards[i].close_rect, x, y));
         if next_card != self.hovered_card || next_close != self.hovered_close {
+            let card_changed = next_card != self.hovered_card;
             self.hovered_card = next_card;
             self.hovered_close = next_close;
-            // Bring the newly hovered card's window to the front as a live
-            // preview, matching the native taskbar thumbnail behavior.
-            if self.live_preview_enabled
-                && let Some(idx) = next_card
-            {
-                let item = self.cards[idx].item.clone();
-                let _ = self.activate_peek(&item);
+            // Peek like the native taskbar: only over a thumbnail card, after a
+            // short rest; once a peek shows, moving to another card switches it.
+            if card_changed {
+                match next_card {
+                    Some(idx) if self.live_preview_enabled => {
+                        if PEEKED.with(std::cell::Cell::get) != 0 {
+                            let item = self.cards[idx].item.clone();
+                            let _ = self.activate_peek(&item);
+                        } else {
+                            // SAFETY: plain timer on this popup's own window.
+                            unsafe {
+                                SetTimer(self.hwnd, PEEK_TIMER_ID, PEEK_HOVER_DELAY_MS, None);
+                            }
+                        }
+                    }
+                    _ => self.deactivate_peek(),
+                }
             }
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -835,7 +856,22 @@ impl PreviewPopup {
         }
     }
 
+    /// The pointer rested on a card: peek its window if it is still hovered.
+    fn handle_peek_timer(&mut self) {
+        // SAFETY: plain timer id on this popup's own window.
+        unsafe {
+            KillTimer(self.hwnd, PEEK_TIMER_ID);
+        }
+        if self.live_preview_enabled
+            && let Some(card) = self.hovered_card.and_then(|idx| self.cards.get(idx))
+        {
+            let item = card.item.clone();
+            let _ = self.activate_peek(&item);
+        }
+    }
+
     fn handle_mouse_leave(&mut self) {
+        self.deactivate_peek();
         self.pointer_inside = false;
         self.tracking_mouse = false;
         self.hovered_card = None;
@@ -968,6 +1004,10 @@ unsafe extern "system" fn preview_wnd_proc(
         }
         WM_MOUSELEAVE => {
             popup.handle_mouse_leave();
+            0
+        }
+        WM_TIMER if wparam == PEEK_TIMER_ID => {
+            popup.handle_peek_timer();
             0
         }
         WM_LBUTTONUP => {
