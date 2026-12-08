@@ -76,14 +76,25 @@ pub fn format_temperature(
     }
 }
 
+/// Wind speed in km/h with the unit written as the UI language does (Turkish
+/// "km/s", Russian "км/ч", ...).
+pub fn format_wind_kmh(kmh: f64) -> String {
+    let lang = loc::language();
+    let unit = match lang.get(..2).unwrap_or_default() {
+        "tr" => "km/s",
+        "ru" => "км/ч",
+        "uk" => "км/год",
+        _ => "km/h",
+    };
+    format!("{} {unit}", kmh.round() as i32)
+}
+
 impl WeatherCache {
     /// Wind speed in the active unit: mph for °F, km/h for °C (`WeatherUnit` parity).
     pub fn formatted_wind(&self, unit: opentaskbar_core::settings::TemperatureUnit) -> String {
         if let Some(kmh) = self.wind_kmh_val {
             match unit {
-                opentaskbar_core::settings::TemperatureUnit::Celsius => {
-                    format!("{} km/h", kmh.round() as i32)
-                }
+                opentaskbar_core::settings::TemperatureUnit::Celsius => format_wind_kmh(kmh),
                 opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
                     format!("{} mph", (kmh * 0.621_371).round() as i32)
                 }
@@ -644,7 +655,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     format!("{}°", feels.round() as i32),
                     feels,
                     format!("{}%", hum.round() as i32),
-                    format!("{} km/h", wind.round() as i32),
+                    format_wind_kmh(wind),
                     wind,
                     today_range,
                     today_hi_c,
