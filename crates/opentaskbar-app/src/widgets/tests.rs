@@ -2456,6 +2456,7 @@ fn social_youtube_widget_builds_chip_island_detail_and_flyout_from_cached_stats(
             view_count: 1_200_000,
             video_count: 88,
             hidden_subscriber_count: false,
+            ..Default::default()
         });
     }
 

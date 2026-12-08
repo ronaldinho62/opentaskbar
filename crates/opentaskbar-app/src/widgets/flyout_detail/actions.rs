@@ -1745,6 +1745,13 @@ impl WidgetRuntime {
                         crate::dock::spawn_settings_for_widget("social_youtube");
                         LiveOutcome::Close
                     }
+                    LiveEvent::Click(id) => match self.youtube_flyout_link(id) {
+                        Some(url) => {
+                            pins::launch(url);
+                            LiveOutcome::Close
+                        }
+                        None => LiveOutcome::Update(self.social_youtube_flyout(settings)),
+                    },
                     _ => LiveOutcome::Update(self.social_youtube_flyout(settings)),
                 });
             }

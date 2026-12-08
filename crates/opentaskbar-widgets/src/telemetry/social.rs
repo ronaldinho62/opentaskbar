@@ -65,6 +65,43 @@ pub struct YouTubeStats {
     pub view_count: u64,
     pub video_count: u64,
     pub hidden_subscriber_count: bool,
+    /// Canonical `UC...` channel ID (also when the widget was set up with an @handle).
+    pub channel_id: String,
+    /// The channel's uploads playlist (`UU...`), the source of the latest videos.
+    pub uploads_playlist: String,
+    /// Newest uploads first (at most [`YOUTUBE_RECENT_VIDEOS`]).
+    pub videos: Vec<YouTubeVideo>,
+    /// Newest comments on the latest video (at most [`YOUTUBE_RECENT_COMMENTS`]).
+    pub comments: Vec<YouTubeComment>,
+}
+
+/// Latest uploads fetched per refresh.
+pub const YOUTUBE_RECENT_VIDEOS: usize = 3;
+/// Latest comments on the newest upload fetched per refresh.
+pub const YOUTUBE_RECENT_COMMENTS: usize = 3;
+
+/// One upload with its public statistics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct YouTubeVideo {
+    pub id: String,
+    pub title: String,
+    pub published_unix: Option<i64>,
+    pub views: u64,
+    /// `None` when the creator hides the count.
+    pub likes: Option<u64>,
+    /// `None` when comments are turned off.
+    pub comments: Option<u64>,
+}
+
+/// One top-level comment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct YouTubeComment {
+    pub id: String,
+    pub video_id: String,
+    pub author: String,
+    pub text: String,
+    pub published_unix: Option<i64>,
+    pub likes: u64,
 }
 
 /// Per-widget cached telemetry and backoff state.
@@ -189,12 +226,12 @@ pub fn build_youtube_channels_path(channel_input: &str) -> Option<String> {
             return None;
         }
         Some(format!(
-            "/youtube/v3/channels?part=snippet,statistics&forHandle={}",
+            "/youtube/v3/channels?part=snippet,statistics,contentDetails&forHandle={}",
             percent_encode_query(handle)
         ))
     } else {
         Some(format!(
-            "/youtube/v3/channels?part=snippet,statistics&id={}",
+            "/youtube/v3/channels?part=snippet,statistics,contentDetails&id={}",
             percent_encode_query(channel)
         ))
     }
@@ -243,13 +280,170 @@ pub fn parse_youtube_channels_response(body: &str) -> Result<YouTubeStats, Socia
     };
     let view_count = parse_u64_value(stats.get("viewCount")).unwrap_or(0);
     let video_count = parse_u64_value(stats.get("videoCount")).unwrap_or(0);
+    let channel_id = first
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let uploads_playlist = first
+        .pointer("/contentDetails/relatedPlaylists/uploads")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     Ok(YouTubeStats {
         title,
         subscriber_count,
         view_count,
         video_count,
         hidden_subscriber_count,
+        channel_id,
+        uploads_playlist,
+        videos: Vec::new(),
+        comments: Vec::new(),
     })
+}
+
+/// Video IDs of a `playlistItems?part=contentDetails` page, newest first.
+pub fn parse_youtube_playlist_video_ids(body: &str) -> Vec<String> {
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    root.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.pointer("/contentDetails/videoId")?.as_str())
+        .filter(|id| is_youtube_token(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Uploads of a `videos?part=snippet,statistics` payload, in the order of `ids`.
+pub fn parse_youtube_videos(body: &str, ids: &[String]) -> Vec<YouTubeVideo> {
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let items: Vec<&Value> = root
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default();
+    ids.iter()
+        .filter_map(|id| {
+            let item = items
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))?;
+            let stats = item.get("statistics");
+            Some(YouTubeVideo {
+                id: id.clone(),
+                title: item.pointer("/snippet/title")?.as_str()?.trim().to_owned(),
+                published_unix: item
+                    .pointer("/snippet/publishedAt")
+                    .and_then(Value::as_str)
+                    .and_then(crate::telemetry::parse_iso8601_unix_secs),
+                views: parse_u64_value(stats.and_then(|s| s.get("viewCount"))).unwrap_or(0),
+                likes: parse_u64_value(stats.and_then(|s| s.get("likeCount"))),
+                comments: parse_u64_value(stats.and_then(|s| s.get("commentCount"))),
+            })
+        })
+        .collect()
+}
+
+/// Top-level comments of a `commentThreads?part=snippet` payload.
+pub fn parse_youtube_comments(body: &str) -> Vec<YouTubeComment> {
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    root.get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let top = item.pointer("/snippet/topLevelComment")?;
+            let snippet = top.get("snippet")?;
+            let text = snippet
+                .get("textDisplay")
+                .or_else(|| snippet.get("textOriginal"))?
+                .as_str()?
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(YouTubeComment {
+                id: top.get("id")?.as_str()?.to_owned(),
+                video_id: snippet
+                    .get("videoId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                author: snippet
+                    .get("authorDisplayName")?
+                    .as_str()?
+                    .trim()
+                    .to_owned(),
+                text,
+                published_unix: snippet
+                    .get("publishedAt")
+                    .and_then(Value::as_str)
+                    .and_then(crate::telemetry::parse_iso8601_unix_secs),
+                likes: parse_u64_value(snippet.get("likeCount")).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// IDs YouTube hands out are URL-safe base64 tokens.
+fn is_youtube_token(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// One authenticated GET; the body only for a 2xx answer.
+fn youtube_get(path: &str, key: &str) -> Option<String> {
+    let (status, body, _) = winhttp_json(
+        "GET",
+        YOUTUBE_API_HOST,
+        path,
+        &[("Accept", "application/json"), ("X-Goog-Api-Key", key)],
+        None,
+    )?;
+    (200..300).contains(&status).then_some(body)
+}
+
+/// Adds the latest uploads and the newest comments on the latest one. Best effort:
+/// a failed call leaves its list empty and keeps the channel metrics.
+fn fetch_youtube_recent(stats: &mut YouTubeStats, key: &str) {
+    if !is_youtube_token(&stats.uploads_playlist) {
+        return;
+    }
+    let path = format!(
+        "/youtube/v3/playlistItems?part=contentDetails&maxResults={YOUTUBE_RECENT_VIDEOS}&playlistId={}",
+        stats.uploads_playlist
+    );
+    let ids = youtube_get(&path, key)
+        .map(|body| parse_youtube_playlist_video_ids(&body))
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return;
+    }
+    let path = format!(
+        "/youtube/v3/videos?part=snippet,statistics&id={}",
+        ids.join("%2C")
+    );
+    stats.videos = youtube_get(&path, key)
+        .map(|body| parse_youtube_videos(&body, &ids))
+        .unwrap_or_default();
+    // Comments turned off answer 403; the list then just stays empty.
+    if let Some(latest) = stats.videos.first().filter(|v| v.comments.is_some()) {
+        let path = format!(
+            "/youtube/v3/commentThreads?part=snippet&order=time&textFormat=plainText&maxResults={YOUTUBE_RECENT_COMMENTS}&videoId={}",
+            latest.id
+        );
+        stats.comments = youtube_get(&path, key)
+            .map(|body| parse_youtube_comments(&body))
+            .unwrap_or_default();
+    }
 }
 
 /// Maps an HTTP status code and optional `Retry-After` header into a typed social result.
@@ -303,7 +497,10 @@ pub fn fetch_youtube_stats(channel_id: &str, api_key: &str) -> Result<YouTubeSta
         None,
     )
     .ok_or(SocialError::Network)?;
-    classify_social_http_response(status, &body, retry_after, parse_youtube_channels_response)
+    let mut stats =
+        classify_social_http_response(status, &body, retry_after, parse_youtube_channels_response)?;
+    fetch_youtube_recent(&mut stats, key);
+    Ok(stats)
 }
 
 fn prepare_refresh<T>(

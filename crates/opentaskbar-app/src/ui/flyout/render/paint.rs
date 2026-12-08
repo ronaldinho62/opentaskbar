@@ -2872,6 +2872,49 @@ impl FlyoutState<'_> {
                                 bd,
                                 border_w,
                             );
+                            // A label that starts with a Fluent glyph and a space draws
+                            // that glyph as a small icon before the centred text.
+                            let icon = label
+                                .chars()
+                                .next()
+                                .filter(|c| ('\u{E000}'..='\u{F8FF}').contains(c))
+                                .filter(|_| label[3..].starts_with(' '));
+                            if let Some(glyph) = icon {
+                                let text = &label[4..];
+                                let icon_w = sf(14.0);
+                                let gap_w = sf(6.0);
+                                let text_w = d2d
+                                    .measure_text_width(
+                                        text,
+                                        sf(12.0),
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                        false,
+                                    )
+                                    .min(bwf - sf(12.0) - icon_w - gap_w);
+                                let start =
+                                    left + ((bwf - icon_w - gap_w - text_w) * 0.5).max(sf(6.0));
+                                d2d.draw_glyph(
+                                    glyph,
+                                    d2d_rect(start, yf, start + icon_w, yf + hf),
+                                    sf(13.0),
+                                    fg,
+                                );
+                                d2d.draw_text(
+                                    text,
+                                    d2d_rect(
+                                        start + icon_w + gap_w,
+                                        yf,
+                                        left + bwf - sf(6.0),
+                                        yf + hf,
+                                    ),
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    TextAlign::Left,
+                                    fg,
+                                    false,
+                                );
+                                continue;
+                            }
                             d2d.draw_text(
                                 label,
                                 d2d_rect(left + sf(6.0), yf, left + bwf - sf(6.0), yf + hf),
