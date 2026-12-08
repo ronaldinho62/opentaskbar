@@ -2226,6 +2226,68 @@ impl WidgetRuntime {
                     vec![act("next_layout", loc::t("WidgetKeyboardLayout"), true)],
                 )
             }
+            "twitch" => {
+                let channels = twitch_channels(settings);
+                let configured = !channels.is_empty();
+                let cache = self
+                    .twitch
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                let live_count = cache.live_count();
+                let headline = twitch_primary_label(&channels, &cache);
+                let subtitle = if !configured {
+                    loc::t("TwitchUnconfigured")
+                } else if live_count > 0 {
+                    loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()])
+                } else {
+                    loc::t("TwitchAllOffline")
+                };
+                let mut rows: Vec<IslandDetailRow> = Vec::new();
+                if !configured {
+                    rows.push(row(
+                        loc::t("WidgetDetailStatus"),
+                        loc::t("TwitchUnconfigured"),
+                        None,
+                    ));
+                } else if cache.channels.is_empty() {
+                    rows.push(row(
+                        loc::t("WidgetDetailStatus"),
+                        loc::t(if cache.error {
+                            "SystemDataUnavailable"
+                        } else {
+                            "AiUsageStatusLoading"
+                        }),
+                        None,
+                    ));
+                } else {
+                    for channel in cache.channels.iter().take(4) {
+                        let value = if channel.is_live {
+                            let viewers =
+                                format!("● {}", telemetry::format_twitch_count(channel.viewers));
+                            if let Some(followers) = channel.followers {
+                                format!("{viewers} · {}", format_twitch_followers(followers))
+                            } else {
+                                viewers
+                            }
+                        } else if let Some(followers) = channel.followers {
+                            format_twitch_followers(followers)
+                        } else {
+                            loc::t("TwitchOfflineSection")
+                        };
+                        rows.push(row(channel.display_name.clone(), value, None));
+                    }
+                }
+                make_spec(
+                    headline,
+                    subtitle,
+                    rows,
+                    vec![
+                        act("refresh", loc::t("AiUsageRefresh"), configured),
+                        act("settings", loc::t("Settings"), !configured),
+                    ],
+                )
+            }
             "kick" => {
                 let channels = kick_channels(settings);
                 let configured = !channels.is_empty();
@@ -2858,6 +2920,14 @@ impl WidgetRuntime {
             }
             ("social_youtube", "settings") => {
                 crate::dock::spawn_settings_for_widget("social_youtube");
+                true
+            }
+            ("twitch", "refresh") => {
+                telemetry::refresh_twitch(&self.twitch, &twitch_channels(settings), true);
+                true
+            }
+            ("twitch", "settings") => {
+                crate::dock::spawn_settings_for_widget("twitch");
                 true
             }
             ("kick", "refresh") => {

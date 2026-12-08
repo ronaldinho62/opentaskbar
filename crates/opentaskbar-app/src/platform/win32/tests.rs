@@ -4,7 +4,7 @@ use super::{
     MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM, MENU_TASKMGR,
     MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, MonitorInfo, STACK_MENU_ADD,
     STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE, WS_CAPTION, WS_THICKFRAME,
-    WidgetContextAction, build_dock_menu_entries, dock_menu_entries, folder_stack_menu_entries,
+    WidgetContextAction, build_dock_menu_entries, folder_stack_menu_entries,
     fullscreen_pid_on_monitor, fullscreen_scan_verdict, fullscreen_suppresses_dock,
     invalidate_stale_jump_lists, is_borderless_fullscreen_candidate, is_capture_app_overlay,
     jump_list_key, map_context_action, map_widget_context_action, monitor_from_raw, order_monitors,
@@ -260,7 +260,7 @@ fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
         .expect("restore taskbar entry");
     assert_eq!(restore_label, loc::t("RestoreWindowsTaskbar"));
 
-    let base = dock_menu_entries(&settings);
+    let base = build_dock_menu_entries(&settings, Vec::new());
     assert!(matches!(
         base.last(),
         Some(MenuEntry::Item {
@@ -277,7 +277,7 @@ fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
 
 #[test]
 fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles() {
-    let entries = dock_menu_entries(&DockSettings::default());
+    let entries = build_dock_menu_entries(&DockSettings::default(), Vec::new());
     let icon_for_id = |target: u32| -> MenuIcon {
         entries
             .iter()
@@ -363,7 +363,7 @@ fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove(
         map_context_action(MENU_STACK_ADD_CUSTOM),
         ContextAction::AddCustomFolderStack
     );
-    let entries = dock_menu_entries(&DockSettings::default());
+    let entries = build_dock_menu_entries(&DockSettings::default(), Vec::new());
     let stack_submenu = entries
         .iter()
         .find_map(|e| match e {
@@ -551,6 +551,36 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         map_widget_context_action(MENU_WIDGET_SETTINGS),
         WidgetContextAction::OpenSettings
     );
+
+    // Dock-only items (Profiles/Focus/Quick settings/Task Manager/Show
+    // desktop/Restore...) must not leak into the widget menu; only the
+    // dock-wide Quit action stays.
+    let ids: Vec<u32> = entries
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for dock_only in [
+        MENU_FOCUS_MODE,
+        MENU_SEARCH,
+        MENU_CONTROL_CENTER,
+        MENU_NOTIFICATION_CENTER,
+        MENU_TASKMGR,
+        MENU_SHOW_DESKTOP,
+        MENU_SETTINGS,
+    ] {
+        assert!(
+            !ids.contains(&dock_only),
+            "widget menu must not contain dock-only item {dock_only}"
+        );
+    }
+    assert!(
+        !ids.contains(&MENU_RESTORE),
+        "widget menu must not contain dock-only Restore"
+    );
+    assert!(ids.contains(&MENU_EXIT), "widget menu keeps Quit");
 }
 
 #[test]

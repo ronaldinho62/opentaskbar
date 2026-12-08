@@ -2492,6 +2492,42 @@ fn aumid_first_grouping_separates_hosted_uwp_apps_and_upgrades_identity() {
 }
 
 #[test]
+fn slot_icon_representative_is_stable_when_foreground_window_changes() {
+    // Regression: with multiple windows, the dock icon must not follow the
+    // foreground (secondary) window's icon; the representative window stays
+    // the earliest-created one while it exists.
+    let main = RunningWindow {
+        hwnd: 501,
+        pid: 1001,
+        title: "Main".into(),
+        exe_path: r"C:\Apps\Main.exe".into(),
+        aumid: String::new(),
+        is_foreground: false,
+    };
+    let mut secondary = main.clone();
+    secondary.hwnd = 502;
+    secondary.title = "Secondary".into();
+    secondary.is_foreground = true;
+
+    let slots = build_slots_for(
+        &[],
+        &[secondary.clone(), main.clone()],
+        &[],
+        &DockSettings::default(),
+    );
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].rep_hwnd, Some(501));
+
+    // Foreground flips to the main window; representative must not move.
+    let mut flipped = vec![main, secondary];
+    flipped[0].is_foreground = true;
+    flipped[1].is_foreground = false;
+    let rebuilt = build_slots_for(&[], &flipped, &slots, &DockSettings::default());
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].rep_hwnd, Some(501));
+}
+
+#[test]
 fn icon_retry_backoff_caps_attempts_and_resets_when_candidates_improve() {
     let t0 = Instant::now();
     let initial_sig = vec![r"C:\Windows\System32\ApplicationFrameHost.exe".to_owned()];

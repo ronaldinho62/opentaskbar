@@ -2195,6 +2195,22 @@ impl WidgetRuntime {
                 });
                 (self.audio_vol, self.audio_muted) = get_audio_state();
             }
+            // Tokenless Twitch Live: live and offline channel rows open the channel in the browser.
+            "twitch" => {
+                let (spec, row_logins) = self.twitch_flyout_with_logins(settings);
+                match show_primary!(spec) {
+                    Some(1) => {
+                        telemetry::refresh_twitch(&self.twitch, &twitch_channels(settings), true);
+                    }
+                    Some(2) => crate::dock::spawn_settings_for_widget("twitch"),
+                    Some(id @ 100..=199) => {
+                        if let Some(login) = row_logins.get((id - 100) as usize) {
+                            pins::launch(format!("https://twitch.tv/{login}"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             // Zero-login Kick widget: both live and offline channel rows open kick.com/{slug}.
             "kick" => {
                 let handle = flyout::LiveUpdateHandle::new();

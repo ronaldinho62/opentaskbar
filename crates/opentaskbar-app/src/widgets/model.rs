@@ -107,11 +107,12 @@ pub struct TooltipTextCache {
 
 pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     format!(
-        "{}|{:?}|{}|{}|{}|{}|{}",
+        "{}|{:?}|{}|{}|{}|{}|{}|{}",
         settings.weather_city,
         weather_unit(settings),
         setting_str(settings, "WeatherUnit").unwrap_or_default(),
         setting_str(settings, "AudioOutputDevice").unwrap_or_default(),
+        twitch_channels(settings).join(","),
         settings.brightness_unison(),
         settings.youtube_channel_id,
         settings.markets_primary_symbol
@@ -210,6 +211,8 @@ pub struct WidgetRuntime {
     pub(crate) focus_preset_mins: u64,
     pub(crate) focus_remaining_secs: u64,
     pub(crate) focus_completed: u32,
+    /// Tokenless Twitch live state. Empty until the widget is enabled and configured.
+    pub(crate) twitch: Arc<Mutex<telemetry::TwitchCache>>,
     /// Zero-login Kick live & follower state. Empty until enabled and configured.
     pub(crate) kick: Arc<Mutex<telemetry::KickCache>>,
     /// Live-update handle of the open Kick flyout (`None` once dismissed).
@@ -446,6 +449,7 @@ impl WidgetRuntime {
             focus_preset_mins: 25,
             focus_remaining_secs: 25 * 60,
             focus_completed: 0,
+            twitch: Arc::new(Mutex::new(telemetry::TwitchCache::default())),
             kick: Arc::new(Mutex::new(telemetry::KickCache::default())),
             kick_live_update: Arc::new(Mutex::new(None)),
             weather: Arc::new(Mutex::new(telemetry::WeatherCache::default())),

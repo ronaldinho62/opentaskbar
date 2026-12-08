@@ -4048,11 +4048,13 @@ unsafe fn paint_atmosphere_header(
         target.FillRectangle(&bounds, &wash);
         target.PopLayer();
         std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
-        // Only Prayer and Calendar keep a decorative header motif; Clock and
-        // Weather draw theirs beside the hero readout.
+        // Only Prayer, Calendar and LiveStream keep a decorative header motif;
+        // Clock and Weather draw theirs beside the hero readout.
         if matches!(
             scene,
-            SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::Calendar(_)
+            SurfaceAtmosphere::Prayer(_)
+                | SurfaceAtmosphere::Calendar(_)
+                | SurfaceAtmosphere::LiveStream { .. }
         ) {
             draw_header_motif_with_progress(
                 d2d,

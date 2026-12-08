@@ -186,6 +186,7 @@ impl SettingsView {
             .into_iter()
             .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
             .chain(DEVELOPER_ACCOUNT_FIELDS)
+            .chain([widgets::TWITCH_CHANNELS_SETTING])
             .chain([CALENDAR_SOURCE_INPUT_KEY, widgets::KICK_CHANNELS_SETTING])
             .chain([
                 widgets::telemetry::YT_STUDIO_CLIENT_ID_KEY,

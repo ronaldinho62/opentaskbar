@@ -1547,6 +1547,28 @@ fn disconnected_dock_display_falls_back_without_rewriting_the_placement() {
 }
 
 #[test]
+fn live_stream_palette_reflects_broadcast_state() {
+    let live = live_stream_palette(3);
+    assert_eq!(
+        live.colors,
+        [(0x2e, 0x10, 0x65), (0x6d, 0x28, 0xd9), (0xc0, 0x84, 0xfc)]
+    );
+    assert_eq!(live.accent, (0xc0, 0x84, 0xfc));
+    let standby = live_stream_palette(0);
+    assert_eq!(
+        standby.colors,
+        [(0x18, 0x18, 0x1b), (0x27, 0x27, 0x2a), (0x52, 0x52, 0x5b)]
+    );
+    assert_eq!(standby.accent, (0xa1, 0xa1, 0xaa));
+}
+
+#[test]
+fn surface_livestream_palette_changes_with_live_count() {
+    let idle = SurfaceAtmosphere::LiveStream { live_count: 0 }.palette(true);
+    let live = SurfaceAtmosphere::LiveStream { live_count: 2 }.palette(true);
+    assert_ne!(idle.colors, live.colors);
+    assert_ne!(idle.accent, live.accent);
+}
 fn worldclock_and_notes_surface_atmospheres_meet_wcag_aa_contrast_and_are_distinct() {
     use crate::widgets::media_ambient::wcag_contrast_ratio;
 

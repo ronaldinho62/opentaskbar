@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "No se pudo actualizar el registro del protocolo opentaskbar://. Compruebe los permisos del registro de usuario.",
     "UriProtocolStoreManaged": "El paquete de Microsoft Store administra el registro del protocolo URI.",
     "SettingDescMarketsPrimarySymbol": "Símbolo fijado en el chip de Mercados. Haz clic central para alternar entre los cinco símbolos.",
-    "SettingDescKickChannels": "Nombres de canales de Kick separados por comas para ver directos y seguidores. No se requiere cuenta ni inicio de sesión."
+    "SettingDescKickChannels": "Nombres de canales de Kick separados por comas para ver directos y seguidores. No se requiere cuenta ni inicio de sesión.",
+    "SettingDescTwitchChannels": "Nombres de canales de Twitch separados por comas para ver transmisiones en directo. No se requiere cuenta ni inicio de sesión.",
+    "SettingDescWeatherPlace": "Escribe un distrito o barrio para obtener un pronóstico más preciso en una ciudad grande."
   },
   "other": {
     "GettingStarted": "Primeros pasos",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "Sin conexión",
     "KickFollowers": "{0} seguidores",
     "KickSave": "Guardar",
-    "KickClear": "Borrar"
+    "KickClear": "Borrar",
+    "TwitchChannelsLabel": "Canales",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} en directo",
+    "TwitchAllOffline": "Todos los canales sin conexión",
+    "TwitchUnconfigured": "Añade canales en Ajustes",
+    "TwitchOfflineSection": "Sin conexión",
+    "TwitchSave": "Guardar",
+    "TwitchClear": "Borrar",
+    "TwitchFollowers": "{0} seguidores"
   },
   "widgets": {
     "AiUsageCompact": "Uso de IA compacto",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "MICR. + CÁM.",
     "PrivacyGuardMicSettings": "Privacidad del mic.",
     "PrivacyGuardCamSettings": "Privacidad de cámara",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "Color del icono de búsqueda",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "Bajada {0}",
+    "NetworkDirectionUp": "Subida {0}",
+    "WeatherPlace": "Distrito / barrio",
+    "WeatherPlaceWholeCity": "Toda la ciudad"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Apps en segundo plano ancladas solo en el menú",

@@ -448,6 +448,7 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("focus", "\u{E7C8}"),
     ("awake", crate::widgets::awake::AWAKE_GLYPH_STR),
     ("screenshot", "\u{E8FE}"),
+    ("twitch", "\u{E990}"),
     ("quicknotes", "\u{E70B}"),
     ("todo", "\u{E8FB}"),
     ("filedrop", "\u{E8B7}"),

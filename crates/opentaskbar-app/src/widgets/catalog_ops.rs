@@ -317,6 +317,16 @@ pub fn media_hide_when_idle(settings: &DockSettings) -> bool {
     setting_bool(settings, MEDIA_HIDE_WHEN_IDLE_SETTING, false)
 }
 
+/// Settings key of the comma-separated / JSON-array Twitch channel logins.
+pub const TWITCH_CHANNELS_SETTING: &str = "TwitchChannels";
+
+/// Normalized Twitch channel logins configured by the user (`[a-z0-9_]{1,25}`, max 12).
+pub fn twitch_channels(settings: &DockSettings) -> Vec<String> {
+    super::telemetry::twitch_channels_from_value(
+        setting_value(settings, TWITCH_CHANNELS_SETTING).as_ref(),
+    )
+}
+
 /// Settings key of the comma-separated / JSON-array Kick channel slugs.
 pub const KICK_CHANNELS_SETTING: &str = "KickChannels";
 

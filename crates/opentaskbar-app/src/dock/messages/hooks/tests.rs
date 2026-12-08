@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
-use super::{ATTENTION_FLASH_PHASE_MAX, record_attention_flash, redraw_ends_flash_phase};
+use super::{
+    ATTENTION_FLASH_PHASE_MAX, record_attention_flash, redraw_ends_flash_phase,
+    should_reassert_dock_topmost,
+};
 
 const GAME: usize = 0x0020_0d06;
 const OTHER: usize = 0x1234;
@@ -70,4 +73,12 @@ fn redraw_long_after_the_last_flash_keeps_the_highlight() {
         GAME,
         edge + Duration::from_millis(1)
     ));
+}
+
+#[test]
+fn foreground_activation_reasserts_topmost_without_breaking_visibility_policies() {
+    assert!(should_reassert_dock_topmost(false, false, true));
+    assert!(should_reassert_dock_topmost(false, true, true));
+    assert!(!should_reassert_dock_topmost(true, false, true));
+    assert!(!should_reassert_dock_topmost(false, false, false));
 }

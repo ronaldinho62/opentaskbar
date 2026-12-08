@@ -492,6 +492,13 @@ pub enum WidgetChipSpec {
         brand_color: Rgb,
         value_text: String,
     },
+    /// Twitch Live: brand mark (violet while live, muted offline) + primary readout
+    /// (single-channel viewers/followers or multi-channel live count).
+    Twitch {
+        live_count: u16,
+        configured: bool,
+        label: String,
+    },
     /// Analytics widget chip (Plausible, DataFast, Dub):
     /// `[Brand Logo] | [Provider · Period / Count + Trend %]` (e.g. `8.2K +16%`)
     Analytics {
@@ -610,6 +617,13 @@ impl WidgetChipSpec {
                 period,
                 ..
             } => period.map(SurfaceAtmosphere::Prayer),
+            Self::Twitch {
+                configured: true,
+                live_count,
+                ..
+            } => Some(SurfaceAtmosphere::LiveStream {
+                live_count: *live_count,
+            }),
             Self::Analytics {
                 provider_id,
                 active,
@@ -660,6 +674,7 @@ impl WidgetChipSpec {
                 | Self::Calendar { .. }
                 | Self::Privacy { .. }
                 | Self::Kick { .. }
+                | Self::Twitch { .. }
         ) && let Some(colors) = crate::platform::win32::forced_window_colors()
         {
             let _ = write!(out, "|hc={colors:?}");
@@ -1083,6 +1098,24 @@ impl WidgetChipSpec {
             Self::AiBalance {
                 name, value_text, ..
             } => vec![line(name, value_text.clone())],
+            Self::Twitch {
+                live_count,
+                configured,
+                label,
+            } => {
+                let status = if !*configured {
+                    loc::t("TwitchUnconfigured")
+                } else if *live_count > 0 {
+                    loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()])
+                } else {
+                    loc::t("TwitchAllOffline")
+                };
+                if *configured && !label.is_empty() && label != "0" && label != "—" {
+                    vec![(loc::t("WidgetTwitch"), format!("{status} · {label}"))]
+                } else {
+                    vec![(loc::t("WidgetTwitch"), status)]
+                }
+            }
             Self::Analytics {
                 label,
                 value_text,

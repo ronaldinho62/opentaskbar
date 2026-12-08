@@ -604,6 +604,7 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
         include_str!("widget_cards/github_activity.rs"),
         include_str!("widget_cards/email.rs"),
         include_str!("widget_cards/stock_market.rs"),
+        include_str!("widget_cards/yt_studio_drawer.rs"),
         include_str!("window_chrome.rs"),
         include_str!("pages/mod.rs"),
         include_str!("pages/about.rs"),

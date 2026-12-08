@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "Impossible de mettre à jour l’enregistrement du protocole opentaskbar://. Vérifiez les autorisations du registre utilisateur.",
     "UriProtocolStoreManaged": "L’enregistrement du protocole URI est géré par le package Microsoft Store.",
     "SettingDescMarketsPrimarySymbol": "Symbole épinglé sur la puce Marchés. Faites un clic molette pour parcourir les cinq symboles.",
-    "SettingDescKickChannels": "Noms de chaînes Kick séparés par des virgules à surveiller pour les directs et abonnés. Aucun compte ni connexion requis."
+    "SettingDescKickChannels": "Noms de chaînes Kick séparés par des virgules à surveiller pour les directs et abonnés. Aucun compte ni connexion requis.",
+    "SettingDescTwitchChannels": "Noms de chaînes Twitch séparés par des virgules à surveiller pour les directs. Aucun compte ni connexion requis.",
+    "SettingDescWeatherPlace": "Saisissez un arrondissement ou un quartier pour une prévision plus précise dans une grande ville."
   },
   "other": {
     "GettingStarted": "Premiers pas",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "Hors ligne",
     "KickFollowers": "{0} abonnés",
     "KickSave": "Enregistrer",
-    "KickClear": "Effacer"
+    "KickClear": "Effacer",
+    "TwitchChannelsLabel": "Chaînes",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} en direct",
+    "TwitchAllOffline": "Toutes les chaînes hors ligne",
+    "TwitchUnconfigured": "Ajoutez des chaînes dans les paramètres",
+    "TwitchOfflineSection": "Hors ligne",
+    "TwitchSave": "Enregistrer",
+    "TwitchClear": "Effacer",
+    "TwitchFollowers": "{0} abonnés"
   },
   "widgets": {
     "AiUsageCompact": "Utilisation de l’IA compacte",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "MICRO + CAM",
     "PrivacyGuardMicSettings": "Confidentialité micro",
     "PrivacyGuardCamSettings": "Confidentialité caméra",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "Couleur de l’icône de recherche",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "Desc. {0}",
+    "NetworkDirectionUp": "Mont. {0}",
+    "WeatherPlace": "Arrondissement / quartier",
+    "WeatherPlaceWholeCity": "Toute la ville"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Applications d’arrière-plan épinglées uniquement dans le menu",

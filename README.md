@@ -1,5 +1,7 @@
 # OpenTaskbar
 
+[English](README.md) · [繁體中文（台灣）](README.zh-TW.md)
+
 <div align="center">
 
 <picture>

@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "Nie można zaktualizować rejestracji protokołu opentaskbar://. Sprawdź uprawnienia rejestru użytkownika.",
     "UriProtocolStoreManaged": "Rejestracją protokołu URI zarządza pakiet Microsoft Store.",
     "SettingDescMarketsPrimarySymbol": "Przypięty symbol na kafelku Rynki. Kliknij środkowym przyciskiem, aby przełączać między pięcioma symbolami.",
-    "SettingDescKickChannels": "Nazwy kanałów Kick oddzielone przecinkami do śledzenia transmisji na żywo i obserwujących. Konto ani logowanie nie jest wymagane."
+    "SettingDescKickChannels": "Nazwy kanałów Kick oddzielone przecinkami do śledzenia transmisji na żywo i obserwujących. Konto ani logowanie nie jest wymagane.",
+    "SettingDescTwitchChannels": "Nazwy kanałów Twitch oddzielone przecinkami do śledzenia transmisji na żywo. Konto ani logowanie nie jest wymagane.",
+    "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście."
   },
   "other": {
     "GettingStarted": "Pierwsze kroki",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "Offline",
     "KickFollowers": "{0} obserwujących",
     "KickSave": "Zapisz",
-    "KickClear": "Wyczyść"
+    "KickClear": "Wyczyść",
+    "TwitchChannelsLabel": "Kanały",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} teraz na żywo",
+    "TwitchAllOffline": "Wszystkie kanały offline",
+    "TwitchUnconfigured": "Dodaj kanały w Ustawieniach",
+    "TwitchOfflineSection": "Offline",
+    "TwitchSave": "Zapisz",
+    "TwitchClear": "Wyczyść",
+    "TwitchFollowers": "{0} obserwujących"
   },
   "widgets": {
     "AiUsageCompact": "Kompaktowe użycie AI",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "MIK + KAM",
     "PrivacyGuardMicSettings": "Prywatność mikrofonu",
     "PrivacyGuardCamSettings": "Prywatność kamery",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "Pobieranie {0}",
+    "NetworkDirectionUp": "Wysyłanie {0}",
+    "WeatherPlace": "Dzielnica / osiedle",
+    "WeatherPlaceWholeCity": "Całe miasto"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Przypięte aplikacje w tle tylko w menu",

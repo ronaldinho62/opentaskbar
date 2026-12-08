@@ -354,12 +354,13 @@ pub fn pin_effective_aumid(pin: &PinnedApp) -> Option<String> {
 }
 
 pub fn best_window_aumid(windows: &[&RunningWindow]) -> Option<String> {
+    // Pick by lowest HWND (earliest-created main window) so the slot identity
+    // does not flip when enumeration/foreground order changes.
     windows
         .iter()
-        .find_map(|w| {
-            let trimmed = w.aumid.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        })
+        .filter(|w| !w.aumid.trim().is_empty())
+        .min_by_key(|w| w.hwnd)
+        .map(|w| w.aumid.trim().to_owned())
         .or_else(|| {
             windows
                 .iter()
@@ -368,23 +369,32 @@ pub fn best_window_aumid(windows: &[&RunningWindow]) -> Option<String> {
 }
 
 pub fn best_window_exe<'a>(windows: &[&'a RunningWindow]) -> Option<&'a str> {
+    // Stable across foreground/enumeration-order changes: the earliest-created
+    // (lowest-HWND) window's exe represents the app icon, so a secondary
+    // window with a different icon/exe never restyles the dock slot.
     windows
         .iter()
+        .filter(|w| {
+            let exe = w.exe_path.trim();
+            !exe.is_empty() && !is_frame_host_exe(exe)
+        })
+        .min_by_key(|w| w.hwnd)
         .map(|w| w.exe_path.trim())
-        .find(|exe| !exe.is_empty() && !is_frame_host_exe(exe))
         .or_else(|| {
             windows
                 .iter()
+                .filter(|w| !w.exe_path.trim().is_empty())
+                .min_by_key(|w| w.hwnd)
                 .map(|w| w.exe_path.trim())
-                .find(|exe| !exe.is_empty())
         })
 }
 
 pub fn representative_hwnd(windows: &[&RunningWindow]) -> Option<isize> {
+    // Lowest HWND (earliest-created main window), never the foreground
+    // window: per-window icons must not restyle the dock slot icon.
     windows
         .iter()
-        .find(|w| w.is_foreground)
-        .or_else(|| windows.first())
+        .min_by_key(|w| w.hwnd)
         .map(|w| w.hwnd as isize)
 }
 
@@ -440,10 +450,18 @@ pub fn running_slot_identity(
     Vec<String>,
     Option<isize>,
 ) {
+    // Representative window for label/icon fallback: earliest-created
+    // (lowest HWND) within each preference tier, never merely foreground.
     let rep = windows
         .iter()
-        .find(|w| !w.aumid.trim().is_empty() && !is_frame_host_exe(&w.exe_path))
-        .or_else(|| windows.iter().find(|w| !w.aumid.trim().is_empty()))
+        .filter(|w| !w.aumid.trim().is_empty() && !is_frame_host_exe(&w.exe_path))
+        .min_by_key(|w| w.hwnd)
+        .or_else(|| {
+            windows
+                .iter()
+                .filter(|w| !w.aumid.trim().is_empty())
+                .min_by_key(|w| w.hwnd)
+        })
         .or_else(|| windows.iter().find(|w| w.is_foreground))
         .or_else(|| windows.first())
         .copied();
@@ -968,6 +986,14 @@ pub fn build_slots_for(
                 let list = pin_matches[pin_idx].as_slice();
                 let (aumid, icon_source, icon_candidates, rep_hwnd) =
                     pinned_slot_identity(pin, list);
+                // Stickiness: keep the established representative window while
+                // it still exists so the slot icon never flips to a secondary
+                // window's icon.
+                let rep_hwnd = if list.iter().any(|w| Some(w.hwnd as isize) == old.rep_hwnd) {
+                    old.rep_hwnd
+                } else {
+                    rep_hwnd
+                };
                 let is_foreground = list.iter().any(|w| w.is_foreground);
                 let no_windows = list.is_empty();
                 let clear_alerts = no_windows || is_foreground;
@@ -1089,6 +1115,13 @@ pub fn build_slots_for(
                     (new_icon_source, new_candidates)
                 } else {
                     (old.icon_source.clone(), old.icon_candidates.clone())
+                };
+                // Stickiness: keep the established representative window while
+                // it still exists in this group.
+                let rep_hwnd = if list.iter().any(|w| Some(w.hwnd as isize) == old.rep_hwnd) {
+                    old.rep_hwnd
+                } else {
+                    rep_hwnd
                 };
                 let is_foreground = list.iter().any(|w| w.is_foreground);
                 let no_windows = list.is_empty();

@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "opentaskbar:// プロトコルの登録を更新できませんでした。ユーザーレジストリのアクセス権を確認してください。",
     "UriProtocolStoreManaged": "URI プロトコルの登録は Microsoft Store パッケージによって管理されています。",
     "SettingDescMarketsPrimarySymbol": "マーケットチップに固定する銘柄。中クリックで5銘柄を順番に切り替えられます。",
-    "SettingDescKickChannels": "ライブ配信とフォロワー数を監視するKickチャンネル名をカンマ区切りで入力します。アカウントやログインは不要です。"
+    "SettingDescKickChannels": "ライブ配信とフォロワー数を監視するKickチャンネル名をカンマ区切りで入力します。アカウントやログインは不要です。",
+    "SettingDescTwitchChannels": "ライブ配信を監視するTwitchチャンネル名をカンマ区切りで入力します。アカウントやログインは不要です。",
+    "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
   },
   "other": {
     "GettingStarted": "はじめに",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "オフライン",
     "KickFollowers": "フォロワー {0}",
     "KickSave": "保存",
-    "KickClear": "クリア"
+    "KickClear": "クリア",
+    "TwitchChannelsLabel": "チャンネル",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} 件ライブ中",
+    "TwitchAllOffline": "すべてのチャンネルがオフライン",
+    "TwitchUnconfigured": "設定でチャンネルを追加してください",
+    "TwitchOfflineSection": "オフライン",
+    "TwitchSave": "保存",
+    "TwitchClear": "クリア",
+    "TwitchFollowers": "{0} フォロワー"
   },
   "widgets": {
     "AiUsageCompact": "AI 使用状況をコンパクト表示",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "マイク + カメラ",
     "PrivacyGuardMicSettings": "マイクのプライバシー",
     "PrivacyGuardCamSettings": "カメラのプライバシー",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "検索アイコンの色",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "下り {0}",
+    "NetworkDirectionUp": "上り {0}",
+    "WeatherPlace": "地区 / 地域",
+    "WeatherPlaceWholeCity": "都市全体"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをメニューにのみ表示",

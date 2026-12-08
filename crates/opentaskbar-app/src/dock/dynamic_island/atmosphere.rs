@@ -196,6 +196,11 @@ pub enum SurfaceAtmosphere {
     Privacy(crate::widgets::telemetry::PrivacyMood),
     Clock(SkyTime),
     Weather(WeatherKind, SkyTime),
+    /// Broadcast-reactive Twitch wash: vibrant on-air violet while any configured
+    /// channel is live, quiet dusk-slate standby otherwise.
+    LiveStream {
+        live_count: u16,
+    },
     WorldClock {
         active_is_night: bool,
         hour_bucket: u8,
@@ -296,6 +301,7 @@ impl SurfaceAtmosphere {
     pub fn palette(self, dark: bool) -> AmbientPalette {
         let mut sky = match self {
             Self::Prayer(period) => return prayer_ambient_palette(period, dark),
+            Self::LiveStream { live_count } => live_stream_palette(live_count),
             Self::Caffeine(mood) => return caffeine_ambient_palette(mood, dark),
             Self::Developer(kind) => return developer_ambient_palette(kind, dark),
             Self::Finance { brand, mood } => return finance_palette(brand, mood, dark),
@@ -481,6 +487,24 @@ pub fn weather_ambient_palette(kind: WeatherKind, minutes_of_day: u32) -> Ambien
     }
 }
 
+/// Twitch broadcast-reactive palette: vibrant on-air violet while at least one
+/// configured channel is live, a quiet dusk-slate standby wash otherwise.
+#[must_use]
+pub fn live_stream_palette(live_count: u16) -> AmbientPalette {
+    if live_count > 0 {
+        AmbientPalette {
+            colors: [(0x2e, 0x10, 0x65), (0x6d, 0x28, 0xd9), (0xc0, 0x84, 0xfc)],
+            accent: (0xc0, 0x84, 0xfc),
+            is_monochrome: false,
+        }
+    } else {
+        AmbientPalette {
+            colors: [(0x18, 0x18, 0x1b), (0x27, 0x27, 0x2a), (0x52, 0x52, 0x5b)],
+            accent: (0xa1, 0xa1, 0xaa),
+            is_monochrome: false,
+        }
+    }
+}
 /// Approved three-stop sRGB wash for each `UptimeMood`, per the Site Uptime
 /// Monitor design spec. The shared dark/light normalization in
 /// [`SurfaceAtmosphere::palette`] adapts these to the active theme family while

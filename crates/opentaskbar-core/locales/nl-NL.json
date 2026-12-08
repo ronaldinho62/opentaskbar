@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "Kan de registratie van protocol opentaskbar:// niet bijwerken. Controleer de machtigingen voor het gebruikersregister.",
     "UriProtocolStoreManaged": "URI-protocolregistratie wordt beheerd door het Microsoft Store-pakket.",
     "SettingDescMarketsPrimarySymbol": "Vastgezet symbool op de Markten-chip. Middelklik om door alle vijf symbolen te bladeren.",
-    "SettingDescKickChannels": "Door komma's gescheiden Kick-kanaalnamen om livestreams en volgers te volgen. Geen account of login nodig."
+    "SettingDescKickChannels": "Door komma's gescheiden Kick-kanaalnamen om livestreams en volgers te volgen. Geen account of login nodig.",
+    "SettingDescTwitchChannels": "Door komma's gescheiden Twitch-kanaalnamen om op livestreams te letten. Geen account of login nodig.",
+    "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
   },
   "other": {
     "GettingStarted": "Aan de slag",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "Offline",
     "KickFollowers": "{0} volgers",
     "KickSave": "Opslaan",
-    "KickClear": "Wissen"
+    "KickClear": "Wissen",
+    "TwitchChannelsLabel": "Kanalen",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} nu live",
+    "TwitchAllOffline": "Alle kanalen offline",
+    "TwitchUnconfigured": "Voeg kanalen toe in Instellingen",
+    "TwitchOfflineSection": "Offline",
+    "TwitchSave": "Opslaan",
+    "TwitchClear": "Wissen",
+    "TwitchFollowers": "{0} volgers"
   },
   "widgets": {
     "AiUsageCompact": "Compact AI-gebruik",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "MIK + KAM",
     "PrivacyGuardMicSettings": "Microfoonprivacy",
     "PrivacyGuardCamSettings": "Cameraprivacy",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "Omlaag {0}",
+    "NetworkDirectionUp": "Omhoog {0}",
+    "WeatherPlace": "Stadsdeel / wijk",
+    "WeatherPlaceWholeCity": "Hele stad"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps alleen in het menu",

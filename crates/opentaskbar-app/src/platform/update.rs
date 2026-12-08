@@ -786,6 +786,11 @@ mod stray_artifact_tests {
             "OpenTaskbar.exe"
         ));
         assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.EXE",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
             "OpenTaskbar.exe.new.1234",
             0,
             "OpenTaskbar.exe"

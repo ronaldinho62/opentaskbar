@@ -25,6 +25,7 @@ impl WidgetRuntime {
         match id {
             "worldclock" => self.build_worldclock_spec(settings, is_dark),
             "prayer" => self.prayer_flyout(settings),
+            "twitch" => self.twitch_flyout(settings),
             "social_youtube" => self.social_youtube_flyout(settings),
             "yt_studio" => self.yt_studio_flyout(settings),
             "markets" => {

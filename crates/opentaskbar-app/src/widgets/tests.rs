@@ -48,6 +48,7 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("awake", "Productivity"),
     ("stickynotes", "Productivity"),
     ("screenshot", "Productivity"),
+    ("twitch", "Productivity"),
     ("quicknotes", "Productivity"),
     ("todo", "Productivity"),
     ("filedrop", "Productivity"),
@@ -802,6 +803,7 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         "storage",
         "audio",
         "keyboard",
+        "twitch",
         "aiusage_claude",
         "aiusage_cursor",
         "dev_github_activity",
@@ -2075,6 +2077,251 @@ fn disconnected_wireless_devices_are_not_shown() {
     assert_eq!(rows.len(), 0);
     assert!(!none_found);
     assert!(connected_wireless_rows(Vec::new()).1);
+}
+
+#[test]
+fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
+    use crate::dock::dynamic_island::SurfaceAtmosphere;
+    use crate::ui::flyout::FlyoutBlock;
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.extra.insert(
+        TWITCH_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["alpha", "beta"]),
+    );
+    let runtime = WidgetRuntime::with_settings(&settings);
+    {
+        let mut cache = runtime.twitch.lock().unwrap();
+        cache.channels = vec![
+            telemetry::TwitchChannelStatus {
+                login: "alpha".to_owned(),
+                display_name: "Alpha".to_owned(),
+                is_live: true,
+                title: "Ranked".to_owned(),
+                game_name: "Valorant".to_owned(),
+                viewers: 12_400,
+                followers: Some(4_800_000),
+            },
+            telemetry::TwitchChannelStatus {
+                login: "beta".to_owned(),
+                display_name: "Beta".to_owned(),
+                is_live: false,
+                followers: Some(950_000),
+                ..Default::default()
+            },
+        ];
+    }
+    let (spec, row_logins) = runtime.twitch_flyout_with_logins(&settings);
+    assert_eq!(
+        spec.atmosphere,
+        Some(SurfaceAtmosphere::LiveStream { live_count: 1 })
+    );
+    assert_eq!(row_logins, vec!["alpha".to_owned(), "beta".to_owned()]);
+    assert!(matches!(
+        &spec.blocks[0],
+        FlyoutBlock::HeroHeader {
+            right_value: Some(value),
+            ..
+        } if value == "1"
+    ));
+    let rows: Vec<(u32, String, Option<String>, Option<String>)> = spec
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::GlyphActionRow {
+                id,
+                title,
+                subtitle,
+                badge,
+                ..
+            } => Some((*id, title.clone(), subtitle.clone(), badge.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, 100);
+    assert_eq!(rows[0].1, "Alpha");
+    assert_eq!(
+        rows[0].2.as_deref(),
+        Some(format!("Valorant · {} · Ranked", format_twitch_followers(4_800_000)).as_str())
+    );
+    assert_eq!(rows[0].3.as_deref(), Some("12.4K"));
+    assert_eq!(rows[1].0, 101);
+    assert_eq!(rows[1].1, "Beta");
+    assert_eq!(rows[1].2, None);
+    assert_eq!(rows[1].3.as_deref(), Some("950.0K"));
+}
+
+#[test]
+fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
+    use crate::ui::flyout::FlyoutBlock;
+
+    let twitch_chip = |runtime: &WidgetRuntime, settings: &DockSettings| match runtime
+        .chip_spec("twitch", settings, true)
+    {
+        WidgetChipSpec::Twitch {
+            live_count,
+            configured,
+            label,
+        } => (live_count, configured, label),
+        other => panic!("expected Twitch chip, got {other:?}"),
+    };
+
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+
+    // Unconfigured: `—`
+    assert_eq!(twitch_chip(&runtime, &settings), (0, false, "—".to_owned()));
+
+    // Single configured channel, before first poll completes: `—` (never fabricates 0 followers)
+    settings.extra.insert(
+        TWITCH_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["elraenn"]),
+    );
+    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "—".to_owned()));
+
+    // Single configured channel, offline with known followers: `<followers>`
+    {
+        let mut cache = runtime.twitch.lock().unwrap();
+        cache.channels = vec![telemetry::TwitchChannelStatus {
+            login: "elraenn".to_owned(),
+            display_name: "Elraenn".to_owned(),
+            is_live: false,
+            followers: Some(4_800_000),
+            ..Default::default()
+        }];
+    }
+    assert_eq!(
+        twitch_chip(&runtime, &settings),
+        (0, true, "4.8M".to_owned())
+    );
+    let (offline_flyout, offline_logins) = runtime.twitch_flyout_with_logins(&settings);
+    assert_eq!(offline_logins, vec!["elraenn".to_owned()]);
+    assert!(matches!(
+        &offline_flyout.blocks[0],
+        FlyoutBlock::HeroHeader {
+            right_value: Some(value),
+            ..
+        } if value == "4.8M"
+    ));
+    let offline_tooltip = runtime.build_hover_tooltip("twitch", None, &settings);
+    assert!(offline_tooltip.contains("Elraenn"));
+    assert!(offline_tooltip.contains("4.8M"));
+
+    // Single configured channel, offline with unknown followers: `—`
+    runtime.twitch.lock().unwrap().channels[0].followers = None;
+    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "—".to_owned()));
+
+    // Single configured channel, live: `● <viewers>` on chip, `<viewers>` on hero
+    {
+        let mut cache = runtime.twitch.lock().unwrap();
+        cache.channels = vec![telemetry::TwitchChannelStatus {
+            login: "elraenn".to_owned(),
+            display_name: "Elraenn".to_owned(),
+            is_live: true,
+            title: "Just chatting".to_owned(),
+            game_name: "Just Chatting".to_owned(),
+            viewers: 14_200,
+            followers: Some(4_800_000),
+        }];
+    }
+    assert_eq!(
+        twitch_chip(&runtime, &settings),
+        (1, true, "● 14.2K".to_owned())
+    );
+    let (live_flyout, _) = runtime.twitch_flyout_with_logins(&settings);
+    assert!(matches!(
+        &live_flyout.blocks[0],
+        FlyoutBlock::HeroHeader {
+            right_value: Some(value),
+            ..
+        } if value == "14.2K"
+    ));
+    let live_tooltip = runtime.build_hover_tooltip("twitch", None, &settings);
+    assert!(live_tooltip.contains("● 14.2K"));
+    assert!(live_tooltip.contains("4.8M"));
+
+    // Multiple channels: `● <live_count>` when live, `0` when all offline
+    settings.extra.insert(
+        TWITCH_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["elraenn", "shroud"]),
+    );
+    {
+        let mut cache = runtime.twitch.lock().unwrap();
+        cache.channels = vec![
+            telemetry::TwitchChannelStatus {
+                login: "elraenn".to_owned(),
+                display_name: "Elraenn".to_owned(),
+                is_live: true,
+                viewers: 14_200,
+                followers: Some(4_800_000),
+                ..Default::default()
+            },
+            telemetry::TwitchChannelStatus {
+                login: "shroud".to_owned(),
+                display_name: "shroud".to_owned(),
+                is_live: true,
+                viewers: 8_500,
+                followers: Some(11_000_000),
+                ..Default::default()
+            },
+        ];
+    }
+    assert_eq!(
+        twitch_chip(&runtime, &settings),
+        (2, true, "● 2".to_owned())
+    );
+    let multi_tooltip = runtime.build_hover_tooltip("twitch", None, &settings);
+    assert!(multi_tooltip.contains("● 14.2K"));
+    assert!(multi_tooltip.contains("4.8M"));
+
+    for channel in &mut runtime.twitch.lock().unwrap().channels {
+        channel.is_live = false;
+        channel.viewers = 0;
+    }
+    assert_eq!(twitch_chip(&runtime, &settings), (0, true, "0".to_owned()));
+}
+
+#[test]
+fn twitch_island_detail_shows_live_and_follower_stats_and_actions() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    settings.extra.insert(
+        TWITCH_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["elraenn", "shroud"]),
+    );
+    {
+        let mut cache = runtime.twitch.lock().unwrap();
+        cache.channels = vec![
+            telemetry::TwitchChannelStatus {
+                login: "elraenn".to_owned(),
+                display_name: "Elraenn".to_owned(),
+                is_live: true,
+                viewers: 14_200,
+                followers: Some(4_800_000),
+                ..Default::default()
+            },
+            telemetry::TwitchChannelStatus {
+                login: "shroud".to_owned(),
+                display_name: "shroud".to_owned(),
+                is_live: false,
+                followers: Some(11_000_000),
+                ..Default::default()
+            },
+        ];
+    }
+    let spec = runtime.island_detail_spec("twitch", &settings);
+    assert_eq!(spec.widget_id, "twitch");
+    assert_eq!(spec.headline, "● 1");
+    assert_eq!(spec.rows.len(), 2);
+    assert_eq!(spec.rows[0].label, "Elraenn");
+    assert!(spec.rows[0].value.contains("● 14.2K"));
+    assert!(spec.rows[0].value.contains("4.8M"));
+    assert_eq!(spec.rows[1].label, "shroud");
+    assert!(spec.rows[1].value.contains("11.0M"));
+    let action_ids: Vec<&str> = spec.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(action_ids, vec!["refresh", "settings"]);
+    // Unconfigured refresh returns true without starting any network work.
+    assert!(runtime.handle_island_detail_action("twitch", "refresh", &DockSettings::default()));
 }
 
 #[test]

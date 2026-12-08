@@ -987,6 +987,124 @@ impl WidgetRuntime {
         }
     }
 
+    pub(crate) fn twitch_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
+        self.twitch_flyout_with_logins(settings).0
+    }
+
+    /// Builds the Twitch flyout alongside the exact snapshot of clickable channel logins
+    /// (live rows followed by offline rows) mapped to unified action row IDs `100..`,
+    /// avoiding TOCTOU mismatches if a poll completes while the flyout is open.
+    pub(crate) fn twitch_flyout_with_logins(
+        &self,
+        settings: &DockSettings,
+    ) -> (FlyoutSpec, Vec<String>) {
+        let channels = twitch_channels(settings);
+        let configured = !channels.is_empty();
+        let cache = self
+            .twitch
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let live_count = cache.live_count();
+        let live_color = (0xf4u8, 0x3f, 0x5e);
+        let status = if !configured {
+            loc::t("TwitchUnconfigured")
+        } else if live_count > 0 {
+            loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()])
+        } else {
+            loc::t("TwitchAllOffline")
+        };
+        let hero_right_value = if !configured {
+            "—".to_owned()
+        } else if let Some(channel) = twitch_single_channel(&channels, &cache) {
+            if channel.is_live {
+                telemetry::format_twitch_count(channel.viewers)
+            } else if let Some(followers) = channel.followers {
+                telemetry::format_twitch_count(followers)
+            } else {
+                "0".to_owned()
+            }
+        } else {
+            live_count.to_string()
+        };
+        let mut row_logins: Vec<String> = Vec::new();
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: 0xE93E,
+            glyph_color: live_color,
+            title: loc::t("WidgetTwitch"),
+            subtitle: Some(status),
+            right_value: Some(hero_right_value),
+        }];
+        if !configured {
+            blocks.push(FlyoutBlock::Note(loc::t("TwitchUnconfigured")));
+        } else if cache.channels.is_empty() {
+            blocks.push(FlyoutBlock::Note(if cache.error {
+                loc::t("SystemDataUnavailable")
+            } else {
+                loc::t("AiUsageStatusLoading")
+            }));
+        } else {
+            for channel in cache.live_channels() {
+                let id = 100 + row_logins.len() as u32;
+                row_logins.push(channel.login.clone());
+                let mut parts: Vec<String> = Vec::with_capacity(3);
+                if !channel.game_name.is_empty() {
+                    parts.push(channel.game_name.clone());
+                }
+                if let Some(followers) = channel.followers {
+                    parts.push(format_twitch_followers(followers));
+                }
+                if !channel.title.is_empty() {
+                    parts.push(channel.title.clone());
+                }
+                let subtitle = parts.join(" · ");
+                blocks.push(FlyoutBlock::GlyphActionRow {
+                    id,
+                    glyph: 0xEA3A,
+                    glyph_color: live_color,
+                    title: channel.display_name.clone(),
+                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
+                    badge: Some(telemetry::format_twitch_count(channel.viewers)),
+                });
+            }
+            let offline: Vec<&telemetry::TwitchChannelStatus> = cache.offline_channels().collect();
+            if !offline.is_empty() {
+                blocks.push(FlyoutBlock::Separator);
+                blocks.push(FlyoutBlock::StatRow {
+                    label: loc::t("TwitchOfflineSection"),
+                    value: offline.len().to_string(),
+                });
+                for channel in offline {
+                    let id = 100 + row_logins.len() as u32;
+                    row_logins.push(channel.login.clone());
+                    blocks.push(FlyoutBlock::GlyphActionRow {
+                        id,
+                        glyph: 0xE7C8,
+                        glyph_color: (0x8b, 0x8b, 0x93),
+                        title: channel.display_name.clone(),
+                        subtitle: None,
+                        badge: channel.followers.map(telemetry::format_twitch_count),
+                    });
+                }
+            }
+        }
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            (1, loc::t("AiUsageRefresh"), false),
+            (2, loc::t("Settings"), false),
+        ]));
+        (
+            FlyoutSpec {
+                atmosphere: Some(SurfaceAtmosphere::LiveStream { live_count }),
+                title: loc::t("WidgetTwitch"),
+                subtitle: None,
+                width_dips: 320.0,
+                blocks,
+            },
+            row_logins,
+        )
+    }
+
     pub(crate) fn kick_flyout(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
         self.kick_flyout_with_logins(settings, is_dark).0
     }

@@ -382,6 +382,7 @@ fn vertical_widget_summary(
             loc::t("WidgetKick"),
             None,
         ),
+        WidgetChipSpec::Twitch { label, .. } => (label.clone(), loc::t("WidgetTwitch"), None),
     };
     (icon, color, primary, secondary, ratio)
 }
@@ -664,6 +665,7 @@ impl DcompEngine {
                 | WidgetChipSpec::Markets { .. }
                 | WidgetChipSpec::Calendar { .. }
                 | WidgetChipSpec::Kick { .. }
+                | WidgetChipSpec::Twitch { .. }
         );
         let system_colors = has_sky_chrome
             .then(crate::platform::win32::forced_window_colors)
@@ -2190,7 +2192,7 @@ impl DcompEngine {
                     compact,
                 } => {
                     draw_card(border_rgb)?;
-                    // Vibrant emerald green for Download (top lane) and pink for Upload (bottom lane).
+                    // Vibrant emerald green for Download (bottom lane) and pink for Upload (top lane).
                     let down_col: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
                     let up_col: (u8, u8, u8) = (0xec, 0x48, 0x99);
                     let rx = if !*compact {
@@ -2295,8 +2297,8 @@ impl DcompEngine {
                             Ok(())
                         };
 
-                        draw_lane(down_history, top_pad, down_col)?;
-                        draw_lane(up_history, top_pad + lh + lane_gap, up_col)?;
+                        draw_lane(up_history, top_pad, up_col)?;
+                        draw_lane(down_history, top_pad + lh + lane_gap, down_col)?;
                         draw_vdiv(sx + sw + 5.5, (height_dips - 12.0).max(16.0));
                         sx + sw + 11.5
                     } else {
@@ -2312,8 +2314,8 @@ impl DcompEngine {
                         .fold(0.0_f32, f32::max);
                     let unit_x = (width_dips - 7.0 - unit_w).max(rx + 36.0);
                     for (glyph, col, text, y_top, y_bot, num_top, num_bot) in [
-                        ("\u{E74B}", down_col, down.as_str(), (mid - 14.0).max(2.0), mid, (mid - 15.0).max(2.0), mid + 1.0),
-                        ("\u{E74A}", up_col, up.as_str(), mid, (mid + 14.0).min(height_dips - 2.0), mid - 1.0, (mid + 15.0).min(height_dips - 2.0)),
+                        ("\u{E74A}", up_col, up.as_str(), (mid - 14.0).max(2.0), mid, (mid - 15.0).max(2.0), mid + 1.0),
+                        ("\u{E74B}", down_col, down.as_str(), mid, (mid + 14.0).min(height_dips - 2.0), mid - 1.0, (mid + 15.0).min(height_dips - 2.0)),
                     ] {
                         let (num, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
                         draw_glyph(glyph, rect(rx, y_top, rx + 11.0, y_bot), 9.5, col, 0.98)?;
@@ -3907,6 +3909,39 @@ impl DcompEngine {
                         }
                     }
                 }
+        WidgetChipSpec::Twitch {
+            live_count,
+            configured,
+            label,
+        } => {
+            let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
+            let ink_brush =
+                dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+            let sky_pal = atmosphere.map(|(_, palette)| palette);
+            let live = *configured && *live_count > 0;
+            let icon_col = if live {
+                sky_pal.map_or((0xc0, 0x84, 0xfc), |palette| palette.accent)
+            } else {
+                pal.text_secondary
+            };
+            let avail_w = (width_dips - 36.0).max(24.0);
+            let label_fmt = if measure_text_w(label, &fmt_15_b_l) <= avail_w {
+                &fmt_15_b_l
+            } else if measure_text_w(label, &fmt_13_b_l) <= avail_w {
+                &fmt_13_b_l
+            } else {
+                &fmt_11_b_l
+            };
+            let count_w = measure_text_w(label, label_fmt);
+            let width_dips = reserve_motif(30.0 + count_w)?;
+            draw_brand("twitch", rect(9.0, cy - 7.5, 24.0, cy + 7.5), icon_col)?;
+            draw_text(
+                label,
+                label_fmt,
+                rect(30.0, 0.0, width_dips - 6.0, height_dips),
+                &ink_brush,
+            );
+        }
                 WidgetChipSpec::Kick {
                     live_count,
                     configured,
@@ -5052,6 +5087,109 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
             );
             Ok(())
         };
+        // Twitch broadcast-reactive motif: an on-air dot with radiating signal-wave
+        // arcs while live, or a dim standby antenna dot while every channel is offline.
+        if let SurfaceAtmosphere::LiveStream { live_count } = scene {
+            if live_count > 0 {
+                let glow = dc.CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: color_rgba(0xf4, 0x3f, 0x5e, body_a * 0.62),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: color_rgba(0xf4, 0x3f, 0x5e, 0.0),
+                        },
+                    ],
+                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let glow_brush = dc.CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: cx - 2.0, Y: cy },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    },
+                    None,
+                    &glow,
+                )?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx - 2.0, Y: cy },
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    },
+                    &glow_brush,
+                );
+                let dot =
+                    dc.CreateSolidColorBrush(&color_rgba(0xf4, 0x3f, 0x5e, body_a.max(0.9)), None)?;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx - 2.0, Y: cy },
+                        radiusX: 2.2,
+                        radiusY: 2.2,
+                    },
+                    &dot,
+                );
+                // Right-facing concentric arcs read as a broadcast signal.
+                // Create the brush before pushing the clip so an error never leaves the
+                // D2D clip stack unbalanced.
+                let arc = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.9),
+                    None,
+                )?;
+                dc.PushAxisAlignedClip(
+                    &rect(cx - 2.0, cy - 9.0, cx + 10.0, cy + 9.0),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                for r in [4.0_f32, 6.5, 9.0] {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { X: cx - 2.0, Y: cy },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &arc,
+                        1.0,
+                        None,
+                    );
+                }
+                dc.PopAxisAlignedClip();
+            } else {
+                let muted = dc.CreateSolidColorBrush(
+                    &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, body_a * 0.62),
+                    None,
+                )?;
+                dc.DrawLine(
+                    Vector2 { X: cx, Y: cy + 1.5 },
+                    Vector2 { X: cx, Y: cy - 5.0 },
+                    &muted,
+                    1.0,
+                    None,
+                );
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy + 2.0 },
+                        radiusX: 1.5,
+                        radiusY: 1.5,
+                    },
+                    &muted,
+                );
+                dc.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy - 6.0 },
+                        radiusX: 1.6,
+                        radiusY: 1.6,
+                    },
+                    &muted,
+                    0.9,
+                    None,
+                );
+            }
+            return Ok(());
+        }
         // Analytics headers carry their own bespoke geometric brand motif.
         if let SurfaceAtmosphere::Analytics(kind) = scene {
             return draw_analytics_motif(dc, cx, cy, kind, pal, body_a);
@@ -5396,6 +5534,8 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
             }
             // Handled by the dedicated broadcast-reactive block above.
             SurfaceAtmosphere::KickLive { .. } => PrayerPeriod::Dhuhr,
+            // Handled by the dedicated broadcast-reactive block above.
+            SurfaceAtmosphere::LiveStream { .. } => PrayerPeriod::Dhuhr,
             SurfaceAtmosphere::Clock(time) => match time.minutes() {
                 300..390 => PrayerPeriod::Fajr,
                 390..495 => PrayerPeriod::Sunrise,

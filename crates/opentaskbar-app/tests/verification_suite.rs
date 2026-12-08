@@ -1403,6 +1403,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/widget_cards/github_activity.rs"),
         include_str!("../src/ui/settings/widget_cards/email.rs"),
         include_str!("../src/ui/settings/widget_cards/stock_market.rs"),
+        include_str!("../src/ui/settings/widget_cards/yt_studio_drawer.rs"),
         include_str!("../src/ui/settings/window_chrome.rs"),
         include_str!("../src/ui/settings/pages/mod.rs"),
         include_str!("../src/ui/settings/pages/about.rs"),

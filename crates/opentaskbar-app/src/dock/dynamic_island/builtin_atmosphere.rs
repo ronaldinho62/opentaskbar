@@ -309,7 +309,8 @@ impl SurfaceAtmosphere {
             | SurfaceAtmosphere::MediaCover { .. }
             | SurfaceAtmosphere::Calendar(_)
             | SurfaceAtmosphere::Privacy(_)
-            | SurfaceAtmosphere::KickLive { .. } => return None,
+            | SurfaceAtmosphere::KickLive { .. }
+            | SurfaceAtmosphere::LiveStream { .. } => return None,
         })
     }
 

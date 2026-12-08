@@ -299,7 +299,9 @@
     "UriProtocolWriteError": "Impossibile aggiornare la registrazione del protocollo opentaskbar://. Controlla le autorizzazioni del registro utente.",
     "UriProtocolStoreManaged": "La registrazione del protocollo URI è gestita dal pacchetto Microsoft Store.",
     "SettingDescMarketsPrimarySymbol": "Simbolo fissato sul chip Mercati. Fai clic centrale per scorrere tutti e cinque i simboli.",
-    "SettingDescKickChannels": "Nomi dei canali Kick separati da virgole da monitorare per dirette e follower. Nessun account o accesso richiesto."
+    "SettingDescKickChannels": "Nomi dei canali Kick separati da virgole da monitorare per dirette e follower. Nessun account o accesso richiesto.",
+    "SettingDescTwitchChannels": "Nomi dei canali Twitch separati da virgole da monitorare per le dirette. Nessun account o accesso richiesto.",
+    "SettingDescWeatherPlace": "Digita un distretto o un quartiere per una previsione più precisa in una grande città."
   },
   "other": {
     "GettingStarted": "Per iniziare",
@@ -1068,7 +1070,16 @@
     "KickOfflineSection": "Offline",
     "KickFollowers": "{0} follower",
     "KickSave": "Salva",
-    "KickClear": "Cancella"
+    "KickClear": "Cancella",
+    "TwitchChannelsLabel": "Canali",
+    "TwitchChannelsPlaceholder": "elraenn, shroud, lirik",
+    "TwitchLiveNow": "{0} in diretta",
+    "TwitchAllOffline": "Tutti i canali offline",
+    "TwitchUnconfigured": "Aggiungi canali nelle Impostazioni",
+    "TwitchOfflineSection": "Offline",
+    "TwitchSave": "Salva",
+    "TwitchClear": "Cancella",
+    "TwitchFollowers": "{0} follower"
   },
   "widgets": {
     "AiUsageCompact": "Utilizzo IA compatto",
@@ -2039,7 +2050,8 @@
     "PrivacyGuardBadgeMicCam": "MICR. + CAM.",
     "PrivacyGuardMicSettings": "Privacy microfono",
     "PrivacyGuardCamSettings": "Privacy fotocamera",
-    "WidgetKick": "Kick"
+    "WidgetKick": "Kick",
+    "WidgetTwitch": "Twitch"
   },
   "common": {
     "SearchButtonColor": "Colore dell’icona di ricerca",
@@ -2452,7 +2464,11 @@
     "StatsCpuRamSummary": "CPU {0} · RAM {1}",
     "StatsCpuShort": "CPU",
     "StatsRamShort": "RAM",
-    "StatsGpuShort": "GPU"
+    "StatsGpuShort": "GPU",
+    "NetworkDirectionDown": "Ricezione {0}",
+    "NetworkDirectionUp": "Invio {0}",
+    "WeatherPlace": "Distretto / quartiere",
+    "WeatherPlaceWholeCity": "Tutta la città"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "App in background fissate solo nel menu",

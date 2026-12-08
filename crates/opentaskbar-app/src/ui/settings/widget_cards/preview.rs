@@ -1474,14 +1474,14 @@ impl SettingsView {
                         }))
                 };
                 let speed_rows = vcol(2.0)
-                    .child(speed_line("\u{E74B}", down_col, &down))
-                    .child(speed_line("\u{E74A}", up_col, &up));
+                    .child(speed_line("\u{E74A}", up_col, &up))
+                    .child(speed_line("\u{E74B}", down_col, &down));
                 if compact {
                     chip(hrow(8.0).child(speed_rows))
                 } else {
                     let stacked_charts = vcol(2.5)
-                        .child(chart_lane(down_history, down_col))
-                        .child(chart_lane(up_history, up_col));
+                        .child(chart_lane(up_history, up_col))
+                        .child(chart_lane(down_history, down_col));
                     chip(
                         hrow(8.0)
                             .child(stacked_charts)
@@ -2318,6 +2318,22 @@ impl SettingsView {
                     hrow(7.0)
                         .child(logo)
                         .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, count)),
+                )
+            }
+            WidgetChipSpec::Twitch {
+                live_count,
+                configured,
+                label,
+            } => {
+                let icon_col = if configured && live_count > 0 {
+                    crate::design::gpui_rgba((0xc0, 0x84, 0xfc), 0xff)
+                } else {
+                    sub
+                };
+                chip(
+                    hrow(7.0)
+                        .child(icon_glyph("\u{E93E}", 15.0, icon_col))
+                        .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, label)),
                 )
             }
             WidgetChipSpec::Simple {

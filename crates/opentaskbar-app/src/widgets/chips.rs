@@ -180,6 +180,58 @@ pub(crate) fn build_storage_chip_drives(
     (drives, ratios)
 }
 
+/// Returns the single configured channel's cached status when exactly one channel is configured.
+pub fn twitch_single_channel<'a>(
+    configured_channels: &[String],
+    cache: &'a telemetry::TwitchCache,
+) -> Option<&'a telemetry::TwitchChannelStatus> {
+    if configured_channels.len() != 1 {
+        return None;
+    }
+    cache
+        .channels
+        .iter()
+        .find(|channel| channel.login == configured_channels[0])
+}
+
+/// Formats a localized compact follower readout (e.g. `4.8M followers`).
+pub fn format_twitch_followers(followers: u64) -> String {
+    loc::t_fmt(
+        "TwitchFollowers",
+        &[&telemetry::format_twitch_count(followers)],
+    )
+}
+
+/// Primary compact label shown on the Twitch dock chip and Dynamic Island headline:
+/// - Unconfigured or before the first poll completes: `—`
+/// - 1 channel configured: `● <viewers>` when live, `<followers>` when offline & known, else `—`
+/// - Multiple channels: `● <live_count>` when any live, else `0`
+pub fn twitch_primary_label(
+    configured_channels: &[String],
+    cache: &telemetry::TwitchCache,
+) -> String {
+    if configured_channels.is_empty() || cache.channels.is_empty() {
+        return "—".to_owned();
+    }
+    if configured_channels.len() == 1 {
+        return match twitch_single_channel(configured_channels, cache) {
+            Some(channel) if channel.is_live => {
+                format!("● {}", telemetry::format_twitch_count(channel.viewers))
+            }
+            Some(channel) => channel
+                .followers
+                .map_or_else(|| "—".to_owned(), telemetry::format_twitch_count),
+            None => "—".to_owned(),
+        };
+    }
+    let live_count = cache.live_count();
+    if live_count > 0 {
+        format!("● {live_count}")
+    } else {
+        "0".to_owned()
+    }
+}
+
 impl WidgetRuntime {
     /// Builds the exact reference 1-to-1 `WidgetChipSpec` rendered onto the dock pill.
     pub fn chip_spec(&self, id: &str, settings: &DockSettings, is_dark: bool) -> WidgetChipSpec {
@@ -1105,6 +1157,27 @@ impl WidgetRuntime {
                     keep_display: snapshot.keep_display,
                 }
             }
+            "twitch" => {
+                let configured_channels = twitch_channels(settings);
+                let configured = !configured_channels.is_empty();
+                let (live_count, label) = if !configured {
+                    (0, "—".to_owned())
+                } else {
+                    let cache = self
+                        .twitch
+                        .lock()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    let live_count = cache.live_count();
+                    let label = twitch_primary_label(&configured_channels, &cache);
+                    (live_count, label)
+                };
+                WidgetChipSpec::Twitch {
+                    live_count,
+                    configured,
+                    label,
+                }
+            }
             "kick" => {
                 let channels = kick_channels(settings);
                 let configured = !channels.is_empty();
@@ -1839,6 +1912,101 @@ impl WidgetRuntime {
                     format!("{} · {}", widget_name("markets"), loc::t("MarketsLoading"))
                 }
             }
+            "twitch" => {
+                let configured_channels = twitch_channels(settings);
+                if configured_channels.is_empty() {
+                    return format!(
+                        "{} · {}",
+                        loc::t("WidgetTwitch"),
+                        loc::t("TwitchUnconfigured")
+                    );
+                }
+                let cache = self
+                    .twitch
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                if cache.channels.is_empty() {
+                    return format!(
+                        "{} · {}",
+                        loc::t("WidgetTwitch"),
+                        loc::t(if cache.error {
+                            "SystemDataUnavailable"
+                        } else {
+                            "AiUsageStatusLoading"
+                        })
+                    );
+                }
+                if let Some(channel) = twitch_single_channel(&configured_channels, &cache) {
+                    let mut parts = vec![channel.display_name.clone()];
+                    if channel.is_live {
+                        if !channel.game_name.is_empty() {
+                            parts.push(channel.game_name.clone());
+                        }
+                        parts.push(format!(
+                            "● {}",
+                            telemetry::format_twitch_count(channel.viewers)
+                        ));
+                    } else {
+                        parts.push(loc::t("TwitchOfflineSection"));
+                    }
+                    if let Some(followers) = channel.followers {
+                        parts.push(format_twitch_followers(followers));
+                    }
+                    return parts.join(" · ");
+                }
+                let live_count = cache.live_count();
+                if live_count > 0 {
+                    let live_summary: Vec<String> = cache
+                        .live_channels()
+                        .take(3)
+                        .map(|channel| {
+                            let viewers = telemetry::format_twitch_count(channel.viewers);
+                            if let Some(followers) = channel.followers {
+                                format!(
+                                    "{} (● {viewers} · {})",
+                                    channel.display_name,
+                                    format_twitch_followers(followers)
+                                )
+                            } else {
+                                format!("{} (● {viewers})", channel.display_name)
+                            }
+                        })
+                        .collect();
+                    format!(
+                        "{} · {}",
+                        loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()]),
+                        live_summary.join(", ")
+                    )
+                } else {
+                    let offline_summary: Vec<String> = cache
+                        .offline_channels()
+                        .take(3)
+                        .filter_map(|channel| {
+                            channel.followers.map(|followers| {
+                                format!(
+                                    "{} ({})",
+                                    channel.display_name,
+                                    format_twitch_followers(followers)
+                                )
+                            })
+                        })
+                        .collect();
+                    if offline_summary.is_empty() {
+                        format!(
+                            "{} · {}",
+                            loc::t("WidgetTwitch"),
+                            loc::t("TwitchAllOffline")
+                        )
+                    } else {
+                        format!(
+                            "{} · {}",
+                            loc::t("TwitchAllOffline"),
+                            offline_summary.join(", ")
+                        )
+                    }
+                }
+            }
             "kick" => {
                 let configured_channels = kick_channels(settings);
                 if configured_channels.is_empty() {
@@ -2138,6 +2306,7 @@ impl WidgetRuntime {
             | "colorpicker"
             | "calendar"
             | "kick"
+            | "twitch"
             | sticky_notes::WIDGET_ID => DirectClickOutcome::OpenFlyout,
             _ => DirectClickOutcome::Handled,
         }
@@ -2341,6 +2510,14 @@ impl WidgetRuntime {
             }
             "calendar" => {
                 super::calendar::force_refresh(settings);
+                true
+            }
+            "twitch" => {
+                let channels = twitch_channels(settings);
+                if channels.is_empty() {
+                    return false;
+                }
+                telemetry::refresh_twitch(&self.twitch, &channels, true);
                 true
             }
             "kick" => {
