@@ -1439,6 +1439,7 @@ mod height_parity_tests {
                 label: "input".to_owned(),
                 value: "42".to_owned(),
                 numeric: true,
+                password: false,
                 min: 0.0,
                 max: 10.0,
             },

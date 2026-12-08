@@ -522,7 +522,7 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "DateStyleDayShort",
             "WidgetClock",
             "",
-            "weekday date day",
+            "weekday date day month numeric hidden",
         ),
         (
             "clock",
@@ -849,7 +849,11 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
                 "ThemeApplicationIcons",
                 "application icons theme icon pack",
             ),
-            ("DockBackground", "", "glass solid none background"),
+            (
+                "DockBackground",
+                "",
+                "glass solid none transparent background",
+            ),
             (
                 "SurfaceOpacityLabel",
                 "SurfaceOpacityLabel:Dock",

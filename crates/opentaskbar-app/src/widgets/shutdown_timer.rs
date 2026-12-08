@@ -195,6 +195,7 @@ impl ShutdownTimer {
                 label: loc::t("ShutdownTime"),
                 value: time_of_day_text(minute, use_24_hour),
                 numeric: false,
+                password: false,
                 min: 0.0,
                 max: 0.0,
             });

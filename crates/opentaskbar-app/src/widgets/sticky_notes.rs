@@ -618,6 +618,7 @@ impl NotesPanel {
                     label,
                     value,
                     numeric: false,
+                    password: false,
                     min: 0.0,
                     max: 0.0,
                 });

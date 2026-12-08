@@ -243,20 +243,26 @@ impl SettingsView {
                     "DateStyleDayShort",
                     t,
                     Some("\u{E787}"),
-                    loc::t("DateStyleDayShort"),
-                    ios_switch(
-                        "sw-weekday",
+                    loc::t("ClockDateStyleLabel"),
+                    self.enum_dropdown(
+                        "clock-date-style",
                         t,
-                        self.settings.date_style == ClockDateStyle::DayAndShortDate,
-                        cx.listener(|this, _, _, cx| {
-                            this.settings.date_style =
-                                if this.settings.date_style == ClockDateStyle::DayAndShortDate {
-                                    ClockDateStyle::ShortDateOnly
-                                } else {
-                                    ClockDateStyle::DayAndShortDate
-                                };
+                        vec![
+                            (loc::t("DateStyleDayShort"), ClockDateStyle::DayAndShortDate),
+                            (loc::t("DateStyleShort"), ClockDateStyle::ShortDateOnly),
+                            (
+                                loc::t("DateStyleMonthDayWeekday"),
+                                ClockDateStyle::MonthDayWeekday,
+                            ),
+                            (loc::t("DateStyleNumeric"), ClockDateStyle::NumericDate),
+                            (loc::t("DateStyleHidden"), ClockDateStyle::Hidden),
+                        ],
+                        self.settings.date_style,
+                        |this, style, cx| {
+                            this.settings.date_style = style;
                             this.auto_save(cx);
-                        }),
+                        },
+                        cx,
                     ),
                 ),
                 self.target_row(

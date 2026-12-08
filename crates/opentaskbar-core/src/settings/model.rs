@@ -150,6 +150,8 @@ pub enum ClockDateStyle {
     DayAndShortDate,
     ShortDateOnly,
     NumericDate,
+    /// Compact `M/D weekday` form (issue #406), e.g. `12/8 Tue`.
+    MonthDayWeekday,
     Hidden,
 }
 

@@ -11,6 +11,7 @@ use windows::Devices::WiFi::{
     WiFiAccessStatus, WiFiAdapter, WiFiAvailableNetwork, WiFiConnectionStatus, WiFiReconnectionKind,
 };
 use windows::Networking::Connectivity::{NetworkAuthenticationType, NetworkInformation};
+use windows::Security::Credentials::PasswordCredential;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::RuntimeType;
 use windows_future::{AsyncStatus, IAsyncAction, IAsyncOperation};
@@ -25,6 +26,10 @@ pub struct WifiNetwork {
     pub signal_bars: u8,
     pub secured: bool,
     pub connected: bool,
+    /// True for a broadcast-hidden network (empty SSID). The picker shows it
+    /// as a localized "hidden network" row instead of dropping it, matching
+    /// what `netsh wlan show networks` reports.
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +147,9 @@ fn wait_for_available_networks(adapter: &WiFiAdapter) -> Vec<WiFiAvailableNetwor
     }
 }
 
-/// Scans every available Wi-Fi network once. Hidden/empty SSIDs are ignored.
+/// Scans every available Wi-Fi network once. Hidden networks (empty SSID)
+/// are kept as `hidden` rows, keyed by BSSID so distinct hidden APs do not
+/// collapse into one entry.
 #[must_use]
 pub fn scan_wifi() -> WifiScan {
     if !com_ready() {
@@ -178,7 +185,20 @@ pub fn scan_wifi() -> WifiScan {
                     continue;
                 };
                 let ssid = ssid.to_string();
-                if ssid.trim().is_empty() || !seen.insert(ssid.clone()) {
+                let hidden = ssid.trim().is_empty();
+                // Distinct hidden APs share the empty SSID; key them by BSSID
+                // so each visible radio still gets its own row.
+                let dedupe_key = if hidden {
+                    match network.Bssid() {
+                        Ok(bssid) if !bssid.to_string().trim().is_empty() => {
+                            format!("bssid:{bssid}")
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    format!("ssid:{ssid}")
+                };
+                if !seen.insert(dedupe_key) {
                     continue;
                 }
                 let signal_bars = network.SignalBars().unwrap_or(0).min(5);
@@ -186,14 +206,16 @@ pub fn scan_wifi() -> WifiScan {
                     .SecuritySettings()
                     .and_then(|settings| settings.NetworkAuthenticationType())
                     != Ok(NetworkAuthenticationType::Open80211);
-                let connected = connected_ssid
-                    .as_deref()
-                    .is_some_and(|current| current == ssid);
+                let connected = !hidden
+                    && connected_ssid
+                        .as_deref()
+                        .is_some_and(|current| current == ssid);
                 rows.push(WifiNetwork {
                     ssid,
                     signal_bars,
                     secured,
                     connected,
+                    hidden,
                 });
             }
             if rows.len() == before {
@@ -204,6 +226,7 @@ pub fn scan_wifi() -> WifiScan {
     rows.sort_by(|a, b| {
         b.signal_bars
             .cmp(&a.signal_bars)
+            .then_with(|| a.hidden.cmp(&b.hidden))
             .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
     });
     WifiScan {
@@ -218,13 +241,31 @@ pub fn wifi_networks() -> Vec<WifiNetwork> {
     scan_wifi().networks
 }
 
-/// Attempts to join one visible network. Secured networks have no credential here and
-/// normally fail; callers fall back to Windows Wi-Fi settings.
+/// Attempts to join one visible open network (no credential).
 #[must_use]
 pub fn connect_wifi(ssid: &str) -> bool {
+    connect_wifi_with_password(ssid, None)
+}
+
+/// Attempts to join one visible network, supplying `password` through
+/// `ConnectWithPasswordCredentialAsync` for secured networks.
+#[must_use]
+pub fn connect_wifi_with_password(ssid: &str, password: Option<&str>) -> bool {
     if !com_ready() {
         return false;
     }
+    let credential = match password {
+        Some(password) if !password.is_empty() => {
+            let ssid_h = windows::core::HSTRING::from(ssid);
+            let empty = windows::core::HSTRING::from("");
+            let password_h = windows::core::HSTRING::from(password);
+            match PasswordCredential::CreatePasswordCredential(&ssid_h, &empty, &password_h) {
+                Ok(credential) => Some(credential),
+                Err(_) => return false,
+            }
+        }
+        _ => None,
+    };
     let Ok(adapters) = wifi_adapters() else {
         return false;
     };
@@ -237,9 +278,15 @@ pub fn connect_wifi(ssid: &str) -> bool {
             let networks = wait_for_available_networks(adapter);
             for network in networks {
                 if network.Ssid().is_ok_and(|value| value == ssid) {
-                    let Ok(operation) =
-                        adapter.ConnectAsync(&network, WiFiReconnectionKind::Automatic)
-                    else {
+                    let operation = match &credential {
+                        Some(credential) => adapter.ConnectWithPasswordCredentialAsync(
+                            &network,
+                            WiFiReconnectionKind::Automatic,
+                            credential,
+                        ),
+                        None => adapter.ConnectAsync(&network, WiFiReconnectionKind::Automatic),
+                    };
+                    let Ok(operation) = operation else {
                         return false;
                     };
                     let Some(result) = wait_operation(operation, WIFI_TIMEOUT) else {
@@ -255,55 +302,154 @@ pub fn connect_wifi(ssid: &str) -> bool {
     false
 }
 
-/// Enumerates paired classic and Bluetooth LE devices without connecting to them.
+/// Joins a broadcast-hidden network by its real SSID + password, using the
+/// first empty-SSID scan entry as the connection target.
+#[must_use]
+pub fn connect_wifi_hidden(ssid: &str, password: &str) -> bool {
+    if ssid.is_empty() || password.is_empty() || !com_ready() {
+        return false;
+    }
+    let ssid_h = windows::core::HSTRING::from(ssid);
+    let empty = windows::core::HSTRING::from("");
+    let password_h = windows::core::HSTRING::from(password);
+    let Ok(credential) = PasswordCredential::CreatePasswordCredential(&ssid_h, &empty, &password_h)
+    else {
+        return false;
+    };
+    let Ok(adapters) = wifi_adapters() else {
+        return false;
+    };
+    for adapter in &adapters {
+        for _cycle in 0..2 {
+            if let Ok(scan) = adapter.ScanAsync() {
+                let _ = wait_action(scan, WIFI_TIMEOUT);
+            }
+            let networks = wait_for_available_networks(adapter);
+            for network in networks {
+                let is_hidden = network
+                    .Ssid()
+                    .is_ok_and(|value| value.to_string().trim().is_empty());
+                if is_hidden {
+                    let Ok(operation) = adapter.ConnectWithPasswordCredentialAndSsidAsync(
+                        &network,
+                        WiFiReconnectionKind::Automatic,
+                        &credential,
+                        &ssid_h,
+                    ) else {
+                        return false;
+                    };
+                    let Some(result) = wait_operation(operation, WIFI_TIMEOUT) else {
+                        return false;
+                    };
+                    return result
+                        .ConnectionStatus()
+                        .is_ok_and(|status| status == WiFiConnectionStatus::Success);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Enumerates paired Bluetooth devices (classic and LE) without connecting.
 ///
-/// Uses the classic Bluetooth APIs instead of WinRT DeviceInformation: on
-/// current Windows the AQS-filter enumeration can hang indefinitely in the
-/// async status query (observed live), which would wedge the scan thread.
-/// `fIssueInquiry = 0` enumerates remembered devices from the registry
-/// without starting a discovery inquiry.
+/// Uses SetupAPI over the Bluetooth device class instead of WinRT
+/// DeviceInformation: on current Windows the AQS-filter enumeration can hang
+/// indefinitely in the async status query (observed live), which would wedge
+/// the scan thread. The classic BluetoothFindFirstDevice registry walk has
+/// the opposite blind spot (BLE-only devices such as Xbox controllers and
+/// gaming mice never appear in it), so SetupAPI device-instance enumeration
+/// is the single source that covers both transports.
 #[must_use]
 pub fn bluetooth_peers() -> Vec<BluetoothPeer> {
-    use windows_sys::Win32::Devices::Bluetooth::{
-        BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS, BluetoothFindDeviceClose,
-        BluetoothFindFirstDevice, BluetoothFindNextDevice,
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_PRESENT, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+        SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
     };
-    let params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
-        dwSize: size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
-        fReturnAuthenticated: 0,
-        fReturnRemembered: 1,
-        fReturnUnknown: 0,
-        fReturnConnected: 1,
-        fIssueInquiry: 0,
-        cTimeoutMultiplier: 0,
-        hRadio: std::ptr::null_mut(),
+    use windows_sys::Win32::Foundation::HWND;
+
+    // GUID_DEVCLASS_BLUETOOTH (devguid.h).
+    let guid_devclass_bluetooth: windows_sys::core::GUID =
+        windows_sys::core::GUID::from_u128(0xe0cb_f06c_cd8b_4647_bb8a_263b_43f0_f974);
+    // SPDRP_FRIENDLY_NAME.
+    const SPDRP_FRIENDLY_NAME: u32 = 12;
+
+    // SAFETY: null enumerator/parent enumerates the whole class; handle owned below.
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            &raw const guid_devclass_bluetooth,
+            std::ptr::null(),
+            HWND::default(),
+            DIGCF_PRESENT,
+        )
     };
-    // SAFETY: plain-data struct; zeroed is valid before each Find call fills it.
-    let mut info: BLUETOOTH_DEVICE_INFO = unsafe { std::mem::zeroed() };
-    info.dwSize = size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
-    // SAFETY: `params`/`info` stay live for the synchronous search calls.
-    let finder = unsafe { BluetoothFindFirstDevice(&raw const params, &raw mut info) };
-    if finder.is_null() {
+    // HDEVINFO is an isize handle; INVALID_HANDLE_VALUE is -1.
+    if set == -1 {
         return Vec::new();
     }
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
+    let mut index: u32 = 0;
     loop {
-        let name = String::from_utf16_lossy(&info.szName)
+        // SAFETY: plain-data struct; zeroed is valid before Enum fills it.
+        let mut data: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
+        data.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+        // SAFETY: `set` is live; `data` is a correctly sized out buffer.
+        if unsafe { SetupDiEnumDeviceInfo(set, index, &raw mut data) } == 0 {
+            break;
+        }
+        index += 1;
+        let mut instance_buf = [0u16; 512];
+        let mut required: u32 = 0;
+        // SAFETY: buffer is large enough for typical instance ids; truncation
+        // only risks the \DEV_ filter below, never memory safety.
+        if unsafe {
+            SetupDiGetDeviceInstanceIdW(
+                set,
+                &raw const data,
+                instance_buf.as_mut_ptr(),
+                instance_buf.len() as u32,
+                &raw mut required,
+            )
+        } == 0
+        {
+            continue;
+        }
+        let instance_id = String::from_utf16_lossy(&instance_buf)
+            .trim_end_matches('\0')
+            .to_owned();
+        // Real paired devices are the \DEV_ nodes; service/profile nodes
+        // (BTHLEDEVICE\{...}, BTHENUM\{service-guid}) and enumerators are not.
+        if !instance_id.contains("\\DEV_") {
+            continue;
+        }
+        let mut name_buf = [0u16; 512];
+        let mut name_len: u32 = 0;
+        // SAFETY: u16 buffer; the API writes at most the buffer size in bytes.
+        if unsafe {
+            SetupDiGetDeviceRegistryPropertyW(
+                set,
+                &raw const data,
+                SPDRP_FRIENDLY_NAME,
+                std::ptr::null_mut(),
+                name_buf.as_mut_ptr().cast(),
+                (name_buf.len() * size_of::<u16>()) as u32,
+                &raw mut name_len,
+            )
+        } == 0
+        {
+            continue;
+        }
+        let name = String::from_utf16_lossy(&name_buf)
             .trim_end_matches('\0')
             .trim()
             .to_owned();
         if !name.is_empty() && seen.insert(name.to_lowercase()) {
             rows.push(BluetoothPeer { name });
         }
-        info.dwSize = size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
-        // SAFETY: `finder` is live until BluetoothFindDeviceClose below.
-        if unsafe { BluetoothFindNextDevice(finder, &raw mut info) } == 0 {
-            break;
-        }
     }
-    // SAFETY: `finder` came from BluetoothFindFirstDevice; closed exactly once.
-    unsafe { BluetoothFindDeviceClose(finder) };
+    // SAFETY: `set` came from SetupDiGetClassDevsW above.
+    unsafe { SetupDiDestroyDeviceInfoList(set) };
     rows.sort_by_key(|row| row.name.to_lowercase());
     rows
 }

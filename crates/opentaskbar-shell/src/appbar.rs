@@ -275,6 +275,10 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
     };
 
     if matches!(message, ABM_QUERYPOS | ABM_SETPOS) {
+        // APPBARDATA is packed: copy the rect fields out by value so the
+        // formatter never forms a misaligned reference (E0793 on x86).
+        let (rc_left, rc_top, rc_right, rc_bottom) =
+            (data.rc.left, data.rc.top, data.rc.right, data.rc.bottom);
         log::event(
             "AppBarMessage",
             &[
@@ -283,13 +287,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("message", message.to_string()),
                 ("result", result.to_string()),
                 ("pid", taskbar.pid.to_string()),
-                (
-                    "rc",
-                    format!(
-                        "{},{},{},{}",
-                        data.rc.left, data.rc.top, data.rc.right, data.rc.bottom
-                    ),
-                ),
+                ("rc", format!("{rc_left},{rc_top},{rc_right},{rc_bottom}")),
             ],
         );
     } else {

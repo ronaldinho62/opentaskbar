@@ -216,6 +216,7 @@ pub(crate) fn quick_notes_spec(
             label: loc::t("QuickNotesTitle"),
             value: view.title.clone(),
             numeric: false,
+            password: false,
             min: 0.0,
             max: 0.0,
         });
@@ -338,6 +339,7 @@ pub(crate) fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool
         label: loc::t("TodoAddPlaceholder"),
         value: String::new(),
         numeric: false,
+        password: false,
         min: 0.0,
         max: 0.0,
     });
@@ -617,6 +619,7 @@ pub(crate) fn clipboard_history_spec(
             label: loc::t("DropdownSearchPlaceholder"),
             value: view.search.clone(),
             numeric: false,
+            password: false,
             min: 0.0,
             max: 0.0,
         });

@@ -514,6 +514,9 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
         ClockDateStyle::NumericDate => {
             format_date_parts(info.year, info.month, info.day, settings.date_format)
         }
+        ClockDateStyle::MonthDayWeekday => {
+            format!("{}/{} {}", info.month, info.day, info.weekday_short)
+        }
     };
     (time, date)
 }

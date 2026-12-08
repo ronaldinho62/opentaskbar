@@ -210,6 +210,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
             label: "Minutes".to_owned(),
             value: "5".to_owned(),
             numeric: true,
+            password: false,
             min: 1.0,
             max: 1440.0,
         },

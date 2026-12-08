@@ -3106,6 +3106,7 @@ impl FlyoutState<'_> {
                         label,
                         value,
                         numeric,
+                        password,
                         ..
                     } => {
                         d2d.draw_text(
@@ -3117,7 +3118,7 @@ impl FlyoutState<'_> {
                             muted_fg,
                             false,
                         );
-                        let box_top = yf + sf(18.0);
+                        let box_top = yf + if label.is_empty() { sf(2.0) } else { sf(18.0) };
                         let box_h = sf(32.0);
                         let editing = editing_state.as_ref().is_some_and(|(eid, _)| eid == id);
                         let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
@@ -3140,7 +3141,13 @@ impl FlyoutState<'_> {
                                 .as_ref()
                                 .map(|(_, b)| b.as_str())
                                 .unwrap_or("");
-                            format!("{buf}|")
+                            if *password {
+                                format!("{}|", "•".repeat(buf.chars().count()))
+                            } else {
+                                format!("{buf}|")
+                            }
+                        } else if *password {
+                            "•".repeat(value.chars().count())
                         } else {
                             value.clone()
                         };

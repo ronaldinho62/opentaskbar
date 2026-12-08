@@ -385,9 +385,10 @@ fn verify_open_worker(
     }
 }
 
-/// Opens Start by posting `SC_TASKLIST` to the *owner* window (the dock), not
-/// to our own hidden window. This keeps Explorer's activation/focus bookkeeping
-/// intact and works when the keyboard hook filters injected Win keys.
+/// Opens Start by posting `SC_TASKLIST` to Explorer's real `Shell_TrayWnd`
+/// (falling back to the *owner* window, the dock, when no validated shell tray
+/// exists). Posting to our own dock window is ignored by Explorer on Windows
+/// 10 (issue #404).
 ///
 /// **Non-blocking**: it returns the post result immediately. The old UI-thread
 /// `find_start_window()` scan and both verification waits now run in
@@ -407,12 +408,20 @@ pub fn open_start_via_syscommand(owner_hwnd: usize) -> bool {
     let before = anchored_hwnd();
     let token = invalidate_anchor();
     let writer_token = flyout_writer::generation();
+    // Explorer owns SC_TASKLIST handling on its Shell_TrayWnd; our dock window
+    // only receives it on some Windows 11 builds. Prefer the validated shell
+    // tray lease and fall back to the owner window.
+    let target_hwnd = crate::native_tray::try_acquire()
+        .map(|lease| lease.hwnd)
+        .filter(|hwnd| *hwnd != 0 && *hwnd != owner_hwnd)
+        .unwrap_or(owner_hwnd);
     // SAFETY: a parameterless system command posted to a validated window.
-    let posted =
-        unsafe { PostMessageW(owner_hwnd as HWND, WM_SYSCOMMAND, SC_TASKLIST as usize, 0) == TRUE };
+    let posted = unsafe {
+        PostMessageW(target_hwnd as HWND, WM_SYSCOMMAND, SC_TASKLIST as usize, 0) == TRUE
+    };
     if !posted {
         log::warn(format!(
-            "StartAnchor SC_TASKLIST post failed for owner {owner_hwnd:#x}."
+            "StartAnchor SC_TASKLIST post failed for target {target_hwnd:#x} (owner {owner_hwnd:#x})."
         ));
     }
     let spawned = thread::Builder::new()

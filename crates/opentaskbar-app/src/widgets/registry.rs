@@ -1163,6 +1163,7 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
         ClockDateStyle::ShortDateOnly => 60.0,
         ClockDateStyle::DayAndShortDate => 78.0,
         ClockDateStyle::NumericDate => 78.0,
+        ClockDateStyle::MonthDayWeekday => 78.0,
     };
     match settings.clock_date_layout {
         ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),

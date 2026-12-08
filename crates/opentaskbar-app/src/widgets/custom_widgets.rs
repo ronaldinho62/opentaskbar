@@ -1530,6 +1530,7 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
                 label: text("label"),
                 value: text("value"),
                 numeric: bool_field(value, "numeric"),
+                password: false,
                 min,
                 max,
             })

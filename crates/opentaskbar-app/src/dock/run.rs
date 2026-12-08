@@ -57,7 +57,7 @@ pub(crate) fn foreground_monitor_or_cursor_fallback() -> usize {
     }
 }
 
-/// Posted by `win_key_hook` for `Win+1..9` (`wParam = slot index 0..8`, `lParam = shift_down`).
+/// Posted by `win_key_hook` for `Win+1..9`/`Win+0` (`wParam = slot index 0..9`, `lParam = shift_down`).
 pub(crate) const WM_APP_WIN_SLOT: u32 = WM_APP + 0x23;
 /// Posted by `win_key_hook` when Dynamic Island intercepts hardware volume keys.
 pub(crate) const WM_APP_VOLUME_KEY: u32 = WM_APP + 0x24;
@@ -252,10 +252,11 @@ pub(crate) const fn keyboard_hook_required(
     win_key_reveal || replace_volume_osd || win_slot_shortcuts
 }
 
-/// Returns the 0-based dock slot index when a `Win+1..9` (or `Win+Shift+1..9`)
-/// shortcut should be intercepted by the dock. Active only while OpenTaskbar
-/// replaces the Windows taskbar so native Explorer keeps handling `Win+1..9`
-/// when running alongside it.
+/// Returns the 0-based dock slot index when a `Win+1..9` / `Win+0` (or
+/// `Win+Shift+1..9` / `Win+Shift+0`) shortcut should be intercepted by the
+/// dock, matching the native taskbar layout (1-9 = slots 1-9, 0 = slot 10).
+/// Active only while OpenTaskbar replaces the Windows taskbar so native
+/// Explorer keeps handling the shortcuts when running alongside it.
 #[must_use]
 pub(crate) const fn win_slot_shortcut_index(
     replacement_enabled: bool,
@@ -265,6 +266,8 @@ pub(crate) const fn win_slot_shortcut_index(
 ) -> Option<usize> {
     if replacement_enabled && ctrl_down >= 0 && !alt_down && vk_code >= 0x31 && vk_code <= 0x39 {
         Some((vk_code - 0x31) as usize)
+    } else if replacement_enabled && ctrl_down >= 0 && !alt_down && vk_code == 0x30 {
+        Some(9)
     } else {
         None
     }
@@ -1779,7 +1782,9 @@ mod run_fix_tests {
         assert_eq!(win_slot_shortcut_index(false, 0x39, 0, false), None);
         assert_eq!(win_slot_shortcut_index(true, 0x31, 0, false), Some(0));
         assert_eq!(win_slot_shortcut_index(true, 0x39, 0, false), Some(8));
-        assert_eq!(win_slot_shortcut_index(true, 0x30, 0, false), None);
+        // Win+0 is the tenth dock slot, matching the native taskbar.
+        assert_eq!(win_slot_shortcut_index(true, 0x30, 0, false), Some(9));
+        assert_eq!(win_slot_shortcut_index(false, 0x30, 0, false), None);
         assert_eq!(win_slot_shortcut_index(true, 0x3A, 0, false), None);
         assert_eq!(win_slot_shortcut_index(true, 0x31, -32768, false), None);
         assert_eq!(win_slot_shortcut_index(true, 0x31, 0, true), None);

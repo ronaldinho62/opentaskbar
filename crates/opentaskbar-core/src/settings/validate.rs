@@ -9,6 +9,7 @@ pub fn clock_date_style_name(style: ClockDateStyle) -> &'static str {
         ClockDateStyle::DayAndShortDate => "DayAndShortDate",
         ClockDateStyle::ShortDateOnly => "ShortDateOnly",
         ClockDateStyle::NumericDate => "NumericDate",
+        ClockDateStyle::MonthDayWeekday => "MonthDayWeekday",
         ClockDateStyle::Hidden => "Hidden",
     }
 }
@@ -765,9 +766,15 @@ impl DockSettings {
         let date_style = self
             .extra_str("DateStyle")
             .unwrap_or_else(|| clock_date_style_name(self.date_style));
-        if !["DayAndShortDate", "ShortDateOnly", "NumericDate", "Hidden"]
-            .iter()
-            .any(|valid| date_style.eq_ignore_ascii_case(valid))
+        if ![
+            "DayAndShortDate",
+            "ShortDateOnly",
+            "NumericDate",
+            "MonthDayWeekday",
+            "Hidden",
+        ]
+        .iter()
+        .any(|valid| date_style.eq_ignore_ascii_case(valid))
         {
             errors.push("DateStyleInvalid");
         }

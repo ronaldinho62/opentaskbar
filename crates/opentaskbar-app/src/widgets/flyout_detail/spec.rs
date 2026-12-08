@@ -1482,6 +1482,7 @@ impl WidgetRuntime {
                     label: loc::t("CountdownCustomMinutes"),
                     value: format!("{mins}"),
                     numeric: true,
+                    password: false,
                     min: 1.0,
                     max: 1440.0,
                 },
@@ -1843,6 +1844,7 @@ impl WidgetRuntime {
             label: loc::t("WirelessBatteryRename"),
             value: rename_value,
             numeric: false,
+            password: false,
             min: 0.0,
             max: 0.0,
         });

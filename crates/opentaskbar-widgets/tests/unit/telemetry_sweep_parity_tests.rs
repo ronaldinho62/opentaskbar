@@ -44,6 +44,9 @@ fn clock_formats_every_date_style_and_layout() {
     assert_eq!(format_clock(&clock(), &settings).0, "9:05 AM");
     settings.date_style = ClockDateStyle::Hidden;
     assert_eq!(format_clock(&clock(), &settings).1, "");
+    // Issue #406 compact form: month/day + short weekday, no year.
+    settings.date_style = ClockDateStyle::MonthDayWeekday;
+    assert_eq!(format_clock(&clock(), &settings).1, "11/26 Thu");
 }
 
 #[test]

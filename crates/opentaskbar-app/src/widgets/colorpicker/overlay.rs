@@ -943,8 +943,9 @@ unsafe extern "system" fn overlay_wnd_proc(
     if msg == WM_NCCREATE {
         // SAFETY: `lparam` points to `CREATESTRUCTW` during `WM_NCCREATE`.
         let cs = unsafe { &*(lparam as *const CREATESTRUCTW) };
-        // SAFETY: stores the `OverlayState` pointer owned by `run_interactive_pick_overlay`.
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize) };
+        // SAFETY: stores the `OverlayState` pointer owned by `run_interactive_pick_overlay`;
+        // `as _` infers the platform long-ptr type (i32 on x86, isize on x64).
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as _) };
         // SAFETY: delegates non-client creation to Win32 default handler.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }

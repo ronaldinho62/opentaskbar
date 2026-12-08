@@ -722,6 +722,97 @@ pub fn get_executable_path() -> Option<PathBuf> {
         })
 }
 
+/// True for a zero-byte leftover beside the running executable: a previous
+/// release asset file (`OpenTaskbar-<tag>-win-<arch>.exe`) or one of the
+/// native updater's sibling artifacts (`<exe>.new.<pid>`, `<exe>.bak.<pid>`,
+/// `<exe>.update-lock`). Never matches the running executable itself.
+#[must_use]
+pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_name: &str) -> bool {
+    if len != 0 || file_name.eq_ignore_ascii_case(current_exe_name) {
+        return false;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    let current_lower = current_exe_name.to_ascii_lowercase();
+    (lower.starts_with("opentaskbar-")
+        && std::path::Path::new(&lower)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        || lower.starts_with(&format!("{current_lower}.new."))
+        || lower.starts_with(&format!("{current_lower}.bak."))
+        || lower == format!("{current_lower}.update-lock")
+}
+
+/// Removes stray zero-byte release/updater artifacts beside the running
+/// executable (issue #405). Best-effort: failures are ignored.
+pub fn cleanup_stray_empty_release_artifacts() {
+    let Some(exe) = get_executable_path() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let current_name = exe
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if is_stray_empty_release_artifact(&name, metadata.len(), &current_name)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            opentaskbar_core::log::info(format!(
+                "Removed stray empty release artifact: {}",
+                entry.path().display()
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod stray_artifact_tests {
+    use super::is_stray_empty_release_artifact;
+
+    #[test]
+    fn matches_empty_release_assets_and_updater_leftovers_only() {
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.new.1234",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.update-lock",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe",
+            7_342_080,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar.exe",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "notes.txt",
+            0,
+            "OpenTaskbar.exe"
+        ));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateOutcome {
     pub success: bool,

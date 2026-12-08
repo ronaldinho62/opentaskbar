@@ -424,6 +424,7 @@ pub fn run() {
     }
 
     opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+    platform::update::cleanup_stray_empty_release_artifacts();
 
     // Never restore Explorer from the hook: it can run on worker threads (no COM apartment) while the
     // dock is still alive, which unregisters a live AppBar and clears the recovery journal. The main

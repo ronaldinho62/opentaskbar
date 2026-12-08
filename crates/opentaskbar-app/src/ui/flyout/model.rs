@@ -735,11 +735,13 @@ pub enum FlyoutBlock {
     },
     /// Inline editable text field (e.g. custom countdown minutes). Emits
     /// `LiveEvent::TextCommit` on Enter; numeric fields accept only numbers.
+    /// Password fields mask their contents while rendering.
     TextInput {
         id: u32,
         label: String,
         value: String,
         numeric: bool,
+        password: bool,
         min: f64,
         max: f64,
     },

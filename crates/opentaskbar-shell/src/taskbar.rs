@@ -388,7 +388,10 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         return;
     }
     if session_baseline().is_none() {
-        SESSION_BASELINE.store(journal_state.unwrap_or(prev), Ordering::SeqCst);
+        // `prev` already carries the stale-journal resolution; storing the raw
+        // journal state here would resurrect a superseded auto-hide bit on
+        // exit (issue #407).
+        SESSION_BASELINE.store(prev & journal::SUPPORTED_STATE_MASK, Ordering::SeqCst);
     }
     if (prev & ABS_AUTOHIDE) == 0 {
         let _ = capture_native_bottom_height();
@@ -699,7 +702,7 @@ pub fn release_held_keys() {
     }
 }
 
-/// Preferred Start entry point: `SC_TASKLIST` posted to the dock (owner) HWND.
+/// Preferred Start entry point: `SC_TASKLIST` posted to Explorer's tray HWND.
 /// `open_start_via_syscommand` verifies the result with `find_start_window()`
 /// and runs the injected `VK_LWIN` chord fallback itself when the post does
 /// not open Start, so the fallback is used for every real open attempt.
