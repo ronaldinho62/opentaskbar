@@ -419,19 +419,22 @@ impl WidgetRuntime {
                 "WeatherTomorrow"
             });
             blocks.push(FlyoutBlock::Note(format!("{day_label} · {}", day.d)));
-            // The six times sit in tiles, like the weather details, instead of bare rows.
-            blocks.push(FlyoutBlock::MetricTiles(
-                telemetry::PrayerPeriod::ALL
-                    .into_iter()
-                    .map(|period| (period.localized(), format(period)))
-                    .collect(),
-            ));
+            // Divider lines set the next prayer, the day's times and the method apart.
+            blocks.push(FlyoutBlock::Separator);
+            for period in telemetry::PrayerPeriod::ALL {
+                blocks.push(FlyoutBlock::StatRow {
+                    label: period.localized(),
+                    value: format(period),
+                });
+            }
             if let Some(key) = telemetry::prayer_method_key(cache.m) {
+                blocks.push(FlyoutBlock::Separator);
                 blocks.push(FlyoutBlock::StatRow {
                     label: loc::t("PrayerMethodLabel"),
                     value: loc::t(key),
                 });
             }
+            blocks.push(FlyoutBlock::Separator);
         }
         if settings.prayer_location().is_some() {
             let status = if self.prayer_fetching() {
