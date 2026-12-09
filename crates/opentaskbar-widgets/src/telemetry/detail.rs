@@ -99,6 +99,14 @@ pub fn full_pct(v: &serde_json::Value, keys: &[&str]) -> Option<f32> {
     None
 }
 
+/// Like [`full_pct`] for APIs that always report whole percent (0–100).
+pub fn full_pct_100(v: &serde_json::Value, keys: &[&str]) -> Option<f32> {
+    keys.iter()
+        .filter_map(|k| full_num(v, k))
+        .find(|n| n.is_finite())
+        .map(|n| ((n / 100.0) as f32).clamp(0.0, 1.0))
+}
+
 pub fn full_unix_ms(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     const MAX_MS: i64 = 253_402_300_799_999;
     for k in keys {
@@ -208,7 +216,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let mut best: Option<(f32, String, Option<i64>)> = None;
             for key in ["five_hour", "seven_day"] {
                 if let Some(w) = full_obj(&root, key)
-                    && let Some(used) = full_pct(w, &["utilization", "used_percent", "used"])
+                    && let Some(used) = full_pct_100(w, &["utilization", "used_percent", "used"])
                 {
                     let ms = parse_reset_ms(full_str(w, "resets_at").as_deref());
                     let candidate = (used, key.to_owned(), ms);
@@ -218,7 +226,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 }
             }
             if best.is_none()
-                && let Some(used) = full_pct(&root, &["utilization", "used_percent", "used"])
+                && let Some(used) = full_pct_100(&root, &["utilization", "used_percent", "used"])
             {
                 best = Some((used, "5h".to_owned(), None));
             }
@@ -258,7 +266,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let mut best: Option<(f32, String, Option<i64>)> = None;
             for (key, label) in [("primary_window", "5h"), ("secondary_window", "7d")] {
                 if let Some(w) = full_obj(rl, key)
-                    && let Some(used) = full_pct(w, &["used_percent", "utilization", "used"])
+                    && let Some(used) = full_pct_100(w, &["used_percent", "utilization", "used"])
                 {
                     let ms = full_unix_ms(w, &["reset_at", "resets_at", "resetTime"]);
                     let ms = ms.or_else(|| {

@@ -20,6 +20,22 @@ fn claude_full_detail_has_spend_breakdown_and_reset() {
 }
 
 #[test]
+fn claude_and_codex_low_usage_is_not_read_as_a_ratio() {
+    let claude = r#"{"five_hour":{"utilization":1.0},"seven_day":{"utilization":0.0}}"#;
+    let d = parse_full_detail(claude, "aiusage_claude").unwrap();
+    assert!(
+        (d.used - 0.01).abs() < 1e-6,
+        "1% of the 5-hour window, got {}",
+        d.used
+    );
+    let codex = r#"{"rate_limit":{"primary_window":{"used_percent":1}}}"#;
+    let d = parse_full_detail(codex, "aiusage_codex").unwrap();
+    assert!((d.used - 0.01).abs() < 1e-6, "got {}", d.used);
+    let v = serde_json::json!(1.0);
+    assert!((parse_pct_100(&v).unwrap() - 0.01).abs() < 1e-6);
+}
+
+#[test]
 fn cursor_full_detail_limit_and_breakdown() {
     let json = r#"{
           "planUsage":{"totalPercentUsed":100.0,"autoPercentUsed":82.0,"apiPercentUsed":18.0},

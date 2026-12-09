@@ -1902,6 +1902,14 @@ pub fn copilot_reset_text(root: &serde_json::Value) -> String {
         .unwrap_or_else(|| "—".to_owned())
 }
 
+/// A usage share from an API that always reports whole percent (0–100), such as
+/// Claude's `utilization` and Codex's `used_percent`. Unlike [`parse_pct_01`] it
+/// never reads a value of 1 or less as a ratio, so 1% stays 1% instead of 100%.
+pub fn parse_pct_100(v: &serde_json::Value) -> Option<f32> {
+    let n = v.as_f64()?;
+    n.is_finite().then(|| ((n / 100.0) as f32).clamp(0.0, 1.0))
+}
+
 pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
     let n = v.as_f64()?;
     if !n.is_finite() {
@@ -2014,7 +2022,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             {
                 for (key, lbl) in [("five_hour", "5h"), ("seven_day", "7d")] {
                     if let Some(obj) = root.get(key)
-                        && let Some(used) = obj.get("utilization").and_then(parse_pct_01)
+                        && let Some(used) = obj.get("utilization").and_then(parse_pct_100)
                     {
                         let resets_at = obj.get("resets_at").and_then(|v| v.as_str());
                         let reset = resets_at
@@ -2043,7 +2051,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             {
                 for (key, lbl) in [("primary_window", "5h"), ("secondary_window", "7d")] {
                     if let Some(w) = rl.get(key)
-                        && let Some(used) = w.get("used_percent").and_then(parse_pct_01)
+                        && let Some(used) = w.get("used_percent").and_then(parse_pct_100)
                     {
                         let ms = full_unix_ms(w, &["reset_at", "resets_at", "resetTime"]).or_else(
                             || {
