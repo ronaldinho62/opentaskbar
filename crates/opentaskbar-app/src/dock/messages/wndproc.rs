@@ -1871,6 +1871,7 @@ impl DockState {
             ContextAction::TerminalAdmin => pins::launch_elevated("wt.exe".to_owned()),
             ContextAction::RunDialog => opentaskbar_shell::taskbar::open_run_dialog(),
             ContextAction::Notifications => opentaskbar_shell::taskbar::open_notifications(),
+            ContextAction::TrayOverflow => opentaskbar_shell::taskbar::open_tray_overflow(),
             ContextAction::ControlCenter => {
                 self.request_flyout_anchor(FlyoutKind::ControlCenter);
                 opentaskbar_shell::taskbar::open_control_center();

@@ -161,6 +161,7 @@ const MENU_SHUTDOWN_PC: u32 = 1017;
 const MENU_SLEEP_PC: u32 = 1018;
 const MENU_NOTIFICATION_CENTER: u32 = 1019;
 const MENU_CONTROL_CENTER: u32 = 1020;
+const MENU_TRAY_OVERFLOW: u32 = 1021;
 
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
@@ -991,6 +992,8 @@ pub enum ContextAction {
     RunDialog,
     Notifications,
     ControlCenter,
+    /// Opens (or closes) the Windows notification-area overflow of hidden icons.
+    TrayOverflow,
     DeviceManager,
     DiskManagement,
     ComputerManagement,
@@ -2058,6 +2061,7 @@ fn map_context_action(id: u32) -> ContextAction {
         MENU_RUN => ContextAction::RunDialog,
         MENU_NOTIFICATION_CENTER => ContextAction::Notifications,
         MENU_CONTROL_CENTER => ContextAction::ControlCenter,
+        MENU_TRAY_OVERFLOW => ContextAction::TrayOverflow,
         MENU_DEV_MGMT => ContextAction::DeviceManager,
         MENU_DISK_MGMT => ContextAction::DiskManagement,
         MENU_COMP_MGMT => ContextAction::ComputerManagement,
@@ -2190,6 +2194,7 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
             loc::t("NotificationCenter"),
             "Win+N",
         ),
+        MenuEntry::item(MENU_TRAY_OVERFLOW, MenuIcon::Layers, loc::t("WindowsTray")),
     ]);
 
     // Group 3: Windows Tools
