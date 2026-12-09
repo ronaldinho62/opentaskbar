@@ -35,6 +35,7 @@ impl FlyoutState<'_> {
             self.spec.atmosphere,
             Some(
                 SurfaceAtmosphere::Clock(_)
+                    | SurfaceAtmosphere::HolyNight
                     | SurfaceAtmosphere::Weather(..)
                     | SurfaceAtmosphere::WorldClock { .. }
                     | SurfaceAtmosphere::Caffeine(_)
@@ -214,7 +215,10 @@ impl FlyoutState<'_> {
         };
         let text_fg = d2d_rgba(ink.unwrap_or(pal.text_primary), 1.0);
         let muted_fg = d2d_rgba(ink.unwrap_or(pal.text_secondary), 1.0);
-        let dim_fg = if matches!(spec.atmosphere, Some(SurfaceAtmosphere::Clock(_))) {
+        let dim_fg = if matches!(
+            spec.atmosphere,
+            Some(SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::HolyNight)
+        ) {
             let dim = if border.glass_mode && !themed {
                 SurfaceAtmosphere::secondary_glass_ink(is_dark, pal.text_secondary)
             } else {
@@ -2786,6 +2790,89 @@ impl FlyoutState<'_> {
                             );
                         }
                         y += h;
+                    }
+                    FlyoutBlock::HighlightRow {
+                        glyph,
+                        color,
+                        label,
+                        value,
+                    } => {
+                        let h = s(crate::ui::flyout::layout::HIGHLIGHT_ROW_DIPS);
+                        let hf = h as f32;
+                        // Light surfaces need a deeper tone for the glyph and value to read.
+                        let tone = if is_dark {
+                            *color
+                        } else {
+                            let deepen = |c: u8| (f32::from(c) * 0.62).round() as u8;
+                            (deepen(color.0), deepen(color.1), deepen(color.2))
+                        };
+                        d2d.fill_rrect_bordered(
+                            pad_f,
+                            yf,
+                            pad_f + content_wf,
+                            yf + hf,
+                            card_r,
+                            d2d_rgba(*color, if is_dark { 0.14 } else { 0.12 }),
+                            d2d_rgba(*color, if is_dark { 0.42 } else { 0.48 }),
+                            1.0,
+                        );
+                        let well = sf(28.0);
+                        let wl = pad_f + sf(7.0);
+                        let wt = yf + (hf - well) * 0.5;
+                        d2d.fill_rrect(
+                            wl,
+                            wt,
+                            wl + well,
+                            wt + well,
+                            sf(8.0),
+                            d2d_rgba(*color, if is_dark { 0.22 } else { 0.18 }),
+                        );
+                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E787}');
+                        d2d.draw_glyph(
+                            ch,
+                            d2d_rect(wl, wt, wl + well, wt + well),
+                            sf(15.0),
+                            d2d_rgba(tone, 1.0),
+                        );
+                        let text_l = wl + well + sf(10.0);
+                        let right = pad_f + content_wf - sf(10.0);
+                        let value_w = if value.is_empty() {
+                            0.0
+                        } else {
+                            d2d.measure_text_width(
+                                value,
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                true,
+                            ) + sf(4.0)
+                        };
+                        let value_l = (right - value_w).max(text_l + sf(60.0));
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(
+                                text_l,
+                                yf,
+                                (value_l - sf(8.0)).max(text_l + sf(40.0)),
+                                yf + hf,
+                            ),
+                            sf(14.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        if !value.is_empty() {
+                            d2d.draw_text(
+                                value,
+                                d2d_rect(value_l, yf, right, yf + hf),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Right,
+                                d2d_rgba(tone, 1.0),
+                                true,
+                            );
+                        }
+                        y += h + s(crate::ui::flyout::layout::HIGHLIGHT_ROW_GAP_DIPS);
                     }
                     FlyoutBlock::ProgressBar {
                         label,

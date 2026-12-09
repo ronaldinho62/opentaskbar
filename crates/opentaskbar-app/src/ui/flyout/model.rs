@@ -768,6 +768,14 @@ pub enum FlyoutBlock {
         label: String,
         value: String,
     },
+    /// Emphasised row for a special day: a softly tinted card with a leading glyph,
+    /// a larger semibold label and a trailing value, all in `color`'s family.
+    HighlightRow {
+        glyph: u16,
+        color: Rgb,
+        label: String,
+        value: String,
+    },
     ProgressBar {
         label: String,
         value_text: String,

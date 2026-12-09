@@ -2592,6 +2592,7 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         time,
         date,
         weekday,
+        holy_night: telemetry::current_kandil().is_some(),
     }
 }
 

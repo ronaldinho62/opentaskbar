@@ -195,6 +195,8 @@ pub enum SurfaceAtmosphere {
     Prayer(crate::widgets::telemetry::PrayerPeriod),
     Privacy(crate::widgets::telemetry::PrivacyMood),
     Clock(SkyTime),
+    /// Clock on a kandil: a deep night-violet sky with a gold crescent accent.
+    HolyNight,
     Weather(WeatherKind, SkyTime),
     /// Broadcast-reactive Twitch wash: vibrant on-air violet while any configured
     /// channel is live, quiet dusk-slate standby otherwise.
@@ -310,6 +312,7 @@ impl SurfaceAtmosphere {
             Self::Privacy(mood) => return privacy_ambient_palette(mood, dark),
             Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
+            Self::HolyNight => return holy_night_palette(dark),
             Self::ColorSwatch { rgb } | Self::MediaCover { rgb } => {
                 // The entire wash morphs to the exact picked color; the derived
                 // stops already preserve AA ink contrast in both themes.
@@ -798,6 +801,24 @@ pub fn caffeine_ambient_palette(mood: CaffeineMood, dark_family: bool) -> Ambien
 /// The stops are the reviewed per-plate values from the approved design spec; the
 /// accent tints the row marker, progress track fill, celestial halo and chip rim.
 #[must_use]
+/// Kandil night: indigo-to-violet sky with a gold accent, in both themes (the clock
+/// sky is dark at night in the light theme too).
+pub fn holy_night_palette(dark_family: bool) -> AmbientPalette {
+    if dark_family {
+        AmbientPalette {
+            colors: [(0x1b, 0x12, 0x4d), (0x3d, 0x22, 0x7e), (0x10, 0x1c, 0x52)],
+            accent: (0xf6, 0xc8, 0x5f),
+            is_monochrome: false,
+        }
+    } else {
+        AmbientPalette {
+            colors: [(0x2f, 0x22, 0x78), (0x55, 0x37, 0xa8), (0x22, 0x35, 0x8c)],
+            accent: (0xf6, 0xc8, 0x5f),
+            is_monochrome: false,
+        }
+    }
+}
+
 pub fn prayer_ambient_palette(
     period: crate::widgets::telemetry::PrayerPeriod,
     dark_family: bool,

@@ -281,6 +281,8 @@ pub enum WidgetChipSpec {
         time: String,
         date: String,
         weekday: String,
+        /// A kandil night is under way: night-violet wash and a gold crescent.
+        holy_night: bool,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -596,6 +598,9 @@ impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::dock::dynamic_island::SurfaceAtmosphere> {
         use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
         match self {
+            Self::Clock {
+                holy_night: true, ..
+            } => Some(SurfaceAtmosphere::HolyNight),
             Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
             Self::WorldClock {
                 is_night,

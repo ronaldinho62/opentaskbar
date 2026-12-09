@@ -427,7 +427,10 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::Separator);
         for event in &events {
-            blocks.push(FlyoutBlock::StatRow {
+            let (glyph, color) = religious_day_style(event.kind);
+            blocks.push(FlyoutBlock::HighlightRow {
+                glyph,
+                color,
                 label: event.kind.localized(),
                 value: telemetry::religious_day_when_text(event),
             });
@@ -451,7 +454,9 @@ impl WidgetRuntime {
         {
             let at = telemetry::bayram_prayer_utc_min(sun_day, sun_utc, event.day);
             if now_sec.div_euclid(60) <= at + 60 {
-                blocks.push(FlyoutBlock::StatRow {
+                blocks.push(FlyoutBlock::HighlightRow {
+                    glyph: 0xE823,
+                    color: (0x34, 0xd3, 0x99),
                     label: loc::t("PrayerReligiousBayramPrayer"),
                     value: loc::t_fmt(
                         "PrayerReligiousBayramPrayerTime",
@@ -1373,6 +1378,18 @@ impl WidgetRuntime {
                 right_meta: Some(Self::compact_tz_badge(&info.tz_name, &info.tz_label)),
             },
             FlyoutBlock::Separator,
+        ];
+        // A kandil night gets its own band under the time.
+        let kandil = telemetry::current_kandil();
+        if let Some(kind) = kandil {
+            blocks.push(FlyoutBlock::HighlightRow {
+                glyph: KANDIL_GLYPH,
+                color: KANDIL_GOLD,
+                label: kind.localized(),
+                value: loc::t("PrayerKandilGreeting"),
+            });
+        }
+        blocks.extend([
             FlyoutBlock::CalendarGrid {
                 year: shown_y,
                 month: shown_m,
@@ -1387,7 +1404,7 @@ impl WidgetRuntime {
                 marked_cells,
             },
             FlyoutBlock::Separator,
-        ];
+        ]);
         if let Some(panel) = panel {
             blocks.extend(panel);
             blocks.push(FlyoutBlock::Separator);
@@ -1401,9 +1418,11 @@ impl WidgetRuntime {
             (11, loc::t("LauncherDateTime"), false),
         ]));
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
-                info.hour * 60 + info.minute,
-            ))),
+            atmosphere: Some(if kandil.is_some() {
+                SurfaceAtmosphere::HolyNight
+            } else {
+                SurfaceAtmosphere::Clock(SkyTime::from_minutes(info.hour * 60 + info.minute))
+            }),
             title: String::new(),
             subtitle: None,
             width_dips: 316.0,
@@ -2584,6 +2603,26 @@ fn cpu_temperature_tone(celsius: u32) -> BarTone {
         BarTone::Accent
     } else {
         BarTone::Level
+    }
+}
+
+/// Crescent glyph and gold tone of a kandil.
+const KANDIL_GLYPH: u16 = 0xE708;
+const KANDIL_GOLD: Rgb = (0xf6, 0xc8, 0x5f);
+
+/// Glyph and tone of a religious day row: a gold crescent for the kandils, a green
+/// star for bayrams and their eves, a calm blue calendar for the other days.
+fn religious_day_style(kind: telemetry::ReligiousDayKind) -> (u16, Rgb) {
+    use telemetry::ReligiousDayKind as K;
+    if kind.is_kandil() {
+        (KANDIL_GLYPH, KANDIL_GOLD)
+    } else if matches!(
+        kind,
+        K::RamadanBayram(_) | K::SacrificeBayram(_) | K::RamadanEve | K::SacrificeEve
+    ) {
+        (0xE735, (0x34, 0xd3, 0x99))
+    } else {
+        (0xE787, (0x93, 0xc5, 0xfd))
     }
 }
 

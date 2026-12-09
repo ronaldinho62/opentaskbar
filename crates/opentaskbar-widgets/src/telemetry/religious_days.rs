@@ -62,6 +62,14 @@ impl ReligiousDayKind {
         }
     }
 
+    /// The five holy nights (kandils) of the Diyanet calendar.
+    pub fn is_kandil(self) -> bool {
+        matches!(
+            self,
+            Self::Regaip | Self::Mirac | Self::Berat | Self::Kadir | Self::Mawlid
+        )
+    }
+
     /// First day of a bayram: the day of the bayram prayer.
     pub fn is_bayram_prayer_day(self) -> bool {
         matches!(self, Self::RamadanBayram(1) | Self::SacrificeBayram(1))
@@ -254,6 +262,50 @@ fn hijri_state() -> &'static Mutex<HijriState> {
     STATE.get_or_init(|| Mutex::new(HijriState::default()))
 }
 
+/// Local hour before which the previous day's holy night is still under way.
+pub const KANDIL_NIGHT_ENDS_HOUR: i64 = 5;
+
+/// The kandil whose holy night is under way at local time `local_secs` (seconds since
+/// 1970 in local time): from the start of its listed day until 05:00 the next morning.
+/// Reads only the Hijri calendar already cached by the Prayer flyout: it never fetches.
+pub fn cached_kandil_at(local_secs: i64) -> Option<ReligiousDayKind> {
+    let day = (local_secs - KANDIL_NIGHT_ENDS_HOUR * 3600).div_euclid(86_400);
+    let mut state = hijri_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.disk_loaded {
+        state.disk_loaded = true;
+        state.cache = std::fs::read_to_string(hijri_cache_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+    }
+    let kandil = kandil_on(&state.cache.as_ref()?.days, day);
+    drop(state);
+    kandil
+}
+
+/// The kandil listed on `day` in `calendar`, if any.
+pub fn kandil_on(calendar: &[(i64, HijriDate)], day: i64) -> Option<ReligiousDayKind> {
+    let index = calendar.iter().position(|(d, _)| *d == day)?;
+    let next = calendar
+        .get(index + 1)
+        .filter(|(d, _)| *d == day + 1)
+        .map(|(_, h)| *h);
+    religious_days_on(day, calendar[index].1, next)
+        .into_iter()
+        .find(|kind| kind.is_kandil())
+}
+
+/// The kandil whose holy night is under way now, in local time. Setting the
+/// `OPENTASKBAR_PREVIEW_KANDIL` environment variable shows Regaip, to preview the look.
+pub fn current_kandil() -> Option<ReligiousDayKind> {
+    static PREVIEW: OnceLock<bool> = OnceLock::new();
+    if *PREVIEW.get_or_init(|| std::env::var_os("OPENTASKBAR_PREVIEW_KANDIL").is_some()) {
+        return Some(ReligiousDayKind::Regaip);
+    }
+    cached_kandil_at(now_unix_secs() + local_utc_offset_secs())
+}
+
 /// The Hijri calendar for the month of `today` (a `YYYY-MM-DD` city date) and the next
 /// one. Loads the disk cache, and starts one background fetch when it is missing or for
 /// another month; `on_ready` runs after a successful fetch.
@@ -336,6 +388,16 @@ mod tests {
 
     fn h(m: u8, d: u8) -> HijriDate {
         HijriDate { y: 1448, m, d }
+    }
+
+    #[test]
+    fn kandil_on_finds_only_holy_nights() {
+        let thu = day(2026, 12, 10);
+        let calendar = vec![(thu - 1, h(6, 30)), (thu, h(7, 1)), (thu + 1, h(7, 2))];
+        assert_eq!(kandil_on(&calendar, thu), Some(ReligiousDayKind::Regaip));
+        // "Three months" alone is not a kandil, nor is a day missing from the calendar.
+        assert_eq!(kandil_on(&calendar, thu + 1), None);
+        assert_eq!(kandil_on(&calendar, thu + 5), None);
     }
 
     #[test]

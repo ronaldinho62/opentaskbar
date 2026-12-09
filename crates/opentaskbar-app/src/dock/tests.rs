@@ -3721,6 +3721,7 @@ fn collapsed_ai_chip_reports_the_five_hour_limit() {
         time: String::new(),
         date: String::new(),
         weekday: String::new(),
+        holy_night: false,
     };
     assert!(compact_ai_summary(&clock).is_none());
 }
@@ -4271,6 +4272,7 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             time: time.to_owned(),
             date: String::new(),
             weekday: String::new(),
+            holy_night: false,
         };
         let mut key = String::new();
         spec.write_cache_key(&mut key);
