@@ -242,7 +242,8 @@ pub(crate) fn quick_notes_spec(
                     &[&note.title],
                 )));
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true),
+                    FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
+                        .with_glyph(0xE74D),
                     FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false)
                         .with_glyph(0xE711),
                 ]));
@@ -265,7 +266,8 @@ pub(crate) fn quick_notes_spec(
                     }),
                     false,
                 ),
-                FlyoutButton::new(NOTE_DELETE_ID, loc::t("ThemePackDelete"), false),
+                FlyoutButton::new(NOTE_DELETE_ID, loc::t("ThemePackDelete"), false)
+                    .with_glyph(0xE74D),
             ]));
         } else {
             blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
