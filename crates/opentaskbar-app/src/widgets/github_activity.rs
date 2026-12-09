@@ -1,3 +1,4 @@
+use crate::ui::flyout::FlyoutButton;
 use crate::widgets::*;
 
 fn review_request_increased(previous: Option<u32>, current: u32) -> bool {
@@ -172,9 +173,12 @@ impl WidgetRuntime {
         }
         let mut actions = Vec::new();
         if !settings.github_activity_repository().is_empty() {
-            actions.push((1, loc::t("GitHubActivityOpenRepository"), false));
+            actions.push(
+                FlyoutButton::new(1, loc::t("GitHubActivityOpenRepository"), false)
+                    .with_glyph(0xE8A7),
+            );
         }
-        actions.push((2, loc::t("AiUsageRefresh"), false));
+        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
         blocks.push(FlyoutBlock::ButtonBar(actions));
         FlyoutSpec {
             atmosphere: None,

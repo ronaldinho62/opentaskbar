@@ -17,6 +17,7 @@ use crate::design::{self, Rgb};
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
 use super::telemetry::{self, AiUsageSnapshot, ai_provider_meta};
+use crate::ui::flyout::FlyoutButton;
 
 /// `AiUsageService.Severity` — drives the status dot color in the flyout header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -343,14 +344,12 @@ pub fn build_ai_flyout(
     }
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![
-        (2, loc::t("AiUsageRefresh"), false),
-        (3, loc::t("AiUsageFullRefresh"), false),
+        FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        FlyoutButton::new(3, loc::t("AiUsageFullRefresh"), false),
     ]));
-    blocks.push(FlyoutBlock::ButtonBar(vec![(
-        1,
-        loc::t("AiUsageOpenDashboard"),
-        true,
-    )]));
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        FlyoutButton::new(1, loc::t("AiUsageOpenDashboard"), true).with_glyph(0xE8A7),
+    ]));
     FlyoutSpec {
         atmosphere: None,
         title: String::new(),

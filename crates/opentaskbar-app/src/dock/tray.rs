@@ -38,6 +38,7 @@ use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
 use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
 use crate::platform::{icon_cache, pins};
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
 use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
@@ -2457,8 +2458,8 @@ fn build_tray_flyout_spec(
     }
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![
-        (1, loc::t("TaskManager"), false),
-        (2, loc::t("WindowsTray"), false),
+        FlyoutButton::new(1, loc::t("TaskManager"), false).with_glyph(0xE9D9),
+        FlyoutButton::new(2, loc::t("WindowsTray"), false).with_glyph(0xE712),
     ]));
     let subtitle = snapshot.map(|_| {
         if apps.len() == 1 {

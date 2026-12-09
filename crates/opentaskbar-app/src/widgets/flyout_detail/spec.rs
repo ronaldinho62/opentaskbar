@@ -4,6 +4,7 @@ use crate::dock::dynamic_island::{
     AnalyticsAtmosphereKind, AudioMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase,
     SkyTime, SurfaceAtmosphere, TimerMood,
 };
+use crate::ui::flyout::FlyoutButton;
 use crate::widgets::telemetry::TrafficWindow;
 use crate::widgets::*;
 
@@ -27,22 +28,22 @@ impl WidgetRuntime {
                 right_value: display.price.clone(),
             },
             FlyoutBlock::ButtonBar(vec![
-                (
+                FlyoutButton::new(
                     10,
                     "1D".to_owned(),
                     display.period == opentaskbar_core::settings::StockMarketPeriod::Day,
                 ),
-                (
+                FlyoutButton::new(
                     11,
                     "7D".to_owned(),
                     display.period == opentaskbar_core::settings::StockMarketPeriod::Week,
                 ),
-                (
+                FlyoutButton::new(
                     12,
                     "1M".to_owned(),
                     display.period == opentaskbar_core::settings::StockMarketPeriod::Month,
                 ),
-                (
+                FlyoutButton::new(
                     13,
                     "1Y".to_owned(),
                     display.period == opentaskbar_core::settings::StockMarketPeriod::Year,
@@ -107,11 +108,9 @@ impl WidgetRuntime {
             label: loc::t("WidgetDetailStatus"),
             value: loc::t(display.status_key),
         });
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            1,
-            loc::t("AiUsageRefresh"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
@@ -179,11 +178,9 @@ impl WidgetRuntime {
         if let Some(retrieved_at) = &display.retrieved_at {
             blocks.push(FlyoutBlock::Note(retrieved_at.clone()));
         }
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            1,
-            loc::t("AiUsageRefresh"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
@@ -253,11 +250,9 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(retrieved_at.clone()));
         }
         blocks.push(FlyoutBlock::Note(loc::t("CurrencyReferenceOnly")));
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            1,
-            loc::t("AiUsageRefresh"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
@@ -373,11 +368,9 @@ impl WidgetRuntime {
             }
         }
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            1,
-            loc::t("AiUsageRefresh"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
         FlyoutSpec {
             atmosphere,
             title: String::new(),
@@ -542,10 +535,10 @@ impl WidgetRuntime {
             if let Some(key) = status {
                 blocks.push(FlyoutBlock::Note(loc::t(key)));
             }
-            buttons.push((1, loc::t("AiUsageRefresh"), true));
-            buttons.push((2, loc::t("Settings"), false));
+            buttons.push(FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C));
+            buttons.push(FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713));
         } else {
-            buttons.push((2, loc::t("PrayerChooseCity"), true));
+            buttons.push(FlyoutButton::new(2, loc::t("PrayerChooseCity"), true).with_glyph(0xE707));
         }
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
@@ -577,12 +570,12 @@ impl WidgetRuntime {
             // With a Kick channel the flyout is two pages, switched by these tabs.
             if data.kick.is_some() {
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    (
+                    FlyoutButton::new(
                         YT_STUDIO_TAB_YOUTUBE_ID,
                         "\u{E000}YouTube".to_owned(),
                         !kick_page,
                     ),
-                    (YT_STUDIO_TAB_KICK_ID, "\u{E000}Kick".to_owned(), kick_page),
+                    FlyoutButton::new(YT_STUDIO_TAB_KICK_ID, "\u{E000}Kick".to_owned(), kick_page),
                 ]));
             }
             if kick_page {
@@ -614,16 +607,18 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::ButtonBar(
             if telemetry::yt_studio_signed_in() {
                 vec![
-                    (1, loc::t("AiUsageRefresh"), true),
+                    FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
                     if kick_page {
-                        (YT_STUDIO_KICK_ID, loc::t("YtStudioOpenOnKick"), false)
+                        FlyoutButton::new(YT_STUDIO_KICK_ID, loc::t("YtStudioOpenOnKick"), false)
+                            .with_glyph(0xE8A7)
                     } else {
-                        (YT_STUDIO_OPEN_ID, loc::t("YtStudioOpen"), false)
+                        FlyoutButton::new(YT_STUDIO_OPEN_ID, loc::t("YtStudioOpen"), false)
+                            .with_glyph(0xE714)
                     },
-                    (2, loc::t("Settings"), false),
+                    FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
                 ]
             } else {
-                vec![(2, loc::t("Settings"), true)]
+                vec![FlyoutButton::new(2, loc::t("Settings"), true).with_glyph(0xE713)]
             },
         ));
         FlyoutSpec {
@@ -745,11 +740,11 @@ impl WidgetRuntime {
         };
         let buttons = if configured {
             vec![
-                (1, loc::t("AiUsageRefresh"), true),
-                (2, loc::t("Settings"), false),
+                FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
+                FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
             ]
         } else {
-            vec![(2, loc::t("Settings"), true)]
+            vec![FlyoutButton::new(2, loc::t("Settings"), true).with_glyph(0xE713)]
         };
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(buttons));
@@ -820,16 +815,10 @@ impl WidgetRuntime {
         let hero_price =
             active_quote.map_or_else(|| "—".to_owned(), telemetry::MarketQuote::full_price);
 
-        let switcher: Vec<(u32, String, bool)> = MarketSymbol::ALL
+        let switcher: Vec<FlyoutButton> = MarketSymbol::ALL
             .into_iter()
             .enumerate()
-            .map(|(i, sym)| {
-                (
-                    10 + i as u32,
-                    sym.display_ticker().to_owned(),
-                    sym == active,
-                )
-            })
+            .map(|(i, sym)| FlyoutButton::new(10 + i as u32, sym.display_ticker(), sym == active))
             .collect();
 
         let chart_points = active_quote
@@ -890,11 +879,9 @@ impl WidgetRuntime {
         }
 
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            1,
-            loc::t("AiUsageRefresh"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
 
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Market(active_trend)),
@@ -948,7 +935,7 @@ impl WidgetRuntime {
 
         // Primary 1-click hardware microphone toggle button.
         if snap.mic_present {
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 1,
                 loc::t(if snap.mic_muted {
                     "PrivacyGuardUnmuteMic"
@@ -1019,8 +1006,8 @@ impl WidgetRuntime {
         // Action footer: Windows Privacy Settings shortcuts.
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (2, loc::t("PrivacyGuardMicSettings"), false),
-            (3, loc::t("PrivacyGuardCamSettings"), false),
+            FlyoutButton::new(2, loc::t("PrivacyGuardMicSettings"), false).with_glyph(0xE720),
+            FlyoutButton::new(3, loc::t("PrivacyGuardCamSettings"), false).with_glyph(0xE722),
         ]));
 
         FlyoutSpec {
@@ -1135,8 +1122,8 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (1, loc::t("AiUsageRefresh"), false),
-            (2, loc::t("Settings"), false),
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+            FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
         ]));
         (
             FlyoutSpec {
@@ -1274,8 +1261,8 @@ impl WidgetRuntime {
 
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (1, loc::t("AiUsageRefresh"), false),
-            (2, loc::t("Settings"), false),
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+            FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
         ]));
         (
             FlyoutSpec {
@@ -1421,8 +1408,8 @@ impl WidgetRuntime {
             value: String::new(),
         });
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (10, loc::t("GoToToday"), false),
-            (11, loc::t("LauncherDateTime"), false),
+            FlyoutButton::new(10, loc::t("GoToToday"), false).with_glyph(0xE8D1),
+            FlyoutButton::new(11, loc::t("LauncherDateTime"), false),
         ]));
         FlyoutSpec {
             atmosphere: Some(if kandil.is_some() {
@@ -1576,7 +1563,9 @@ impl WidgetRuntime {
                 large: true,
                 right_meta: None,
             },
-            FlyoutBlock::ButtonBar(vec![(3, loc::t("StopwatchLap"), false)]),
+            FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(3, loc::t("StopwatchLap"), false).with_glyph(0xE916),
+            ]),
         ];
         if self.stopwatch_laps.is_empty() {
             blocks.push(FlyoutBlock::Note(loc::t("StopwatchNoLaps")));
@@ -1591,7 +1580,7 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (
+            FlyoutButton::new(
                 1,
                 if self.stopwatch_running {
                     loc::t("TimedWidgetPause")
@@ -1599,8 +1588,13 @@ impl WidgetRuntime {
                     loc::t("TimedWidgetStart")
                 },
                 true,
-            ),
-            (2, loc::t("Reset"), false),
+            )
+            .with_glyph(if self.stopwatch_running {
+                0xE769
+            } else {
+                0xE768
+            }),
+            FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
         ]));
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Stopwatch(TimerMood::from_stopwatch(
@@ -1646,12 +1640,12 @@ impl WidgetRuntime {
                     tone: BarTone::Accent,
                 },
                 FlyoutBlock::ButtonBar(vec![
-                    (5, loc::t_fmt("CountdownMinutesShort", &["5"]), mins == 5),
-                    (10, loc::t_fmt("CountdownMinutesShort", &["10"]), mins == 10),
+                    FlyoutButton::new(5, loc::t_fmt("CountdownMinutesShort", &["5"]), mins == 5),
+                    FlyoutButton::new(10, loc::t_fmt("CountdownMinutesShort", &["10"]), mins == 10),
                 ]),
                 FlyoutBlock::ButtonBar(vec![
-                    (15, loc::t_fmt("CountdownMinutesShort", &["15"]), mins == 15),
-                    (30, loc::t_fmt("CountdownMinutesShort", &["30"]), mins == 30),
+                    FlyoutButton::new(15, loc::t_fmt("CountdownMinutesShort", &["15"]), mins == 15),
+                    FlyoutButton::new(30, loc::t_fmt("CountdownMinutesShort", &["30"]), mins == 30),
                 ]),
                 // `TimedWidgetPanel` custom duration (C2 TextInput, validated 1-1440 minutes).
                 FlyoutBlock::TextInput {
@@ -1665,7 +1659,7 @@ impl WidgetRuntime {
                 },
                 FlyoutBlock::Separator,
                 FlyoutBlock::ButtonBar(vec![
-                    (
+                    FlyoutButton::new(
                         1,
                         if self.countdown_running {
                             loc::t("TimedWidgetPause")
@@ -1673,8 +1667,13 @@ impl WidgetRuntime {
                             loc::t("TimedWidgetStart")
                         },
                         true,
-                    ),
-                    (2, loc::t("Reset"), false),
+                    )
+                    .with_glyph(if self.countdown_running {
+                        0xE769
+                    } else {
+                        0xE768
+                    }),
+                    FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
                 ]),
             ],
         }
@@ -1817,8 +1816,8 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
             // The window refreshes itself while open, so no Refresh button.
-            (1, loc::t("TaskManager"), false),
-            (2, loc::t("ResourceMonitor"), false),
+            FlyoutButton::new(1, loc::t("TaskManager"), false).with_glyph(0xE9D9),
+            FlyoutButton::new(2, loc::t("ResourceMonitor"), false).with_glyph(0xE9D2),
         ]));
         FlyoutSpec {
             atmosphere: None,
@@ -2036,17 +2035,17 @@ impl WidgetRuntime {
             listen_only,
         )]));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (1, loc::t("WirelessBatteryRefresh"), false),
-            (2, loc::t("WirelessBatteryHideDevice"), false),
-            (3, loc::t("WirelessBatteryRestoreIgnored"), false),
+            FlyoutButton::new(1, loc::t("WirelessBatteryRefresh"), false).with_glyph(0xE72C),
+            FlyoutButton::new(2, loc::t("WirelessBatteryHideDevice"), false),
+            FlyoutButton::new(3, loc::t("WirelessBatteryRestoreIgnored"), false),
         ]));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (
+            FlyoutButton::new(
                 4,
                 format!("{} ({interval}s)", loc::t("WirelessBatteryIntervalButton")),
                 false,
             ),
-            (
+            FlyoutButton::new(
                 5,
                 format!(
                     "{} ({})",
@@ -2057,8 +2056,8 @@ impl WidgetRuntime {
             ),
         ]));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (6, loc::t("WirelessBatteryCopyDiagnostics"), false),
-            (8, loc::t("QuickBluetoothSettings"), true),
+            FlyoutButton::new(6, loc::t("WirelessBatteryCopyDiagnostics"), false),
+            FlyoutButton::new(8, loc::t("QuickBluetoothSettings"), true).with_glyph(0xE702),
         ]));
         let bt_percents: Vec<u32> = devices
             .iter()
@@ -2225,13 +2224,13 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::Separator);
         if configured {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (1, loc::t("AiUsageRefresh"), true),
-                (2, loc::t("AiUsageOpenDashboard"), false),
+                FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
+                FlyoutButton::new(2, loc::t("AiUsageOpenDashboard"), false).with_glyph(0xE8A7),
             ]));
         } else {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (3, loc::t("Settings"), true),
-                (2, loc::t("AiUsageOpenDashboard"), false),
+                FlyoutButton::new(3, loc::t("Settings"), true).with_glyph(0xE713),
+                FlyoutButton::new(2, loc::t("AiUsageOpenDashboard"), false).with_glyph(0xE8A7),
             ]));
         }
 
@@ -2308,7 +2307,9 @@ impl WidgetRuntime {
             });
         }
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(1, loc::t("Settings"), false)]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("Settings"), false).with_glyph(0xE713),
+        ]));
         FlyoutSpec {
             atmosphere,
             title: String::new(),
@@ -2334,15 +2335,13 @@ impl WidgetRuntime {
 
         if supported_count >= 2 {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (1, loc::t("BrightnessLinkAll"), unison),
-                (2, loc::t("AiUsageRefresh"), false),
+                FlyoutButton::new(1, loc::t("BrightnessLinkAll"), unison),
+                FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
             ]));
         } else {
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
-                2,
-                loc::t("AiUsageRefresh"),
-                false,
-            )]));
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+            ]));
         }
 
         if !snap.initialized && snap.loading {
@@ -2377,7 +2376,7 @@ impl WidgetRuntime {
         }
 
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
             3,
             loc::t("DisplayOpenSettings"),
             false,
@@ -2495,11 +2494,10 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::Separator);
         blocks.append(&mut self.net_apps_blocks(is_dark));
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
-            NETWORK_SETTINGS_ID,
-            loc::t("NetworkSettings"),
-            false,
-        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(NETWORK_SETTINGS_ID, loc::t("NetworkSettings"), false)
+                .with_glyph(0xE701),
+        ]));
         FlyoutSpec {
             atmosphere: None,
             title: loc::t("NetworkUsageTitle"),

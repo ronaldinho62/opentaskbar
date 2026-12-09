@@ -1193,7 +1193,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let h = s(34.0);
                 let gap = s(6.0);
                 let bw = button_bar_item_width(content_w, buttons.len(), gap);
-                for (i, (id, _, _)) in buttons.iter().enumerate() {
+                for (i, FlyoutButton { id, .. }) in buttons.iter().enumerate() {
                     let left = pad + (i as i32) * (bw + gap);
                     targets.push(HitTarget::click(*id, rect_i32(left, y, left + bw, y + h)));
                 }
@@ -1434,7 +1434,7 @@ mod height_parity_tests {
                 close_id: Some(13),
             },
             // A non-trailing ButtonBar keeps its inter-block gap.
-            FlyoutBlock::ButtonBar(vec![(14, "ok".to_owned(), true)]),
+            FlyoutBlock::ButtonBar(vec![FlyoutButton::new(14, "ok".to_owned(), true)]),
             FlyoutBlock::SeekSlider {
                 id: 15,
                 label: "seek".to_owned(),

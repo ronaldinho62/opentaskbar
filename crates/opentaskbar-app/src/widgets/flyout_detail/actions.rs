@@ -5,6 +5,7 @@
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
 )]
+use crate::ui::flyout::FlyoutButton;
 use crate::widgets::*;
 use opentaskbar_platform::quick_network;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,8 +394,8 @@ impl WidgetRuntime {
                             max: 0.0,
                         });
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            (303, loc::t("QuickWiFiConnect"), true),
-                            (304, loc::t("Cancel"), false),
+                            FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true),
+                            FlyoutButton::new(304, loc::t("Cancel"), false).with_glyph(0xE711),
                         ]));
                     }
                 }
@@ -420,11 +421,14 @@ impl WidgetRuntime {
         let buttons = if location_button {
             // One full-width action: the location page is the actual blocker, and
             // two half-width buttons truncate even short localizations.
-            vec![(301, loc::t("QuickOpenLocationSettings"), true)]
+            vec![
+                FlyoutButton::new(301, loc::t("QuickOpenLocationSettings"), true)
+                    .with_glyph(0xE707),
+            ]
         } else if wifi_focus {
-            vec![(300, loc::t("NetworkSettings"), false)]
+            vec![FlyoutButton::new(300, loc::t("NetworkSettings"), false).with_glyph(0xE701)]
         } else {
-            vec![(302, loc::t("QuickBluetoothSettings"), false)]
+            vec![FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), false).with_glyph(0xE702)]
         };
         blocks.push(FlyoutBlock::Spacer(10.0));
         blocks.push(FlyoutBlock::ButtonBar(buttons));
@@ -2947,7 +2951,7 @@ impl WidgetRuntime {
                     blocks.push(FlyoutBlock::Note(loc::t("StorageNoFixedDrives")));
                 }
                 blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::ButtonBar(vec![(
+                blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                     1,
                     loc::t("OpenFileExplorer"),
                     false,
@@ -3360,14 +3364,15 @@ impl WidgetRuntime {
                     );
                     spec.blocks.push(FlyoutBlock::Separator);
                     spec.blocks.push(FlyoutBlock::ButtonBar(vec![
-                        (6, lyrics_label, lyrics_on),
-                        (5, loc::t("MediaSwitchSource"), false),
+                        FlyoutButton::new(6, lyrics_label, lyrics_on),
+                        FlyoutButton::new(5, loc::t("MediaSwitchSource"), false).with_glyph(0xE8AB),
                     ]));
-                    spec.blocks.push(FlyoutBlock::ButtonBar(vec![(
-                        4,
-                        loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]),
-                        false,
-                    )]));
+                    spec.blocks
+                        .push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+                            4,
+                            loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]),
+                            false,
+                        )]));
                     spec
                 };
                 let init = build(self, settings);

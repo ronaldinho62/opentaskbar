@@ -7,7 +7,7 @@ fn action_ids(blocks: &[FlyoutBlock]) -> Vec<u32> {
         .iter()
         .flat_map(|block| match block {
             FlyoutBlock::GlyphActionRow { id, .. } => vec![*id],
-            FlyoutBlock::ButtonBar(buttons) => buttons.iter().map(|button| button.0).collect(),
+            FlyoutBlock::ButtonBar(buttons) => buttons.iter().map(|button| button.id).collect(),
             _ => Vec::new(),
         })
         .collect()

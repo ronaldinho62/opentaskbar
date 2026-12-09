@@ -14,6 +14,7 @@ use super::{
     },
     widget_name,
 };
+use crate::ui::flyout::FlyoutButton;
 
 const POLL_INTERVAL: Duration = Duration::from_mins(5);
 const MAX_CACHE_AGE: Duration = Duration::from_mins(30);
@@ -636,7 +637,7 @@ pub(crate) fn build_flyout_from_view(
             && telemetry::is_safe_https_url(&link.url)
         {
             primary_url = Some(link.url.clone());
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 ACTION_JOIN_PRIMARY,
                 join_button_label(link),
                 true,
@@ -681,7 +682,7 @@ pub(crate) fn build_flyout_from_view(
 
     if !configured {
         blocks.push(FlyoutBlock::Note(loc::t("CalendarSetupGuide")));
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
             ACTION_OPEN_SETTINGS,
             loc::t("CalendarConfigureButton"),
             true,
@@ -692,8 +693,8 @@ pub(crate) fn build_flyout_from_view(
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (ACTION_REFRESH, loc::t("AiUsageRefresh"), false),
-            (ACTION_OPEN_SETTINGS, loc::t("Settings"), false),
+            FlyoutButton::new(ACTION_REFRESH, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+            FlyoutButton::new(ACTION_OPEN_SETTINGS, loc::t("Settings"), false).with_glyph(0xE713),
         ]));
     }
 

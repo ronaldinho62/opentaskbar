@@ -3161,7 +3161,10 @@ impl FlyoutState<'_> {
                         let gap = s(6.0);
                         let bw = button_bar_item_width(content_w, buttons.len(), gap);
                         let bwf = bw as f32;
-                        for (i, (id, label, primary)) in buttons.iter().enumerate() {
+                        for (i, button) in buttons.iter().enumerate() {
+                            let FlyoutButton {
+                                id, label, primary, ..
+                            } = button;
                             let left = (pad + (i as i32) * (bw + gap)) as f32;
                             let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
                             // A label starting with U+E000 is a brand page tab (YT Studio's
@@ -3276,9 +3279,10 @@ impl FlyoutState<'_> {
                                 bd,
                                 border_w,
                             );
-                            // Known actions (Refresh, Settings, ...) get a small Fluent icon
-                            // before the centred text.
-                            if let Some(glyph) = button_bar_glyph(label) {
+                            // A button with a glyph draws it as a small icon before the text.
+                            if let Some(glyph) =
+                                button.glyph.and_then(|g| char::from_u32(u32::from(g)))
+                            {
                                 let text = label.as_str();
                                 let icon_w = sf(14.0);
                                 let gap_w = sf(6.0);
@@ -4440,59 +4444,4 @@ fn draw_header_motif_with_progress(
         target.SetTransform(&previous);
         motif
     }
-}
-
-/// Fluent icon of a flyout button, looked up by its localized label.
-fn button_bar_glyph(label: &str) -> Option<char> {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    const ICONS: &[(&str, char)] = &[
-        ("AiUsageRefresh", '\u{E72C}'),
-        ("LocalWidgetRetry", '\u{E72C}'),
-        ("WirelessBatteryRefresh", '\u{E72C}'),
-        ("Settings", '\u{E713}'),
-        ("FinanceConfigure", '\u{E713}'),
-        ("Cancel", '\u{E711}'),
-        ("AiUsageOpenDashboard", '\u{E8A7}'),
-        ("GitStatusOpenRepository", '\u{E8A7}'),
-        ("GitHubActivityOpenRepository", '\u{E8A7}'),
-        ("Reset", '\u{E777}'),
-        ("FocusReset", '\u{E777}'),
-        ("FocusSkip", '\u{E893}'),
-        ("QuickNotesDiscard", '\u{E74D}'),
-        ("FileDropClear", '\u{E74D}'),
-        ("ClipboardClear", '\u{E74D}'),
-        ("QuickBluetoothSettings", '\u{E702}'),
-        ("NetworkSettings", '\u{E701}'),
-        ("PrivacyGuardMicSettings", '\u{E720}'),
-        ("PrivacyGuardCamSettings", '\u{E722}'),
-        ("PrayerChooseCity", '\u{E707}'),
-        ("QuickOpenLocationSettings", '\u{E707}'),
-        ("GoToToday", '\u{E8D1}'),
-        ("EmailOpenInbox", '\u{E715}'),
-        ("StopwatchLap", '\u{E916}'),
-        ("TimedWidgetPause", '\u{E769}'),
-        ("MediaSwitchSource", '\u{E8AB}'),
-        ("EyedropperCopyHex", '\u{E8C8}'),
-        ("EyedropperCopyRgb", '\u{E8C8}'),
-        ("TaskManager", '\u{E9D9}'),
-        ("ResourceMonitor", '\u{E9D2}'),
-        ("WindowsTray", '\u{E712}'),
-        ("YtStudioOpen", '\u{E714}'),
-    ];
-    thread_local! {
-        static TABLE: RefCell<(String, HashMap<String, char>)> = RefCell::default();
-    }
-    TABLE.with(|table| {
-        let mut table = table.borrow_mut();
-        let lang = opentaskbar_core::i18n::language();
-        if table.0 != lang || table.1.is_empty() {
-            table.1 = ICONS
-                .iter()
-                .map(|(key, glyph)| (opentaskbar_core::i18n::t(key), *glyph))
-                .collect();
-            lang.clone_into(&mut table.0);
-        }
-        table.1.get(label).copied()
-    })
 }

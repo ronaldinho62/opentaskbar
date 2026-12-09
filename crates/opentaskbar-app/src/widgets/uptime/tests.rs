@@ -149,16 +149,8 @@ fn flyout_wires_the_mood_atmosphere_rows_and_buttons() {
     else {
         panic!("button bar");
     };
-    assert!(
-        buttons
-            .iter()
-            .any(|(_, label, _)| label == &loc::t("UptimeCheckNow"))
-    );
-    assert!(
-        buttons
-            .iter()
-            .any(|(_, label, _)| label == &loc::t("Settings"))
-    );
+    assert!(buttons.iter().any(|b| b.label == *loc::t("UptimeCheckNow")));
+    assert!(buttons.iter().any(|b| b.label == *loc::t("Settings")));
 }
 
 #[test]
@@ -173,9 +165,9 @@ fn idle_flyout_shows_the_configuration_hint() {
     ));
     // Without endpoints there is no "Check now" button.
     let has_check_now = spec.blocks.iter().any(|block| match block {
-        FlyoutBlock::ButtonBar(buttons) => buttons
-            .iter()
-            .any(|(_, label, _)| label == &loc::t("UptimeCheckNow")),
+        FlyoutBlock::ButtonBar(buttons) => {
+            buttons.iter().any(|b| b.label == *loc::t("UptimeCheckNow"))
+        }
         _ => false,
     });
     assert!(!has_check_now);

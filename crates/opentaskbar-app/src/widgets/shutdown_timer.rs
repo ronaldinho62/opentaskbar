@@ -12,6 +12,7 @@ use opentaskbar_core::{i18n as loc, log};
 use super::format::time_of_day_text;
 use crate::design;
 use crate::ui::flyout::FlyoutBlock;
+use crate::ui::flyout::FlyoutButton;
 
 /// Quick Settings click ids owned by the section.
 pub const SHUTDOWN_IDS: RangeInclusive<u32> = SECTION_ID..=CANCEL_ID;
@@ -183,7 +184,7 @@ impl ShutdownTimer {
             badge: None,
         }];
         if schedule != Schedule::None {
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 CANCEL_ID,
                 loc::t("ShutdownCancel"),
                 false,
@@ -203,7 +204,7 @@ impl ShutdownTimer {
                 "ShutdownIn",
                 &[&duration_text(seconds_until(now_seconds, minute))],
             )));
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 SCHEDULE_ID,
                 loc::t("ShutdownStart"),
                 true,

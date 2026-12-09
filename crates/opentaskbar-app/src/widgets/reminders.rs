@@ -17,6 +17,7 @@ use super::local_store::{self, JsonDocument, JsonFile};
 use super::telemetry;
 use crate::design;
 use crate::ui::flyout::FlyoutBlock;
+use crate::ui::flyout::FlyoutButton;
 
 const FILE_NAME: &str = "reminders.json";
 const FORMAT_VERSION: u64 = 1;
@@ -570,7 +571,7 @@ impl ReminderPanel {
             });
         }
         match &self.mode {
-            Mode::Viewing => blocks.push(FlyoutBlock::ButtonBar(vec![(
+            Mode::Viewing => blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 CREATE_ID,
                 loc::t("ReminderCreate"),
                 true,
@@ -595,13 +596,13 @@ impl ReminderPanel {
                     max: 0.0,
                 });
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    (SAVE_ID, loc::t("ReminderSave"), true),
-                    (CANCEL_ID, loc::t("Cancel"), false),
+                    FlyoutButton::new(SAVE_ID, loc::t("ReminderSave"), true),
+                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
                 ]));
             }
             Mode::ConfirmDelete(_) => blocks.push(FlyoutBlock::ButtonBar(vec![
-                (DELETE_ID, loc::t("ReminderDelete"), true),
-                (CANCEL_ID, loc::t("Cancel"), false),
+                FlyoutButton::new(DELETE_ID, loc::t("ReminderDelete"), true),
+                FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
             ])),
         }
         let notice = match self.notice {

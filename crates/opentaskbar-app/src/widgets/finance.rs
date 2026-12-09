@@ -7,6 +7,7 @@ use opentaskbar_core::settings::DockSettings;
 use crate::design::{self, Rgb, brand_paths};
 use crate::dock::dynamic_island::{FinanceMomentum, SurfaceAtmosphere};
 use crate::platform::pins;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 use crate::widgets::telemetry::{
     self, FINANCE_DAILY_SERIES_DAYS, FinanceError, FinanceProviderSnapshot, FinanceWidget,
@@ -684,9 +685,13 @@ fn build_total_revenue_flyout(summary: &TotalRevenueSummary, is_dark: bool) -> F
             .push(FlyoutBlock::Note(loc::t("FinanceNoProvidersConnected")));
     }
 
-    let mut buttons = vec![(2, loc::t("FinanceConfigure"), !configured)];
+    let mut buttons =
+        vec![FlyoutButton::new(2, loc::t("FinanceConfigure"), !configured).with_glyph(0xE713)];
     if configured {
-        buttons.insert(0, (1, loc::t("AiUsageRefresh"), true));
+        buttons.insert(
+            0,
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
+        );
     }
     spec.blocks.push(FlyoutBlock::Separator);
     spec.blocks.push(FlyoutBlock::ButtonBar(buttons));
@@ -752,11 +757,14 @@ fn build_provider_flyout(
             .extend(daily_breakdown_rows(&m.daily_14d, currency));
     }
     let mut buttons = vec![
-        (2, loc::t("AiUsageOpenDashboard"), false),
-        (3, loc::t("FinanceConfigure"), !configured),
+        FlyoutButton::new(2, loc::t("AiUsageOpenDashboard"), false).with_glyph(0xE8A7),
+        FlyoutButton::new(3, loc::t("FinanceConfigure"), !configured).with_glyph(0xE713),
     ];
     if configured {
-        buttons.insert(0, (1, loc::t("AiUsageRefresh"), true));
+        buttons.insert(
+            0,
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
+        );
     } else {
         buttons.swap(0, 1);
     }

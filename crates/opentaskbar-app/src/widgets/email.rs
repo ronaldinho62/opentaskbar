@@ -1,3 +1,4 @@
+use crate::ui::flyout::FlyoutButton;
 use crate::widgets::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,11 +121,15 @@ impl WidgetRuntime {
         }
         let mut actions = Vec::new();
         if settings.email_client_id().is_empty() {
-            actions.push((1, loc::t("EmailConfigureClientId"), false));
+            actions.push(FlyoutButton::new(
+                1,
+                loc::t("EmailConfigureClientId"),
+                false,
+            ));
         } else {
-            actions.push((1, loc::t("EmailOpenInbox"), false));
+            actions.push(FlyoutButton::new(1, loc::t("EmailOpenInbox"), false).with_glyph(0xE715));
         }
-        actions.push((2, loc::t("AiUsageRefresh"), false));
+        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
         blocks.push(FlyoutBlock::ButtonBar(actions));
         FlyoutSpec {
             atmosphere: None,

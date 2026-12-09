@@ -1,4 +1,5 @@
 use crate::dock::*;
+use crate::ui::flyout::FlyoutButton;
 
 #[derive(Eq, PartialEq)]
 pub struct HeapStackEntry {
@@ -352,7 +353,7 @@ pub fn build_stack_flyout_spec(
         }
     }
     blocks.push(FlyoutBlock::Separator);
-    blocks.push(FlyoutBlock::ButtonBar(vec![(
+    blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
         STACK_FLYOUT_OPEN_FOLDER_ID,
         loc::t("OpenFolderInExplorer"),
         false,

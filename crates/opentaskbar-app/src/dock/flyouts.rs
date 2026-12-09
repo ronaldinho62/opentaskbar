@@ -10,6 +10,7 @@
 )]
 use crate::design::spatial_glass::GlassRect;
 use crate::dock::*;
+use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
 
 fn position_shell_bubble(
@@ -1836,7 +1837,7 @@ impl DockState {
             });
         }
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![(
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
             1,
             loc::t("WidgetRemove").to_owned(),
             false,

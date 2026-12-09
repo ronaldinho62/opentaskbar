@@ -15,6 +15,7 @@ use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
 use crate::design;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
 /// `FocusWidget.Phase`.
@@ -375,26 +376,26 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
             },
             FlyoutBlock::Separator,
             FlyoutBlock::ButtonBar(vec![
-                (
+                FlyoutButton::new(
                     15,
                     loc::t_fmt("MinutesShort", &["15"]),
                     session.focus_minutes == 15,
                 ),
-                (
+                FlyoutButton::new(
                     25,
                     loc::t_fmt("MinutesShort", &["25"]),
                     session.focus_minutes == 25,
                 ),
-                (
+                FlyoutButton::new(
                     50,
                     loc::t_fmt("MinutesShort", &["50"]),
                     session.focus_minutes == 50,
                 ),
             ]),
             FlyoutBlock::ButtonBar(vec![
-                (4, loc::t("FocusSkip"), false),
-                (2, loc::t("FocusReset"), false),
-                (
+                FlyoutButton::new(4, loc::t("FocusSkip"), false).with_glyph(0xE893),
+                FlyoutButton::new(2, loc::t("FocusReset"), false).with_glyph(0xE777),
+                FlyoutButton::new(
                     1,
                     loc::t(if session.running {
                         "FocusPause"

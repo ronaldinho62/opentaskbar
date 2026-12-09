@@ -1,3 +1,4 @@
+use crate::ui::flyout::FlyoutButton;
 use crate::widgets::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,9 +151,11 @@ impl WidgetRuntime {
         }
         let mut actions = Vec::new();
         if !settings.git_status_repo_path().is_empty() {
-            actions.push((1, loc::t("GitStatusOpenRepository"), false));
+            actions.push(
+                FlyoutButton::new(1, loc::t("GitStatusOpenRepository"), false).with_glyph(0xE8A7),
+            );
         }
-        actions.push((2, loc::t("AiUsageRefresh"), false));
+        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
         blocks.push(FlyoutBlock::ButtonBar(actions));
         FlyoutSpec {
             atmosphere: None,

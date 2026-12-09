@@ -429,7 +429,7 @@ fn spec_timer_is_running(spec: &FlyoutSpec) -> bool {
     let pause_label = loc::t("TimedWidgetPause");
     spec.blocks.iter().any(|block| {
         matches!(block, FlyoutBlock::ButtonBar(buttons)
-            if buttons.iter().any(|(_, label, _)| *label == pause_label))
+            if buttons.iter().any(|FlyoutButton { label, .. }| *label == pause_label))
     })
 }
 
@@ -619,6 +619,35 @@ pub struct SparkCard {
     pub accent: Rgb,
 }
 
+/// One button of a [`FlyoutBlock::ButtonBar`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlyoutButton {
+    pub id: u32,
+    pub label: String,
+    /// Drawn in the filled, selected style.
+    pub primary: bool,
+    /// Segoe Fluent Icons code point drawn before the label.
+    pub glyph: Option<u16>,
+}
+
+impl FlyoutButton {
+    #[must_use]
+    pub fn new(id: u32, label: impl Into<String>, primary: bool) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            primary,
+            glyph: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_glyph(mut self, glyph: u16) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlyoutBlock {
     /// Prominent hero metric (Clock 28px, Focus 44px, Weather 24px) with optional right metadata.
@@ -804,8 +833,8 @@ pub enum FlyoutBlock {
         stop_id: Option<u32>,
         close_id: Option<u32>,
     },
-    /// Horizontal button row: `(id, label, primary_selected_style)`.
-    ButtonBar(Vec<(u32, String, bool)>),
+    /// Horizontal row of buttons, each with an optional leading icon.
+    ButtonBar(Vec<FlyoutButton>),
     /// Centered round icon buttons, like a music player's transport row:
     /// `(id, Segoe Fluent glyph, primary)`. A primary button is a larger filled circle.
     TransportBar(Vec<(u32, u16, bool)>),
@@ -925,7 +954,10 @@ mod live_tick_tests {
                     large: true,
                     right_meta: None,
                 },
-                FlyoutBlock::ButtonBar(vec![(1, action, true), (2, "Reset".to_owned(), false)]),
+                FlyoutBlock::ButtonBar(vec![
+                    FlyoutButton::new(1, action, true),
+                    FlyoutButton::new(2, "Reset".to_owned(), false),
+                ]),
             ],
         }
     }
@@ -977,8 +1009,8 @@ mod live_tick_tests {
                     right_meta: None,
                 },
                 FlyoutBlock::ButtonBar(vec![
-                    (1, loc::t("TimedWidgetPause"), true),
-                    (2, "Reset".to_owned(), false),
+                    FlyoutButton::new(1, loc::t("TimedWidgetPause"), true).with_glyph(0xE769),
+                    FlyoutButton::new(2, "Reset".to_owned(), false),
                 ]),
             ],
         };

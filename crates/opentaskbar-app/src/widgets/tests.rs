@@ -1655,7 +1655,7 @@ fn calendar_chip_and_flyout_reflect_mood_atmosphere_and_meeting_join_action() {
     assert!(spec.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::ButtonBar(buttons)
-            if buttons.iter().any(|(id, label, primary)| *id == super::calendar::ACTION_JOIN_PRIMARY && *primary && label.contains("Google Meet"))
+            if buttons.iter().any(|crate::ui::flyout::FlyoutButton { id, label, primary, .. }| *id == super::calendar::ACTION_JOIN_PRIMARY && *primary && label.contains("Google Meet"))
     )));
 }
 
@@ -1977,7 +1977,7 @@ fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
     ));
     assert!(matches!(
         &btc_spec.blocks[1],
-        FlyoutBlock::ButtonBar(btns) if btns.len() == 5 && btns[0].2 && !btns[1].2
+        FlyoutBlock::ButtonBar(btns) if btns.len() == 5 && btns[0].primary && !btns[1].primary
     ));
     assert!(matches!(
         &btc_spec.blocks[2],
@@ -3000,13 +3000,16 @@ fn analytics_flyouts_attach_brand_headers_and_structured_blocks() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{id} must end with an action bar"));
-        assert!(footer.iter().any(|(action, _, _)| *action == 2));
+        assert!(footer.iter().any(|button| button.id == 2));
         let primary = if telemetry::analytics_has_api_key(id) {
             (1, loc::t("AiUsageRefresh"), true)
         } else {
             (3, loc::t("Settings"), true)
         };
-        assert_eq!(footer.first(), Some(&primary));
+        assert_eq!(
+            footer.first().map(|b| (b.id, b.label.clone(), b.primary)),
+            Some(primary)
+        );
     }
 
     // Without cached traffic the calm wash stays attached and the status reads Idle.
@@ -3067,7 +3070,7 @@ fn privacy_chip_flyout_and_island_reflect_all_three_studio_moods_and_no_mic() {
     );
     assert!(muted_flyout.blocks.iter().any(|b| matches!(
         b,
-        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|(id, _, primary)| *id == 1 && *primary)
+        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|b| b.id == 1 && b.primary)
     )));
     assert!(muted_flyout.blocks.iter().any(|b| matches!(
         b,
@@ -3119,7 +3122,7 @@ fn privacy_chip_flyout_and_island_reflect_all_three_studio_moods_and_no_mic() {
     );
     assert!(!no_mic_flyout.blocks.iter().any(|b| matches!(
         b,
-        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|(id, _, _)| *id == 1)
+        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|b| b.id == 1)
     )));
 
     // 4. Disabling the widget releases cached privacy state cleanly

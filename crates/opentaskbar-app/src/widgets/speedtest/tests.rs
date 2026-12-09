@@ -89,7 +89,7 @@ fn panicked_worker_marks_the_state_failed() {
 /// The action bar comes last.
 fn status_action(blocks: &[FlyoutBlock]) -> Option<u32> {
     blocks.iter().rev().find_map(|b| match b {
-        FlyoutBlock::ButtonBar(buttons) => buttons.first().map(|button| button.0),
+        FlyoutBlock::ButtonBar(buttons) => buttons.first().map(|button| button.id),
         _ => None,
     })
 }

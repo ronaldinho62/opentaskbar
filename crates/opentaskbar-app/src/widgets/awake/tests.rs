@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::flyout::FlyoutButton;
 
 fn settings(minutes: u32, keep_display: bool) -> DockSettings {
     DockSettings {
@@ -169,13 +170,13 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
                 FlyoutBlock::ButtonBar(buttons)
                     if buttons
                         .iter()
-                        .any(|(id, ..)| *id >= AWAKE_ACTION_PRESET_BASE) =>
+                        .any(|FlyoutButton { id, .. }| *id >= AWAKE_ACTION_PRESET_BASE) =>
                 {
                     Some(
                         buttons
                             .iter()
-                            .filter(|(_, _, on)| *on)
-                            .filter_map(|(id, ..)| preset_for_action(*id))
+                            .filter(|button| button.primary)
+                            .filter_map(|FlyoutButton { id, .. }| preset_for_action(*id))
                             .collect::<Vec<_>>(),
                     )
                 }
@@ -187,7 +188,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
     let has_extend = |spec: &FlyoutSpec| {
         spec.blocks.iter().any(|block| {
             matches!(block, FlyoutBlock::ButtonBar(buttons)
-                if buttons.iter().any(|(id, ..)| *id == AWAKE_ACTION_EXTEND))
+                if buttons.iter().any(|FlyoutButton { id, .. }| *id == AWAKE_ACTION_EXTEND))
         })
     };
 

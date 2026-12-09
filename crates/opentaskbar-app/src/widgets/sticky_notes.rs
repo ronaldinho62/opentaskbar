@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::local_store::{self, JsonDocument, JsonFile};
 use crate::design;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
 
 pub const WIDGET_ID: &str = "stickynotes";
@@ -572,7 +573,7 @@ impl NotesPanel {
                     });
                 }
                 blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::ButtonBar(vec![(
+                blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                     NEW_ID,
                     loc::t("StickyNoteNew"),
                     true,
@@ -622,10 +623,18 @@ impl NotesPanel {
                     min: 0.0,
                     max: 0.0,
                 });
-                let mut buttons = vec![(DONE_ID, loc::t("StickyNoteDone"), true)];
+                let mut buttons = vec![FlyoutButton::new(DONE_ID, loc::t("StickyNoteDone"), true)];
                 if note.is_some() {
-                    buttons.push((RENAME_ID, loc::t("StickyNoteRename"), false));
-                    buttons.push((DELETE_ID, loc::t("StickyNoteDelete"), false));
+                    buttons.push(FlyoutButton::new(
+                        RENAME_ID,
+                        loc::t("StickyNoteRename"),
+                        false,
+                    ));
+                    buttons.push(FlyoutButton::new(
+                        DELETE_ID,
+                        loc::t("StickyNoteDelete"),
+                        false,
+                    ));
                 }
                 blocks.push(FlyoutBlock::ButtonBar(buttons));
             }

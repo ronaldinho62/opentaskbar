@@ -7,6 +7,7 @@
 use opentaskbar_core::i18n as loc;
 
 use crate::dock::dynamic_island::SurfaceAtmosphere;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
 use crate::widgets::telemetry::{
     UPTIME_DEGRADED_LATENCY_MS, UptimeEndpoint, UptimeMood, UptimeSnapshot,
@@ -165,7 +166,7 @@ pub fn build_uptime_flyout(
     blocks.push(FlyoutBlock::Separator);
     let mut buttons = Vec::new();
     if !snapshot.endpoints.is_empty() {
-        buttons.push((
+        buttons.push(FlyoutButton::new(
             1,
             if snapshot.checking {
                 loc::t("UptimeChecking")
@@ -175,7 +176,7 @@ pub fn build_uptime_flyout(
             false,
         ));
     }
-    buttons.push((2, loc::t("Settings"), false));
+    buttons.push(FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713));
     blocks.push(FlyoutBlock::ButtonBar(buttons));
     blocks.push(FlyoutBlock::Note(loc::t("UptimePrivacyNote")));
     FlyoutSpec {

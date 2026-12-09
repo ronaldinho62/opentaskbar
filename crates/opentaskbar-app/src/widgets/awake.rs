@@ -13,6 +13,7 @@ use opentaskbar_platform::keep_awake::{KeepAwakeRequest, KeepAwakeScope};
 
 use crate::design::Rgb;
 use crate::dock::dynamic_island::SurfaceAtmosphere;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
 
 /// Minutes added by the flyout quick-extend action.
@@ -339,7 +340,7 @@ pub fn status_tiles(snapshot: &AwakeSnapshot) -> Vec<(String, String)> {
 pub fn build_awake_flyout(snapshot: &AwakeSnapshot, is_dark: bool) -> FlyoutSpec {
     let mood = snapshot.mood;
     let active = mood.is_active();
-    let mut primary = vec![(
+    let mut primary = vec![FlyoutButton::new(
         AWAKE_ACTION_TOGGLE,
         loc::t(if active {
             "AwakeTurnOff"
@@ -349,7 +350,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, is_dark: bool) -> FlyoutSpec
         true,
     )];
     if mood == CaffeineMood::ActiveTimed {
-        primary.push((
+        primary.push(FlyoutButton::new(
             AWAKE_ACTION_EXTEND,
             loc::t_fmt("AwakeExtend", &[&AWAKE_EXTEND_MINUTES.to_string()]),
             false,
@@ -360,7 +361,9 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, is_dark: bool) -> FlyoutSpec
     let presets = AWAKE_DURATION_PRESETS
         .iter()
         .zip(AWAKE_ACTION_PRESET_BASE..)
-        .map(|(&minutes, id)| (id, duration_label(u64::from(minutes)), minutes == selected))
+        .map(|(&minutes, id)| {
+            FlyoutButton::new(id, duration_label(u64::from(minutes)), minutes == selected)
+        })
         .collect();
     FlyoutSpec {
         atmosphere: Some(SurfaceAtmosphere::Caffeine(mood)),

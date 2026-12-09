@@ -15,6 +15,7 @@ use opentaskbar_core::i18n as loc;
 
 use crate::design::Rgb;
 use crate::dock::dynamic_island::SurfaceAtmosphere;
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
 use crate::widgets::color_math::{self, PICKED_COLORS_MAX};
 
@@ -153,9 +154,9 @@ pub fn build_colorpicker_flyout(colors: &VecDeque<Rgb>, is_dark: bool) -> Flyout
         }
     }
     blocks.push(FlyoutBlock::ButtonBar(vec![
-        (1, loc::t("EyedropperPick"), true),
-        (2, loc::t("EyedropperCopyHex"), false),
-        (3, loc::t("EyedropperCopyRgb"), false),
+        FlyoutButton::new(1, loc::t("EyedropperPick"), true),
+        FlyoutButton::new(2, loc::t("EyedropperCopyHex"), false).with_glyph(0xE8C8),
+        FlyoutButton::new(3, loc::t("EyedropperCopyRgb"), false).with_glyph(0xE8C8),
     ]));
     if colors.len() > 1 {
         blocks.push(FlyoutBlock::Separator);

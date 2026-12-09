@@ -91,9 +91,9 @@ fn flyout_lights_up_in_the_exact_picked_color() {
     let FlyoutBlock::ButtonBar(buttons) = &spec.blocks[1] else {
         panic!("second block must be the action button bar");
     };
-    assert_eq!(buttons[0].1, loc::t("EyedropperPick"));
-    assert_eq!(buttons[1].1, loc::t("EyedropperCopyHex"));
-    assert_eq!(buttons[2].1, loc::t("EyedropperCopyRgb"));
+    assert_eq!(buttons[0].label, loc::t("EyedropperPick"));
+    assert_eq!(buttons[1].label, loc::t("EyedropperCopyHex"));
+    assert_eq!(buttons[2].label, loc::t("EyedropperCopyRgb"));
     // The second-newest pick renders as a clickable recent swatch row.
     let recent: Vec<_> = spec
         .blocks

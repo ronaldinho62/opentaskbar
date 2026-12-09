@@ -7,6 +7,7 @@ use opentaskbar_core::local_widget_data::{
     TodoTask, load_from, save_to,
 };
 
+use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
 
 pub(crate) const NOTE_NEW_ID: u32 = 1;
@@ -200,7 +201,7 @@ pub(crate) fn quick_notes_spec(
         subtitle: Some(count_label),
         right_value: None,
     }];
-    blocks.push(FlyoutBlock::ButtonBar(vec![(
+    blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
         NOTE_NEW_ID,
         loc::t("QuickNotesNew"),
         true,
@@ -229,8 +230,10 @@ pub(crate) fn quick_notes_spec(
         if view.confirm_discard {
             blocks.push(FlyoutBlock::Note(loc::t("QuickNotesDiscardConfirm")));
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (NOTE_CONFIRM_DISCARD_ID, loc::t("QuickNotesDiscard"), true),
-                (NOTE_CANCEL_DISCARD_ID, loc::t("Cancel"), false),
+                FlyoutButton::new(NOTE_CONFIRM_DISCARD_ID, loc::t("QuickNotesDiscard"), true)
+                    .with_glyph(0xE74D),
+                FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t("Cancel"), false)
+                    .with_glyph(0xE711),
             ]));
         } else if let Some(delete_id) = view.confirm_delete_id {
             if let Some(note) = notes.iter().find(|note| note.id == delete_id) {
@@ -239,19 +242,21 @@ pub(crate) fn quick_notes_spec(
                     &[&note.title],
                 )));
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    (NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true),
-                    (NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false),
+                    FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true),
+                    FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false)
+                        .with_glyph(0xE711),
                 ]));
             }
         } else if view.dirty {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
-                (NOTE_DISCARD_ID, loc::t("QuickNotesDiscard"), false),
+                FlyoutButton::new(NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
+                FlyoutButton::new(NOTE_DISCARD_ID, loc::t("QuickNotesDiscard"), false)
+                    .with_glyph(0xE74D),
             ]));
         } else if selected.is_some() {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
-                (
+                FlyoutButton::new(NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
+                FlyoutButton::new(
                     NOTE_PIN_ID,
                     loc::t(if selected.is_some_and(|note| note.pinned) {
                         "QuickNotesUnpin"
@@ -260,10 +265,10 @@ pub(crate) fn quick_notes_spec(
                     }),
                     false,
                 ),
-                (NOTE_DELETE_ID, loc::t("ThemePackDelete"), false),
+                FlyoutButton::new(NOTE_DELETE_ID, loc::t("ThemePackDelete"), false),
             ]));
         } else {
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 NOTE_SAVE_ID,
                 loc::t("AiUsageApiKeySave"),
                 true,
@@ -376,13 +381,15 @@ pub(crate) fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool
                         &[&task.title],
                     )));
                     blocks.push(FlyoutBlock::ButtonBar(vec![
-                        (TASK_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true),
-                        (TASK_CANCEL_DELETE_ID, loc::t("Cancel"), false),
+                        FlyoutButton::new(TASK_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
+                            .with_glyph(0xE74D),
+                        FlyoutButton::new(TASK_CANCEL_DELETE_ID, loc::t("Cancel"), false)
+                            .with_glyph(0xE711),
                     ]));
                 }
             } else {
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    (
+                    FlyoutButton::new(
                         TASK_COMPLETE_ID,
                         loc::t(if task.completed {
                             "TodoMarkIncomplete"
@@ -391,7 +398,7 @@ pub(crate) fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool
                         }),
                         true,
                     ),
-                    (TASK_DELETE_ID, loc::t("ThemePackDelete"), false),
+                    FlyoutButton::new(TASK_DELETE_ID, loc::t("ThemePackDelete"), false),
                 ]));
             }
         }
@@ -444,18 +451,21 @@ pub(crate) fn file_drop_spec(
         if view.confirm_clear {
             blocks.push(FlyoutBlock::Note(loc::t("FileDropClearConfirm")));
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (FILE_DROP_CONFIRM_CLEAR_ID, loc::t("FileDropClear"), true),
-                (FILE_DROP_CANCEL_CLEAR_ID, loc::t("Cancel"), false),
+                FlyoutButton::new(FILE_DROP_CONFIRM_CLEAR_ID, loc::t("FileDropClear"), true)
+                    .with_glyph(0xE74D),
+                FlyoutButton::new(FILE_DROP_CANCEL_CLEAR_ID, loc::t("Cancel"), false)
+                    .with_glyph(0xE711),
             ]));
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
+            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 FILE_DROP_OPEN_FOLDER_ID,
                 loc::t("OpenFolderInExplorer"),
                 false,
             )]));
         } else {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                (FILE_DROP_CLEAR_ID, loc::t("FileDropClear"), false),
-                (
+                FlyoutButton::new(FILE_DROP_CLEAR_ID, loc::t("FileDropClear"), false)
+                    .with_glyph(0xE74D),
+                FlyoutButton::new(
                     FILE_DROP_OPEN_FOLDER_ID,
                     loc::t("OpenFolderInExplorer"),
                     false,
@@ -596,8 +606,8 @@ pub(crate) fn clipboard_history_spec(
             "ClipboardProtectedFormatsNotice",
         )));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (CLIPBOARD_CANCEL_CLEAR_ID, loc::t("ClipboardKeepOff"), false),
-            (CLIPBOARD_ENABLE_ID, loc::t("ClipboardEnableHistory"), true),
+            FlyoutButton::new(CLIPBOARD_CANCEL_CLEAR_ID, loc::t("ClipboardKeepOff"), false),
+            FlyoutButton::new(CLIPBOARD_ENABLE_ID, loc::t("ClipboardEnableHistory"), true),
         ]));
         return FlyoutSpec {
             atmosphere: None,
@@ -610,8 +620,10 @@ pub(crate) fn clipboard_history_spec(
     if view.confirm_clear {
         blocks.push(FlyoutBlock::Note(loc::t("ClipboardClearConfirm")));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            (CLIPBOARD_CONFIRM_CLEAR_ID, loc::t("ClipboardClear"), true),
-            (CLIPBOARD_CANCEL_CLEAR_ID, loc::t("Cancel"), false),
+            FlyoutButton::new(CLIPBOARD_CONFIRM_CLEAR_ID, loc::t("ClipboardClear"), true)
+                .with_glyph(0xE74D),
+            FlyoutButton::new(CLIPBOARD_CANCEL_CLEAR_ID, loc::t("Cancel"), false)
+                .with_glyph(0xE711),
         ]));
     } else {
         blocks.push(FlyoutBlock::TextInput {
@@ -683,11 +695,10 @@ pub(crate) fn clipboard_history_spec(
         }
         if has_entries {
             blocks.push(FlyoutBlock::Separator);
-            blocks.push(FlyoutBlock::ButtonBar(vec![(
-                CLIPBOARD_CLEAR_ID,
-                loc::t("ClipboardClear"),
-                false,
-            )]));
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(CLIPBOARD_CLEAR_ID, loc::t("ClipboardClear"), false)
+                    .with_glyph(0xE74D),
+            ]));
         }
     }
     if let Some(message) = view.message_key {
@@ -1076,7 +1087,9 @@ fn failed_store_spec(title_key: &str, retry_id: u32) -> FlyoutSpec {
         width_dips: 320.0,
         blocks: vec![
             FlyoutBlock::Note(loc::t("LocalWidgetDataError")),
-            FlyoutBlock::ButtonBar(vec![(retry_id, loc::t("LocalWidgetRetry"), true)]),
+            FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(retry_id, loc::t("LocalWidgetRetry"), true).with_glyph(0xE72C),
+            ]),
         ],
     }
 }

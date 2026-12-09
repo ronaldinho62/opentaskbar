@@ -22,6 +22,7 @@ use opentaskbar_core::{i18n as loc, log};
 use crate::design;
 use crate::platform::http;
 use crate::ui::flyout::FlyoutBlock;
+use crate::ui::flyout::FlyoutButton;
 
 /// `NetSpeedWidget.StreamCount`.
 pub const STREAM_COUNT: usize = 6;
@@ -1045,7 +1046,7 @@ pub fn speedtest_blocks(
             (SPEEDTEST_RUN_AGAIN_ID, "SpeedTestRunAgain")
         }
     };
-    blocks.push(FlyoutBlock::ButtonBar(vec![(
+    blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
         action_id,
         loc::t(action_key),
         true,
