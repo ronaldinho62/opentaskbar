@@ -296,11 +296,13 @@ pub fn kandil_on(calendar: &[(i64, HijriDate)], day: i64) -> Option<ReligiousDay
         .find(|kind| kind.is_kandil())
 }
 
-/// The kandil whose holy night is under way now, in local time. Setting the
-/// `OPENTASKBAR_PREVIEW_KANDIL` environment variable shows Regaip, to preview the look.
+/// The kandil whose holy night is under way now, in local time. While a file named
+/// `preview_kandil` sits in the app data folder, Regaip is shown to preview the look.
 pub fn current_kandil() -> Option<ReligiousDayKind> {
-    static PREVIEW: OnceLock<bool> = OnceLock::new();
-    if *PREVIEW.get_or_init(|| std::env::var_os("OPENTASKBAR_PREVIEW_KANDIL").is_some()) {
+    if opentaskbar_core::paths::shared_app_data_dir()
+        .join("preview_kandil")
+        .is_file()
+    {
         return Some(ReligiousDayKind::Regaip);
     }
     cached_kandil_at(now_unix_secs() + local_utc_offset_secs())
