@@ -281,8 +281,8 @@ pub enum WidgetChipSpec {
         time: String,
         date: String,
         weekday: String,
-        /// A kandil night is under way: night-violet wash and a gold crescent.
-        holy_night: bool,
+        /// A religious special day is under way: its sky (and, on a kandil, a gold crescent).
+        special_day: Option<crate::dock::dynamic_island::SpecialDayMotif>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -364,8 +364,8 @@ pub enum WidgetChipSpec {
         city: String,
         /// Localized status line while unconfigured, fetching or failed.
         status: Option<String>,
-        /// A kandil night is under way: night-violet wash and a gold crescent.
-        holy_night: bool,
+        /// A religious special day is under way: its sky (and, on a kandil, a gold crescent).
+        special_day: Option<crate::dock::dynamic_island::SpecialDayMotif>,
     },
     /// Zero-API-key Markets (Crypto, FX & Gold) reactive atmospheric chip.
     Markets {
@@ -601,8 +601,9 @@ impl WidgetChipSpec {
         use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
         match self {
             Self::Clock {
-                holy_night: true, ..
-            } => Some(SurfaceAtmosphere::HolyNight),
+                special_day: Some(motif),
+                ..
+            } => Some(SurfaceAtmosphere::SpecialDay(*motif)),
             Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
             Self::WorldClock {
                 is_night,
@@ -621,9 +622,9 @@ impl WidgetChipSpec {
             } => Some(SurfaceAtmosphere::Weather(*kind, *sky_time)),
             Self::Prayer {
                 available: true,
-                holy_night: true,
+                special_day: Some(motif),
                 ..
-            } => Some(SurfaceAtmosphere::HolyNight),
+            } => Some(SurfaceAtmosphere::SpecialDay(*motif)),
             Self::Prayer {
                 available: true,
                 period,

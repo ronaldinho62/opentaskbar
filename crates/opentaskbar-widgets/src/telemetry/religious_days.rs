@@ -265,10 +265,11 @@ fn hijri_state() -> &'static Mutex<HijriState> {
 /// Local hour before which the previous day's holy night is still under way.
 pub const KANDIL_NIGHT_ENDS_HOUR: i64 = 5;
 
-/// The kandil whose holy night is under way at local time `local_secs` (seconds since
-/// 1970 in local time): from the start of its listed day until 05:00 the next morning.
-/// Reads only the Hijri calendar already cached by the Prayer flyout: it never fetches.
-pub fn cached_kandil_at(local_secs: i64) -> Option<ReligiousDayKind> {
+/// The religious days under way at local time `local_secs` (seconds since 1970 in
+/// local time): a listed day lasts until 05:00 the next morning, so a holy night
+/// keeps its look until dawn. Reads only the Hijri calendar already cached by the
+/// Prayer flyout: it never fetches.
+pub fn cached_religious_days_at(local_secs: i64) -> Vec<ReligiousDayKind> {
     let day = (local_secs - KANDIL_NIGHT_ENDS_HOUR * 3600).div_euclid(86_400);
     let mut state = hijri_state()
         .lock()
@@ -279,33 +280,61 @@ pub fn cached_kandil_at(local_secs: i64) -> Option<ReligiousDayKind> {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok());
     }
-    let kandil = kandil_on(&state.cache.as_ref()?.days, day);
+    let days = state
+        .cache
+        .as_ref()
+        .map(|cache| religious_days_listed_on(&cache.days, day))
+        .unwrap_or_default();
     drop(state);
-    kandil
+    days
 }
 
-/// The kandil listed on `day` in `calendar`, if any.
-pub fn kandil_on(calendar: &[(i64, HijriDate)], day: i64) -> Option<ReligiousDayKind> {
-    let index = calendar.iter().position(|(d, _)| *d == day)?;
+/// The religious days listed on `day` in `calendar`.
+pub fn religious_days_listed_on(calendar: &[(i64, HijriDate)], day: i64) -> Vec<ReligiousDayKind> {
+    let Some(index) = calendar.iter().position(|(d, _)| *d == day) else {
+        return Vec::new();
+    };
     let next = calendar
         .get(index + 1)
         .filter(|(d, _)| *d == day + 1)
         .map(|(_, h)| *h);
     religious_days_on(day, calendar[index].1, next)
+}
+
+/// The kandil listed on `day` in `calendar`, if any.
+pub fn kandil_on(calendar: &[(i64, HijriDate)], day: i64) -> Option<ReligiousDayKind> {
+    religious_days_listed_on(calendar, day)
         .into_iter()
         .find(|kind| kind.is_kandil())
 }
 
-/// The kandil whose holy night is under way now, in local time. While a file named
-/// `preview_kandil` sits in the app data folder, Regaip is shown to preview the look.
-pub fn current_kandil() -> Option<ReligiousDayKind> {
-    if opentaskbar_core::paths::shared_app_data_dir()
-        .join("preview_kandil")
-        .is_file()
-    {
-        return Some(ReligiousDayKind::Regaip);
+/// The religious days under way now, in local time. A file named `preview_kandil`
+/// in the app data folder previews a day's look instead: empty for Regaip, or
+/// `bayram`, `ramazan` or `hicri`.
+pub fn current_religious_days() -> Vec<ReligiousDayKind> {
+    let preview = opentaskbar_core::paths::shared_app_data_dir().join("preview_kandil");
+    if let Ok(text) = std::fs::read_to_string(&preview) {
+        let kind = match text
+            .trim()
+            .trim_start_matches('\u{feff}')
+            .to_lowercase()
+            .as_str()
+        {
+            "bayram" => ReligiousDayKind::RamadanBayram(1),
+            "ramazan" => ReligiousDayKind::RamadanStart,
+            "hicri" => ReligiousDayKind::HijriNewYear,
+            _ => ReligiousDayKind::Regaip,
+        };
+        return vec![kind];
     }
-    cached_kandil_at(now_unix_secs() + local_utc_offset_secs())
+    cached_religious_days_at(now_unix_secs() + local_utc_offset_secs())
+}
+
+/// The kandil whose holy night is under way now, in local time.
+pub fn current_kandil() -> Option<ReligiousDayKind> {
+    current_religious_days()
+        .into_iter()
+        .find(|kind| kind.is_kandil())
 }
 
 /// The Hijri calendar for the month of `today` (a `YYYY-MM-DD` city date) and the next

@@ -297,7 +297,7 @@ impl SurfaceAtmosphere {
             Brightness(BrightnessMood::NightWarm) => [0x002c_1408, 0x00c2_410c, 0x00fb_923c],
             Prayer(_)
             | Clock(_)
-            | SurfaceAtmosphere::HolyNight
+            | SurfaceAtmosphere::SpecialDay(_)
             | Weather(..)
             | WorldClock { .. }
             | SurfaceAtmosphere::Caffeine(_)

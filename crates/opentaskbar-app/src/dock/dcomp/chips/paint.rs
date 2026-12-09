@@ -1321,7 +1321,7 @@ impl DcompEngine {
                     time,
                     date,
                     weekday,
-                    holy_night,
+                    special_day,
                     ..
                 } => {
                     let is_island_bare = chrome == ChipChrome::Bare && width_dips >= 180.0;
@@ -1336,12 +1336,13 @@ impl DcompEngine {
                         .map(|c| if c.is_ascii_digit() { '0' } else { c })
                         .collect();
                     // A kandil swaps the clock face for a gold crescent.
-                    let clock_glyph = if *holy_night {
+                    let kandil = *special_day == Some(crate::dock::dynamic_island::SpecialDayMotif::Kandil);
+                    let clock_glyph = if kandil {
                         "\u{E708}"
                     } else {
                         icons::named_glyph("Clock").unwrap_or("\u{E823}")
                     };
-                    let kandil_gold = holy_night.then_some(KANDIL_GOLD);
+                    let kandil_gold = kandil.then_some(KANDIL_GOLD);
                     if is_island_bare {
                         // Minimized Dynamic Island single-row layout: bold time on the left,
                         // right-aligned date on the opposite end so the 440 DIP capsule stays
@@ -5549,7 +5550,7 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
             // Handled by the dedicated broadcast-reactive block above.
             SurfaceAtmosphere::LiveStream { .. } => PrayerPeriod::Dhuhr,
             // A kandil night draws the crescent-and-stars night sky.
-            SurfaceAtmosphere::HolyNight => PrayerPeriod::Isha,
+            SurfaceAtmosphere::SpecialDay(_) => PrayerPeriod::Isha,
             SurfaceAtmosphere::Clock(time) => match time.minutes() {
                 300..390 => PrayerPeriod::Fajr,
                 390..495 => PrayerPeriod::Sunrise,

@@ -542,12 +542,11 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
-            atmosphere: if crate::widgets::active_kandil().is_some()
-                && self.prayer_cache(settings).is_some()
-            {
-                Some(SurfaceAtmosphere::HolyNight)
-            } else {
-                self.prayer_period(settings).map(SurfaceAtmosphere::Prayer)
+            atmosphere: match crate::widgets::active_special_day() {
+                Some(motif) if self.prayer_cache(settings).is_some() => {
+                    Some(SurfaceAtmosphere::SpecialDay(motif))
+                }
+                _ => self.prayer_period(settings).map(SurfaceAtmosphere::Prayer),
             },
             title: widget_name("prayer"),
             subtitle: Some(settings.prayer_city.clone()),
@@ -1413,7 +1412,7 @@ impl WidgetRuntime {
         ]));
         FlyoutSpec {
             atmosphere: Some(if kandil.is_some() {
-                SurfaceAtmosphere::HolyNight
+                SurfaceAtmosphere::SpecialDay(crate::dock::dynamic_island::SpecialDayMotif::Kandil)
             } else {
                 SurfaceAtmosphere::Clock(SkyTime::from_minutes(info.hour * 60 + info.minute))
             }),

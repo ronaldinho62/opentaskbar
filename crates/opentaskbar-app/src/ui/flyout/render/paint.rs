@@ -35,7 +35,7 @@ impl FlyoutState<'_> {
             self.spec.atmosphere,
             Some(
                 SurfaceAtmosphere::Clock(_)
-                    | SurfaceAtmosphere::HolyNight
+                    | SurfaceAtmosphere::SpecialDay(_)
                     | SurfaceAtmosphere::Weather(..)
                     | SurfaceAtmosphere::WorldClock { .. }
                     | SurfaceAtmosphere::Caffeine(_)
@@ -217,7 +217,7 @@ impl FlyoutState<'_> {
         let muted_fg = d2d_rgba(ink.unwrap_or(pal.text_secondary), 1.0);
         let dim_fg = if matches!(
             spec.atmosphere,
-            Some(SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::HolyNight)
+            Some(SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::SpecialDay(_))
         ) {
             let dim = if border.glass_mode && !themed {
                 SurfaceAtmosphere::secondary_glass_ink(is_dark, pal.text_secondary)
@@ -274,8 +274,16 @@ impl FlyoutState<'_> {
                 let progress = builtin_motif_progress(spec);
                 // SAFETY: all brushes and the temporary layer belong to the current DC render target.
                 unsafe {
-                    let _painted =
-                        paint_atmosphere_header(d2d, wf, dpi, scene, sky, is_dark, progress);
+                    let _painted = paint_atmosphere_header(
+                        d2d,
+                        wf,
+                        dpi,
+                        scene,
+                        sky,
+                        is_dark,
+                        progress,
+                        !spec.title.is_empty(),
+                    );
                 }
             }
             // Crisp top specular highlight along the upper flyout rim.
@@ -2836,26 +2844,47 @@ impl FlyoutState<'_> {
                         );
                         let text_l = wl + well + sf(10.0);
                         let right = pad_f + content_wf - sf(10.0);
-                        let value_w = if value.is_empty() {
-                            0.0
-                        } else {
-                            d2d.measure_text_width(
-                                value,
-                                sf(12.5),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                true,
-                            ) + sf(4.0)
-                        };
-                        let value_l = (right - value_w).max(text_l + sf(60.0));
+                        // Step both texts down until they fit side by side; past the
+                        // smallest step the label keeps its room and the value is cut.
+                        const STEPS: [(f32, f32); 3] = [(14.0, 12.5), (13.0, 12.0), (12.0, 11.5)];
+                        let mut widths = [(0.0_f32, 0.0_f32); 3];
+                        for (slot, (lp, vp)) in widths.iter_mut().zip(STEPS) {
+                            for (text, pt, out) in [
+                                (label.as_str(), lp, &mut slot.0),
+                                (value.as_str(), vp, &mut slot.1),
+                            ] {
+                                if !text.is_empty() {
+                                    *out = d2d.measure_text_width(
+                                        text,
+                                        sf(pt),
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                        true,
+                                    ) + sf(4.0);
+                                }
+                            }
+                        }
+                        let gap = if value.is_empty() { 0.0 } else { sf(8.0) };
+                        let step = (0..STEPS.len())
+                            .find(|&i| widths[i].0 + gap + widths[i].1 <= right - text_l)
+                            .unwrap_or(STEPS.len() - 1);
+                        let (label_pt, value_pt) = STEPS[step];
+                        let (label_w, value_w) = widths[step];
+                        let value_l = (text_l + label_w + gap)
+                            .max(right - value_w)
+                            .min(right - sf(24.0));
                         d2d.draw_text(
                             label,
                             d2d_rect(
                                 text_l,
                                 yf,
-                                (value_l - sf(8.0)).max(text_l + sf(40.0)),
+                                if value.is_empty() {
+                                    right
+                                } else {
+                                    value_l - gap * 0.5
+                                },
                                 yf + hf,
                             ),
-                            sf(14.0),
+                            sf(label_pt),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Left,
                             text_fg,
@@ -2865,7 +2894,7 @@ impl FlyoutState<'_> {
                             d2d.draw_text(
                                 value,
                                 d2d_rect(value_l, yf, right, yf + hf),
-                                sf(12.5),
+                                sf(value_pt),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Right,
                                 d2d_rgba(tone, 1.0),
@@ -4303,6 +4332,7 @@ fn builtin_motif_progress(spec: &FlyoutSpec) -> f32 {
         .unwrap_or(0.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn paint_atmosphere_header(
     d2d: &DcD2d,
     width: f32,
@@ -4311,6 +4341,9 @@ unsafe fn paint_atmosphere_header(
     sky: crate::widgets::media_ambient::AmbientPalette,
     dark: bool,
     progress: f32,
+    // A titled header leaves its top-right corner free for a special-day motif;
+    // the untitled Clock flyout keeps its time-zone pill there.
+    corner_free: bool,
 ) -> windows::core::Result<()> {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
     use windows::Win32::Graphics::Direct2D::*;
@@ -4376,7 +4409,18 @@ unsafe fn paint_atmosphere_header(
         std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
         // Only Prayer, Calendar and LiveStream keep a decorative header motif;
         // Clock and Weather draw theirs beside the hero readout.
-        if matches!(
+        if let SurfaceAtmosphere::SpecialDay(motif) = scene
+            && corner_free
+        {
+            super::special_day::paint_special_day_motif(
+                d2d.factory(),
+                target,
+                (width - 46.0 * dpi, 44.0 * dpi),
+                dpi,
+                motif,
+                sky,
+            )?;
+        } else if matches!(
             scene,
             SurfaceAtmosphere::Prayer(_)
                 | SurfaceAtmosphere::Calendar(_)

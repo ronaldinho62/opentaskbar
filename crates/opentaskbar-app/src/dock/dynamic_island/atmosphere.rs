@@ -195,8 +195,8 @@ pub enum SurfaceAtmosphere {
     Prayer(crate::widgets::telemetry::PrayerPeriod),
     Privacy(crate::widgets::telemetry::PrivacyMood),
     Clock(SkyTime),
-    /// Clock on a kandil: a deep night-violet sky with a gold crescent accent.
-    HolyNight,
+    /// A religious special day (kandil, bayram, ...) on the Prayer and Clock widgets.
+    SpecialDay(SpecialDayMotif),
     Weather(WeatherKind, SkyTime),
     /// Broadcast-reactive Twitch wash: vibrant on-air violet while any configured
     /// channel is live, quiet dusk-slate standby otherwise.
@@ -312,7 +312,7 @@ impl SurfaceAtmosphere {
             Self::Privacy(mood) => return privacy_ambient_palette(mood, dark),
             Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
-            Self::HolyNight => return holy_night_palette(dark),
+            Self::SpecialDay(motif) => return special_day_palette(motif),
             Self::ColorSwatch { rgb } | Self::MediaCover { rgb } => {
                 // The entire wash morphs to the exact picked color; the derived
                 // stops already preserve AA ink contrast in both themes.
@@ -794,6 +794,46 @@ pub fn caffeine_ambient_palette(mood: CaffeineMood, dark_family: bool) -> Ambien
     }
 }
 
+/// The look of a religious special day: its own sky and header motif.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SpecialDayMotif {
+    /// Holy nights: crescent and stars over a violet sky.
+    Kandil,
+    /// Bayrams and their eves: a mosque over a green sky.
+    Bayram,
+    /// The first day of Ramadan: a lantern over a warm dusk.
+    Ramadan,
+    /// Hijri New Year, Ashura and the start of the three months: an eight-pointed star.
+    Hijri,
+}
+
+/// Sky of a special day, in both themes: these skies stay dark like a night sky.
+pub fn special_day_palette(motif: SpecialDayMotif) -> AmbientPalette {
+    let (colors, accent) = match motif {
+        SpecialDayMotif::Kandil => (
+            [(0x1b, 0x12, 0x4d), (0x3d, 0x22, 0x7e), (0x10, 0x1c, 0x52)],
+            (0xf6, 0xc8, 0x5f),
+        ),
+        SpecialDayMotif::Bayram => (
+            [(0x0b, 0x3d, 0x2e), (0x13, 0x6b, 0x4f), (0x0d, 0x2f, 0x3a)],
+            (0xf6, 0xd3, 0x65),
+        ),
+        SpecialDayMotif::Ramadan => (
+            [(0x3a, 0x1d, 0x10), (0x7a, 0x3b, 0x12), (0x22, 0x1a, 0x40)],
+            (0xfb, 0xbf, 0x5c),
+        ),
+        SpecialDayMotif::Hijri => (
+            [(0x0e, 0x2a, 0x4a), (0x1b, 0x4f, 0x7a), (0x12, 0x23, 0x45)],
+            (0x9d, 0xd5, 0xff),
+        ),
+    };
+    AmbientPalette {
+        colors,
+        accent,
+        is_monochrome: false,
+    }
+}
+
 /// Approved three-stop sRGB mesh palette and accent for one of the six prayer periods.
 /// `dark_family` selects the dark stops whenever the island paints on a dark family
 /// surface (Dark, or True Black even under a light system theme).
@@ -801,24 +841,6 @@ pub fn caffeine_ambient_palette(mood: CaffeineMood, dark_family: bool) -> Ambien
 /// The stops are the reviewed per-plate values from the approved design spec; the
 /// accent tints the row marker, progress track fill, celestial halo and chip rim.
 #[must_use]
-/// Kandil night: indigo-to-violet sky with a gold accent, in both themes (the clock
-/// sky is dark at night in the light theme too).
-pub fn holy_night_palette(dark_family: bool) -> AmbientPalette {
-    if dark_family {
-        AmbientPalette {
-            colors: [(0x1b, 0x12, 0x4d), (0x3d, 0x22, 0x7e), (0x10, 0x1c, 0x52)],
-            accent: (0xf6, 0xc8, 0x5f),
-            is_monochrome: false,
-        }
-    } else {
-        AmbientPalette {
-            colors: [(0x2f, 0x22, 0x78), (0x55, 0x37, 0xa8), (0x22, 0x35, 0x8c)],
-            accent: (0xf6, 0xc8, 0x5f),
-            is_monochrome: false,
-        }
-    }
-}
-
 pub fn prayer_ambient_palette(
     period: crate::widgets::telemetry::PrayerPeriod,
     dark_family: bool,

@@ -104,6 +104,7 @@ pub struct FlyoutState<'a> {
 mod helpers;
 mod methods;
 mod paint;
+mod special_day;
 pub(crate) mod weather_fx;
 
 pub use self::helpers::*;

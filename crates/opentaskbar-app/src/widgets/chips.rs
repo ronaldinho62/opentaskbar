@@ -690,7 +690,7 @@ impl WidgetRuntime {
                     countdown,
                     city,
                     status,
-                    holy_night: available && crate::widgets::active_kandil().is_some(),
+                    special_day: crate::widgets::active_special_day().filter(|_| available),
                 }
             }
             "markets" => {
@@ -2591,6 +2591,27 @@ pub fn active_kandil() -> Option<telemetry::ReligiousDayKind> {
     None
 }
 
+/// Look of the religious day under way, the most important first: a kandil, then a
+/// bayram (or its eve), the start of Ramadan, then the Hijri days.
+pub fn active_special_day() -> Option<crate::dock::dynamic_island::SpecialDayMotif> {
+    use crate::dock::dynamic_island::SpecialDayMotif as M;
+    use telemetry::ReligiousDayKind as K;
+    #[cfg(not(test))]
+    let days = telemetry::current_religious_days();
+    #[cfg(test)]
+    let days: Vec<K> = Vec::new();
+    days.into_iter()
+        .map(|kind| match kind {
+            k if k.is_kandil() => M::Kandil,
+            K::RamadanBayram(_) | K::SacrificeBayram(_) | K::RamadanEve | K::SacrificeEve => {
+                M::Bayram
+            }
+            K::RamadanStart => M::Ramadan,
+            _ => M::Hijri,
+        })
+        .min_by_key(|motif| *motif as u8)
+}
+
 pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
     let info = telemetry::local_clock_info();
     let (time, date) = telemetry::format_clock(&info, settings);
@@ -2605,7 +2626,7 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         time,
         date,
         weekday,
-        holy_night: crate::widgets::active_kandil().is_some(),
+        special_day: crate::widgets::active_special_day(),
     }
 }
 
