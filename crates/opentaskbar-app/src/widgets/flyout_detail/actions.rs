@@ -1812,6 +1812,8 @@ impl WidgetRuntime {
                     *slot = Some(handle.clone());
                 }
                 flyout::set_next_live_update_handle(Some(handle));
+                super::spec::PRAYER_REFRESH_PRESSED
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 let init = self.prayer_flyout(settings);
                 show_live!("prayer", init, |ev| match ev {
                     LiveEvent::Click(2) => {
@@ -1819,6 +1821,8 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(1) => {
+                        super::spec::PRAYER_REFRESH_PRESSED
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
                         self.request_prayer_manual_refresh(settings);
                         LiveOutcome::Update(self.prayer_flyout(settings))
                     }

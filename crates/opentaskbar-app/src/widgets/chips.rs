@@ -690,6 +690,7 @@ impl WidgetRuntime {
                     countdown,
                     city,
                     status,
+                    holy_night: available && crate::widgets::active_kandil().is_some(),
                 }
             }
             "markets" => {
@@ -2578,6 +2579,18 @@ impl WidgetRuntime {
 
 /// The Clock chip, which needs nothing but the settings and the local time, so
 /// the dock can repaint it while a widget flyout holds the widget runtime.
+/// The kandil whose holy night is under way. Unit tests never see one, so their
+/// atmospheres do not depend on the date or on files on the machine running them.
+#[cfg(not(test))]
+pub fn active_kandil() -> Option<telemetry::ReligiousDayKind> {
+    telemetry::current_kandil()
+}
+
+#[cfg(test)]
+pub fn active_kandil() -> Option<telemetry::ReligiousDayKind> {
+    None
+}
+
 pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
     let info = telemetry::local_clock_info();
     let (time, date) = telemetry::format_clock(&info, settings);
@@ -2592,7 +2605,7 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         time,
         date,
         weekday,
-        holy_night: telemetry::current_kandil().is_some(),
+        holy_night: crate::widgets::active_kandil().is_some(),
     }
 }
 

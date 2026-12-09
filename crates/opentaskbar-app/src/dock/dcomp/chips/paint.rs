@@ -3675,6 +3675,7 @@ impl DcompEngine {
                     countdown,
                     city,
                     status,
+                    ..
                 } => {
                     let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
                     let ink_brush = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;

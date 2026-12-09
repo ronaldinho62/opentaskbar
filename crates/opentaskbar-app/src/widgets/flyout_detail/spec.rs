@@ -533,6 +533,7 @@ impl WidgetRuntime {
                 .ok()
                 .and_then(|g| g.cooldown_until)
                 .is_some_and(|at| at > std::time::Instant::now())
+                && PRAYER_REFRESH_PRESSED.load(std::sync::atomic::Ordering::Relaxed)
             {
                 Some("PrayerStatusCooldown")
             } else {
@@ -548,7 +549,13 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
-            atmosphere: self.prayer_period(settings).map(SurfaceAtmosphere::Prayer),
+            atmosphere: if crate::widgets::active_kandil().is_some()
+                && self.prayer_cache(settings).is_some()
+            {
+                Some(SurfaceAtmosphere::HolyNight)
+            } else {
+                self.prayer_period(settings).map(SurfaceAtmosphere::Prayer)
+            },
             title: widget_name("prayer"),
             subtitle: Some(settings.prayer_city.clone()),
             width_dips: 320.0,
@@ -1380,7 +1387,7 @@ impl WidgetRuntime {
             FlyoutBlock::Separator,
         ];
         // A kandil night gets its own band under the time.
-        let kandil = telemetry::current_kandil();
+        let kandil = crate::widgets::active_kandil();
         if let Some(kind) = kandil {
             blocks.push(FlyoutBlock::HighlightRow {
                 glyph: KANDIL_GLYPH,
@@ -2605,6 +2612,11 @@ fn cpu_temperature_tone(celsius: u32) -> BarTone {
         BarTone::Level
     }
 }
+
+/// Whether Refresh was pressed in the open Prayer flyout: only then does it say the
+/// times were just updated, instead of on every opening during the cooldown.
+pub(crate) static PRAYER_REFRESH_PRESSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Crescent glyph and gold tone of a kandil.
 const KANDIL_GLYPH: u16 = 0xE708;

@@ -180,7 +180,7 @@ pub use widget_snapshot::{POLL_TTL, WidgetPollSnapshot};
 
 pub(crate) mod calendar;
 mod chips;
-pub use chips::clock_chip_spec;
+pub use chips::{active_kandil, clock_chip_spec};
 mod crypto;
 mod currency;
 pub(crate) mod developer;

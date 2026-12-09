@@ -364,6 +364,8 @@ pub enum WidgetChipSpec {
         city: String,
         /// Localized status line while unconfigured, fetching or failed.
         status: Option<String>,
+        /// A kandil night is under way: night-violet wash and a gold crescent.
+        holy_night: bool,
     },
     /// Zero-API-key Markets (Crypto, FX & Gold) reactive atmospheric chip.
     Markets {
@@ -617,6 +619,11 @@ impl WidgetChipSpec {
                 sky_time,
                 ..
             } => Some(SurfaceAtmosphere::Weather(*kind, *sky_time)),
+            Self::Prayer {
+                available: true,
+                holy_night: true,
+                ..
+            } => Some(SurfaceAtmosphere::HolyNight),
             Self::Prayer {
                 available: true,
                 period,
@@ -898,6 +905,7 @@ impl WidgetChipSpec {
                 countdown,
                 city,
                 status,
+                ..
             } => {
                 let mut out = Vec::new();
                 if let Some(period) = period {

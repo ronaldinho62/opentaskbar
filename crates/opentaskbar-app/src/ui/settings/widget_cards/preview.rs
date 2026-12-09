@@ -453,6 +453,7 @@ impl SettingsView {
                 countdown,
                 city,
                 status,
+                ..
             } if !*available => {
                 sample = true;
                 *available = true;
@@ -1146,6 +1147,7 @@ impl SettingsView {
                 countdown,
                 city,
                 status,
+                ..
             } => {
                 if !available {
                     chip(txt(11.0, sub, status.clone().unwrap_or_default()))
