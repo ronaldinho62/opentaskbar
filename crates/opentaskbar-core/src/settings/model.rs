@@ -940,6 +940,8 @@ pub struct DockSettings {
     pub theme_pack: String,
     pub clock_24_hour: bool,
     pub clock_show_seconds: bool,
+    /// Kandils and other religious days restyle the Clock widget (off by default).
+    pub clock_religious_days: bool,
     pub date_style: ClockDateStyle,
     pub date_format: ClockDateFormat,
     pub clock_date_layout: ClockDateLayout,
@@ -1296,6 +1298,7 @@ impl Default for DockSettings {
             theme_pack: String::new(),
             clock_24_hour: true,
             clock_show_seconds: false,
+            clock_religious_days: false,
             date_style: ClockDateStyle::DayAndShortDate,
             date_format: ClockDateFormat::System,
             clock_date_layout: ClockDateLayout::Beside,

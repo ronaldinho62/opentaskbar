@@ -1341,7 +1341,14 @@ impl WidgetRuntime {
         let book = self.reminders.book();
         let panel_blocks =
             selected.map(|day| panel.blocks(day, book, settings.clock_24_hour, is_dark));
-        Self::build_calendar_spec(shown_y, shown_m, selected, book, panel_blocks)
+        Self::build_calendar_spec(
+            shown_y,
+            shown_m,
+            selected,
+            book,
+            panel_blocks,
+            settings.clock_religious_days,
+        )
     }
 
     pub(crate) fn build_calendar_spec(
@@ -1350,6 +1357,7 @@ impl WidgetRuntime {
         selected: Option<(i32, u32, u32)>,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
+        religious_days: bool,
     ) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
@@ -1373,7 +1381,11 @@ impl WidgetRuntime {
             FlyoutBlock::Separator,
         ];
         // A kandil night gets its own band under the time.
-        let kandil = crate::widgets::active_kandil();
+        let kandil = if religious_days {
+            crate::widgets::active_kandil()
+        } else {
+            None
+        };
         if let Some(kind) = kandil {
             blocks.push(FlyoutBlock::HighlightRow {
                 glyph: KANDIL_GLYPH,

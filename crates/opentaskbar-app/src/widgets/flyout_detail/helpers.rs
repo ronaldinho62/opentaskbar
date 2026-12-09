@@ -46,6 +46,7 @@ impl WidgetRuntime {
                     Some((info.year, info.month, info.day)),
                     self.reminders.book(),
                     None,
+                    settings.clock_religious_days,
                 )
             }
             "stats" => {

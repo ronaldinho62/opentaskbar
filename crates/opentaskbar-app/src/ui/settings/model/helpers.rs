@@ -540,6 +540,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "AiUsageRingLabel" => "SettingDescAiUsageRing",
         "ClockFormat24Hour" => "SettingDescClockFormat24Hour",
         "ClockShowSeconds" => "SettingDescClockShowSeconds",
+        "ClockReligiousDays" => "SettingDescClockReligiousDays",
         "DateStyleDayShort" => "SettingDescDateStyleDayShort",
         "ClockDateLayout" => "SettingDescClockDateLayout",
         "ClockDateFormat" => "SettingDescClockDateFormat",

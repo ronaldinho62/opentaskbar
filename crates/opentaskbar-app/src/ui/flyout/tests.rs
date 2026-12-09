@@ -300,6 +300,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("render/helpers.rs"),
         include_str!("render/methods.rs"),
         include_str!("render/paint.rs"),
+        include_str!("render/special_day.rs"),
         include_str!("render/weather_fx.rs"),
         include_str!("spec.rs"),
         include_str!("../flyout.rs"),

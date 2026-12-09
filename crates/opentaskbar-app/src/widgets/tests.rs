@@ -1572,6 +1572,7 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
             None,
             &reminders::ReminderBook::default(),
             None,
+            true,
         )
         .atmosphere,
         Some(SurfaceAtmosphere::Clock(_))

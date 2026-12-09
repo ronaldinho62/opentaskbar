@@ -240,6 +240,19 @@ impl SettingsView {
                     ),
                 ),
                 self.target_row(
+                    "ClockReligiousDays",
+                    t,
+                    Some("\u{E708}"),
+                    loc::t("ClockReligiousDays"),
+                    self.bool_switch(
+                        "sw-religious-days",
+                        t,
+                        self.settings.clock_religious_days,
+                        |s| &mut s.clock_religious_days,
+                        cx,
+                    ),
+                ),
+                self.target_row(
                     "DateStyleDayShort",
                     t,
                     Some("\u{E787}"),

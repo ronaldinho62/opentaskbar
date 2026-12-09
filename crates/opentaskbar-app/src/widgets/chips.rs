@@ -2626,7 +2626,11 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         time,
         date,
         weekday,
-        special_day: crate::widgets::active_special_day(),
+        special_day: if settings.clock_religious_days {
+            crate::widgets::active_special_day()
+        } else {
+            None
+        },
     }
 }
 
