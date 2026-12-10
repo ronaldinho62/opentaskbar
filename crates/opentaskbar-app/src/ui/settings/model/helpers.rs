@@ -465,6 +465,7 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("social_youtube", "\u{E714}"),
     ("yt_studio", "\u{E8B2}"),
     ("obs", "\u{E960}"),
+    ("releases", "\u{E8EC}"),
     ("stickynotes", "\u{E70F}"),
     ("markets", "\u{EB05}"),
     ("uptime", "\u{E95E}"),

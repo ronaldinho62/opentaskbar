@@ -1201,6 +1201,13 @@ impl WidgetRuntime {
                 }
             }
             "screenshot" => WidgetChipSpec::Screenshot,
+            "releases" => {
+                super::releases_widget::ensure_dock_listener();
+                super::releases_widget::releases_chip_spec(
+                    settings,
+                    design::active_palette(is_dark).widget_accent,
+                )
+            }
             "obs" => {
                 telemetry::refresh_obs();
                 super::obs_widget::ensure_dock_listener();
@@ -1843,6 +1850,7 @@ impl WidgetRuntime {
                 }
             }
             "obs" => super::obs_widget::obs_tooltip(),
+            "releases" => super::releases_widget::releases_tooltip(settings),
             "yt_studio" => {
                 let cache = telemetry::yt_studio_cache()
                     .lock()
@@ -2310,6 +2318,7 @@ impl WidgetRuntime {
             | "social_youtube"
             | "yt_studio"
             | "obs"
+            | "releases"
             | "uptime"
             | "colorpicker"
             | "calendar"

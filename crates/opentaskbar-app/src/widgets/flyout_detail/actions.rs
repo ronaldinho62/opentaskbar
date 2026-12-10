@@ -1836,6 +1836,54 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
+            "releases" => {
+                use crate::widgets::releases_widget as rw;
+                let repos = rw::release_repos(settings);
+                let handle = flyout::LiveUpdateHandle::new();
+                let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                    let handle = handle.clone();
+                    std::sync::Arc::new(move || handle.notify())
+                };
+                telemetry::subscribe_releases_updates(&listener);
+                flyout::set_next_live_update_handle(Some(handle));
+                // Badges show what was new when the flyout opened; opening it counts
+                // as seeing them.
+                let mut new_keys = telemetry::releases_unseen_keys();
+                telemetry::mark_releases_seen();
+                telemetry::refresh_releases(&repos, telemetry::RELEASES_OPEN_REFRESH);
+                let (init, mut urls) = rw::releases_flyout(settings, &new_keys);
+                show_live!("releases", init, |ev| match ev {
+                    LiveEvent::Click(rw::RELEASES_REFRESH_ID) => {
+                        telemetry::refresh_releases(&repos, telemetry::RELEASES_MANUAL_REFRESH);
+                        let (spec, rows) = rw::releases_flyout(settings, &new_keys);
+                        urls = rows;
+                        LiveOutcome::Update(spec)
+                    }
+                    LiveEvent::Click(rw::RELEASES_SETTINGS_ID) => {
+                        crate::dock::spawn_settings_for_widget("releases");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id) if id >= rw::RELEASES_ROW_BASE => {
+                        if let Some(url) = urls.get((id - rw::RELEASES_ROW_BASE) as usize) {
+                            pins::launch(url.clone());
+                        }
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Update => {
+                        // Releases found while the flyout is open are new too.
+                        for key in telemetry::releases_unseen_keys() {
+                            if !new_keys.contains(&key) {
+                                new_keys.push(key);
+                            }
+                        }
+                        telemetry::mark_releases_seen();
+                        let (spec, rows) = rw::releases_flyout(settings, &new_keys);
+                        urls = rows;
+                        LiveOutcome::Update(spec)
+                    }
+                    _ => LiveOutcome::Unchanged,
+                });
+            }
             "obs" => {
                 use crate::widgets::obs_widget;
                 telemetry::refresh_obs();

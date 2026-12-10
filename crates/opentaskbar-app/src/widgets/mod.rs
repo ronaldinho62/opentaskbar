@@ -36,6 +36,7 @@ pub(crate) mod local_widgets;
 mod media_flyout;
 pub mod obs_widget;
 pub mod registry;
+pub mod releases_widget;
 pub mod reminders;
 pub mod shutdown_timer;
 pub mod speedtest;

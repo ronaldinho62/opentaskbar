@@ -918,6 +918,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         ShrinkPriority::Normal,
     ),
     catalog_wd(
+        "releases",
+        "Release Tracker",
+        "WidgetReleases",
+        "Developer",
+        112.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
         "obs",
         "OBS Studio",
         "WidgetObs",

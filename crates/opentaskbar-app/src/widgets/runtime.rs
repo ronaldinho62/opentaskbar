@@ -1659,6 +1659,12 @@ impl WidgetRuntime {
         if settings.is_widget_enabled(telemetry::OBS_ID) {
             telemetry::refresh_obs();
         }
+        if settings.is_widget_enabled(telemetry::RELEASES_ID) {
+            telemetry::refresh_releases(
+                &super::releases_widget::release_repos(settings),
+                telemetry::RELEASES_AUTO_REFRESH,
+            );
+        }
     }
 
     /// Triggers an opt-in background refresh for one Developer analytics widget and wakes

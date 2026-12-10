@@ -1119,6 +1119,121 @@ impl SettingsView {
                     ),
                 ),
             ],
+            "releases" => {
+                let key = widgets::telemetry::RELEASE_REPOS_SETTING;
+                let current = crate::widgets::releases_widget::release_repos(&self.settings);
+                let placeholder = if current.is_empty() {
+                    loc::t("ReleasesReposPlaceholder")
+                } else {
+                    current
+                        .iter()
+                        .map(widgets::telemetry::RepoRef::setting_text)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let can_save = !self
+                    .text_field_ref(ActiveTextField::WidgetInput(key))
+                    .0
+                    .trim()
+                    .is_empty();
+                let can_clear = !current.is_empty();
+                let controls = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(self.render_widget_text_field(key, placeholder, false, t, window, cx))
+                    .child(button_with_state(
+                        SharedString::from("releases-save"),
+                        t,
+                        loc::t("ReleasesSave"),
+                        ButtonVariant::Primary,
+                        can_save,
+                        cx.listener(move |this, _, _, cx| {
+                            let raw = this
+                                .text_field_ref(ActiveTextField::WidgetInput(key))
+                                .0
+                                .to_owned();
+                            // Saving adds to the list, so repositories can be pasted one
+                            // at a time.
+                            let mut repos =
+                                crate::widgets::releases_widget::release_repos(&this.settings);
+                            for repo in widgets::telemetry::repo_refs_from_value(Some(
+                                &serde_json::json!(raw),
+                            )) {
+                                if !repos.iter().any(|known| known.key() == repo.key()) {
+                                    repos.push(repo);
+                                }
+                            }
+                            repos.truncate(widgets::telemetry::RELEASES_MAX_REPOS);
+                            let texts: Vec<String> = repos
+                                .iter()
+                                .map(widgets::telemetry::RepoRef::setting_text)
+                                .collect();
+                            widgets::set_setting(&mut this.settings, key, serde_json::json!(texts));
+                            this.widget_input_buffers.remove(key);
+                            this.widget_input_selections.remove(key);
+                            this.auto_save(cx);
+                        }),
+                    ))
+                    .child(button_with_state(
+                        SharedString::from("releases-clear"),
+                        t,
+                        loc::t("ReleasesClear"),
+                        ButtonVariant::Secondary,
+                        can_clear,
+                        cx.listener(move |this, _, _, cx| {
+                            widgets::set_setting(&mut this.settings, key, serde_json::json!([]));
+                            this.widget_input_buffers.remove(key);
+                            this.widget_input_selections.remove(key);
+                            this.auto_save(cx);
+                        }),
+                    ));
+                let mut rows = vec![self.target_row_desc(
+                    "ReleaseRepos",
+                    t,
+                    Some("\u{E8EC}"),
+                    loc::t("ReleasesReposLabel"),
+                    loc::t("SettingDescReleaseRepos"),
+                    controls,
+                )];
+                for (index, repo) in current.iter().enumerate() {
+                    let remove_key = repo.key();
+                    rows.push(
+                        setting_row(
+                            t,
+                            Some("\u{E8EC}"),
+                            repo.setting_text(),
+                            button_with_state(
+                                SharedString::from(format!("releases-remove-{index}")),
+                                t,
+                                loc::t("ReleasesRemove"),
+                                ButtonVariant::Secondary,
+                                true,
+                                cx.listener(move |this, _, _, cx| {
+                                    let texts: Vec<String> =
+                                        crate::widgets::releases_widget::release_repos(
+                                            &this.settings,
+                                        )
+                                        .iter()
+                                        .filter(|r| r.key() != remove_key)
+                                        .map(widgets::telemetry::RepoRef::setting_text)
+                                        .collect();
+                                    widgets::set_setting(
+                                        &mut this.settings,
+                                        key,
+                                        serde_json::json!(texts),
+                                    );
+                                    this.auto_save(cx);
+                                }),
+                            ),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                rows
+            }
             "twitch" => {
                 let current = widgets::twitch_channels(&self.settings);
                 let placeholder = if current.is_empty() {

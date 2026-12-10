@@ -805,6 +805,13 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             "ai usage ring quota highest session weekly",
         ),
         (
+            "releases",
+            "ReleasesReposLabel",
+            "WidgetReleases",
+            "ReleaseRepos",
+            "release releases version update github gitea forgejo repository repo tag",
+        ),
+        (
             "twitch",
             "TwitchChannelsLabel",
             "WidgetTwitch",
