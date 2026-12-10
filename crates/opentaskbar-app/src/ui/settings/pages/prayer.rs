@@ -361,6 +361,21 @@ impl SettingsView {
             )
             .into_any_element(),
         );
+        rows.push(
+            setting_row(
+                t,
+                Some("\u{E708}"),
+                loc::t("PrayerIftarCountdown"),
+                self.extra_bool_switch(
+                    "prayer-iftar",
+                    t,
+                    widgets::telemetry::PRAYER_IFTAR_SETTING,
+                    false,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        );
         let reminder = self.bool_switch(
             "prayer-reminders",
             t,

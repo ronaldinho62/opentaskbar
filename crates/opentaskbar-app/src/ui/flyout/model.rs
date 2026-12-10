@@ -805,6 +805,16 @@ pub enum FlyoutBlock {
         label: String,
         value: String,
     },
+    /// A fasting countdown card: what it counts down to (`title`), when (`detail`),
+    /// the time left (`value`) and how far the fast or the night has come (`progress`).
+    FastingCard {
+        glyph: u16,
+        color: Rgb,
+        title: String,
+        detail: String,
+        value: String,
+        progress: f32,
+    },
     ProgressBar {
         label: String,
         value_text: String,

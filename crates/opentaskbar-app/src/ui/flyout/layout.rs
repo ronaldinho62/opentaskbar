@@ -5,6 +5,9 @@ use crate::ui::flyout::*;
 /// Card height of a [`FlyoutBlock::HighlightRow`], and the space below it, in DIPs.
 pub(crate) const HIGHLIGHT_ROW_DIPS: f32 = 40.0;
 pub(crate) const HIGHLIGHT_ROW_GAP_DIPS: f32 = 6.0;
+/// Card height of a [`FlyoutBlock::FastingCard`], and the space below it, in DIPs.
+pub(crate) const FASTING_CARD_DIPS: f32 = 78.0;
+pub(crate) const FASTING_CARD_GAP_DIPS: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 pub struct HitTarget {
@@ -740,6 +743,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::BluetoothPeerRow { .. } => s(44.0),
         FlyoutBlock::StatRow { .. } => s(24.0),
         FlyoutBlock::HighlightRow { .. } => s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS),
+        FlyoutBlock::FastingCard { .. } => s(FASTING_CARD_DIPS + FASTING_CARD_GAP_DIPS),
         FlyoutBlock::ProgressBar {
             label, value_text, ..
         } => {
@@ -1146,6 +1150,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::StatRow { .. } => y += s(24.0),
             FlyoutBlock::HighlightRow { .. } => {
                 y += s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS);
+            }
+            FlyoutBlock::FastingCard { .. } => {
+                y += s(FASTING_CARD_DIPS + FASTING_CARD_GAP_DIPS);
             }
             FlyoutBlock::ProgressBar {
                 label, value_text, ..

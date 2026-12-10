@@ -698,3 +698,50 @@ fn manual_refresh_during_auto_transaction_queues_one_full_reload() {
     // A second immediate click is rejected by cooldown / already-queued guard.
     assert!(!rt.accept_manual_refresh(0));
 }
+
+#[test]
+fn fasting_state_counts_to_iftar_then_sahur() {
+    // Two days at UTC+3: Fajr 03:38 UTC (06:38 local), Maghrib 14:42 UTC (17:42 local).
+    let day = |d: &str, base: i64| PrayerDay {
+        d: d.to_owned(),
+        u: [
+            base + 218,
+            base + 310,
+            base + 601,
+            base + 742,
+            base + 882,
+            base + 969,
+        ],
+        o: [180; 6],
+    };
+    let base = 20_797 * 1440;
+    let days = [day("2026-12-10", base), day("2026-12-11", base + 1440)];
+    let at = |minute: i64| (base + minute) * 60;
+
+    // Before dawn: counting down to today's Fajr.
+    let night = fasting_state(&days, at(200)).unwrap();
+    assert_eq!(night.phase, FastPhase::Night);
+    assert_eq!(night.remaining_min, 18);
+    assert_eq!(night.target, (base + 218, 180));
+
+    // Midday: to Maghrib, a bit past half of the fast.
+    let fast = fasting_state(&days, at(600)).unwrap();
+    assert_eq!(fast.phase, FastPhase::Fasting);
+    assert_eq!(fast.remaining_min, 282);
+    assert!((fast.progress - (382.0 / 664.0)).abs() < 1e-4);
+
+    // Just after Maghrib: the iftar greeting.
+    let iftar = fasting_state(&days, at(890)).unwrap();
+    assert_eq!(iftar.phase, FastPhase::Iftar);
+    assert_eq!(iftar.remaining_min, 0);
+
+    // Late evening: to tomorrow's Fajr, timed from today's Maghrib.
+    let sahur = fasting_state(&days, at(1200)).unwrap();
+    assert_eq!(sahur.phase, FastPhase::Night);
+    assert_eq!(sahur.target, (base + 1440 + 218, 180));
+    assert_eq!(sahur.remaining_min, 1440 + 218 - 1200);
+    assert!((sahur.progress - (318.0 / 776.0)).abs() < 1e-4);
+
+    // Past the last cached Maghrib greeting: nothing to count to.
+    assert!(fasting_state(&days, at(1440 + 1000)).is_none());
+}

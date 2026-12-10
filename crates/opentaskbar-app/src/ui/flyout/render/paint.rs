@@ -2903,6 +2903,111 @@ impl FlyoutState<'_> {
                         }
                         y += h + s(crate::ui::flyout::layout::HIGHLIGHT_ROW_GAP_DIPS);
                     }
+                    FlyoutBlock::FastingCard {
+                        glyph,
+                        color,
+                        title,
+                        detail,
+                        value,
+                        progress,
+                    } => {
+                        let h = s(crate::ui::flyout::layout::FASTING_CARD_DIPS);
+                        let hf = h as f32;
+                        let tone = if is_dark {
+                            *color
+                        } else {
+                            let deepen = |c: u8| (f32::from(c) * 0.62).round() as u8;
+                            (deepen(color.0), deepen(color.1), deepen(color.2))
+                        };
+                        let (l, r) = (pad_f, pad_f + content_wf);
+                        d2d.fill_rrect_bordered(
+                            l,
+                            yf,
+                            r,
+                            yf + hf,
+                            card_r,
+                            d2d_rgba(*color, if is_dark { 0.15 } else { 0.12 }),
+                            d2d_rgba(*color, if is_dark { 0.45 } else { 0.5 }),
+                            1.0,
+                        );
+                        // Glyph well, title and target time on the left; the time left,
+                        // large, on the right; the progress track along the bottom.
+                        let well = sf(34.0);
+                        let wl = l + sf(10.0);
+                        let wt = yf + sf(10.0);
+                        d2d.fill_rrect(
+                            wl,
+                            wt,
+                            wl + well,
+                            wt + well,
+                            sf(10.0),
+                            d2d_rgba(*color, if is_dark { 0.24 } else { 0.2 }),
+                        );
+                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E708}');
+                        d2d.draw_glyph(
+                            ch,
+                            d2d_rect(wl, wt, wl + well, wt + well),
+                            sf(18.0),
+                            d2d_rgba(tone, 1.0),
+                        );
+                        let text_l = wl + well + sf(10.0);
+                        let right = r - sf(12.0);
+                        let value_w =
+                            d2d.measure_text_width(value, sf(22.0), DWRITE_FONT_WEIGHT_BOLD, true)
+                                + sf(4.0);
+                        let value_l = (right - value_w).max(text_l + sf(80.0));
+                        d2d.draw_text(
+                            value,
+                            d2d_rect(value_l, wt - sf(2.0), right, wt + well + sf(2.0)),
+                            sf(22.0),
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            TextAlign::Right,
+                            d2d_rgba(tone, 1.0),
+                            true,
+                        );
+                        let text_r = (value_l - sf(8.0)).max(text_l + sf(40.0));
+                        d2d.draw_text(
+                            title,
+                            d2d_rect(text_l, wt - sf(1.0), text_r, wt + sf(18.0)),
+                            sf(13.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        d2d.draw_text(
+                            detail,
+                            d2d_rect(text_l, wt + sf(18.0), text_r, wt + well + sf(1.0)),
+                            sf(11.5),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            muted_fg,
+                            true,
+                        );
+                        let bar_h = sf(6.0);
+                        let bar_t = yf + hf - sf(15.0);
+                        let (bar_l, bar_r) = (l + sf(12.0), r - sf(12.0));
+                        d2d.fill_rrect(
+                            bar_l,
+                            bar_t,
+                            bar_r,
+                            bar_t + bar_h,
+                            bar_h * 0.5,
+                            d2d_rgba(*color, if is_dark { 0.2 } else { 0.22 }),
+                        );
+                        let fill_r = bar_l + (bar_r - bar_l) * progress.clamp(0.0, 1.0);
+                        if fill_r > bar_l + bar_h {
+                            d2d.fill_rrect(
+                                bar_l,
+                                bar_t,
+                                fill_r,
+                                bar_t + bar_h,
+                                bar_h * 0.5,
+                                d2d_rgba(tone, 1.0),
+                            );
+                        }
+                        y += h + s(crate::ui::flyout::layout::FASTING_CARD_GAP_DIPS);
+                    }
                     FlyoutBlock::ProgressBar {
                         label,
                         value_text,

@@ -562,6 +562,85 @@ pub fn prayer_remaining_short_text(settings: &DockSettings, remaining_min: u16) 
     }
 }
 
+// ---- Fasting (iftar / sahur) ----
+
+/// Settings key: show the iftar and sahur countdown card in the Prayer flyout.
+pub const PRAYER_IFTAR_SETTING: &str = "PrayerIftarCountdown";
+
+/// How long after Maghrib the card keeps wishing a blessed iftar.
+pub const IFTAR_GREETING_MIN: i64 = 30;
+
+/// Where a fasting day stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastPhase {
+    /// Between Fajr (imsak) and Maghrib: counting down to iftar.
+    Fasting,
+    /// The first [`IFTAR_GREETING_MIN`] minutes after Maghrib.
+    Iftar,
+    /// From then until the next Fajr: counting down to the end of sahur.
+    Night,
+}
+
+/// The fasting countdown at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FastingState {
+    pub phase: FastPhase,
+    /// The event counted down to (Maghrib, or Fajr at night): UTC minutes and offset.
+    pub target: (i64, i16),
+    /// Whole minutes left, rounded up (0 during [`FastPhase::Iftar`]).
+    pub remaining_min: u32,
+    /// How far the fast (or the night) has come, in `[0, 1]`.
+    pub progress: f32,
+}
+
+/// The fasting countdown at `now_sec` (UTC seconds) from the cached days, in date
+/// order; `None` when the cache does not reach the next Fajr.
+pub fn fasting_state(days: &[PrayerDay], now_sec: i64) -> Option<FastingState> {
+    let fajr = PrayerPeriod::Fajr.index();
+    let maghrib = PrayerPeriod::Maghrib.index();
+    let ratio = |start: i64, end: i64| {
+        if end <= start {
+            1.0
+        } else {
+            ((now_sec - start) as f32 / (end - start) as f32).clamp(0.0, 1.0)
+        }
+    };
+    let left = |target: i64| u32::try_from((target - now_sec + 59).div_euclid(60)).unwrap_or(0);
+    let mut previous_maghrib: Option<i64> = None;
+    for day in days {
+        let fajr_sec = day.u[fajr] * 60;
+        let maghrib_sec = day.u[maghrib] * 60;
+        if now_sec < fajr_sec {
+            // The night before: from the previous Maghrib, or about a day before this one.
+            let start = previous_maghrib.unwrap_or(maghrib_sec - 86_400);
+            return Some(FastingState {
+                phase: FastPhase::Night,
+                target: (day.u[fajr], day.o[fajr]),
+                remaining_min: left(fajr_sec),
+                progress: ratio(start, fajr_sec),
+            });
+        }
+        if now_sec < maghrib_sec {
+            return Some(FastingState {
+                phase: FastPhase::Fasting,
+                target: (day.u[maghrib], day.o[maghrib]),
+                remaining_min: left(maghrib_sec),
+                progress: ratio(fajr_sec, maghrib_sec),
+            });
+        }
+        if now_sec < maghrib_sec + IFTAR_GREETING_MIN * 60 {
+            return Some(FastingState {
+                phase: FastPhase::Iftar,
+                target: (day.u[maghrib], day.o[maghrib]),
+                remaining_min: 0,
+                progress: 1.0,
+            });
+        }
+        previous_maghrib = Some(maghrib_sec);
+    }
+    None
+}
+
 // ---- Period selection ----
 
 /// Everything every Prayer surface needs about "now": the period already underway and the

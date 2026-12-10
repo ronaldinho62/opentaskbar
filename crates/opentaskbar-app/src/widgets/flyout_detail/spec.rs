@@ -495,6 +495,11 @@ impl WidgetRuntime {
                 centered: false,
                 large: true,
             });
+            if crate::widgets::setting_bool(settings, telemetry::PRAYER_IFTAR_SETTING, false)
+                && let Some(card) = fasting_card(&cache.days, settings.clock_24_hour)
+            {
+                blocks.push(card);
+            }
             // Divider lines set the next prayer, the day's times and the method apart.
             blocks.push(FlyoutBlock::Separator);
             for period in telemetry::PrayerPeriod::ALL {
@@ -2626,6 +2631,59 @@ fn cpu_temperature_tone(celsius: u32) -> BarTone {
 /// times were just updated, instead of on every opening during the cooldown.
 pub(crate) static PRAYER_REFRESH_PRESSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// The iftar / sahur countdown card of the Prayer flyout, or `None` when the cached
+/// times do not reach the next imsak.
+fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<FlyoutBlock> {
+    use telemetry::FastPhase;
+    let now = telemetry::now_unix_sec()?;
+    let state = telemetry::fasting_state(days, now)?;
+    let time = telemetry::format_prayer_time(state.target.0, state.target.1, use_24_hour);
+    let left = |minutes: u32| {
+        let (hours, minutes) = (minutes / 60, minutes % 60);
+        if hours > 0 {
+            loc::t_fmt(
+                "PrayerRemainingHoursShort",
+                &[&hours.to_string(), &minutes.to_string()],
+            )
+        } else {
+            loc::t_fmt("PrayerRemainingMinutesShort", &[&minutes.to_string()])
+        }
+    };
+    let (glyph, color, title, detail, value) = match state.phase {
+        // Daytime: a warm sun counting down to the evening meal.
+        FastPhase::Fasting => (
+            0xE706,
+            (0xfb, 0x9a, 0x3c),
+            loc::t("PrayerUntilIftar"),
+            loc::t_fmt("PrayerIftarAt", &[&time]),
+            left(state.remaining_min),
+        ),
+        FastPhase::Iftar => (
+            KANDIL_GLYPH,
+            KANDIL_GOLD,
+            loc::t("PrayerIftarBlessed"),
+            loc::t("PrayerIftarTimeIn"),
+            time,
+        ),
+        // Night: a violet crescent counting down to the end of sahur.
+        FastPhase::Night => (
+            KANDIL_GLYPH,
+            (0xa7, 0x8b, 0xfa),
+            loc::t("PrayerUntilSahur"),
+            loc::t_fmt("PrayerImsakAt", &[&time]),
+            left(state.remaining_min),
+        ),
+    };
+    Some(FlyoutBlock::FastingCard {
+        glyph,
+        color,
+        title,
+        detail,
+        value,
+        progress: state.progress,
+    })
+}
 
 /// Crescent glyph and gold tone of a kandil.
 const KANDIL_GLYPH: u16 = 0xE708;
