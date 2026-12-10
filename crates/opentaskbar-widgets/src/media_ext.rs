@@ -1102,6 +1102,47 @@ pub fn select_media_source_id(source_id: Option<String>) {
     }
 }
 
+static EXCLUDED_SMTC_APP_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Replaces the SMTC sources the user hid from the Media widget (from
+/// `DockSettings::media_excluded_sources`). Excluded sessions are dropped before ranking, so
+/// the chip, the flyout and the transport commands behave as if those players were absent.
+/// Returns `true` when the list changed, so the caller can drop the cached session.
+pub fn set_excluded_media_sources(sources: &[String]) -> bool {
+    let mut guard = EXCLUDED_SMTC_APP_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let unchanged = guard.len() == sources.len()
+        && guard
+            .iter()
+            .zip(sources)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+    if unchanged {
+        return false;
+    }
+    *guard = sources
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    drop(guard);
+    if selected_media_source_id().is_some_and(|id| is_excluded_media_source(&id)) {
+        select_media_source_id(None);
+    }
+    true
+}
+
+/// Returns `true` when the user hid this SMTC `SourceAppUserModelId` from the Media widget.
+pub fn is_excluded_media_source(source_app_id: &str) -> bool {
+    let id = source_app_id.trim();
+    !id.is_empty()
+        && EXCLUDED_SMTC_APP_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|hidden| hidden.eq_ignore_ascii_case(id))
+}
+
 /// Returns `true` when `source_app_id` belongs to a dedicated music/media player rather than
 /// a general-purpose web browser (used as a tie-breaker in multi-session SMTC ranking).
 pub(crate) fn is_dedicated_media_player(source_app_id: &str) -> bool {
@@ -1415,6 +1456,7 @@ pub fn cycle_media_session() -> bool {
             .map(|s| s.to_string())
             .unwrap_or_default();
         if !source_id.is_empty()
+            && !is_excluded_media_source(&source_id)
             && !candidates
                 .iter()
                 .any(|existing: &String| existing.eq_ignore_ascii_case(&source_id))

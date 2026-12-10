@@ -562,6 +562,17 @@ impl WidgetRuntime {
         self.focus_completed = s.sessions_completed as u32;
     }
 
+    /// Pushes the hidden media sources to the SMTC layer. When the list changed, the cached
+    /// session (possibly a just-hidden player) is dropped and SMTC is asked again at once.
+    pub(crate) fn sync_media_exclusions(&mut self, settings: &DockSettings) {
+        if media_ext::set_excluded_media_sources(&settings.media_excluded_sources()) {
+            self.cancel_media_drag();
+            self.media_seek.reset();
+            telemetry::clear_media_session(&self.media_session);
+            telemetry::refresh_media_session(&self.media_session, true);
+        }
+    }
+
     /// Lazy subsystem count (0 when every optional subsystem is disabled).
     pub(crate) fn lazy_subsystems_allocated(&self) -> usize {
         usize::from(self.lyrics.is_some())
@@ -580,6 +591,7 @@ impl WidgetRuntime {
         if !settings.is_widget_enabled("media") {
             self.cancel_media_drag();
         }
+        self.sync_media_exclusions(settings);
         // The chip renders every frame without disk I/O, so read the notes here once.
         if settings.is_widget_enabled(sticky_notes::WIDGET_ID) {
             self.sticky_notes.load();

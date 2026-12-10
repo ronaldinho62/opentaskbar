@@ -173,7 +173,10 @@ pub fn send_media_vk(vk: u16) {
                 let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                     .and_then(|operation| operation.join())
                     .ok()?;
-                let session = select_smtc_session(&manager)?;
+                let Some(session) = select_smtc_session(&manager) else {
+                    // Only hidden players remain: the global key would reach them.
+                    return smtc_has_excluded_session(&manager).then_some(());
+                };
                 let operation = match command {
                     MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
                     MediaCommand::Previous => session.TrySkipPreviousAsync(),

@@ -1152,6 +1152,42 @@ impl DockSettings {
         self.set_extra_bool("MediaLyricsPillEnabled", enabled);
     }
 
+    // ---- Media hidden sources ----
+
+    pub const MEDIA_EXCLUDED_SOURCES_MAX: usize = 32;
+
+    /// SMTC `SourceAppUserModelId`s the user hid from the Media widget (e.g. a browser that
+    /// keeps an unwatched live stream open). Matching is case-insensitive.
+    pub fn media_excluded_sources(&self) -> Vec<String> {
+        let mut sources = self.extra_string_list("MediaExcludedSources");
+        sources.truncate(Self::MEDIA_EXCLUDED_SOURCES_MAX);
+        sources
+    }
+
+    pub fn set_media_excluded_sources(&mut self, sources: Vec<String>) {
+        self.set_extra_string_list(
+            "MediaExcludedSources",
+            sources
+                .into_iter()
+                .take(Self::MEDIA_EXCLUDED_SOURCES_MAX)
+                .collect(),
+        );
+    }
+
+    /// Hides (`excluded = true`) or shows again one media source.
+    pub fn set_media_source_excluded(&mut self, source_app_id: &str, excluded: bool) {
+        let id = source_app_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        let mut sources = self.media_excluded_sources();
+        sources.retain(|known| !known.eq_ignore_ascii_case(id));
+        if excluded {
+            sources.push(id.to_owned());
+        }
+        self.set_media_excluded_sources(sources);
+    }
+
     // ---- Media Adaptive Ambient Background ----
 
     pub const MEDIA_ANIMATION_SPEED_MIN: f64 = 0.25;

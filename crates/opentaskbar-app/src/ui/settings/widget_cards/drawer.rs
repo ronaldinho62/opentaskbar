@@ -7,6 +7,61 @@ use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 
 impl SettingsView {
+    /// Media sources the widget can ignore: every player Windows lists now plus the ones
+    /// already hidden, each with a switch that hides it from the chip and the flyout.
+    fn media_source_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let hidden = self.settings.media_excluded_sources();
+        let mut sources = hidden.clone();
+        for id in widgets::telemetry::list_media_source_ids() {
+            if !sources.iter().any(|known| known.eq_ignore_ascii_case(&id)) {
+                sources.push(id);
+            }
+        }
+        let mut rows = Vec::with_capacity(sources.len() + 1);
+        rows.push(
+            setting_row_desc(
+                t,
+                Some("\u{ED1A}"),
+                loc::t("MediaHiddenSources"),
+                loc::t(if sources.is_empty() {
+                    "MediaHiddenSourcesEmpty"
+                } else {
+                    "MediaHiddenSourcesDescription"
+                }),
+                div(),
+            )
+            .into_any_element(),
+        );
+        for (index, id) in sources.into_iter().enumerate() {
+            let is_hidden = hidden.iter().any(|known| known.eq_ignore_ascii_case(&id));
+            let name = widgets::media_ext::friendly_source_app_name(&id);
+            rows.push(
+                setting_row_desc(
+                    t,
+                    None,
+                    name,
+                    id.clone(),
+                    ios_switch(
+                        SharedString::from(format!("sw-media-hidden-source-{index}")),
+                        t,
+                        is_hidden,
+                        cx.listener(move |this, _, _, cx| {
+                            let now_hidden = this
+                                .settings
+                                .media_excluded_sources()
+                                .iter()
+                                .any(|known| known.eq_ignore_ascii_case(&id));
+                            this.settings.set_media_source_excluded(&id, !now_hidden);
+                            this.auto_save(cx);
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
     /// Widget placement control used by the central Widgets page.
     pub(crate) fn render_widget_placement_dropdown(
         &self,
@@ -501,8 +556,9 @@ impl SettingsView {
                         - DockSettings::MEDIA_ANIMATION_SPEED_MIN))
                     as f32;
                 let intensity_ratio = intensity as f32 / 100.0;
+                let source_rows = self.media_source_rows(t, cx);
 
-                vec![
+                let mut rows = vec![
                     self.target_row(
                         "ShowMedia",
                         t,
@@ -804,7 +860,11 @@ impl SettingsView {
                             }),
                         ),
                     ),
-                ]
+                ];
+                // Keep the reset button last.
+                let reset_at = rows.len().saturating_sub(1);
+                rows.splice(reset_at..reset_at, source_rows);
+                rows
             }
             "quicksettings" => {
                 let mut rows = vec![

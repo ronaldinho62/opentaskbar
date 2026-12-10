@@ -1144,6 +1144,10 @@ fn collect_smtc_sessions(
                 .SourceAppUserModelId()
                 .map(|s| s.to_string())
                 .unwrap_or_default();
+            // Sources hidden by the user never reach the ranker or the switcher.
+            if crate::media_ext::is_excluded_media_source(&source_app_id) {
+                continue;
+            }
             let status = session
                 .GetPlaybackInfo()
                 .ok()
@@ -1188,6 +1192,9 @@ fn collect_smtc_sessions(
     }
     if collected.is_empty()
         && let Some(session) = current
+        && !current_aumid
+            .as_deref()
+            .is_some_and(crate::media_ext::is_excluded_media_source)
     {
         let source_app_id = session
             .SourceAppUserModelId()
@@ -1228,6 +1235,56 @@ fn collect_smtc_sessions(
         });
     }
     collected
+}
+
+/// Returns `true` when Windows lists a media session the user hid from the Media widget, so
+/// a transport command with no other session must not fall back to the global media key
+/// (which would reach the hidden player).
+pub fn smtc_has_excluded_session(
+    manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+) -> bool {
+    let Ok(sessions) = manager.GetSessions() else {
+        return false;
+    };
+    sessions.into_iter().any(|session| {
+        session
+            .SourceAppUserModelId()
+            .is_ok_and(|id| crate::media_ext::is_excluded_media_source(&id.to_string()))
+    })
+}
+
+static MEDIA_SOURCE_IDS: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+/// Every SMTC `SourceAppUserModelId` Windows lists right now, hidden ones included, for the
+/// settings page's source list. Cached for a few seconds because settings render often.
+pub fn list_media_source_ids() -> Vec<String> {
+    const TTL: Duration = Duration::from_secs(5);
+    let mut guard = MEDIA_SOURCE_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, ids)) = guard.as_ref()
+        && at.elapsed() < TTL
+    {
+        return ids.clone();
+    }
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok(manager) =
+        GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join())
+        && let Ok(sessions) = manager.GetSessions()
+    {
+        for session in sessions {
+            let Ok(id) = session.SourceAppUserModelId().map(|s| s.to_string()) else {
+                continue;
+            };
+            let id = id.trim().to_owned();
+            if !id.is_empty() && !ids.iter().any(|known| known.eq_ignore_ascii_case(&id)) {
+                ids.push(id);
+            }
+        }
+    }
+    *guard = Some((Instant::now(), ids.clone()));
+    ids
 }
 
 /// Builds deduplicated, playing-first session summaries for the multi-session switcher.

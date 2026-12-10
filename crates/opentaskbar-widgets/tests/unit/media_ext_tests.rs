@@ -1004,3 +1004,16 @@ fn timeline_clamps_rate_guards_pause_resume_jump_and_resets_seek_hold_on_track_c
     assert!(!coalescer.in_flight());
     assert_eq!(coalescer.complete(start), None);
 }
+
+#[test]
+fn excluded_media_sources_match_case_insensitively_and_drop_a_hidden_selection() {
+    select_media_source_id(Some("Chrome.exe".to_owned()));
+    assert!(set_excluded_media_sources(&["chrome.exe".to_owned()]));
+    assert!(!set_excluded_media_sources(&["Chrome.EXE".to_owned()]));
+    assert!(is_excluded_media_source("CHROME.EXE"));
+    assert!(!is_excluded_media_source("Spotify.exe"));
+    assert!(!is_excluded_media_source(""));
+    assert_eq!(selected_media_source_id(), None);
+    assert!(set_excluded_media_sources(&[]));
+    assert!(!is_excluded_media_source("chrome.exe"));
+}
