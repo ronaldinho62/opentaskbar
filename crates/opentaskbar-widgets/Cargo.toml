@@ -18,6 +18,7 @@ store = []
 opentaskbar-core = { path = "../opentaskbar-core" }
 
 [target.'cfg(windows)'.dependencies]
+base64.workspace = true
 image = { workspace = true, features = ["bmp", "ico", "jpeg", "png"] }
 opentaskbar-platform = { path = "../opentaskbar-platform" }
 serde.workspace = true

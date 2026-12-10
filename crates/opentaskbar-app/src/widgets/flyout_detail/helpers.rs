@@ -28,6 +28,7 @@ impl WidgetRuntime {
             "twitch" => self.twitch_flyout(settings),
             "social_youtube" => self.social_youtube_flyout(settings),
             "yt_studio" => self.yt_studio_flyout(settings),
+            "obs" => crate::widgets::obs_widget::obs_flyout(),
             "markets" => {
                 let snap = self.markets_snapshot();
                 Self::markets_spec(&snap, self.active_market_symbol(settings), is_dark)

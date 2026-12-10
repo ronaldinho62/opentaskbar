@@ -34,6 +34,7 @@ pub mod focus_break;
 mod local_store;
 pub(crate) mod local_widgets;
 mod media_flyout;
+pub mod obs_widget;
 pub mod registry;
 pub mod reminders;
 pub mod shutdown_timer;

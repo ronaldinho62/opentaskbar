@@ -109,6 +109,7 @@ fn vertical_widget_summary(
         "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
         "dev_dub" => WidgetIcon::Glyph(0xE71B),
         "social_youtube" | "yt_studio" => WidgetIcon::Glyph(0xE714),
+        "obs" => WidgetIcon::Glyph(0xE7C8),
         _ => WidgetIcon::Glyph(0xE8A5),
     };
     let (icon, mut color) = match spec {

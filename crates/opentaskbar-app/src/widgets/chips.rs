@@ -1201,6 +1201,10 @@ impl WidgetRuntime {
                 }
             }
             "screenshot" => WidgetChipSpec::Screenshot,
+            "obs" => {
+                telemetry::refresh_obs();
+                super::obs_widget::obs_chip_spec(design::active_palette(is_dark).widget_accent)
+            }
             "yt_studio" => {
                 let cache = telemetry::yt_studio_cache()
                     .lock()
@@ -1837,6 +1841,7 @@ impl WidgetRuntime {
                     loc::t("PrayerChooseCity").to_owned()
                 }
             }
+            "obs" => super::obs_widget::obs_tooltip(),
             "yt_studio" => {
                 let cache = telemetry::yt_studio_cache()
                     .lock()
@@ -2303,6 +2308,7 @@ impl WidgetRuntime {
             | "email"
             | "social_youtube"
             | "yt_studio"
+            | "obs"
             | "uptime"
             | "colorpicker"
             | "calendar"

@@ -1836,6 +1836,25 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
+            "obs" => {
+                use crate::widgets::obs_widget;
+                telemetry::refresh_obs();
+                obs_widget::OBS_STREAM_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
+                show_live!("obs", obs_widget::obs_flyout(), |ev| match ev {
+                    LiveEvent::Click(id) => {
+                        if obs_widget::obs_click(id) {
+                            LiveOutcome::Update(obs_widget::obs_flyout())
+                        } else {
+                            LiveOutcome::Unchanged
+                        }
+                    }
+                    LiveEvent::Update => {
+                        telemetry::refresh_obs();
+                        LiveOutcome::Update(obs_widget::obs_flyout())
+                    }
+                    _ => LiveOutcome::Unchanged,
+                });
+            }
             "yt_studio" => {
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));

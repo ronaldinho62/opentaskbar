@@ -1644,6 +1644,9 @@ impl WidgetRuntime {
         if settings.is_widget_enabled(telemetry::YT_STUDIO_ID) {
             telemetry::refresh_yt_studio(&yt_studio_kick_slug(settings), false, None);
         }
+        if settings.is_widget_enabled(telemetry::OBS_ID) {
+            telemetry::refresh_obs();
+        }
     }
 
     /// Triggers an opt-in background refresh for one Developer analytics widget and wakes

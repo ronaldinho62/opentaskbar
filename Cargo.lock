@@ -3064,6 +3064,7 @@ dependencies = [
 name = "opentaskbar-widgets"
 version = "0.3.5-stable"
 dependencies = [
+ "base64",
  "image",
  "opentaskbar-core",
  "opentaskbar-platform",

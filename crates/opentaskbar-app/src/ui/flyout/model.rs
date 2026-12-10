@@ -395,6 +395,7 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "uptime"
                 | "colorpicker"
                 | "privacy"
+                | "obs"
         )
 }
 
