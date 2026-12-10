@@ -2952,14 +2952,36 @@ impl FlyoutState<'_> {
                         );
                         let text_l = wl + well + sf(11.0);
                         let right = r - sf(12.0);
-                        let value_w =
-                            d2d.measure_text_width(value, sf(23.0), DWRITE_FONT_WEIGHT_BOLD, true)
-                                + sf(4.0);
+                        // Step the time left, then the title, down until both fit
+                        // side by side, so the title is never cut.
+                        const STEPS: [(f32, f32); 4] =
+                            [(23.0, 15.5), (21.0, 15.5), (19.0, 14.5), (17.0, 13.5)];
+                        let mut chosen = STEPS[STEPS.len() - 1];
+                        let mut value_w = 0.0;
+                        for (value_pt, title_pt) in STEPS {
+                            value_w = d2d.measure_text_width(
+                                value,
+                                sf(value_pt),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                true,
+                            ) + sf(4.0);
+                            let title_w = d2d.measure_text_width(
+                                title,
+                                sf(title_pt),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                false,
+                            ) + sf(4.0);
+                            chosen = (value_pt, title_pt);
+                            if title_w + sf(8.0) + value_w <= right - text_l {
+                                break;
+                            }
+                        }
+                        let (value_pt, title_pt) = chosen;
                         let value_l = (right - value_w).max(text_l + sf(80.0));
                         d2d.draw_text(
                             value,
                             d2d_rect(value_l, wt - sf(2.0), right, wt + well + sf(2.0)),
-                            sf(23.0),
+                            sf(value_pt),
                             DWRITE_FONT_WEIGHT_BOLD,
                             TextAlign::Right,
                             d2d_rgba(tone, 1.0),
@@ -2969,7 +2991,7 @@ impl FlyoutState<'_> {
                         d2d.draw_text(
                             title,
                             d2d_rect(text_l, wt - sf(2.0), text_r, wt + sf(20.0)),
-                            sf(15.5),
+                            sf(title_pt),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Left,
                             text_fg,
