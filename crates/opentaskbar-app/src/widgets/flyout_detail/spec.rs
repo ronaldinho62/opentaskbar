@@ -2651,12 +2651,12 @@ fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<Flyo
         }
     };
     let (glyph, color, title, detail, value) = match state.phase {
-        // Daytime: a warm sun counting down to the evening meal.
+        // Daytime: a setting sun (iftar is at sunset) counting down to the evening meal.
         FastPhase::Fasting => (
-            0xE706,
+            0xED3A,
             (0xfb, 0x9a, 0x3c),
             loc::t("PrayerUntilIftar"),
-            loc::t_fmt("PrayerIftarAt", &[&time]),
+            time,
             left(state.remaining_min),
         ),
         FastPhase::Iftar => (
@@ -2671,7 +2671,7 @@ fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<Flyo
             KANDIL_GLYPH,
             (0xa7, 0x8b, 0xfa),
             loc::t("PrayerUntilSahur"),
-            loc::t_fmt("PrayerImsakAt", &[&time]),
+            time,
             left(state.remaining_min),
         ),
     };
