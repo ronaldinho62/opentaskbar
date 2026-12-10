@@ -143,7 +143,9 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             | "dev_resend"
             | "dev_github_notifications"
             | "dev_github_activity"
-            | "dev_github_overview" => (0xf3, 0xf4, 0xf6),
+            | "dev_github_overview"
+            | "releases"
+            | "obs" => (0xf3, 0xf4, 0xf6),
             "dev_linear" => (0x7c, 0x86, 0xff),
             "dev_supabase" => (0x3e, 0xcf, 0x8e),
             "dev_leetcode" => (0xff, 0xa1, 0x16),
@@ -177,6 +179,8 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             | "dev_github_notifications"
             | "dev_github_activity"
             | "dev_github_overview"
+            | "releases"
+            | "obs"
             | "dev_dub" => (0x18, 0x18, 0x1b),
             "dev_leetcode" => (0xd9, 0x77, 0x06),
             "dev_plausible" => (0x4f, 0x46, 0xe5),

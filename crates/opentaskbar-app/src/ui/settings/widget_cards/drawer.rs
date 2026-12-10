@@ -1200,37 +1200,92 @@ impl SettingsView {
                 )];
                 for (index, repo) in current.iter().enumerate() {
                     let remove_key = repo.key();
-                    rows.push(
-                        setting_row(
-                            t,
-                            Some("\u{E8EC}"),
+                    let script = crate::widgets::releases_widget::release_update_script(
+                        &self.settings,
+                        repo,
+                    );
+                    let title = match &script {
+                        Some(path) => format!(
+                            "{} · {}",
                             repo.setting_text(),
-                            button_with_state(
-                                SharedString::from(format!("releases-remove-{index}")),
+                            std::path::Path::new(path)
+                                .file_name()
+                                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned())
+                        ),
+                        None => repo.setting_text(),
+                    };
+                    let pick_key = repo.key();
+                    let mut controls =
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(button_with_state(
+                                SharedString::from(format!("releases-script-{index}")),
                                 t,
-                                loc::t("ReleasesRemove"),
+                                loc::t("ReleasesUpdateScript"),
                                 ButtonVariant::Secondary,
                                 true,
-                                cx.listener(move |this, _, _, cx| {
-                                    let texts: Vec<String> =
-                                        crate::widgets::releases_widget::release_repos(
-                                            &this.settings,
-                                        )
-                                        .iter()
-                                        .filter(|r| r.key() != remove_key)
-                                        .map(widgets::telemetry::RepoRef::setting_text)
-                                        .collect();
-                                    widgets::set_setting(
-                                        &mut this.settings,
-                                        key,
-                                        serde_json::json!(texts),
+                                cx.listener(move |_, _, _, cx| {
+                                    let key = pick_key.clone();
+                                    let title = loc::t("ReleasesUpdateScriptPick");
+                                    let filter = loc::t("ReleasesUpdateScriptFilter");
+                                    run_modal_then(
+                                        cx,
+                                        move || {
+                                            crate::ui::prompt::open_file(
+                                                &title,
+                                                &filter,
+                                                "*.ps1;*.cmd;*.bat;*.exe",
+                                            )
+                                        },
+                                        move |this, picked, cx| {
+                                            let Some(path) = picked else {
+                                                return;
+                                            };
+                                            set_release_update_script(
+                                                this,
+                                                &key,
+                                                Some(path.to_string_lossy().into_owned()),
+                                            );
+                                            this.auto_save(cx);
+                                        },
                                     );
-                                    this.auto_save(cx);
                                 }),
-                            ),
-                        )
-                        .into_any_element(),
-                    );
+                            ));
+                    if script.is_some() {
+                        let clear_key = repo.key();
+                        controls = controls.child(button_with_state(
+                            SharedString::from(format!("releases-script-clear-{index}")),
+                            t,
+                            loc::t("ReleasesUpdateScriptClear"),
+                            ButtonVariant::Secondary,
+                            true,
+                            cx.listener(move |this, _, _, cx| {
+                                set_release_update_script(this, &clear_key, None);
+                                this.auto_save(cx);
+                            }),
+                        ));
+                    }
+                    controls = controls.child(button_with_state(
+                        SharedString::from(format!("releases-remove-{index}")),
+                        t,
+                        loc::t("ReleasesRemove"),
+                        ButtonVariant::Secondary,
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            let texts: Vec<String> =
+                                crate::widgets::releases_widget::release_repos(&this.settings)
+                                    .iter()
+                                    .filter(|r| r.key() != remove_key)
+                                    .map(widgets::telemetry::RepoRef::setting_text)
+                                    .collect();
+                            widgets::set_setting(&mut this.settings, key, serde_json::json!(texts));
+                            set_release_update_script(this, &remove_key, None);
+                            this.auto_save(cx);
+                        }),
+                    ));
+                    rows.push(setting_row(t, Some("\u{E8EC}"), title, controls).into_any_element());
                 }
                 rows
             }
@@ -2541,4 +2596,21 @@ impl SettingsView {
             .child(move_button(false))
             .child(switch)
     }
+}
+
+/// Sets (or with `None` removes) the update script of the repository `key`.
+fn set_release_update_script(view: &mut SettingsView, key: &str, path: Option<String>) {
+    let setting = crate::widgets::releases_widget::RELEASE_UPDATE_SCRIPTS_SETTING;
+    let mut map = widgets::setting_value(&view.settings, setting)
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    match path {
+        Some(path) => {
+            map.insert(key.to_owned(), serde_json::Value::String(path));
+        }
+        None => {
+            map.remove(key);
+        }
+    }
+    widgets::set_setting(&mut view.settings, setting, serde_json::Value::Object(map));
 }

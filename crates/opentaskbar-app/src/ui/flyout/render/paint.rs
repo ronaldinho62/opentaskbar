@@ -2540,6 +2540,121 @@ impl FlyoutState<'_> {
                         );
                         y += h + s(5.0);
                     }
+                    FlyoutBlock::GlyphActionRowWithButton {
+                        id,
+                        glyph,
+                        glyph_color,
+                        title,
+                        subtitle,
+                        badge,
+                        button_id,
+                        button_glyph,
+                    } => {
+                        let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
+                        let hf = h as f32;
+                        let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                        d2d.fill_rrect_bordered(
+                            pad_f,
+                            yf,
+                            pad_f + content_wf,
+                            yf + hf,
+                            card_r,
+                            if hovered { hover_bg } else { card_bg },
+                            if hovered { border_col } else { subtle_border },
+                            1.0,
+                        );
+                        let well = sf(28.0);
+                        let wl = pad_f + sf(8.0);
+                        let wt = yf + (hf - well) * 0.5;
+                        d2d.fill_rrect(
+                            wl,
+                            wt,
+                            wl + well,
+                            wt + well,
+                            sf(7.0),
+                            d2d_rgba(*glyph_color, if is_dark { 0.16 } else { 0.13 }),
+                        );
+                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E8B7}');
+                        d2d.draw_glyph(
+                            ch,
+                            d2d_rect(wl, wt, wl + well, wt + well),
+                            sf(14.0),
+                            d2d_rgba(*glyph_color, 1.0),
+                        );
+                        let text_l = wl + well + sf(10.0);
+                        let right_reserve = if badge.is_some() { sf(112.0) } else { sf(44.0) };
+                        let text_r = (pad_f + content_wf - right_reserve).max(text_l + sf(40.0));
+                        if let Some(sub) = subtitle {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf + sf(4.0), text_r, yf + sf(22.0)),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                            d2d.draw_text(
+                                sub,
+                                d2d_rect(text_l, yf + sf(22.0), text_r, yf + hf - sf(4.0)),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Left,
+                                muted_fg,
+                                false,
+                            );
+                        } else {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf, text_r, yf + hf),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                        }
+                        if let Some(b) = badge {
+                            d2d.draw_text(
+                                b,
+                                d2d_rect(text_r, yf, pad_f + content_wf - sf(44.0), yf + hf),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Right,
+                                muted_fg,
+                                true,
+                            );
+                        }
+                        let (bl, bt, br, bb) = crate::ui::flyout::layout::glyph_row_button_rect(
+                            pad, y, content_w, h, dpi,
+                        );
+                        let button_hovered =
+                            hovered_id == Some(*button_id) || focused_id == Some(*button_id);
+                        d2d.fill_rrect(
+                            bl as f32,
+                            bt as f32,
+                            br as f32,
+                            bb as f32,
+                            sf(14.0),
+                            d2d_rgba(
+                                pal.widget_accent,
+                                if button_hovered {
+                                    0.32
+                                } else if is_dark {
+                                    0.18
+                                } else {
+                                    0.14
+                                },
+                            ),
+                        );
+                        d2d.draw_glyph(
+                            char::from_u32(u32::from(*button_glyph)).unwrap_or('\u{E896}'),
+                            d2d_rect(bl as f32, bt as f32, br as f32, bb as f32),
+                            sf(12.0),
+                            accent,
+                        );
+                        y += h + s(5.0);
+                    }
                     FlyoutBlock::WifiNetworkRow {
                         id,
                         ssid,

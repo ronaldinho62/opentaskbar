@@ -1851,16 +1851,25 @@ impl WidgetRuntime {
                 let mut new_keys = telemetry::releases_unseen_keys();
                 telemetry::mark_releases_seen();
                 telemetry::refresh_releases(&repos, telemetry::RELEASES_OPEN_REFRESH);
-                let (init, mut urls) = rw::releases_flyout(settings, &new_keys);
+                let (init, mut urls, mut scripts) = rw::releases_flyout(settings, &new_keys);
                 show_live!("releases", init, |ev| match ev {
                     LiveEvent::Click(rw::RELEASES_REFRESH_ID) => {
                         telemetry::refresh_releases(&repos, telemetry::RELEASES_MANUAL_REFRESH);
-                        let (spec, rows) = rw::releases_flyout(settings, &new_keys);
+                        let (spec, rows, row_scripts) = rw::releases_flyout(settings, &new_keys);
                         urls = rows;
+                        scripts = row_scripts;
                         LiveOutcome::Update(spec)
                     }
                     LiveEvent::Click(rw::RELEASES_SETTINGS_ID) => {
                         crate::dock::spawn_settings_for_widget("releases");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id) if id >= rw::RELEASES_UPDATE_BASE => {
+                        if let Some(Some(script)) =
+                            scripts.get((id - rw::RELEASES_UPDATE_BASE) as usize)
+                        {
+                            rw::run_update_script(script);
+                        }
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(id) if id >= rw::RELEASES_ROW_BASE => {
@@ -1877,8 +1886,9 @@ impl WidgetRuntime {
                             }
                         }
                         telemetry::mark_releases_seen();
-                        let (spec, rows) = rw::releases_flyout(settings, &new_keys);
+                        let (spec, rows, row_scripts) = rw::releases_flyout(settings, &new_keys);
                         urls = rows;
+                        scripts = row_scripts;
                         LiveOutcome::Update(spec)
                     }
                     _ => LiveOutcome::Unchanged,

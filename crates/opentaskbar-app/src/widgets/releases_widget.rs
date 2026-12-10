@@ -23,6 +23,54 @@ const ERROR_RED: Rgb = (0xef, 0x44, 0x44);
 pub const RELEASES_REFRESH_ID: u32 = 1;
 pub const RELEASES_SETTINGS_ID: u32 = 2;
 pub const RELEASES_ROW_BASE: u32 = 100;
+/// Update buttons: `RELEASES_UPDATE_BASE + row index`.
+pub const RELEASES_UPDATE_BASE: u32 = 1000;
+/// Download glyph of the update buttons.
+const UPDATE_GLYPH: u16 = 0xE896;
+
+/// Setting: an object mapping a repository key ([`RepoRef::key`]) to the update
+/// script its row's button runs.
+pub const RELEASE_UPDATE_SCRIPTS_SETTING: &str = "ReleaseUpdateScripts";
+
+/// The update script set for each repository key.
+pub fn release_update_scripts(settings: &DockSettings) -> Vec<(String, String)> {
+    crate::widgets::setting_value(settings, RELEASE_UPDATE_SCRIPTS_SETTING)
+        .and_then(|value| value.as_object().cloned())
+        .map(|map| {
+            map.into_iter()
+                .filter_map(|(key, path)| {
+                    let path = path.as_str()?.trim().to_owned();
+                    (!path.is_empty()).then(|| (key.to_lowercase(), path))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The script set for `repo`, if any.
+pub fn release_update_script(settings: &DockSettings, repo: &RepoRef) -> Option<String> {
+    let key = repo.key();
+    release_update_scripts(settings)
+        .into_iter()
+        .find_map(|(k, path)| (k == key).then_some(path))
+}
+
+/// Runs an update script in its own console window, so its progress shows. A
+/// PowerShell script runs through `powershell.exe`; anything else is opened the
+/// way Explorer would.
+pub fn run_update_script(path: &str) {
+    let is_ps1 = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"));
+    if is_ps1 {
+        crate::platform::pins::launch_with_args(
+            "powershell.exe".to_owned(),
+            format!("-NoProfile -ExecutionPolicy Bypass -File \"{path}\""),
+        );
+    } else {
+        crate::platform::pins::launch(path.to_owned());
+    }
+}
 
 /// The followed repositories.
 pub fn release_repos(settings: &DockSettings) -> Vec<RepoRef> {
@@ -95,7 +143,10 @@ pub fn releases_chip_spec(settings: &DockSettings, accent: Rgb) -> crate::widget
         )
     };
     crate::widgets::WidgetChipSpec::Simple {
-        icon: WidgetIcon::Glyph(RELEASES_GLYPH),
+        icon: crate::design::brand_paths::brand_path_data("releases")
+            .map_or(WidgetIcon::Glyph(RELEASES_GLYPH), |path| {
+                WidgetIcon::PathData(path.to_owned())
+            }),
         icon_color: color,
         top,
         bottom,
@@ -125,11 +176,16 @@ pub fn releases_tooltip(settings: &DockSettings) -> String {
 
 /// The flyout: every followed repository with its latest release, newest first.
 /// `new_keys` are the repositories flagged as new when the flyout opened. Returns
-/// the spec and the URL each row opens.
-pub fn releases_flyout(settings: &DockSettings, new_keys: &[String]) -> (FlyoutSpec, Vec<String>) {
+/// the spec, the URL each row opens and the update script of each row's button.
+pub fn releases_flyout(
+    settings: &DockSettings,
+    new_keys: &[String],
+) -> (FlyoutSpec, Vec<String>, Vec<Option<String>>) {
     let repos = release_repos(settings);
     let cache = cache();
+    let scripts = release_update_scripts(settings);
     let mut urls = Vec::new();
+    let mut row_scripts = Vec::new();
     let subtitle = if repos.is_empty() {
         loc::t("ReleasesAddRepos")
     } else if cache.loading && cache.last_fetch.is_none() {
@@ -224,14 +280,34 @@ pub fn releases_flyout(settings: &DockSettings, new_keys: &[String]) -> (FlyoutS
             if !entry.repo.is_github() {
                 parts.push(entry.repo.host.clone());
             }
-            blocks.push(FlyoutBlock::GlyphActionRow {
-                id,
-                glyph: RELEASES_GLYPH,
-                glyph_color,
-                title: entry.repo.display(),
-                subtitle: (!parts.is_empty()).then(|| parts.join(" · ")),
-                badge,
+            let title = entry.repo.display();
+            let subtitle = (!parts.is_empty()).then(|| parts.join(" · "));
+            let key = entry.repo.key();
+            let script = scripts
+                .iter()
+                .find_map(|(k, path)| (*k == key).then(|| path.clone()));
+            blocks.push(if script.is_some() {
+                FlyoutBlock::GlyphActionRowWithButton {
+                    id,
+                    glyph: RELEASES_GLYPH,
+                    glyph_color,
+                    title,
+                    subtitle,
+                    badge,
+                    button_id: RELEASES_UPDATE_BASE + (id - RELEASES_ROW_BASE),
+                    button_glyph: UPDATE_GLYPH,
+                }
+            } else {
+                FlyoutBlock::GlyphActionRow {
+                    id,
+                    glyph: RELEASES_GLYPH,
+                    glyph_color,
+                    title,
+                    subtitle,
+                    badge,
+                }
             });
+            row_scripts.push(script);
         }
     }
     blocks.push(FlyoutBlock::ButtonBar(vec![
@@ -247,5 +323,6 @@ pub fn releases_flyout(settings: &DockSettings, new_keys: &[String]) -> (FlyoutS
             blocks,
         },
         urls,
+        row_scripts,
     )
 }

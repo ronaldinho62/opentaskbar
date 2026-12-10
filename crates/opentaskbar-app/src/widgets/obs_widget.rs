@@ -96,7 +96,10 @@ pub fn obs_chip_spec(accent: crate::design::Rgb) -> crate::widgets::WidgetChipSp
         ),
     };
     crate::widgets::WidgetChipSpec::Simple {
-        icon: WidgetIcon::Glyph(OBS_GLYPH),
+        icon: crate::design::brand_paths::brand_path_data("obs")
+            .map_or(WidgetIcon::Glyph(OBS_GLYPH), |path| {
+                WidgetIcon::PathData(path.to_owned())
+            }),
         icon_color: color,
         top,
         bottom,

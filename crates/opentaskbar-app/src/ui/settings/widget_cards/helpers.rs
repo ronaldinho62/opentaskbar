@@ -64,7 +64,7 @@ pub fn progress_ring(
 }
 
 /// Brand vector widget ids, in the order the lazy logo cache is indexed by.
-const BRAND_LOGO_IDS: [&str; 31] = [
+const BRAND_LOGO_IDS: [&str; 33] = [
     "aiusage_claude",
     "aiusage_codex",
     "aiusage_opencode",
@@ -96,6 +96,8 @@ const BRAND_LOGO_IDS: [&str; 31] = [
     "fin_dodo",
     "fin_shopify",
     "kick",
+    "obs",
+    "releases",
 ];
 
 /// One parsed provider silhouette in its own (screen-independent) path units.
@@ -108,8 +110,8 @@ struct BrandLogo {
     height: f32,
 }
 
-static BRAND_LOGO_CACHE: [std::sync::OnceLock<Option<std::sync::Arc<BrandLogo>>>; 31] =
-    [const { std::sync::OnceLock::new() }; 31];
+static BRAND_LOGO_CACHE: [std::sync::OnceLock<Option<std::sync::Arc<BrandLogo>>>; 33] =
+    [const { std::sync::OnceLock::new() }; 33];
 
 /// Parses `Design/Icons/Brand.xaml` geometry once per provider. `None` when the released
 /// catalog has no vector for the id, so the badge falls back to its monogram.
@@ -682,7 +684,12 @@ mod widget_card_icon_tests {
     fn every_provider_logo_parses_with_distinct_readable_geometry() {
         use std::collections::HashSet;
 
-        let shared_github = |id: &str| matches!(id, "dev_github_activity" | "dev_github_overview");
+        let shared_github = |id: &str| {
+            matches!(
+                id,
+                "dev_github_activity" | "dev_github_overview" | "releases"
+            )
+        };
         let mut paths = HashSet::new();
         for id in BRAND_LOGO_IDS {
             let data = crate::design::brand_paths::brand_path_data(id)

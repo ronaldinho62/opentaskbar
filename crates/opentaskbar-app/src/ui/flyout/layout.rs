@@ -736,7 +736,8 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             rows * s(56.0) + (rows - 1).max(0) * s(8.0) + s(6.0)
         }
         FlyoutBlock::GlyphStatRow { .. } => s(30.0),
-        FlyoutBlock::GlyphActionRow { subtitle, .. } => {
+        FlyoutBlock::GlyphActionRow { subtitle, .. }
+        | FlyoutBlock::GlyphActionRowWithButton { subtitle, .. } => {
             (if subtitle.is_some() { s(44.0) } else { s(38.0) }) + s(5.0)
         }
         FlyoutBlock::WifiNetworkRow { .. } => s(44.0),
@@ -1131,6 +1132,22 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += h + s(5.0);
             }
+            FlyoutBlock::GlyphActionRowWithButton {
+                id,
+                subtitle,
+                button_id,
+                ..
+            } => {
+                let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
+                // The button first: the first target under the pointer wins.
+                let (bl, bt, br, bb) = glyph_row_button_rect(pad, y, content_w, h, dpi);
+                targets.push(HitTarget::click(*button_id, rect_i32(bl, bt, br, bb)));
+                targets.push(HitTarget::click(
+                    *id,
+                    rect_i32(pad, y, pad + content_w, y + h),
+                ));
+                y += h + s(5.0);
+            }
             FlyoutBlock::WifiNetworkRow { id, .. } => {
                 let h = s(44.0);
                 targets.push(HitTarget::click(
@@ -1295,6 +1312,22 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
         y -= s(6.0);
     }
     (content_top_px, (y - content_top_px).max(s(24.0)), targets)
+}
+
+/// The round button of a [`FlyoutBlock::GlyphActionRowWithButton`] row whose card
+/// spans `left..left + width` and `top..top + height`: `(left, top, right, bottom)`.
+pub(crate) fn glyph_row_button_rect(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    dpi: f32,
+) -> (i32, i32, i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let size = s(28.0);
+    let right = left + width - s(8.0);
+    let t = top + (height - size) / 2;
+    (right - size, t, right, t + size)
 }
 
 #[cfg(test)]

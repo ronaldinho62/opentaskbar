@@ -778,6 +778,18 @@ pub enum FlyoutBlock {
         subtitle: Option<String>,
         badge: Option<String>,
     },
+    /// [`Self::GlyphActionRow`] with a round icon button (`button_id`, `button_glyph`)
+    /// at its right end in place of the chevron.
+    GlyphActionRowWithButton {
+        id: u32,
+        glyph: u16,
+        glyph_color: Rgb,
+        title: String,
+        subtitle: Option<String>,
+        badge: Option<String>,
+        button_id: u32,
+        button_glyph: u16,
+    },
     /// Flat Windows 11 style Wi-Fi row: leading signal arcs, SSID, optional lock
     /// and a trailing chevron. Rows share one list surface instead of cards.
     WifiNetworkRow {
