@@ -79,3 +79,24 @@ fn batch_response_fills_the_snapshot() {
     assert_eq!(obs_bytes_text(snap.record_bytes), "512 MB");
     assert_eq!(obs_bytes_text(2_400_000_000), "2.4 GB");
 }
+
+#[test]
+fn running_timers_advance_between_readings() {
+    let taken = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(2))
+        .expect("clock");
+    let mut snap = ObsSnapshot {
+        recording: true,
+        record_ms: 10_000,
+        streaming: false,
+        stream_ms: 5_000,
+        taken_at: Some(taken),
+        ..ObsSnapshot::default()
+    };
+    assert!(snap.record_ms_now() >= 12_000);
+    assert_eq!(snap.stream_ms_now(), 5_000);
+    assert!(snap.is_ticking());
+    snap.record_paused = true;
+    assert_eq!(snap.record_ms_now(), 10_000);
+    assert!(!snap.is_ticking());
+}

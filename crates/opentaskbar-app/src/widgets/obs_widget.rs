@@ -29,6 +29,25 @@ pub const OBS_FOLDER_ID: u32 = 4;
 /// The stream button asks for a second click before going live.
 pub static OBS_STREAM_ARMED: AtomicBool = AtomicBool::new(false);
 
+/// Wakes the docks whenever OBS's state changes, so the chip follows a start or
+/// stop at once instead of on the next widget tick.
+pub fn ensure_dock_listener() {
+    static LISTENER: std::sync::OnceLock<std::sync::Arc<dyn Fn() + Send + Sync>> =
+        std::sync::OnceLock::new();
+    let listener =
+        LISTENER.get_or_init(|| std::sync::Arc::new(crate::dock::notify_widget_data_ready));
+    crate::widgets::telemetry::subscribe_obs_updates(listener);
+}
+
+/// Whether the OBS chip shows a running timer and needs a repaint every second.
+pub fn obs_chip_ticking() -> bool {
+    obs_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.data.as_ref().map(ObsSnapshot::is_ticking))
+        .unwrap_or(false)
+}
+
 fn cache() -> ObsCache {
     obs_cache().lock().map(|g| g.clone()).unwrap_or_default()
 }
@@ -39,7 +58,7 @@ pub fn obs_chip_spec(accent: crate::design::Rgb) -> crate::widgets::WidgetChipSp
     let cache = cache();
     let (top, bottom, color) = match &cache.data {
         Some(snap) if snap.recording => (
-            obs_duration_text(snap.record_ms),
+            obs_duration_text(snap.record_ms_now()),
             if snap.record_paused {
                 loc::t("ObsPaused")
             } else if snap.streaming {
@@ -54,7 +73,7 @@ pub fn obs_chip_spec(accent: crate::design::Rgb) -> crate::widgets::WidgetChipSp
             },
         ),
         Some(snap) if snap.streaming => (
-            obs_duration_text(snap.stream_ms),
+            obs_duration_text(snap.stream_ms_now()),
             loc::t("ObsStreaming"),
             STREAM_VIOLET,
         ),
@@ -94,14 +113,14 @@ pub fn obs_tooltip() -> String {
                 parts.push(format!(
                     "{} {}",
                     loc::t("ObsRecording"),
-                    obs_duration_text(snap.record_ms)
+                    obs_duration_text(snap.record_ms_now())
                 ));
             }
             if snap.streaming {
                 parts.push(format!(
                     "{} {}",
                     loc::t("ObsStreaming"),
-                    obs_duration_text(snap.stream_ms)
+                    obs_duration_text(snap.stream_ms_now())
                 ));
             }
             if !snap.recording && !snap.streaming {
@@ -141,7 +160,7 @@ fn on_off(on: bool) -> String {
 fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
     let record_value = if snap.recording {
         let mut parts = vec![
-            obs_duration_text(snap.record_ms),
+            obs_duration_text(snap.record_ms_now()),
             obs_bytes_text(snap.record_bytes),
         ];
         if snap.record_paused {
@@ -164,7 +183,7 @@ fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
         value: record_value,
     });
     let stream_value = if snap.streaming {
-        let mut parts = vec![obs_duration_text(snap.stream_ms)];
+        let mut parts = vec![obs_duration_text(snap.stream_ms_now())];
         if snap.stream_reconnecting {
             parts.push(loc::t("ObsReconnecting"));
         } else if snap.stream_kbps > 0.0 {
@@ -237,7 +256,7 @@ pub fn obs_flyout() -> FlyoutSpec {
     if let Some(snap) = &cache.data {
         let (value, badge) = if snap.recording {
             (
-                obs_duration_text(snap.record_ms),
+                obs_duration_text(snap.record_ms_now()),
                 Some(loc::t(if snap.record_paused {
                     "ObsPaused"
                 } else {
@@ -246,7 +265,7 @@ pub fn obs_flyout() -> FlyoutSpec {
             )
         } else if snap.streaming {
             (
-                obs_duration_text(snap.stream_ms),
+                obs_duration_text(snap.stream_ms_now()),
                 Some(loc::t("ObsLiveBadge")),
             )
         } else {

@@ -1203,6 +1203,7 @@ impl WidgetRuntime {
             "screenshot" => WidgetChipSpec::Screenshot,
             "obs" => {
                 telemetry::refresh_obs();
+                super::obs_widget::ensure_dock_listener();
                 super::obs_widget::obs_chip_spec(design::active_palette(is_dark).widget_accent)
             }
             "yt_studio" => {

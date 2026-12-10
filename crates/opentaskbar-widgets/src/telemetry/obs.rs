@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -23,6 +23,10 @@ pub const OBS_ID: &str = "obs";
 
 /// How often the worker reads OBS's status.
 const OBS_POLL: Duration = Duration::from_secs(1);
+/// Poll cadence right after a command, until OBS reports the new state.
+const OBS_FAST_POLL: Duration = Duration::from_millis(100);
+/// How long a command's expected state is shown before OBS's own reading wins.
+const OBS_EXPECT_FOR: Duration = Duration::from_secs(3);
 /// Wait before trying again while OBS is closed or its server is off.
 const OBS_RETRY: Duration = Duration::from_secs(3);
 /// The worker stops once nothing has asked for OBS data for this long.
@@ -88,6 +92,52 @@ pub struct ObsSnapshot {
     pub render_frames: u64,
     pub encode_skipped: u64,
     pub encode_frames: u64,
+    /// When this reading was taken; running timers are extrapolated from it.
+    pub taken_at: Option<Instant>,
+}
+
+impl ObsSnapshot {
+    fn since_taken_ms(&self) -> u64 {
+        self.taken_at.map_or(0, |at| {
+            u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+
+    /// Recording time now: the last reading plus the time since, while recording runs.
+    #[must_use]
+    pub fn record_ms_now(&self) -> u64 {
+        if self.recording && !self.record_paused {
+            self.record_ms.saturating_add(self.since_taken_ms())
+        } else {
+            self.record_ms
+        }
+    }
+
+    /// Streaming time now, extrapolated like [`Self::record_ms_now`].
+    #[must_use]
+    pub fn stream_ms_now(&self) -> u64 {
+        if self.streaming {
+            self.stream_ms.saturating_add(self.since_taken_ms())
+        } else {
+            self.stream_ms
+        }
+    }
+
+    /// Whether a timer is running, so the chip needs a repaint every second.
+    #[must_use]
+    pub const fn is_ticking(&self) -> bool {
+        (self.recording && !self.record_paused) || self.streaming
+    }
+
+    fn state_key(&self) -> (bool, bool, bool, bool, &str) {
+        (
+            self.recording,
+            self.record_paused,
+            self.streaming,
+            self.stream_reconnecting,
+            self.scene.as_str(),
+        )
+    }
 }
 
 /// Last known OBS state, shared with the dock.
@@ -127,10 +177,115 @@ impl ObsCommand {
     }
 }
 
+/// The state a command should lead to, shown at once and kept until OBS agrees.
+#[derive(Clone, Copy, Debug)]
+enum ObsExpect {
+    Recording(bool),
+    Paused(bool),
+    Streaming(bool),
+}
+
+impl ObsExpect {
+    const fn met_by(self, snap: &ObsSnapshot) -> bool {
+        match self {
+            Self::Recording(on) => snap.recording == on,
+            Self::Paused(on) => !snap.recording || snap.record_paused == on,
+            Self::Streaming(on) => snap.streaming == on,
+        }
+    }
+
+    fn apply(self, snap: &mut ObsSnapshot) {
+        let now_record = snap.record_ms_now();
+        let now_stream = snap.stream_ms_now();
+        snap.taken_at = Some(Instant::now());
+        match self {
+            Self::Recording(on) => {
+                snap.recording = on;
+                snap.record_paused = false;
+                snap.record_ms = 0;
+                snap.record_bytes = 0;
+                snap.record_kbps = 0.0;
+                snap.stream_ms = now_stream;
+            }
+            Self::Paused(on) => {
+                snap.record_paused = on;
+                snap.record_ms = now_record;
+                snap.stream_ms = now_stream;
+            }
+            Self::Streaming(on) => {
+                snap.streaming = on;
+                snap.stream_ms = 0;
+                snap.stream_kbps = 0.0;
+                snap.record_ms = now_record;
+            }
+        }
+    }
+}
+
+type ObsListener = dyn Fn() + Send + Sync;
+
+fn listeners() -> &'static Mutex<Vec<Weak<ObsListener>>> {
+    static LISTENERS: OnceLock<Mutex<Vec<Weak<ObsListener>>>> = OnceLock::new();
+    LISTENERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Calls `listener` whenever OBS's state changes (recording, streaming, scene or
+/// reachability), for as long as the caller keeps its `Arc`.
+pub fn subscribe_obs_updates(listener: &Arc<ObsListener>) {
+    let mut list = listeners()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|l| l.strong_count() > 0);
+    if !list
+        .iter()
+        .any(|l| std::ptr::addr_eq(l.as_ptr(), Arc::as_ptr(listener)))
+    {
+        list.push(Arc::downgrade(listener));
+    }
+}
+
+fn notify_obs_change() {
+    let live: Vec<_> = {
+        let mut list = listeners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        list.retain(|l| l.strong_count() > 0);
+        list.iter().filter_map(Weak::upgrade).collect()
+    };
+    for listener in live {
+        listener();
+    }
+}
+
+/// Replaces the cache under `update` and tells the listeners if the visible state
+/// changed.
+fn publish(update: impl FnOnce(&mut ObsCache)) {
+    type StateKey = (Option<(bool, bool, bool, bool, String)>, Option<ObsError>);
+    fn key(cache: &ObsCache) -> StateKey {
+        (
+            cache.data.as_ref().map(|d| {
+                let (a, b, c, e, scene) = d.state_key();
+                (a, b, c, e, scene.to_owned())
+            }),
+            cache.error,
+        )
+    }
+    let mut cache = obs_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = key(&cache);
+    update(&mut cache);
+    let changed = before != key(&cache);
+    drop(cache);
+    if changed {
+        notify_obs_change();
+    }
+}
+
 struct Worker {
     running: bool,
     last_demand: Instant,
-    commands: Option<Sender<ObsCommand>>,
+    commands: Option<Sender<(ObsCommand, Option<ObsExpect>)>>,
 }
 
 fn worker() -> &'static Mutex<Worker> {
@@ -179,20 +334,44 @@ pub fn refresh_obs() {
     }
 }
 
-/// Sends `command` to OBS (through the running worker).
+/// Sends `command` to OBS (through the running worker). Recording and streaming
+/// commands show their new state at once; OBS's own reading takes over as soon as it
+/// agrees (or after a few seconds if the command did not take effect).
 pub fn obs_command(command: ObsCommand) {
     refresh_obs();
-    let state = worker()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(tx) = &state.commands {
-        let _ = tx.send(command);
+    let current = obs_cache().lock().ok().and_then(|c| c.data.clone());
+    let expect = current.as_ref().and_then(|snap| match command {
+        ObsCommand::StartRecord => Some(ObsExpect::Recording(true)),
+        ObsCommand::StopRecord => Some(ObsExpect::Recording(false)),
+        ObsCommand::ToggleRecordPause if snap.recording => {
+            Some(ObsExpect::Paused(!snap.record_paused))
+        }
+        ObsCommand::StartStream => Some(ObsExpect::Streaming(true)),
+        ObsCommand::StopStream => Some(ObsExpect::Streaming(false)),
+        _ => None,
+    });
+    let sent = {
+        let state = worker()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .commands
+            .as_ref()
+            .is_some_and(|tx| tx.send((command, expect)).is_ok())
+    };
+    if sent && let Some(expect) = expect {
+        publish(|cache| {
+            if let Some(snap) = cache.data.as_mut() {
+                expect.apply(snap);
+            }
+        });
     }
 }
 
-fn run_worker(commands: &Receiver<ObsCommand>) {
+fn run_worker(commands: &Receiver<(ObsCommand, Option<ObsExpect>)>) {
     let mut conn: Option<ObsConnection> = None;
     let mut last: Option<(Instant, u64, u64)> = None;
+    let mut expect: Option<(ObsExpect, Instant)> = None;
     loop {
         let mut state = worker()
             .lock()
@@ -208,12 +387,13 @@ fn run_worker(commands: &Receiver<ObsCommand>) {
             match ObsConnection::open() {
                 Ok(c) => conn = Some(c),
                 Err(error) => {
-                    set_cache(|cache| {
+                    publish(|cache| {
                         cache.data = None;
                         cache.error = Some(error);
                         cache.connecting = false;
                     });
                     last = None;
+                    expect = None;
                     // Commands while OBS is unreachable are dropped.
                     while commands.try_recv().is_ok() {}
                     if matches!(
@@ -228,16 +408,20 @@ fn run_worker(commands: &Receiver<ObsCommand>) {
         }
         let Some(c) = conn.as_mut() else { continue };
         let mut failed = false;
-        while let Ok(command) = commands.try_recv() {
+        while let Ok((command, wanted)) = commands.try_recv() {
             if c.request(command.request_type()).is_err() {
                 failed = true;
                 break;
+            }
+            if let Some(wanted) = wanted {
+                expect = Some((wanted, Instant::now()));
             }
         }
         if !failed {
             match c.snapshot() {
                 Ok(mut snap) => {
                     let now = Instant::now();
+                    snap.taken_at = Some(now);
                     if let Some((at, rec, stream)) = last {
                         let secs = now.duration_since(at).as_secs_f64().max(0.001);
                         let kbps = |now_b: u64, then_b: u64| {
@@ -251,8 +435,37 @@ fn run_worker(commands: &Receiver<ObsCommand>) {
                         }
                     }
                     last = Some((now, snap.record_bytes, snap.stream_bytes));
-                    set_cache(|cache| {
-                        cache.data = Some(snap);
+                    // Until OBS reports what a command asked for, keep showing the
+                    // expected state instead of flicking back to the old one.
+                    let waiting = expect.is_some_and(|(wanted, since)| {
+                        !wanted.met_by(&snap) && since.elapsed() < OBS_EXPECT_FOR
+                    });
+                    if !waiting {
+                        expect = None;
+                    }
+                    publish(|cache| {
+                        if waiting {
+                            if let Some(shown) = cache.data.as_mut() {
+                                // Fresh numbers, expected state.
+                                let keep = (
+                                    shown.recording,
+                                    shown.record_paused,
+                                    shown.record_ms_now(),
+                                    shown.streaming,
+                                    shown.stream_ms_now(),
+                                );
+                                *shown = ObsSnapshot {
+                                    recording: keep.0,
+                                    record_paused: keep.1,
+                                    record_ms: keep.2,
+                                    streaming: keep.3,
+                                    stream_ms: keep.4,
+                                    ..snap
+                                };
+                            }
+                        } else {
+                            cache.data = Some(snap);
+                        }
                         cache.error = None;
                         cache.connecting = false;
                     });
@@ -263,7 +476,8 @@ fn run_worker(commands: &Receiver<ObsCommand>) {
         if failed {
             conn = None;
             last = None;
-            set_cache(|cache| {
+            expect = None;
+            publish(|cache| {
                 cache.data = None;
                 cache.error = Some(if obs_process_path().is_some() {
                     ObsError::Unavailable
@@ -273,13 +487,22 @@ fn run_worker(commands: &Receiver<ObsCommand>) {
             });
             continue;
         }
-        // Wait for the next poll, waking early for a command.
-        match commands.recv_timeout(OBS_POLL) {
-            Ok(command) => {
+        // Wait for the next poll, waking early for a command; poll fast while a
+        // command's result is still pending.
+        let wait = if expect.is_some() {
+            OBS_FAST_POLL
+        } else {
+            OBS_POLL
+        };
+        match commands.recv_timeout(wait) {
+            Ok((command, wanted)) => {
                 if let Some(c) = conn.as_mut()
                     && c.request(command.request_type()).is_err()
                 {
                     conn = None;
+                }
+                if let Some(wanted) = wanted {
+                    expect = Some((wanted, Instant::now()));
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}

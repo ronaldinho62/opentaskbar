@@ -1125,12 +1125,14 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_CLOCK_SECOND => {
-            if !state.is_suspended()
-                && !dynamic_island::is_modal_flyout_active()
-                && let Some(index) = state.seconds_clock_index()
-                && state.paint_dock_widget_chip(index)
-            {
-                state.update_visuals();
+            if !state.is_suspended() && !dynamic_island::is_modal_flyout_active() {
+                let mut painted = false;
+                for index in state.per_second_chip_indices() {
+                    painted |= state.paint_dock_widget_chip(index);
+                }
+                if painted {
+                    state.update_visuals();
+                }
             }
             state.sync_clock_second_timer();
             0

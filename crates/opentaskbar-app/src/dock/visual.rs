@@ -1388,6 +1388,18 @@ impl DockState {
         self.widget_visuals.iter().position(|wv| wv.id == "clock")
     }
 
+    /// Chips repainted on every wall-clock second: a seconds clock and an OBS chip
+    /// counting a recording or stream.
+    pub(crate) fn per_second_chip_indices(&self) -> Vec<usize> {
+        let mut indices: Vec<usize> = self.seconds_clock_index().into_iter().collect();
+        if crate::widgets::obs_widget::obs_chip_ticking()
+            && let Some(index) = self.widget_visuals.iter().position(|wv| wv.id == "obs")
+        {
+            indices.push(index);
+        }
+        indices
+    }
+
     /// Arms `TIMER_CLOCK_SECOND` for just after the next wall-clock second, so
     /// a seconds clock ticks in step with the system clock; disarms it when no
     /// seconds clock is shown or the dock is not visible.
@@ -1396,7 +1408,7 @@ impl DockState {
         if self.is_suspended()
             || self.target_hidden
             || self.fullscreen_on_own_monitor
-            || self.seconds_clock_index().is_none()
+            || self.per_second_chip_indices().is_empty()
         {
             // SAFETY: killing a timer of this window; a missing timer is a no-op.
             let _ = unsafe { KillTimer(hwnd, TIMER_CLOCK_SECOND) };
