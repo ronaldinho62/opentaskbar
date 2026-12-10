@@ -55,6 +55,16 @@ pub fn release_update_script(settings: &DockSettings, repo: &RepoRef) -> Option<
         .find_map(|(k, path)| (k == key).then_some(path))
 }
 
+/// The tag an update script last installed: the first line of the file named like
+/// the script with the extension `.installed` (`worldsmith.ps1` ->
+/// `worldsmith.installed`), which the script writes. `None` when there is none.
+pub fn installed_tag(script: &str) -> Option<String> {
+    let path = std::path::Path::new(script).with_extension("installed");
+    let text = std::fs::read_to_string(path).ok()?;
+    let tag = text.trim_start_matches('\u{feff}').lines().next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
 /// Runs an update script in its own console window, so its progress shows. A
 /// PowerShell script runs through `powershell.exe`; anything else is opened the
 /// way Explorer would.
@@ -283,9 +293,16 @@ pub fn releases_flyout(
             let title = entry.repo.display();
             let subtitle = (!parts.is_empty()).then(|| parts.join(" · "));
             let key = entry.repo.key();
+            // The update button shows only while the latest release is not the one
+            // the script last installed.
             let script = scripts
                 .iter()
-                .find_map(|(k, path)| (*k == key).then(|| path.clone()));
+                .find_map(|(k, path)| (*k == key).then(|| path.clone()))
+                .filter(|path| {
+                    entry.latest.as_ref().is_some_and(|latest| {
+                        installed_tag(path).is_none_or(|tag| !tag.eq_ignore_ascii_case(&latest.tag))
+                    })
+                });
             blocks.push(if script.is_some() {
                 FlyoutBlock::GlyphActionRowWithButton {
                     id,
@@ -296,6 +313,7 @@ pub fn releases_flyout(
                     badge,
                     button_id: RELEASES_UPDATE_BASE + (id - RELEASES_ROW_BASE),
                     button_glyph: UPDATE_GLYPH,
+                    button_color: NEW_GREEN,
                 }
             } else {
                 FlyoutBlock::GlyphActionRow {

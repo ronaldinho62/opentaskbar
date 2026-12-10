@@ -2549,6 +2549,7 @@ impl FlyoutState<'_> {
                         badge,
                         button_id,
                         button_glyph,
+                        button_color,
                     } => {
                         let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
                         let hf = h as f32;
@@ -2637,7 +2638,7 @@ impl FlyoutState<'_> {
                             bb as f32,
                             sf(14.0),
                             d2d_rgba(
-                                pal.widget_accent,
+                                *button_color,
                                 if button_hovered {
                                     0.32
                                 } else if is_dark {
@@ -2651,7 +2652,7 @@ impl FlyoutState<'_> {
                             char::from_u32(u32::from(*button_glyph)).unwrap_or('\u{E896}'),
                             d2d_rect(bl as f32, bt as f32, br as f32, bb as f32),
                             sf(12.0),
-                            accent,
+                            d2d_rgba(*button_color, 1.0),
                         );
                         y += h + s(5.0);
                     }
