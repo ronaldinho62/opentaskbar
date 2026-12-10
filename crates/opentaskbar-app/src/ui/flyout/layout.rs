@@ -6,7 +6,7 @@ use crate::ui::flyout::*;
 pub(crate) const HIGHLIGHT_ROW_DIPS: f32 = 40.0;
 pub(crate) const HIGHLIGHT_ROW_GAP_DIPS: f32 = 6.0;
 /// Card height of a [`FlyoutBlock::FastingCard`], and the space below it, in DIPs.
-pub(crate) const FASTING_CARD_DIPS: f32 = 88.0;
+pub(crate) const FASTING_CARD_DIPS: f32 = 84.0;
 pub(crate) const FASTING_CARD_GAP_DIPS: f32 = 8.0;
 
 #[derive(Clone, Copy)]

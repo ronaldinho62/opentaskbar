@@ -2904,7 +2904,6 @@ impl FlyoutState<'_> {
                         y += h + s(crate::ui::flyout::layout::HIGHLIGHT_ROW_GAP_DIPS);
                     }
                     FlyoutBlock::FastingCard {
-                        glyph,
                         color,
                         title,
                         detail,
@@ -2930,27 +2929,11 @@ impl FlyoutState<'_> {
                             d2d_rgba(*color, if is_dark { 0.45 } else { 0.5 }),
                             1.0,
                         );
-                        // Glyph well, title and target time on the left; the time left,
-                        // large, on the right; the progress track along the bottom.
+                        // Title and target time on the left; the time left, large, on
+                        // the right; the progress track along the bottom.
                         let well = sf(40.0);
-                        let wl = l + sf(11.0);
                         let wt = yf + sf(11.0);
-                        d2d.fill_rrect(
-                            wl,
-                            wt,
-                            wl + well,
-                            wt + well,
-                            sf(10.0),
-                            d2d_rgba(*color, if is_dark { 0.24 } else { 0.2 }),
-                        );
-                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E708}');
-                        d2d.draw_glyph(
-                            ch,
-                            d2d_rect(wl, wt, wl + well, wt + well),
-                            sf(21.0),
-                            d2d_rgba(tone, 1.0),
-                        );
-                        let text_l = wl + well + sf(11.0);
+                        let text_l = l + sf(14.0);
                         let right = r - sf(12.0);
                         // Step the time left, then the title, down until both fit
                         // side by side, so the title is never cut.
