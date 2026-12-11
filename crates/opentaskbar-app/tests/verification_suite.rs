@@ -203,7 +203,6 @@ fn settings_matrix_round_trips_every_field_without_error() {
             menu_opacity: 0.4 + (i % 3) as f64 * 0.25,
             widget_opacity: 0.35 + (i % 3) as f64 * 0.3,
             settings_opacity: 0.65 + (i % 4) as f64 * 0.1,
-            surface_opacity: 0.5 + (i % 2) as f64 * 0.4,
             dynamic_island_opacity: 0.3 + (i % 4) as f64 * 0.2,
             ..DockSettings::default()
         };
@@ -224,7 +223,6 @@ fn settings_matrix_round_trips_every_field_without_error() {
 
         // Theme packs: Windows Default, all 6 built-in themes, and Turkish/Unicode custom ID.
         s.theme_pack = theme_ids[i % theme_ids.len()].to_owned();
-        s.theme_application_icons = i % 2 == 0;
 
         // Dynamic Island style, layout, focus widgets, and background color.
         let style = island_styles[i % island_styles.len()];
@@ -448,62 +446,27 @@ fn settings_matrix_round_trips_every_field_without_error() {
         s.set_island_notifications_respect_focus(notif_respect_focus);
         s.set_island_notifications_muted_apps(notif_muted.clone());
 
-        // N2 File Shelf + N3 Clipboard History + N5 Smart Tools + N6 Media + N7 Agents + N8 Todo.
-        let shelf_enabled = i % 2 == 0;
+        // N2 File Shelf + N3 Clipboard History + N6 Media. (Retired smart-tool/
+        // agent/todo keys were removed with the settings cleanup; the core
+        // scrub test in settings_compat covers their load behaviour.)
         let shelf_max_items = 4 + (i * 3) % 29;
         let clip_enabled = i % 2 == 1;
         let clip_max_items = 5 + (i * 4) % 46;
-        let clip_ignore_sensitive = i % 3 != 0;
-        let ocr_enabled = i % 2 == 0;
-        let quick_shot_enabled = i % 3 != 2;
         let media_waveform = i % 2 == 0;
         let media_lyrics = i % 2 == 1;
         let media_lyrics_pill = i % 3 != 1;
-        let agent_monitor = i % 2 == 1;
-        let agent_approval = i % 2 == 0;
-        let todo_reminders = i % 3 != 0;
-        let ical_url = if i % 2 == 0 {
-            format!("https://calendar.example.test/feed-{i}.ics")
-        } else {
-            String::new()
-        };
-        let ical_poll_mins = 5 + ((i as u32 * 10) % 116);
-        s.set_shelf_enabled(shelf_enabled);
         s.set_shelf_max_items(shelf_max_items);
         s.set_clipboard_history_enabled(clip_enabled);
         s.set_clipboard_max_items(clip_max_items);
-        s.set_clipboard_ignore_sensitive(clip_ignore_sensitive);
-        s.set_smart_ocr_enabled(ocr_enabled);
-        s.set_quick_screenshot_enabled(quick_shot_enabled);
         s.set_media_waveform_enabled(media_waveform);
         s.set_media_lyrics_enabled(media_lyrics);
         s.set_media_lyrics_pill_enabled(media_lyrics_pill);
-        s.set_agent_monitor_enabled(agent_monitor);
-        s.set_agent_approval_banners(agent_approval);
-        s.set_todo_reminders_enabled(todo_reminders);
-        s.set_ical_feed_url(ical_url.clone());
-        s.set_ical_poll_minutes(ical_poll_mins);
 
         // N9 Privacy, Quick Power, extra hotkeys + Wireless multi-brand protocols.
         let privacy_dots = i % 2 == 0;
         let quick_power = i % 3 != 0;
         let hk_island = if i % 2 == 0 {
             "Ctrl+Alt+I".to_owned()
-        } else {
-            String::new()
-        };
-        let hk_ocr = if i % 2 == 0 {
-            "Ctrl+Shift+O".to_owned()
-        } else {
-            String::new()
-        };
-        let hk_shot = if i % 2 == 0 {
-            "Ctrl+Shift+S".to_owned()
-        } else {
-            String::new()
-        };
-        let hk_clip = if i % 2 == 0 {
-            "Ctrl+Shift+V".to_owned()
         } else {
             String::new()
         };
@@ -516,9 +479,6 @@ fn settings_matrix_round_trips_every_field_without_error() {
         s.set_privacy_indicators_enabled(privacy_dots);
         s.set_quick_power_actions_enabled(quick_power);
         s.set_island_toggle_hotkey(hk_island.clone());
-        s.set_ocr_hotkey(hk_ocr.clone());
-        s.set_screenshot_hotkey(hk_shot.clone());
-        s.set_clipboard_hotkey(hk_clip.clone());
         s.set_wireless_multi_brand_enabled(wireless_multi_brand);
         s.set_wireless_disabled_vendors(wireless_disabled_vendors.clone());
 
@@ -586,7 +546,6 @@ fn settings_matrix_round_trips_every_field_without_error() {
             s.dynamic_island_background
         );
         assert_eq!(loaded.theme_pack, s.theme_pack);
-        assert_eq!(loaded.theme_application_icons, s.theme_application_icons);
         assert_eq!(loaded.dock_border_color, bc_a);
         assert_eq!(loaded.menu_border_color, bc_b);
         assert_eq!(loaded.widget_border_color, bc_c);
@@ -680,27 +639,15 @@ fn settings_matrix_round_trips_every_field_without_error() {
             notif_respect_focus
         );
         assert_eq!(loaded.island_notifications_muted_apps(), notif_muted);
-        assert_eq!(loaded.shelf_enabled(), shelf_enabled);
         assert_eq!(loaded.shelf_max_items(), shelf_max_items);
         assert_eq!(loaded.clipboard_history_enabled(), clip_enabled);
         assert_eq!(loaded.clipboard_max_items(), clip_max_items);
-        assert_eq!(loaded.clipboard_ignore_sensitive(), clip_ignore_sensitive);
-        assert_eq!(loaded.smart_ocr_enabled(), ocr_enabled);
-        assert_eq!(loaded.quick_screenshot_enabled(), quick_shot_enabled);
         assert_eq!(loaded.media_waveform_enabled(), media_waveform);
         assert_eq!(loaded.media_lyrics_enabled(), media_lyrics);
         assert_eq!(loaded.media_lyrics_pill_enabled(), media_lyrics_pill);
-        assert_eq!(loaded.agent_monitor_enabled(), agent_monitor);
-        assert_eq!(loaded.agent_approval_banners(), agent_approval);
-        assert_eq!(loaded.todo_reminders_enabled(), todo_reminders);
-        assert_eq!(loaded.ical_feed_url(), ical_url);
-        assert_eq!(loaded.ical_poll_minutes(), ical_poll_mins);
         assert_eq!(loaded.privacy_indicators_enabled(), privacy_dots);
         assert_eq!(loaded.quick_power_actions_enabled(), quick_power);
         assert_eq!(loaded.island_toggle_hotkey(), hk_island);
-        assert_eq!(loaded.ocr_hotkey(), hk_ocr);
-        assert_eq!(loaded.screenshot_hotkey(), hk_shot);
-        assert_eq!(loaded.clipboard_hotkey(), hk_clip);
         assert!(
             loaded.detect_hotkey_conflicts().is_empty(),
             "non-colliding hotkeys must not report conflicts: {:?}",
@@ -724,22 +671,17 @@ fn settings_matrix_round_trips_every_field_without_error() {
     }
 
     // Verify real-time multi-hotkey conflict detection catches colliding shortcuts.
-    let mut conflict_settings = DockSettings::default();
-    conflict_settings.set_ocr_hotkey("Alt+Space".to_owned());
-    conflict_settings.set_clipboard_hotkey("Ctrl+Shift+V".to_owned());
-    conflict_settings.set_screenshot_hotkey("Ctrl+Shift+V".to_owned());
+    let conflict_settings = DockSettings {
+        custom_launcher_hotkey: Some("Ctrl+Shift+V".to_owned()),
+        custom_dock_hotkey: Some("Ctrl+Shift+V".to_owned()),
+        ..DockSettings::default()
+    };
     let conflicts = conflict_settings.detect_hotkey_conflicts();
     assert!(
         conflicts
             .iter()
-            .any(|(a, b)| a == "LauncherHotkey" && b == "OcrHotkey"),
-        "expected LauncherHotkey/OcrHotkey conflict, got {conflicts:?}"
-    );
-    assert!(
-        conflicts
-            .iter()
-            .any(|(a, b)| a == "ScreenshotHotkey" && b == "ClipboardHotkey"),
-        "expected ScreenshotHotkey/ClipboardHotkey conflict, got {conflicts:?}"
+            .any(|(a, b)| a == "LauncherHotkey" && b == "DockHotkey"),
+        "expected LauncherHotkey/DockHotkey conflict, got {conflicts:?}"
     );
 }
 
@@ -849,7 +791,6 @@ fn all_six_builtin_and_custom_themes_transform_all_surfaces() {
         name: Some("Aurora Verify Pack".to_owned()),
         author: Some("Verification Suite".to_owned()),
         description: Some("End-to-end live theme transformation test pack".to_owned()),
-        preserve_original_icons: true,
     };
     let mut custom_widgets = WidgetPackManifest {
         name: Some("Aurora Verify Widgets".to_owned()),
@@ -923,8 +864,8 @@ fn all_six_builtin_and_custom_themes_transform_all_surfaces() {
             "Windows Default must keep neutral Clear Crystal tint"
         );
 
-        let stock_solid = UiTheme::for_settings_background(is_dark, SurfaceBackground::Solid);
-        let stock_glass = UiTheme::for_settings_background(is_dark, SurfaceBackground::Glass);
+        let stock_solid = UiTheme::for_settings_background(is_dark, SurfaceBackground::Solid, 1.0);
+        let stock_glass = UiTheme::for_settings_background(is_dark, SurfaceBackground::Glass, 0.5);
 
         let mut seen_signatures = HashSet::new();
 
@@ -1012,9 +953,10 @@ fn all_six_builtin_and_custom_themes_transform_all_surfaces() {
             assert!(!true_black_glass.shadows_visible());
 
             // UiTheme reflects active theme in Solid & Glass while keeping TrueBlack strictly pure black.
-            let ui_solid = UiTheme::for_settings_background(is_dark, SurfaceBackground::Solid);
-            let ui_glass = UiTheme::for_settings_background(is_dark, SurfaceBackground::Glass);
-            let ui_black = UiTheme::for_settings_background(is_dark, SurfaceBackground::TrueBlack);
+            let ui_solid = UiTheme::for_settings_background(is_dark, SurfaceBackground::Solid, 1.0);
+            let ui_glass = UiTheme::for_settings_background(is_dark, SurfaceBackground::Glass, 0.5);
+            let ui_black =
+                UiTheme::for_settings_background(is_dark, SurfaceBackground::TrueBlack, 1.0);
             assert!(
                 ui_solid.canvas_bg != stock_solid.canvas_bg
                     || ui_solid.accent != stock_solid.accent
@@ -1083,7 +1025,7 @@ fn all_six_builtin_and_custom_themes_transform_all_surfaces() {
                 && custom_swatches.text.a > 0
                 && custom_swatches.border.a > 0
         );
-        let ui_black = UiTheme::for_settings_background(is_dark, SurfaceBackground::TrueBlack);
+        let ui_black = UiTheme::for_settings_background(is_dark, SurfaceBackground::TrueBlack, 1.0);
         assert_eq!(ui_black.canvas_bg, 0x0000_00ff);
     }
 
@@ -1382,6 +1324,7 @@ fn every_search_entry_maps_to_real_target_row() {
     let settings_src = concat!(
         include_str!("../src/ui/settings.rs"),
         include_str!("../src/ui/settings/backup.rs"),
+        include_str!("../src/ui/settings/fork_compat.rs"),
         include_str!("../src/ui/settings/model.rs"),
         include_str!("../src/ui/settings/model/actions.rs"),
         include_str!("../src/ui/settings/model/fields.rs"),
@@ -1420,7 +1363,6 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/pages/themes/accent.rs"),
         include_str!("../src/ui/settings/pages/themes/brush_picker.rs"),
         include_str!("../src/ui/settings/pages/themes/cards.rs"),
-        include_str!("../src/ui/settings/pages/themes/gallery.rs"),
         include_str!("../src/ui/settings/pages/themes/page.rs"),
         include_str!("../src/ui/settings/pages/themes/presets.rs"),
         include_str!("../src/ui/settings/pages/themes/studio.rs"),
@@ -1429,11 +1371,7 @@ fn every_search_entry_maps_to_real_target_row() {
     );
     let mut rendered_targets: HashSet<String> = HashSet::new();
 
-    for marker in [
-        "self.target_row(",
-        "self.target_row_desc(",
-        "self.mark_target(",
-    ] {
+    for marker in ["self.highlight_target("] {
         for (offset, _) in settings_src.match_indices(marker) {
             let after = &settings_src[offset + marker.len()..];
             if let Some(first_arg) = after.split(',').next()
@@ -1446,8 +1384,44 @@ fn every_search_entry_maps_to_real_target_row() {
             }
         }
     }
+    // Searchable rows pass `Some("RowId")` (possibly on the line after
+    // `self.setting_row(`) or a conditional `.then_some("RowId")` for the AI
+    // drawer's first-provider-only rows.
+    for (offset, _) in settings_src.match_indices("self.setting_row(") {
+        let after = &settings_src[offset + "self.setting_row(".len()..];
+        if let Some(first_arg) = after.split(',').next()
+            && let Some(id) = first_arg
+                .trim()
+                .strip_prefix("Some(")
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix('"'))
+                .and_then(|s| s.split('"').next())
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
+    for (offset, _) in settings_src.match_indices(".then_some(") {
+        let after = &settings_src[offset + ".then_some(".len()..];
+        if let Some(id) = after
+            .trim_start()
+            .strip_prefix('"')
+            .and_then(|s| s.split('"').next())
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
+    // Social follower handle rows bind per-widget ids through a `match wid`
+    // row_id variable (`=> "SocialHandleLabel..."` arms).
+    for (offset, _) in settings_src.match_indices("=> \"SocialHandleLabel") {
+        let after = &settings_src[offset + 4..];
+        if let Some(id) = after.split('"').next()
+            && !id.is_empty()
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
     // Helper calls `self.surface_row(t, cx, elem_id, "SurfaceX", ...)` and
-    // `self.surface_opacity_row(t, cx, "SurfaceOpacityLabel:X", ...)` delegate to `self.target_row`.
+    // `self.surface_opacity_row(t, cx, "SurfaceOpacityLabel:X", ...)` delegate to `self.setting_row`.
     for (marker, arg_index) in [
         ("self.surface_row(", 3usize),
         ("self.surface_opacity_row(", 2usize),
@@ -1464,24 +1438,70 @@ fn every_search_entry_maps_to_real_target_row() {
             }
         }
     }
+    // Animation rows bind through `animation_slider(("RowId", "slider-id"), ...)`
+    // tuples and the `EVENT_CARDS` table, so their ids never appear as a
+    // literal first argument of `setting_row`.
+    let animations_src = include_str!("../src/ui/settings/pages/animations.rs");
+    assert!(
+        animations_src.contains("effect_row: \""),
+        "animations.rs must keep the EVENT_CARDS row-id table"
+    );
+    for marker in [
+        "effect_row: \"",
+        "strength_row: \"",
+        "duration_row: \"",
+        "repeat_row: \"",
+    ] {
+        for (offset, _) in animations_src.match_indices(marker) {
+            let after = &animations_src[offset + marker.len()..];
+            if let Some(id) = after.split('"').next()
+                && !id.is_empty()
+            {
+                rendered_targets.insert(id.to_owned());
+            }
+        }
+    }
+    // Border rows bind through the `border_target` match on the loop index.
+    for (offset, _) in settings_src.match_indices("\"SurfaceBorder") {
+        let after = &settings_src[offset + 1..];
+        if let Some(id) = after.split('"').next()
+            && !id.is_empty()
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
+    for (offset, _) in animations_src.match_indices("self.animation_slider(") {
+        let after = &animations_src[offset + "self.animation_slider(".len()..];
+        if let Some(id) = after
+            .trim_start()
+            .strip_prefix('(')
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix('"'))
+            .and_then(|s| s.split('"').next())
+            && !id.is_empty()
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
     // Widget catalog cards are rendered dynamically with `widget-{id}`.
     for w in catalog_widgets() {
         rendered_targets.insert(format!("widget-{}", w.id));
     }
-    // Developer widget drawers mark their secret and account rows dynamically with `mark_target`.
+    // Developer widget drawers bind their secret and account rows dynamically with `setting_row(Some(key), ..)`.
     let developer_drawer_src = include_str!("../src/ui/settings/widget_cards/developer_drawer.rs");
     assert!(
-        developer_drawer_src.contains("self.mark_target(key,"),
+        developer_drawer_src.contains("self.setting_row(")
+            && developer_drawer_src.contains("Some(key),"),
         "developer_drawer.rs must continue marking dynamic setting rows"
     );
     for id in testing::developer_setting_target_ids() {
         rendered_targets.insert(id.to_owned());
     }
-    // Finance widget drawers mark their secret and config rows dynamically with `mark_target`.
+    // Finance widget drawers bind their secret and config rows dynamically with `setting_row(Some(key), ..)`.
     let finance_drawer_src = include_str!("../src/ui/settings/widget_cards/finance_drawer.rs");
     assert!(
-        finance_drawer_src.contains("self.mark_target(\n            key,")
-            || finance_drawer_src.contains("self.mark_target(key,"),
+        finance_drawer_src.contains("self.setting_row(")
+            && finance_drawer_src.contains("Some(key),"),
         "finance_drawer.rs must continue marking dynamic setting rows"
     );
     for id in testing::finance_setting_target_ids() {
@@ -1585,7 +1605,7 @@ fn hot_paths_stay_well_within_240fps_frame_budget() {
     for _ in 0..ITERS {
         let pal = testing::active_palette(true);
         let (tint, rim) = theme::theme_surface_tint("DockMaterial", "DockBorderMaterial");
-        let ui = UiTheme::for_settings_background(true, SurfaceBackground::Glass);
+        let ui = UiTheme::for_settings_background(true, SurfaceBackground::Glass, 0.5);
         std::hint::black_box((pal.accent, tint, rim, ui.surface));
     }
     let theme_avg_us = t0.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(ITERS);
@@ -1700,7 +1720,7 @@ fn disabled_features_stay_lazy_and_memory_bounded() {
         "NotificationMirror exceeded 12 entries: {}",
         mirror.recent().len()
     );
-    assert!(!mirror.recent().is_empty());
+    assert_ne!(mirror.recent().len(), 0);
     for entry in mirror.recent() {
         assert!(
             entry.body.chars().count() <= 200,

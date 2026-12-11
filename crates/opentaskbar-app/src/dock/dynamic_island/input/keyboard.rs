@@ -21,6 +21,16 @@ impl DynamicIslandWindow {
     /// `Tab`/`Shift+Tab` traverses actions/slots, `Enter`/`Space` activates or expands,
     /// `Home`/`End` jumps to first/last page, and plain `Left/Right` pages.
     pub(crate) fn handle_key(&mut self, vk: u16) {
+        if self.clock_note_input_focused {
+            if vk == VK_ESCAPE {
+                self.close_clock_notes_drawer();
+            } else if vk == VK_RETURN {
+                self.commit_clock_note();
+            } else if vk == VK_BACK && self.clock_note_draft.pop().is_some() {
+                self.render_all();
+            }
+            return;
+        }
         if vk == VK_ESCAPE {
             self.handle_escape();
             return;
@@ -68,7 +78,19 @@ impl DynamicIslandWindow {
                 }
             }
             Presentation::Full => {
-                if vk == VK_LEFT {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_UP};
+                if self.island.expanded
+                    && matches!(vk, VK_DOWN | VK_UP)
+                    && let Some((_, max_scroll)) = self
+                        .detail_layout
+                        .as_ref()
+                        .and_then(|layout| layout.quote_viewport)
+                {
+                    let step = if vk == VK_DOWN { 48.0 } else { -48.0 };
+                    self.detail_scroll_offset =
+                        island_detail_scroll_offset(self.detail_scroll_offset, max_scroll, step);
+                    self.render_all();
+                } else if vk == VK_LEFT {
                     self.move_page(-1);
                 } else if vk == VK_RIGHT {
                     self.move_page(1);
@@ -143,6 +165,10 @@ impl DynamicIslandWindow {
             self.finish_overlay();
             return;
         }
+        if self.clock_selected_day.is_some() {
+            self.close_clock_notes_drawer();
+            return;
+        }
         // Escape collapses the in-place details panel (shared state machine).
         if self.island.pre_process_input(IslandInput::Escape) == InputDisposition::Consumed {
             self.restore_expanded_focus();
@@ -215,7 +241,17 @@ pub unsafe extern "system" fn island_wnd_proc(
     }
     let state = unsafe { &mut *ptr };
     match msg {
-        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_MOUSEACTIVATE => {
+            if state.clock_selected_day.is_some()
+                && (state.clock_note_input_focused
+                    || state.clock_hovered_drawer_target == Some(ClockDrawerTarget::Input)
+                    || state.clock_hovered_day.is_some())
+            {
+                MA_ACTIVATE as isize
+            } else {
+                MA_NOACTIVATE as isize
+            }
+        }
         WM_NCHITTEST => {
             if state.input_passthrough || state.target_hidden {
                 return HTTRANSPARENT as LRESULT;
@@ -236,11 +272,19 @@ pub unsafe extern "system" fn island_wnd_proc(
             HTCLIENT as LRESULT
         }
         WM_SETCURSOR => {
+            if state.clock_hovered_drawer_target == Some(ClockDrawerTarget::Input) {
+                unsafe {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_IBEAM));
+                }
+                return 1;
+            }
             if state.hovered_btn.is_some()
                 || state.hovered_action.is_some()
                 || state.hovered_chip.is_some()
                 || state.hovered_overlay_btn.is_some()
                 || state.hovered_media_bar
+                || state.clock_hovered_day.is_some()
+                || state.clock_hovered_drawer_target.is_some()
             {
                 unsafe {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
@@ -325,8 +369,7 @@ pub unsafe extern "system" fn island_wnd_proc(
                 .wheel_dedup
                 .accept(WheelSource::Window, delta, horizontal, Instant::now())
             {
-                let (x, y) = crate::dock::layout::unpack_cursor_point(lparam);
-                state.handle_wheel_at_screen_point(delta, horizontal, shift, x, y);
+                state.handle_wheel(delta, horizontal, shift);
             }
             0
         }
@@ -348,7 +391,7 @@ pub unsafe extern "system" fn island_wnd_proc(
                     .accept(WheelSource::Hook, delta, horizontal, Instant::now())
             {
                 let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
-                state.handle_wheel_at_screen_point(delta, horizontal, shift, x, y);
+                state.handle_wheel(delta, horizontal, shift);
             }
             0
         }
@@ -357,6 +400,21 @@ pub unsafe extern "system" fn island_wnd_proc(
                 return 0;
             }
             state.handle_key(wparam as u16);
+            0
+        }
+        WM_CHAR => {
+            if is_modal_flyout_active() {
+                return 0;
+            }
+            state.handle_char(wparam as u32);
+            0
+        }
+        WM_KILLFOCUS => {
+            if state.clock_note_input_focused {
+                state.set_clock_note_input_focused(false);
+                state.render_all();
+                state.arm_auto_close();
+            }
             0
         }
         WM_TIMER => {

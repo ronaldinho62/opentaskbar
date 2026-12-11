@@ -1,4 +1,4 @@
-//! Lenient JSON helpers shared by icon-pack and theme-pack manifests.
+//! Lenient JSON helpers shared by theme-pack manifests.
 //!
 //! The reference serializers accepted comments and trailing commas, and matched
 //! manifest keys case-insensitively. Keeping the parsing in one place ensures

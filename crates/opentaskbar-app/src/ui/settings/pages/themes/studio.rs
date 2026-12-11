@@ -64,17 +64,17 @@ impl SettingsView {
             name: Some(display_name.clone()),
             author: None,
             description: None,
-            preserve_original_icons: true,
         };
         match theme_packs::save_custom_theme(&Self::themes_root(), target_id, &manifest, &widgets) {
             Ok(saved) => {
+                let pre_action = self.settings.clone();
                 self.settings.theme_pack = saved.id.clone();
                 self.custom_theme_name = saved.display_name().to_owned();
                 let len = self.custom_theme_name.encode_utf16().count();
                 self.custom_theme_name_selection = len..len;
                 persist_theme_tokens(&mut self.settings, Map::new());
                 self.theme_status = loc::t("ThemeSavedMessage");
-                self.apply_theme_change(Some(window), true, cx);
+                self.apply_theme_change_immediate(Some(window), &pre_action, cx);
             }
             Err(err) => {
                 self.theme_status = loc::t_fmt("ThemeSaveFailed", &[&localize_theme_error(&err)]);
@@ -92,7 +92,7 @@ impl SettingsView {
     ) -> AnyElement {
         let mut body: Vec<AnyElement> = Vec::new();
         body.push(
-            self.mark_target(
+            self.highlight_target(
                 "ThemeStudio",
                 t,
                 div()
@@ -301,60 +301,18 @@ impl SettingsView {
                 let resolved = ThemeManager::resolve(token_key)
                     .and_then(|v| crate::design::theme::token_rgba(&v))
                     .unwrap_or_else(|| TokenRgba::from_rgb(0x38, 0xbd, 0xf8));
-                let hover_bg = t.surface_hover;
-                let hover_bd = t.accent;
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("studio-pick-{token_key}")))
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(4.0))
-                        .bg(rgba(t.surface_muted))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgba(hover_bg)).border_color(rgba(hover_bd)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_token_brush_picker(token_key, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .size(px(18.0))
-                                        .rounded(px(5.0))
-                                        .flex_shrink_0()
-                                        .border_1()
-                                        .border_color(rgba(t.border))
-                                        .bg(rgba(resolved.to_gpui())),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(fonts::scaled_size(11.5)))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba(t.text_primary))
-                                        .child(loc::t(label_key)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(fonts::scaled_size(10.5)))
-                                .text_color(rgba(t.text_secondary))
-                                .child(resolved.hex()),
-                        ),
-                );
+                row = row.child(div().flex_1().min_w_0().child(color_field(
+                    SharedString::from(format!("studio-pick-{token_key}")),
+                    t,
+                    Some(resolved.to_gpui()),
+                    loc::t(label_key),
+                    Some(SharedString::from(resolved.hex())),
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_token_brush_picker(token_key, cx);
+                    }),
+                    None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
+                )));
             }
             grid = grid.child(row);
         }
@@ -485,7 +443,7 @@ impl SettingsView {
             cx.listener(|this, _, win, cx| {
                 persist_theme_tokens(&mut this.settings, Map::new());
                 this.token_apply_status = loc::t("TokenApplyHint");
-                this.apply_theme_change(Some(win), false, cx);
+                this.apply_theme_change(Some(win), cx);
             }),
         ));
         body.push(saver_bar.into_any_element());
@@ -505,7 +463,7 @@ impl SettingsView {
         let show_advanced = self.advanced_tokens_open || force_open;
 
         body.push(
-            self.mark_target(
+            self.highlight_target(
                 "ThemeTokens",
                 t,
                 div()
@@ -610,68 +568,52 @@ impl SettingsView {
             let active_token_color = ThemeManager::resolve(&selected_token)
                 .and_then(|val| crate::design::theme::token_rgba(&val))
                 .unwrap_or_else(|| self.brush_active_color());
-            let trigger_hover = t.surface_hover;
             let pick_token = selected_token.clone();
-            let brush_trigger = div()
-                .id("btn-open-brush-picker")
-                .h(px(CONTROL_HEIGHT))
-                .px(px(10.0))
-                .rounded(px(4.0))
-                .bg(rgba(t.surface_muted))
-                .border_1()
-                .border_color(rgba(t.border))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgba(trigger_hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let brush_trigger = color_field(
+                "btn-open-brush-picker",
+                t,
+                Some(active_token_color.to_gpui()),
+                active_token_color.hex(),
+                None,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     this.open_token_brush_picker(&pick_token, cx);
-                }))
-                .child(
-                    div()
-                        .w(px(28.0))
-                        .h(px(18.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .bg(rgba(active_token_color.to_gpui())),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgba(t.text_primary))
-                        .child(active_token_color.hex()),
-                )
-                .child(icon_glyph("\u{E790}", 12.0, t.text_secondary));
+                }),
+                None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
+            );
 
             body.push(
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E790}"),
                     loc::t("ThemeTokenCategory"),
-                    loc::t("SettingDescThemeTokenCategory"),
+                    Some(loc::t("SettingDescThemeTokenCategory").into()),
                     self.make_dropdown("token-cat", t, cat_opts, cx),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
             body.push(
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E790}"),
                     loc::t("ThemeTokenName"),
-                    loc::t("SettingDescThemeTokenName"),
+                    Some(loc::t("SettingDescThemeTokenName").into()),
                     self.make_dropdown("token-key", t, token_opts, cx),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
-            body.push(self.target_row(
-                "ThemeBrushPicker",
+            body.push(self.setting_row(
+                Some("ThemeBrushPicker"),
                 t,
                 Some("\u{E790}"),
                 loc::t("ThemeBrushPicker"),
+                None,
                 brush_trigger,
+                SettingRowLayout::Inline,
             ));
 
             let mut saved: Vec<(String, String)> = tokens_map
@@ -690,58 +632,37 @@ impl SettingsView {
                 let remove_key = name.clone();
                 let edit_key = name.clone();
                 body.push(
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E790}"),
                         name.clone(),
-                        loc::t("SettingDescThemeCustomEntry"),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("tok-sw-{name}")))
-                                    .px(px(7.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(rgba(t.surface_muted))
-                                    .border_1()
-                                    .border_color(rgba(t.border))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_token_brush_picker(&edit_key, cx);
-                                    }))
-                                    .child(div().size(px(12.0)).rounded(px(3.0)).bg(rgba(sw_u32)))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(rgba(t.text_secondary))
-                                            .child(value),
-                                    ),
-                            )
-                            .child(compact_card_button(
-                                SharedString::from(format!("tok-clear-{name}")),
-                                t,
-                                "×",
-                                ButtonVariant::DangerSubtle,
-                                cx.listener(move |this, _, win, cx| {
-                                    let mut map = this
-                                        .settings
-                                        .extra
-                                        .get("ThemeTokens")
-                                        .and_then(Value::as_object)
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    map.remove(&remove_key);
-                                    persist_theme_tokens(&mut this.settings, map);
-                                    this.sync_settings_glass(win);
-                                    this.auto_save(cx);
-                                }),
-                            )),
+                        Some(loc::t("SettingDescThemeCustomEntry").into()),
+                        color_field(
+                            SharedString::from(format!("tok-sw-{name}")),
+                            t,
+                            Some(sw_u32),
+                            value,
+                            None,
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_token_brush_picker(&edit_key, cx);
+                            }),
+                            Some(cx.listener(move |this, _, win, cx| {
+                                let mut map = this
+                                    .settings
+                                    .extra
+                                    .get("ThemeTokens")
+                                    .and_then(Value::as_object)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                map.remove(&remove_key);
+                                persist_theme_tokens(&mut this.settings, map);
+                                this.sync_settings_glass(win);
+                                this.auto_save(cx);
+                            })),
+                        ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 );

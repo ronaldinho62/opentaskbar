@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      checks: read
     outputs:
       tag_name: ${{ steps.release_info.outputs.tag_name }}
       is_prerelease: ${{ steps.release_info.outputs.is_prerelease }}
@@ -73,6 +74,45 @@ jobs:
           fi
           printf 'tag_name=%s\nis_prerelease=%s\n' "$tag" "$is_pre" >> "$GITHUB_OUTPUT"
 
+      # Fail fast, before the expensive per-architecture packaging: the exact
+      # commit being released must sit on master, the packaging inputs xtask
+      # reads must exist, and the required CI check must already be green for
+      # this SHA. A green result for an older commit never counts. If CI for
+      # this commit is still running (or red), re-dispatch after it finishes.
+      - name: Preflight release inputs and green CI for this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REQUIRED_CHECK: Build & Test (Windows x64)
+        run: |
+          branches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$SHA/branches-where-head?per_page=100" --jq '.[].name')
+          if ! printf '%s\n' "$branches" | grep -Fxq master; then
+            echo "::error::Release commit $SHA is not on master (branches containing it: ${branches:-none})" >&2
+            exit 1
+          fi
+          for input in packaging/msix/AppxManifest.Rust.xml packaging/msi/OpenTaskbar.wxs LICENSE; do
+            if [[ ! -f "$input" ]]; then
+              echo "::error::Required packaging input missing: $input" >&2
+              exit 1
+            fi
+          done
+          if [[ ! -d packaging/msi/localization ]]; then
+            echo "::error::Required packaging input missing directory: packaging/msi/localization" >&2
+            exit 1
+          fi
+          # filter=latest: only the newest attempt of each check counts, so a
+          # green first attempt cannot mask a failed re-run of the same name.
+          runs_file=$(mktemp)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100&filter=latest" \
+            --jq '.check_runs[] | "\(.name)\t\(.status)\t\(.conclusion // "")"' > "$runs_file"
+          echo "Check runs for $SHA:"
+          grep -F "$REQUIRED_CHECK" "$runs_file" || echo "(required check not reported yet)"
+          if ! awk -F '\t' -v name="$REQUIRED_CHECK" '$1 == name && $2 == "completed" && $3 == "success" { found = 1 } END { exit !found }' "$runs_file"; then
+            echo "::error::Required check '$REQUIRED_CHECK' is not successfully completed for $SHA; wait for master CI on this commit to finish green, then re-dispatch the release" >&2
+            exit 1
+          fi
+
   build:
     needs: authorize
     name: Build and verify ${{ matrix.arch }}
@@ -100,6 +140,17 @@ jobs:
           rustup default stable
           rustup target add "${{ matrix.target }}"
 
+      # Release builds reuse the per-architecture dependency cache a previous
+      # release (or a failed attempt) saved, so retries do not re-download and
+      # recompile the whole dependency tree. Saved even on failure for the
+      # same reason; the release concurrency group serializes releases.
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: . -> artifacts/cargo-${{ matrix.arch }}
+          shared-key: release-${{ matrix.arch }}-nosymbols
+          cache-on-failure: true
+
       - name: Run Rust workspace tests
         if: matrix.arch == 'x64'
         shell: bash
@@ -112,7 +163,7 @@ jobs:
           cargo xtask release msi --arch "$ARCH" --tag "$RELEASE_TAG" --install-tool
           cargo xtask release msix --arch "$ARCH" --tag "$RELEASE_TAG"
           cargo xtask gate portable --output-dir artifacts/release --executable-name "OpenTaskbar-$ARCH.exe" --architecture "$ARCH"
-          cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$RELEASE_TAG-win-$ARCH.msi" --architecture "$ARCH" --smoke-install --transform ":1055"
+          cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$ARCH.msi" --architecture "$ARCH" --smoke-install --transform ":1055"
 
       - name: Upload architecture inputs for assembly
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -120,7 +171,7 @@ jobs:
           name: package-${{ matrix.arch }}
           path: |
             artifacts/release/OpenTaskbar-${{ matrix.arch }}.exe
-            artifacts/msi-rust/*-win-${{ matrix.arch }}.msi
+            artifacts/msi-rust/OpenTaskbar-${{ matrix.arch }}.msi
             artifacts/msix-rust/*_${{ matrix.arch }}.msix
           if-no-files-found: error
           retention-days: 1
@@ -154,22 +205,48 @@ jobs:
           cargo xtask release package "${args[@]}"
           cargo xtask release verify --complete --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"
 
+      # Internal transfer artifact for the publish job (complete inventory).
+      # The public release uploads only the 9 public assets from this set.
       - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-assets
           path: |
             artifacts/release/*.msix
-            artifacts/release/OpenTaskbar-v*-win-*.exe
-            artifacts/release/OpenTaskbar-v*-win-*.zip
-            artifacts/release/OpenTaskbar-v*-win-*.msi
-            artifacts/release/OpenTaskbar-v*-winget-*.yaml
-            artifacts/release/OpenTaskbar-v*-scoop.json
+            artifacts/release/OpenTaskbar-x64.exe
+            artifacts/release/OpenTaskbar-x86.exe
+            artifacts/release/OpenTaskbar-x64-portable.zip
+            artifacts/release/OpenTaskbar-x86-portable.zip
+            artifacts/release/OpenTaskbar-x64.msi
+            artifacts/release/OpenTaskbar-x86.msi
+            artifacts/release/OpenTaskbar.OpenTaskbar.yaml
+            artifacts/release/OpenTaskbar.OpenTaskbar.installer.yaml
+            artifacts/release/OpenTaskbar.OpenTaskbar.locale.en-US.yaml
+            artifacts/release/opentaskbar.json
             artifacts/release/checksums.txt
             artifacts/release/release-manifest.json
             artifacts/release/release-notes.md
           if-no-files-found: error
           retention-days: 7
+
+      # Technical files are not published as release assets. Keep a 90-day
+      # copy for package-manager submissions; afterwards they remain
+      # deterministically regenerable from checksums.txt + tag
+      # (`cargo xtask release manifests --tag <tag>`).
+      - name: Upload technical descriptors (90-day retention)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-technical
+          path: |
+            artifacts/release/release-manifest.json
+            artifacts/release/OpenTaskbar.OpenTaskbar.yaml
+            artifacts/release/OpenTaskbar.OpenTaskbar.installer.yaml
+            artifacts/release/OpenTaskbar.OpenTaskbar.locale.en-US.yaml
+            artifacts/release/opentaskbar.json
+            artifacts/release/checksums.txt
+            artifacts/release/release-notes.md
+          if-no-files-found: error
+          retention-days: 90
 
   publish:
     name: Attest and publish GitHub Release
@@ -206,8 +283,8 @@ jobs:
           rustup default stable
           cargo xtask release verify --complete --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"
           test -s artifacts/release/release-notes.md
-          test ! -e artifacts/release/OpenTaskbar-x64.exe
-          test ! -e artifacts/release/OpenTaskbar-x86.exe
+          test -s artifacts/release/OpenTaskbar-x64.exe
+          test -s artifacts/release/OpenTaskbar-x86.exe
 
       # Sigstore-backed SLSA provenance. The checksums file already uses the
       # `<sha256> *<name>` format expected by actions/attest's subject-checksums input.
@@ -252,15 +329,18 @@ jobs:
           generate_release_notes: false
           overwrite_files: true
           fail_on_unmatched_files: true
+          # Public inventory: exactly 9 assets (8 packages + checksums.txt).
+          # release-manifest.json and the package-manager descriptors stay in
+          # the internal/technical artifacts and are not published.
           files: |
-            artifacts/release/OpenTaskbar-v*-win-*.exe
-            artifacts/release/OpenTaskbar-v*-win-*.zip
-            artifacts/release/OpenTaskbar-v*-win-*.msi
-            artifacts/release/OpenTaskbar-v*-winget-*.yaml
-            artifacts/release/OpenTaskbar-v*-scoop.json
+            artifacts/release/OpenTaskbar-x64.exe
+            artifacts/release/OpenTaskbar-x86.exe
+            artifacts/release/OpenTaskbar-x64.msi
+            artifacts/release/OpenTaskbar-x86.msi
+            artifacts/release/OpenTaskbar-x64-portable.zip
+            artifacts/release/OpenTaskbar-x86-portable.zip
             artifacts/release/*.msix
             artifacts/release/checksums.txt
-            artifacts/release/release-manifest.json
 
       - name: Verify uploaded assets and remove stale managed assets
         shell: bash
@@ -271,13 +351,15 @@ jobs:
           release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .id)
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" | jq -s add > "$RUNNER_TEMP/release-assets.json"
           jq -r '.[].name' "$RUNNER_TEMP/release-assets.json" | sort > "$RUNNER_TEMP/actual.txt"
-          (cd artifacts/release && find . -maxdepth 1 -type f ! -name release-notes.md -printf "%f\n" | sort) > "$RUNNER_TEMP/expected.txt"
+          (cd artifacts/release && find . -maxdepth 1 -type f ! -name release-notes.md ! -name release-manifest.json ! -name 'OpenTaskbar.OpenTaskbar*.yaml' ! -name 'opentaskbar.json' -printf "%f\n" | sort) > "$RUNNER_TEMP/expected.txt"
+          public_count=$(wc -l < "$RUNNER_TEMP/expected.txt")
+          if [[ "$public_count" -ne 9 ]]; then printf "Expected 9 public release assets, found %s:\n%s\n" "$public_count" "$(cat "$RUNNER_TEMP/expected.txt")" >&2; exit 1; fi
           missing=$(comm -23 "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/actual.txt")
           if [[ -n "$missing" ]]; then printf "Missing release assets:\n%s\n" "$missing" >&2; exit 1; fi
           while IFS=$'\t' read -r id name; do
             if ! grep -Fxq -- "$name" "$RUNNER_TEMP/expected.txt"; then
               case "$name" in
-                OpenTaskbar-*.exe|OpenTaskbar-*.zip|OpenTaskbar-*.msi|OpenTaskbar-*.mst|OpenTaskbar-*-winget-*.yaml|OpenTaskbar-*-scoop.json|OpenTaskbar_*.msix)
+                OpenTaskbar-*.exe|OpenTaskbar-*.zip|OpenTaskbar-*.msi|OpenTaskbar-*.mst|OpenTaskbar-*-winget-*.yaml|OpenTaskbar-*-scoop.json|OpenTaskbar.OpenTaskbar*.yaml|opentaskbar.json|release-manifest.json|OpenTaskbar_*.msix)
                   gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id" ;;
               esac
             fi

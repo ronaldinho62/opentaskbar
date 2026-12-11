@@ -451,13 +451,162 @@ pub fn load_from(path: &Path) -> io::Result<LocalWidgetData> {
             "local widget data file exceeds the supported size",
         ));
     }
-    let data: LocalWidgetData = serde_json::from_slice(&bytes)
+    load_tolerant(&bytes)
+}
+
+/// Parses widget data record-by-record: a record this build cannot read (unknown
+/// clipboard content kind, a field of the wrong type, a value outside the record
+/// limits) is skipped instead of rejecting the whole file, so one bad or newer record
+/// never takes the user's notes, tasks and history down with it. An unsupported
+/// `schema_version` or a non-object root is still an error: there is nothing safe to
+/// salvage from a shape this build does not understand at all.
+fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
+    use serde_json::Value;
+
+    let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let Some(root) = value.as_object() else {
+        return Err(invalid_data("local widget data root is not an object"));
+    };
+    if root.get("schema_version").and_then(Value::as_u64) != Some(u64::from(SCHEMA_VERSION)) {
+        return Err(invalid_data("unsupported local widget data version"));
+    }
+
+    let mut data = LocalWidgetData::default();
+    let mut ids: HashSet<u64> = HashSet::new();
+    let mut max_id = 0u64;
+
+    let records = |name: &str| {
+        root.get(name)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+
+    for item in records("notes") {
+        if data.notes.len() >= MAX_QUICK_NOTES {
+            break;
+        }
+        let Ok(note) = serde_json::from_value::<QuickNote>(item.clone()) else {
+            continue;
+        };
+        if note.id == 0
+            || !ids.insert(note.id)
+            || validate_title(&note.title).is_err()
+            || note.body.chars().count() > MAX_NOTE_BODY_CHARS
+        {
+            continue;
+        }
+        max_id = max_id.max(note.id);
+        data.notes.push(note);
+    }
+    // At most one pinned note survives, matching the `validate()` invariant.
+    let mut pinned_seen = false;
+    for note in &mut data.notes {
+        if note.pinned {
+            if pinned_seen {
+                note.pinned = false;
+            }
+            pinned_seen = true;
+        }
+    }
+
+    for item in records("tasks") {
+        if data.tasks.len() >= MAX_TODO_TASKS {
+            break;
+        }
+        let Ok(task) = serde_json::from_value::<TodoTask>(item.clone()) else {
+            continue;
+        };
+        if task.id == 0 || !ids.insert(task.id) || validate_title(&task.title).is_err() {
+            continue;
+        }
+        max_id = max_id.max(task.id);
+        data.tasks.push(task);
+    }
+
+    for item in records("file_drop_entries") {
+        if data.file_drop_entries.len() >= MAX_FILE_DROP_ITEMS {
+            break;
+        }
+        let Ok(entry) = serde_json::from_value::<FileDropEntry>(item.clone()) else {
+            continue;
+        };
+        if entry.id == 0 || !ids.insert(entry.id) || validate_file_path(&entry.path).is_err() {
+            continue;
+        }
+        max_id = max_id.max(entry.id);
+        data.file_drop_entries.push(entry);
+    }
+
+    for item in records("clipboard_history_entries") {
+        if data.clipboard_history_entries.len() >= MAX_CLIPBOARD_HISTORY_ITEMS {
+            break;
+        }
+        let Ok(entry) = serde_json::from_value::<ClipboardHistoryEntry>(item.clone()) else {
+            continue;
+        };
+        if entry.id == 0
+            || !ids.insert(entry.id)
+            || validate_clipboard_content(&entry.content).is_err()
+            || validate_clipboard_source(entry.source_app.as_deref()).is_err()
+        {
+            continue;
+        }
+        max_id = max_id.max(entry.id);
+        data.clipboard_history_entries.push(entry);
+    }
+
+    if let Some(draft) = root
+        .get("quick_note_draft")
+        .filter(|draft| !draft.is_null())
+        .and_then(|draft| serde_json::from_value::<QuickNoteDraft>(draft.clone()).ok())
+        && draft.title.chars().count() <= MAX_TITLE_CHARS
+        && draft.body.chars().count() <= MAX_NOTE_BODY_CHARS
+        && draft
+            .note_id
+            .is_none_or(|id| data.notes.iter().any(|note| note.id == id))
+    {
+        data.quick_note_draft = Some(draft);
+    }
+
+    // Repair a stale `next_id` instead of rejecting salvageable records: allocating
+    // the next id must never collide with a kept record.
+    let stored_next_id = root.get("next_id").and_then(Value::as_u64).unwrap_or(0);
+    data.next_id = stored_next_id.max(max_id.saturating_add(1)).max(1);
     data.validate()?;
     Ok(data)
 }
 
 pub fn save_to(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
+    // The settings write lock file serializes cross-process saves (same pattern as
+    // `lock_settings_write`): a shared lock file is used because the data file's inode
+    // is replaced on every save.
+    let _lock = crate::settings::lock_settings_write(path)?;
+    save_to_locked(path, data)
+}
+
+/// Loads the latest data, applies `edit`, and saves — all under the cross-process
+/// write lock. This is the lost-update-free counterpart to load-modify-save through a
+/// caller-held snapshot: a concurrent writer's records are re-read before the edit is
+/// applied, never overwritten by a stale copy.
+pub fn update_from<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
+) -> io::Result<T> {
+    let _lock = crate::settings::lock_settings_write(path)?;
+    let mut data = load_from(path)?;
+    let result = edit(&mut data)?;
+    save_to_locked(path, &data)?;
+    Ok(result)
+}
+
+pub fn update_local_widget_data<T>(
+    edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
+) -> io::Result<T> {
+    update_from(&crate::paths::local_widget_data_path(), edit)
+}
+
+fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     data.validate()?;
     let serialized = serde_json::to_vec_pretty(data)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

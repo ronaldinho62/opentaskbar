@@ -19,6 +19,16 @@ fn app_slot_from_point(hit_app_area: bool, slot_at_x: Option<usize>) -> Option<u
     if hit_app_area { slot_at_x } else { None }
 }
 
+/// A middle click acts only when the release hit-tests to the same item the
+/// press landed on. Stale hover, or a press that began elsewhere, never acts.
+#[must_use]
+fn middle_press_matches(
+    pressed: Option<MiddlePressTarget>,
+    released: Option<MiddlePressTarget>,
+) -> bool {
+    pressed.is_some() && pressed == released
+}
+
 /// Target insertion slot (`0..spans.len()`) when dragging a variable-width widget or
 /// fixed-width folder stack across horizontal `(left, width)` spans with hysteresis.
 #[must_use]
@@ -185,7 +195,6 @@ impl DockState {
             if !tdrag.active && (main - tdrag.origin_x).abs() >= DRAG_THRESHOLD_PX {
                 tdrag.active = true;
                 self.pressed_tray = false;
-                self.pressed_tray_pin = None;
                 self.hovered_tray = false;
                 self.hovered_tray_pin = None;
                 self.hover_mouse_x = None;
@@ -194,7 +203,12 @@ impl DockState {
             }
             self.tray_drag = Some(tdrag);
             if tdrag.active {
-                self.update_content_order_drag(main);
+                if self.pressed_tray_pin.is_some() {
+                    let tray = self.right_widget_rects_dips().0;
+                    self.hovered_tray_pin = self.hit_tray_pin(tray, mx, my);
+                } else {
+                    self.update_content_order_drag(main);
+                }
                 self.update_visuals();
             }
             return;
@@ -369,15 +383,6 @@ impl DockState {
                 let rel_x = (mx - rc.0) / fit;
                 let w = ((rc.2 - rc.0) / fit).max(1.0);
                 match id {
-                    // The compact media chip shows its buttons once it is open.
-                    "media"
-                        if self
-                            .widget_visuals
-                            .iter()
-                            .any(|wv| wv.id == id && wv.compact_dips > 0.0 && wv.expand < 0.98) =>
-                    {
-                        None
-                    }
                     "media" => {
                         let controls_l = w - 88.0;
                         if rel_x < controls_l {
@@ -746,12 +751,13 @@ impl DockState {
             return;
         }
         if let Some(index) = self.hit_tray_pin(tray_rc, mx, my) {
-            self.pressed_tray_pin = self
-                .settings
-                .user_pinned_background_apps
-                .get(index)
-                .cloned();
-            self.arm_tray_drag(main, tray_rc);
+            self.pressed_tray_pin = self.active_tray_pins.get(index).cloned();
+            self.tray_drag = Some(TrayDragState {
+                origin_x: main,
+                current_x: main,
+                grab_offset_x: 0.0,
+                active: false,
+            });
             self.ensure_animation();
             self.update_visuals();
             return;
@@ -821,8 +827,7 @@ impl DockState {
         }
     }
 
-    /// Arms a drag of the background-apps group from a press on its tray
-    /// button or one of its pinned tray icons.
+    /// Arms a drag of the background-apps group from the overflow button.
     fn arm_tray_drag(&mut self, main: f32, tray: Option<DipRect>) {
         let Some(tray) = tray else {
             return;
@@ -858,15 +863,30 @@ impl DockState {
             return;
         }
         self.request_flyout_anchor(FlyoutKind::Search);
+        // Pre-position the cloaked Search window (it persists between
+        // opens) before the open chord uncloaks it at its resting rect —
+        // the Start pattern. The queued stability worker still verifies
+        // and corrects for content-driven size changes afterwards.
+        let (sl, st, sr, sb) = crate::dock::shell_button_anchor_for(self.hwnd, FlyoutKind::Search);
+        let _ = opentaskbar_shell::flyout_reposition::apply_cached_search_window(
+            opentaskbar_shell::flyout_reposition::Anchor {
+                left: sl,
+                top: st,
+                right: sr,
+                bottom: sb,
+            },
+        );
         opentaskbar_shell::taskbar::open_search_with_owner(self.hwnd);
     }
 
     /// Start button toggle: a press that found Start open dismisses it and
     /// returns focus to the previously active app; otherwise the Start flyout is
     /// opened through the shell (`SC_TASKLIST`) and anchored by `on_opened`.
-    pub(crate) fn toggle_start_menu(&mut self) {
+    pub(crate) fn toggle_start_menu(&mut self, from_winkey: bool) {
         use crate::platform::start_menu_state;
-        if self.settings.start_action == StartButtonAction::Launcher {
+        // The Windows key always means Start itself; the Launcher remap is a
+        // Start-*button* preference and must not hijack the keyboard path.
+        if !from_winkey && self.settings.start_action == StartButtonAction::Launcher {
             self.pressed_shell_start_was_open = false;
             self.toggle_search_menu();
             return;
@@ -998,7 +1018,7 @@ impl DockState {
                 // lands on the button even if the strip was magnified (P1-7).
                 self.refresh_shell_button_anchors();
                 match shell {
-                    ShellButton::Start => self.toggle_start_menu(),
+                    ShellButton::Start => self.toggle_start_menu(false),
                     ShellButton::Search => self.toggle_search_menu(),
                     ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
                 }
@@ -1041,13 +1061,23 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
             if self.hit_stack(mx, my) == Some(index) {
-                self.open_stack_flyout(index);
+                self.open_stack_in_explorer(index);
             }
             return;
         }
         if let Some(tdrag) = self.tray_drag.take() {
             if tdrag.active {
-                self.finish_content_order_drag(main - tdrag.grab_offset_x);
+                if let Some(path) = self.pressed_tray_pin.take() {
+                    if let Some(index) = self.hit_tray_pin(tray_rc, mx, my)
+                        && let Some(target) = self.active_tray_pins.get(index).cloned()
+                    {
+                        self.reorder_background_pin(&path, &target);
+                    } else if self.hit_rect_in_dock_viewport(&sm, tray_rc, mx, my) {
+                        self.set_background_pin(&path, false);
+                    }
+                } else {
+                    self.finish_content_order_drag(main - tdrag.grab_offset_x);
+                }
                 self.update_visuals();
                 return;
             }
@@ -1056,8 +1086,7 @@ impl DockState {
         if let Some(path) = self.pressed_tray_pin.take() {
             if self.animations_effective()
                 && let Some(pos) = self
-                    .settings
-                    .user_pinned_background_apps
+                    .active_tray_pins
                     .iter()
                     .position(|p| p.eq_ignore_ascii_case(&path))
                 && let Some(pin) = self.tray_pin_visuals.get_mut(pos)
@@ -1067,10 +1096,13 @@ impl DockState {
             }
             self.ensure_animation();
             self.update_visuals();
-            if self.hit_tray_pin(tray_rc, mx, my).is_some_and(|index| {
-                self.settings.user_pinned_background_apps[index].eq_ignore_ascii_case(&path)
-            }) {
-                tray::open_pinned_app(self.hwnd, &path);
+            if self
+                .hit_tray_pin(tray_rc, mx, my)
+                .is_some_and(|index| self.active_tray_pins[index].eq_ignore_ascii_case(&path))
+            {
+                let double_click = std::mem::take(&mut self.tray_double_press);
+                self.last_tray_click = (!double_click).then(|| path.clone());
+                tray::click_pinned_app(self.hwnd, &path, double_click);
             }
             return;
         }
@@ -1086,28 +1118,7 @@ impl DockState {
                 && let Some(rc) = tray_rc
                 && self.hit_rect_in_dock_viewport(&sm, Some(rc), mx, my)
             {
-                let (ax, ay) = self.flyout_anchor_px(rc);
-                let edge = self.dock_flyout_edge();
-                self.hide_tooltip_for_flyout();
-                self.hover_flyout_open = true;
-                let pin_changes = {
-                    let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-                    tray::open_background_apps_flyout(
-                        self.hwnd,
-                        self.is_dark,
-                        &self.settings,
-                        ax,
-                        ay,
-                        edge,
-                        &self.settings.user_pinned_background_apps,
-                    )
-                };
-                self.hover_flyout_open = false;
-                for (path, pinned) in pin_changes {
-                    self.set_background_pin(&path, pinned);
-                }
-                self.reconcile_pointer_after_interaction();
-                self.update_visuals();
+                self.open_background_apps_menu(rc);
             }
             return;
         }
@@ -1300,77 +1311,177 @@ impl DockState {
         }
     }
 
+    /// Middle-click target derived from the point itself, in the same
+    /// precedence the handlers have always used: tray pin, widget, app slot.
+    fn middle_target_at(&self, mx: f32, my: f32) -> Option<MiddlePressTarget> {
+        let (tray_rc, _, _) = self.right_widget_rects_dips();
+        if let Some(index) = self.hit_tray_pin(tray_rc, mx, my) {
+            return Some(MiddlePressTarget::TrayPin(index));
+        }
+        if let Some(wid) = self.widget_at(mx, my) {
+            return Some(MiddlePressTarget::Widget(wid));
+        }
+        self.app_slot_at(mx, my).map(MiddlePressTarget::App)
+    }
+
+    pub(crate) fn open_background_apps_menu(&mut self, rc: DipRect) {
+        if self.hover_flyout_open {
+            return;
+        }
+        let (ax, ay) = self.flyout_anchor_px(rc);
+        let edge = self.dock_flyout_edge();
+        self.hide_tooltip_for_flyout();
+        self.hover_flyout_open = true;
+        let flyout_settings = self.settings.clone();
+        let owner = self.hwnd;
+        let is_dark = self.is_dark;
+        let pin_changes = {
+            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
+            // The owner WndProc cannot borrow DockState again in the nested
+            // flyout loop. Apply live tray changes through this existing borrow.
+            let mut refresh_dock = |update| match update {
+                tray::TrayDockUpdate::OwnerMessage {
+                    message,
+                    wparam,
+                    lparam,
+                } => {
+                    self.handle_tray_owner_message(message, wparam, lparam);
+                }
+                tray::TrayDockUpdate::Pins(changes) => {
+                    for (path, pinned) in changes {
+                        self.set_background_pin(&path, pinned);
+                    }
+                    if self.sync_live_tray_icons() {
+                        self.update_visuals();
+                    }
+                }
+            };
+            tray::open_background_apps_flyout(
+                owner,
+                is_dark,
+                &flyout_settings,
+                ax,
+                ay,
+                edge,
+                &mut refresh_dock,
+            )
+        };
+        self.hover_flyout_open = false;
+        for (path, pinned) in pin_changes {
+            self.set_background_pin(&path, pinned);
+        }
+        self.reconcile_pointer_after_interaction();
+        self.update_visuals();
+    }
+
     pub(crate) fn handle_mbutton_down(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
         // Capture on every middle press, including a non-scrollable dock: without
         // it a drag that leaves the window loses the matching WM_MBUTTONUP and
         // leaves the dock (or the shell) in a stuck press state.
         acquire_capture(self.hwnd as HWND, CAP_MIDDLE);
+        // Snapshot the press target from the coordinates: `hovered_*` alone
+        // is never a valid click target on release either.
+        self.pressed_middle = self.middle_target_at(mx, my);
+        let tray = self.right_widget_rects_dips().0;
+        self.pressed_middle_tray_pin = self
+            .hit_tray_pin(tray, mx, my)
+            .and_then(|index| self.active_tray_pins.get(index).cloned());
+        if self.pressed_middle_tray_pin.is_some() {
+            return;
+        }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
         if has_scroll_overflow(self.live_scroll_metrics().max_scroll) {
             self.scroll_pan = Some((main, self.scroll_offset, false));
         }
     }
 
-    pub(crate) fn handle_mbutton_up(&mut self) {
+    pub(crate) fn handle_mbutton_up(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
         release_capture(CAP_MIDDLE);
-        if let Some(index) = self.hovered_tray_pin
-            && let Some(path) = self
-                .settings
-                .user_pinned_background_apps
-                .get(index)
-                .cloned()
-        {
-            tray::close_pinned_app(self.hwnd, &path);
+        if let Some(path) = self.pressed_middle_tray_pin.take() {
+            let tray = self.right_widget_rects_dips().0;
+            if self
+                .hit_tray_pin(tray, mx, my)
+                .and_then(|index| self.active_tray_pins.get(index))
+                .is_some_and(|pin| pin == &path)
+            {
+                tray::middle_click_pinned_app(&path);
+            }
             return;
         }
+        if self
+            .hit_tray_pin(self.right_widget_rects_dips().0, mx, my)
+            .is_some()
+        {
+            return;
+        }
+        let pressed = self.pressed_middle.take();
         if let Some((_, _, moved)) = self.scroll_pan.take()
             && moved
         {
             return;
         }
-        // Widget chips own their middle click (mute, play/pause, lap, refresh, ...).
-        if let Some(wid) = self.hovered_widget {
-            if self.widget_runtime.handle_middle_click(wid, &self.settings) {
+        // Re-hit-test at the release coordinates and act only on the item
+        // the press actually landed on.
+        let released = self.middle_target_at(mx, my);
+        if !middle_press_matches(pressed, released) {
+            return;
+        }
+        match released {
+            Some(MiddlePressTarget::TrayPin(index)) => {
+                if let Some(path) = self.active_tray_pins.get(index).cloned() {
+                    tray::middle_click_pinned_app(&path);
+                }
+            }
+            // Widget chips own their middle click (mute, play/pause, lap, refresh, ...).
+            Some(MiddlePressTarget::Widget(wid))
+                if self.widget_runtime.handle_middle_click(wid, &self.settings) =>
+            {
                 let _ = self.refresh_widgets();
                 self.tooltip_cache = None;
                 self.update_visuals();
             }
-            return;
-        }
-        if let Some(idx) = self.hovered_idx
-            && let Some(slot) = self.slots.get_mut(idx)
-        {
-            match self.settings.middle_click_action {
-                MiddleClickAction::NewWindow => {
-                    if effective_animations_enabled(
-                        self.settings.animations_enabled,
-                        self.settings.focus_mode,
-                    ) {
-                        slot.bounce_started = Some(Instant::now());
-                        slot.bounce_kind = BounceKind::Launch;
-                    }
-                    let launch_path = slot.launch_path.clone();
-                    let window = slot.windows.first().map(|window| window.hwnd);
-                    self.ensure_animation();
-                    pins::launch_app(launch_path, window, false);
-                }
-                MiddleClickAction::CloseWindow => {
-                    let windows: Vec<(usize, u32)> =
-                        slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
-                    // Single-window slots get the genie close (snapshot
-                    // shrinks into the icon once the window is gone);
-                    // anything else keeps the immediate native close.
-                    let genie_handled = matches!(windows.as_slice(), [(hwnd, pid)] if self.close_dock_window(idx, *hwnd, *pid));
-                    if !genie_handled {
-                        for (hwnd, pid) in windows {
-                            tracker::close_window_verified(hwnd, pid);
+            Some(MiddlePressTarget::App(idx)) => {
+                if let Some(slot) = self.slots.get_mut(idx) {
+                    match self.settings.middle_click_action {
+                        MiddleClickAction::NewWindow | MiddleClickAction::Unknown => {
+                            if effective_animations_enabled(
+                                self.settings.animations_enabled,
+                                self.settings.focus_mode,
+                            ) {
+                                slot.bounce_started = Some(Instant::now());
+                                slot.bounce_kind = BounceKind::Launch;
+                            }
+                            let launch_path = slot.launch_path.clone();
+                            let window = slot.windows.first().map(|window| window.hwnd);
+                            self.ensure_animation();
+                            pins::launch_app(launch_path, window, false);
                         }
+                        MiddleClickAction::CloseWindow => {
+                            // A group slot combines several apps' windows;
+                            // close only the primary member's, never every
+                            // member's (native taskbar semantics).
+                            let windows = middle_click_close_windows(
+                                slot,
+                                &self.settings,
+                                &self.running_windows,
+                            );
+                            // Single-window slots get the genie close (snapshot
+                            // shrinks into the icon once the window is gone);
+                            // anything else keeps the immediate native close.
+                            let genie_handled = matches!(windows.as_slice(), [(hwnd, pid)] if self.close_dock_window(idx, *hwnd, *pid));
+                            if !genie_handled {
+                                for (hwnd, pid) in windows {
+                                    tracker::close_window_verified(hwnd, pid);
+                                }
+                            }
+                        }
+                        MiddleClickAction::Nothing => {}
                     }
                 }
-                MiddleClickAction::Nothing => {}
             }
+            None | Some(MiddlePressTarget::Widget(_)) => {}
         }
     }
 
@@ -1472,9 +1583,7 @@ impl DockState {
         }
         if self.drag.take().is_some() {
             self.pressed_idx = None;
-            self.drag_hover_started = None;
             unsafe {
-                let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
                 let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
             }
             cancelled = true;
@@ -1525,9 +1634,7 @@ impl DockState {
         self.pressed_stack = None;
         self.drag = None;
         self.pressed_idx = None;
-        self.drag_hover_started = None;
         unsafe {
-            let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
             let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
         }
         // Resize cancel restores nothing persisted: the size is only saved by the
@@ -1540,6 +1647,7 @@ impl DockState {
         self.pressed_tray_pin = None;
         self.pressed_bin = false;
         self.pressed_widget = None;
+        self.pressed_middle = None;
         self.pressed_shell_start_was_open = false;
         self.pressed_shell_search_was_open = false;
         self.latch_escape_release();
@@ -1717,8 +1825,9 @@ impl DockState {
                     self.handle_lbutton_down(x, y);
                 } else {
                     // A second finger turns the gesture into a pan: drop the
-                    // single-finger press so its visual cannot linger.
-                    self.clear_pointer_press();
+                    // single-finger press (drag, scrub, resize, capture) so
+                    // its visual cannot linger.
+                    self.cancel_touch_pointer_gesture();
                 }
             }
             TouchEvent::Move { x, y, .. } => match gesture {
@@ -1733,13 +1842,19 @@ impl DockState {
                     self.reconcile_pointer_after_interaction();
                 }
                 // Long-press and two-finger tap are both the right-click path.
+                // The single-finger press armed at Down must not survive as
+                // a ghost drag or a leaked left capture behind the menu.
                 Some(TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y }) => {
+                    self.cancel_touch_pointer_gesture();
                     self.handle_rbutton_up(x, y);
                 }
                 Some(TouchGesture::PanEnded {
                     velocity_x,
                     velocity_y,
-                }) => self.handle_touch_flick(velocity_x, velocity_y),
+                }) => {
+                    self.cancel_touch_pointer_gesture();
+                    self.handle_touch_flick(velocity_x, velocity_y);
+                }
                 _ => {}
             },
         }
@@ -1774,6 +1889,18 @@ impl DockState {
         self.wake_visuals();
     }
 
+    /// Central touch-gesture cancel: ends every armed drag/scrub/resize via
+    /// `cancel_active_drag` (or the press-only clear when no drag was active),
+    /// releases the left capture armed at Down and finishes any widget
+    /// pointer capture, so no ghost drag keeps `interaction_locked` set.
+    fn cancel_touch_pointer_gesture(&mut self) {
+        if !self.cancel_active_drag() {
+            self.clear_pointer_press();
+        }
+        self.finish_widget_pointer_capture();
+        release_capture(CAP_LEFT);
+    }
+
     /// Clears any single-finger press/drag state without activating it (used
     /// when a second finger turns the gesture into a multi-finger pan).
     fn clear_pointer_press(&mut self) {
@@ -1782,6 +1909,9 @@ impl DockState {
             changed = true;
         }
         if self.scroll_pan.take().is_some() {
+            changed = true;
+        }
+        if self.pressed_middle.take().is_some() {
             changed = true;
         }
         if self.pressed_shell.take().is_some()
@@ -1797,6 +1927,10 @@ impl DockState {
             self.pressed_shell_search_was_open = false;
             changed = true;
         }
+        // The Down handler captured the left button; dropping press state
+        // without releasing would leak `SetCapture` and pin the dock open.
+        release_capture(CAP_LEFT);
+        self.finish_widget_pointer_capture();
         if changed {
             self.ensure_animation();
             self.evaluate_auto_hide();
@@ -1862,6 +1996,7 @@ impl DockState {
 
 impl Drop for DockState {
     fn drop(&mut self) {
+        crate::platform::live_tray::unsubscribe_updates(self.hwnd);
         if self.power_notify != 0 {
             unsafe {
                 let _ = UnregisterPowerSettingNotification(self.power_notify);
@@ -1996,7 +2131,6 @@ mod drag_reorder_tests {
             "self.resize_drag = None;",
             "self.cancel_content_order_drag();",
             "self.pressed_widget = None;",
-            "TIMER_DRAG_HOVER",
             "TIMER_DRAG_MERGE",
             "release_capture(CAP_LEFT)",
             "self.reconcile_pointer_after_interaction();",

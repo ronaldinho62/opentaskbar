@@ -225,6 +225,7 @@ fn icon(path: &str, name: &str, guid: Option<&str>) -> TrayIconInfo {
         guid: guid.map(str::to_owned),
         uid: None,
         is_promoted: false,
+        snapshot: None,
     }
 }
 
@@ -273,7 +274,7 @@ fn registry_icon_without_a_live_process_is_still_pinnable() {
 }
 
 #[test]
-fn window_fallback_skips_helper_executables() {
+fn an_empty_registry_does_not_turn_windows_into_notification_icons() {
     let apps = merge_background_apps(
         vec![],
         vec![
@@ -281,9 +282,7 @@ fn window_fallback_skips_helper_executables() {
             window(r"C:\Apps\Real.exe", 2, 20),
         ],
     );
-    assert_eq!(apps.len(), 1);
-    assert_eq!(apps[0].exe_path, r"C:\Apps\Real.exe");
-    assert_eq!(apps[0].hwnd, 20);
+    assert_eq!(apps.len(), 0);
 }
 
 #[test]
@@ -610,8 +609,9 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
             uid: 1,
             guid: None,
             callback_message: 0x8001,
-            version: 0,
+            version: Some(0),
             tooltip: "Steam - eşitleme".into(),
+            image: None,
             hidden: false,
             pid: 25480,
             exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
@@ -622,8 +622,9 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
             uid: 1,
             guid: None,
             callback_message: 0x8001,
-            version: 0,
+            version: Some(0),
             tooltip: "Steam - eşitleme".into(),
+            image: None,
             hidden: false,
             pid: 25480,
             exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
@@ -634,8 +635,9 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
             uid: 2,
             guid: None,
             callback_message: 0x8002,
-            version: 4,
+            version: Some(4),
             tooltip: "Steam Secondary".into(),
+            image: None,
             hidden: false,
             pid: 25480,
             exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
@@ -646,8 +648,9 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
             uid: 1,
             guid: None,
             callback_message: 0x8003,
-            version: 0,
+            version: Some(0),
             tooltip: "Hidden Icon".into(),
+            image: None,
             hidden: true,
             pid: 3000,
             exe_path: r"C:\Apps\Hidden.exe".into(),
@@ -658,8 +661,9 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
             uid: 1,
             guid: None,
             callback_message: 0x8004,
-            version: 0,
+            version: Some(0),
             tooltip: "Explorer".into(),
+            image: None,
             hidden: false,
             pid: 4000,
             exe_path: r"C:\Windows\explorer.exe".into(),
@@ -685,6 +689,12 @@ fn build_background_apps_from_live_preserves_multi_icon_apps_and_skips_hidden_or
     let mut uids: Vec<Option<u32>> = apps.iter().map(|a| a.tray_uid).collect();
     uids.sort();
     assert_eq!(uids, vec![Some(1), Some(2)]);
+    for uid in [1, 2] {
+        let path = r"C:\Program Files (x86)\Steam\steam.exe";
+        let pin = tray_host::pin_key(None, Some(path), Some(uid));
+        assert_eq!(match_pinned_app(&apps, &pin).unwrap().tray_uid, Some(uid));
+    }
+    assert!(match_pinned_app(&apps, &apps[0].exe_path).is_none());
 }
 
 #[test]
@@ -812,6 +822,7 @@ fn merge_background_apps_keeps_unpromoted_registry_apps() {
         guid: None,
         uid: Some(7),
         is_promoted: false,
+        snapshot: None,
     }];
 
     let windows = vec![RunningWindow {

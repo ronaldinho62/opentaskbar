@@ -278,7 +278,8 @@ pub fn build_ai_flyout(
     // Usage window bars from the cached chip snapshot, ordered by the active AiUsageRing setting.
     if !ordered_windows.is_empty() {
         let ring_label = match ring {
-            opentaskbar_core::settings::AiUsageRing::Highest => loc::t("AiUsageRingHighest"),
+            opentaskbar_core::settings::AiUsageRing::Highest
+            | opentaskbar_core::settings::AiUsageRing::Unknown => loc::t("AiUsageRingHighest"),
             opentaskbar_core::settings::AiUsageRing::Session => loc::t("AiUsageRingSession"),
             opentaskbar_core::settings::AiUsageRing::Weekly => loc::t("AiUsageRingWeekly"),
         };

@@ -181,17 +181,22 @@ fn app_sessions_aggregate_by_executable_path() {
     assert_eq!(rows[1].1, 60.0);
 }
 
-/// Production bridge: wheel volume is a real persisted setting and the audio
-/// mixer's enumerator/writers are `pub` in the app crate.
+/// Production bridge: the typed `WheelVolumeEnabled` field is retired (the live
+/// setting is the `AudioWheelVolume` extra key), and the audio mixer's
+/// enumerator/writers are `pub` in the app crate.
 #[test]
 fn production_mixer_surface_and_wheel_setting_match_the_reference() {
-    let mut settings = DockSettings::default();
-    assert!(!settings.wheel_volume_enabled, "wheel volume is opt-in");
-    settings.wheel_volume_enabled = true;
+    let settings = DockSettings::default();
     let json = serde_json::to_value(&settings).expect("settings serialize");
-    assert_eq!(json["WheelVolumeEnabled"], true);
-    let back: DockSettings = serde_json::from_value(json).expect("settings round-trip");
-    assert!(back.wheel_volume_enabled);
+    assert!(json.get("WheelVolumeEnabled").is_none());
+    // A legacy file carrying the retired typed key still deserializes (via `extra`).
+    let back: DockSettings =
+        serde_json::from_value(serde_json::json!({"WheelVolumeEnabled": true}))
+            .expect("legacy settings round-trip");
+    assert_eq!(
+        back.extra.get("WheelVolumeEnabled"),
+        Some(&serde_json::json!(true))
+    );
 
     common::assert_source_has(
         "crates/opentaskbar-widgets/src/media_ext.rs",

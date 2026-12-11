@@ -1,4 +1,4 @@
-use super::{PromptLayout, clamp_axis, prompt_button_width};
+use super::{PromptLayout, clamp_axis, confirm_answer, prompt_button_width};
 
 #[test]
 fn clamp_axis_never_panics_on_narrow_or_short_work_areas() {
@@ -48,4 +48,12 @@ fn prompt_widens_for_wide_buttons_and_respects_real_client_width() {
     let wider = PromptLayout::compute(dpi, 16, 0, save_w, cancel_w, layout.client_w + 40);
     assert_eq!(wider.client_w, layout.client_w + 40);
     assert_eq!(wider.save_x + wider.save_w, wider.client_w - wider.pad);
+}
+
+#[test]
+fn confirm_only_accepts_explicit_yes() {
+    assert!(confirm_answer(6)); // IDYES
+    assert!(!confirm_answer(7)); // IDNO
+    assert!(!confirm_answer(2)); // IDCANCEL (Escape)
+    assert!(!confirm_answer(0)); // creation failure
 }

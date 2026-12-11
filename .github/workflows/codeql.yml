@@ -18,8 +18,42 @@ permissions:
   contents: read
 
 jobs:
+  # Only a pull request changing nothing but documentation is classified
+  # docs-only and skips analysis. Anything unclassifiable (build scripts,
+  # manifests, native code, workflows, renames, diff failure, non-PR events)
+  # keeps the full scan: security coverage is never traded for a run.
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docs_only=false
+          if [[ "$EVENT" == pull_request ]] && git diff --no-renames --name-only -z "$BASE...$HEAD" > /tmp/changed; then
+            docs_only=true
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                README.md|README.*.md|docs/*.md) ;;
+                *) docs_only=false ;;
+              esac
+            done < /tmp/changed
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   analyze-rust:
     name: Analyze (Rust)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -45,6 +79,8 @@ jobs:
 
   analyze-watchdog:
     name: Analyze (C/C++)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:

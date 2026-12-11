@@ -64,7 +64,7 @@ pub fn progress_ring(
 }
 
 /// Brand vector widget ids, in the order the lazy logo cache is indexed by.
-const BRAND_LOGO_IDS: [&str; 33] = [
+const BRAND_LOGO_IDS: [&str; 36] = [
     "aiusage_claude",
     "aiusage_codex",
     "aiusage_opencode",
@@ -87,6 +87,8 @@ const BRAND_LOGO_IDS: [&str; 33] = [
     "dev_dub",
     "social_youtube",
     "yt_studio",
+    "social_instagram",
+    "social_x",
     "fin_total_revenue",
     "fin_stripe",
     "fin_polar",
@@ -98,6 +100,7 @@ const BRAND_LOGO_IDS: [&str; 33] = [
     "kick",
     "obs",
     "releases",
+    "gitstatus",
 ];
 
 /// One parsed provider silhouette in its own (screen-independent) path units.
@@ -110,12 +113,24 @@ struct BrandLogo {
     height: f32,
 }
 
-static BRAND_LOGO_CACHE: [std::sync::OnceLock<Option<std::sync::Arc<BrandLogo>>>; 33] =
-    [const { std::sync::OnceLock::new() }; 33];
+static BRAND_LOGO_CACHE: [std::sync::OnceLock<Option<std::sync::Arc<BrandLogo>>>; 36] =
+    [const { std::sync::OnceLock::new() }; 36];
 
 /// Parses `Design/Icons/Brand.xaml` geometry once per provider. `None` when the released
 /// catalog has no vector for the id, so the badge falls back to its monogram.
 fn brand_logo(provider_id: &str) -> Option<std::sync::Arc<BrandLogo>> {
+    // Short catalog aliases share the canonical provider's cached vector:
+    // githubactivity -> dev_github_activity, social_twitch -> twitch,
+    // social_kick -> kick (identical brand path data).
+    let provider_id = if provider_id.eq_ignore_ascii_case("githubactivity") {
+        "dev_github_activity"
+    } else if provider_id.eq_ignore_ascii_case("social_twitch") {
+        "twitch"
+    } else if provider_id.eq_ignore_ascii_case("social_kick") {
+        "kick"
+    } else {
+        provider_id
+    };
     let (index, id) = BRAND_LOGO_IDS
         .into_iter()
         .enumerate()
@@ -379,6 +394,10 @@ pub fn ai_brand_badge_sized(
         "dev_dub" => "DB",
         "social_youtube" => "YT",
         "yt_studio" => "YS",
+        "social_twitch" => "TW",
+        "social_kick" => "K",
+        "social_instagram" => "IG",
+        "social_x" => "X",
         "kick" => "K",
         _ => "AI",
     };

@@ -208,12 +208,9 @@ fn contract_keys_resolve_in_every_catalog() {
         "WeatherDetectLocation",
         "SettingDescWeatherDetectLocation",
         // Theme gallery / shell-style slice T1.
-        "ThemeGallery",
         "QuickThemeSwitcher",
         "ShellStyleLabel",
         "IslandGapLabel",
-        "ThemePresetLiquidGlass2",
-        "ThemePresetRosePine",
         "ClipboardCollection",
         "ClipboardConsentQuestion",
         "ClipboardConsentBody",

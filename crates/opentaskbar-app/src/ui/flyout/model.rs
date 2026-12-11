@@ -558,6 +558,12 @@ pub enum LiveEvent {
     Click(u32),
     /// A native mouse double-click on the primary area of a tray row.
     DoubleClick(u32),
+    /// A dock update delivered through the tray's modal message loop.
+    TrayOwnerMessage {
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+    },
     /// Periodic WM_TIMER tick for widgets with time-varying state (WS-7). The
     /// callback answers with `LiveOutcome::Update(spec)` from `live_spec()`.
     Update,
@@ -674,6 +680,19 @@ pub enum BarTone {
 }
 
 /// Declarative content block rendered inside the shared reference parity `DockFlyout`.
+/// Drag group shared by all `AppTileGrid` tiles (grids are single-block).
+pub const APP_TILE_GRID_GROUP: u32 = 1;
+
+/// One app tile inside [`FlyoutBlock::AppTileGrid`]: real icon above a short
+/// name, with a running dot when the app has live windows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppTile {
+    pub id: u32,
+    pub title: String,
+    pub icon: Option<FlyoutIcon>,
+    pub running: bool,
+}
+
 /// One card inside a 2-column [`FlyoutBlock::SparkCardGrid`]: title, primary readout,
 /// optional hardware/model subtitle, optional tinted badge (e.g. GPU temperature),
 /// and an inline sparkline series (when empty, renders the value as a hero readout).
@@ -765,6 +784,10 @@ pub enum FlyoutBlock {
         /// Bit `cell_index` is set for a day cell that carries a day-note dot (accent blue).
         note_cells: u64,
     },
+    /// Adaptive grid of real app icons with names underneath (group flyout).
+    /// Column count derives from the content width; tiles carry no mandatory
+    /// card surface, only hover/focus fills.
+    AppTileGrid(Vec<AppTile>),
     /// `AudioWidget` Output/Input/App mixer card.
     /// When `compact` is false, renders a channel header + unified device card with inline mute & slider.
     /// When `compact` is true, renders a compact per-app card with real app icon (or fallback glyph),

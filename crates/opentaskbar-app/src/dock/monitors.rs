@@ -356,6 +356,47 @@ pub fn select_anchor_for_owner(
     select_anchor_for(anchors, kind, flyout_hwnd, monitor_of)
 }
 
+/// Picks the button rect of the dock on an *explicit* monitor handle, for one
+/// flyout kind. Used by the Win-key hook, which snapshots the foreground
+/// monitor at keydown — before any Start window exists to derive it from.
+/// Falls back to the first valid dock of that kind. Pure like
+/// [`select_anchor_for`].
+pub fn select_anchor_for_monitor_handle(
+    anchors: &[AnchorEntry],
+    kind: FlyoutKind,
+    monitor_handle: usize,
+    monitor_of: impl Fn(usize) -> usize,
+) -> (i32, i32, i32, i32) {
+    let fallback = first_valid_anchor(anchors, kind);
+    if monitor_handle == 0 {
+        return fallback;
+    }
+    anchors
+        .iter()
+        .find_map(|(dock_hwnd, k, rect)| {
+            (*k == kind && anchor_is_valid(*rect) && monitor_of(*dock_hwnd) == monitor_handle)
+                .then_some(*rect)
+        })
+        .unwrap_or(fallback)
+}
+
+/// Start anchor for the dock on `monitor_handle`, resolved from the registry
+/// without needing a flyout HWND. Lets the Win-key hook pre-position the
+/// cloaked Start canvas at keydown, before Windows opens Start at keyup.
+pub fn start_button_anchor_for_monitor(monitor_handle: usize) -> (i32, i32, i32, i32) {
+    let Ok(anchors) = SHELL_BUTTON_ANCHORS.lock() else {
+        return (0, 0, 0, 0);
+    };
+    let monitor_of = |handle: usize| -> usize {
+        if handle == 0 {
+            return 0;
+        }
+        // SAFETY: monitor queries tolerate stale handles and return NULL.
+        unsafe { MonitorFromWindow(handle as HWND, MONITOR_DEFAULTTONEAREST) as usize }
+    };
+    select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, monitor_handle, monitor_of)
+}
+
 /// Start lookup used by `on_opened`. When the click named a dock, that dock's
 /// rect wins. Otherwise (Windows-key open, or a press-time anchor for one of
 /// the docks) the anchor comes from the dock on the monitor where the Start

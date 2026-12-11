@@ -324,15 +324,93 @@ fn unsupported_or_inconsistent_data_is_rejected() {
         io::ErrorKind::InvalidData
     );
 
+    // A duplicate record id is skipped record-wise instead of rejecting the file:
+    // the first record wins and everything else still loads.
     fs::write(
         &path,
         br#"{"schema_version":1,"next_id":2,"notes":[{"id":1,"title":"A","body":"","pinned":false,"updated_at_unix_ms":0},{"id":1,"title":"B","body":"","pinned":false,"updated_at_unix_ms":0}],"tasks":[]}"#,
     )
     .expect("duplicate fixture");
+    let loaded = load_from(&path).expect("duplicate record should be skipped, not fatal");
+    assert_eq!(loaded.notes().len(), 1);
+    assert_eq!(loaded.notes()[0].title, "A");
+
+    let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
+}
+
+#[test]
+fn broken_or_newer_records_are_skipped_without_losing_the_rest() {
+    let path = temp_file("widget-data.json");
+    fs::create_dir_all(path.parent().expect("temp file parent")).expect("temp directory");
+    // One good record per collection, surrounded by records this build cannot use:
+    // an empty-title note, a wrong-typed task id, a relative file path, and a
+    // clipboard content kind only a newer build understands.
+    fs::write(
+        &path,
+        br#"{
+            "schema_version": 1,
+            "next_id": 3,
+            "notes": [
+                {"id":1,"title":"Keep me","body":"ok","pinned":true,"updated_at_unix_ms":0},
+                {"id":2,"title":"  ","body":"bad","pinned":true,"updated_at_unix_ms":0}
+            ],
+            "tasks": [
+                {"id":"nope","title":"bad id","completed":false,"created_at_unix_ms":0},
+                {"id":3,"title":"Real task","completed":false,"created_at_unix_ms":0}
+            ],
+            "quick_note_draft": {"note_id":2,"title":"dangling","body":"","updated_at_unix_ms":0},
+            "file_drop_entries": [
+                {"id":4,"path":"relative.txt","added_at_unix_ms":0},
+                {"id":5,"path":"C:\\Temp\\a.txt","added_at_unix_ms":0}
+            ],
+            "clipboard_history_entries": [
+                {"id":6,"content":{"kind":"jpeg_base64","value":"AAAA"},"source_app":null,"captured_at_unix_ms":0,"pinned":false},
+                {"id":7,"content":{"kind":"text","value":"hello"},"source_app":null,"captured_at_unix_ms":0,"pinned":false}
+            ]
+        }"#,
+    )
+    .expect("tolerant-load fixture");
+
+    let loaded = load_from(&path).expect("salvageable records should load");
+    assert_eq!(loaded.notes().len(), 1);
+    assert_eq!(loaded.notes()[0].title, "Keep me");
+    assert_eq!(loaded.tasks().len(), 1);
+    assert_eq!(loaded.tasks()[0].title, "Real task");
+    assert_eq!(loaded.file_drop_entries().len(), 1);
+    assert_eq!(loaded.clipboard_history_entries().len(), 1);
     assert_eq!(
-        load_from(&path).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
+        loaded.clipboard_history_entries()[0].content,
+        ClipboardEntryContent::Text("hello".to_owned())
     );
+    // The draft referenced the skipped note, so it is dropped along with it, and the
+    // surviving single pinned note keeps its pin.
+    assert!(loaded.quick_note_draft().is_none());
+    assert!(loaded.notes()[0].pinned);
+
+    let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
+}
+
+#[test]
+fn update_from_reloads_latest_data_instead_of_overwriting_a_concurrent_writer() {
+    let path = temp_file("widget-data.json");
+    let mut writer_a = LocalWidgetData::default();
+    writer_a
+        .add_note("From A".to_owned(), String::new(), 1)
+        .expect("writer A note");
+    save_to(&path, &writer_a).expect("writer A saves");
+
+    // Writer B held an older (empty) snapshot; committing through `update_from`
+    // re-reads A's record under the lock instead of replacing the file with B's
+    // stale copy, so A's note survives B's edit.
+    let b_id =
+        update_from(&path, |data| data.add_task("From B".to_owned(), 2)).expect("writer B task");
+    let loaded = load_from(&path).expect("merged data loads");
+    assert_eq!(loaded.notes().len(), 1);
+    assert_eq!(loaded.notes()[0].title, "From A");
+    assert_eq!(loaded.tasks().len(), 1);
+    assert_eq!(loaded.tasks()[0].id, b_id);
+    // The save went through the settings-style lock file next to the data file.
+    assert!(path.with_file_name(".widget-data.json.lock").exists());
 
     let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
 }

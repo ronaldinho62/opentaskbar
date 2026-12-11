@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn builtin_registry_metadata_is_well_formed() {
-    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 69);
+    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 73);
     let categories: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|w| w.catalog)
@@ -69,7 +69,8 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("currency"));
     assert!(widget_has_flyout("crypto"));
     assert!(descriptor_has_settings("quicknotes"));
-    assert!(descriptor_has_settings("todo"));
+    // Todo has no widget-specific drawer rows, so no gear and no settings flag.
+    assert!(!descriptor_has_settings("todo"));
     assert!(descriptor_has_settings("filedrop"));
     assert!(descriptor_has_settings("clipboardhistory"));
     assert!(descriptor_has_settings("currency"));

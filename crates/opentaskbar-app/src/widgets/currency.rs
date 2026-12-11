@@ -160,7 +160,7 @@ fn format_percent(value: f64) -> String {
     format!("{sign}{}%", format_decimal(value.abs(), 2, 2))
 }
 
-fn format_decimal(value: f64, max_decimals: usize, min_decimals: usize) -> String {
+pub(super) fn format_decimal(value: f64, max_decimals: usize, min_decimals: usize) -> String {
     if !value.is_finite() {
         return "—".to_owned();
     }

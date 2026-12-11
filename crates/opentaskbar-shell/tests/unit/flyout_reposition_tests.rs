@@ -182,7 +182,7 @@ fn dock_cell(work: Anchor, edge: DockEdge, start: i32, dpi: u32) -> Anchor {
     let cell = (48 * dpi / 96) as i32;
     let gap = 8 * dpi as i32 / 96;
     match edge {
-        DockEdge::Bottom => Anchor {
+        DockEdge::Bottom | DockEdge::Unknown => Anchor {
             left: start,
             top: work.bottom - gap - cell,
             right: start + cell,
@@ -823,6 +823,19 @@ fn cached_canvas_fast_apply_honors_the_master_switch() {
         body.contains("if !is_enabled()"),
         "fast apply must check the master switch before touching any window"
     );
+}
+
+#[test]
+fn cached_search_fast_apply_honors_the_master_switch() {
+    let _serial = serial();
+    set_enabled(Some(false));
+    assert!(!apply_cached_search_window(Anchor {
+        left: 900,
+        top: 1000,
+        right: 960,
+        bottom: 1040,
+    }));
+    set_enabled(None);
 }
 
 #[test]

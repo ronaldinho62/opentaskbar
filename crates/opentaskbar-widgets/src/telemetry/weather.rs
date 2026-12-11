@@ -66,7 +66,8 @@ pub fn format_temperature(
     unit: opentaskbar_core::settings::TemperatureUnit,
 ) -> String {
     match unit {
-        opentaskbar_core::settings::TemperatureUnit::Celsius => {
+        opentaskbar_core::settings::TemperatureUnit::Celsius
+        | opentaskbar_core::settings::TemperatureUnit::Unknown => {
             format!("{}°C", celsius.round() as i32)
         }
         opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
@@ -79,7 +80,14 @@ pub fn format_temperature(
 /// Wind speed in km/h with the unit written as the UI language does (Turkish
 /// "km/s", Russian "км/ч", ...).
 pub fn format_wind_kmh(kmh: f64) -> String {
-    loc::t_fmt("WeatherWindSpeed", &[&(kmh.round() as i32).to_string()])
+    let lang = loc::language();
+    let unit = match lang.get(..2).unwrap_or_default() {
+        "tr" => "km/s",
+        "ru" => "км/ч",
+        "uk" => "км/год",
+        _ => "km/h",
+    };
+    format!("{} {unit}", kmh.round() as i32)
 }
 
 impl WeatherCache {
@@ -87,11 +95,11 @@ impl WeatherCache {
     pub fn formatted_wind(&self, unit: opentaskbar_core::settings::TemperatureUnit) -> String {
         if let Some(kmh) = self.wind_kmh_val {
             match unit {
-                opentaskbar_core::settings::TemperatureUnit::Celsius => format_wind_kmh(kmh),
-                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => loc::t_fmt(
-                    "WeatherWindSpeedMph",
-                    &[&((kmh * 0.621_371).round() as i32).to_string()],
-                ),
+                opentaskbar_core::settings::TemperatureUnit::Celsius
+                | opentaskbar_core::settings::TemperatureUnit::Unknown => format_wind_kmh(kmh),
+                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+                    format!("{} mph", (kmh * 0.621_371).round() as i32)
+                }
             }
         } else {
             self.wind.clone()
@@ -844,6 +852,35 @@ pub fn refresh_weather(
     });
 }
 
+/// Clears the weather `loading` flag when the worker exits without reaching
+/// its completion bookkeeping — including panic unwind — but only while this
+/// request is still the current one: a newer city's in-flight request owns
+/// the flag and must not be cleared by the stale worker's exit.
+pub(crate) struct WeatherLoadingGuard {
+    cache: Arc<Mutex<WeatherCache>>,
+    request_key: String,
+}
+
+impl WeatherLoadingGuard {
+    pub(crate) fn new(cache: Arc<Mutex<WeatherCache>>, request_key: String) -> Self {
+        Self { cache, request_key }
+    }
+}
+
+impl Drop for WeatherLoadingGuard {
+    fn drop(&mut self) {
+        // Recover a poisoned lock so a panic that happened while holding the
+        // cache lock still cannot wedge `loading` forever.
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if is_current_weather_request(&mut guard, &self.request_key) {
+            guard.loading = false;
+        }
+    }
+}
+
 pub(crate) fn refresh_weather_with_spawner<S>(
     cache: &Arc<Mutex<WeatherCache>>,
     city: &str,
@@ -899,6 +936,8 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     let spawned = spawn(
         "opentaskbar-weather".into(),
         Box::new(move || {
+            let _loading_guard =
+                WeatherLoadingGuard::new(Arc::clone(&worker_cache), request_key.clone());
             let geo = place.or_else(|| {
                 let (geo_path, country_hint) =
                     build_weather_geocode_path(&city_owned, &lang_prefix);
@@ -1115,4 +1154,35 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
     }
     rows.truncate(3);
     rows
+}
+
+#[cfg(test)]
+mod loading_guard_tests {
+    use super::*;
+
+    #[test]
+    fn guard_drop_clears_loading_for_the_current_request() {
+        let cache = Arc::new(Mutex::new(WeatherCache {
+            requested_city: "Ankara".to_owned(),
+            loading: true,
+            ..Default::default()
+        }));
+        let guard = WeatherLoadingGuard::new(Arc::clone(&cache), "Ankara".to_owned());
+        drop(guard);
+        assert!(!cache.lock().unwrap().loading);
+    }
+
+    #[test]
+    fn guard_drop_leaves_a_newer_request_loading_alone() {
+        // The worker for city A exits (panic) after the user moved to city B,
+        // whose request is still in flight and owns `loading`.
+        let cache = Arc::new(Mutex::new(WeatherCache {
+            requested_city: "Izmir".to_owned(),
+            loading: true,
+            ..Default::default()
+        }));
+        let guard = WeatherLoadingGuard::new(Arc::clone(&cache), "Ankara".to_owned());
+        drop(guard);
+        assert!(cache.lock().unwrap().loading);
+    }
 }

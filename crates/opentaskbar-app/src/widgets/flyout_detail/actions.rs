@@ -2021,6 +2021,42 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Update(self.social_youtube_flyout(settings)),
                 });
             }
+            "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
+                if let Some(platform) = telemetry::SocialFollowerPlatform::from_widget_id(id) {
+                    let handle = match platform {
+                        telemetry::SocialFollowerPlatform::Twitch => {
+                            settings.social_twitch_handle.as_str()
+                        }
+                        telemetry::SocialFollowerPlatform::Kick => {
+                            settings.social_kick_handle.as_str()
+                        }
+                        telemetry::SocialFollowerPlatform::Instagram => {
+                            settings.social_instagram_handle.as_str()
+                        }
+                        telemetry::SocialFollowerPlatform::X => settings.social_x_handle.as_str(),
+                        telemetry::SocialFollowerPlatform::YouTube => {
+                            settings.youtube_channel_id.as_str()
+                        }
+                    };
+                    let init = self.social_follower_flyout(platform, settings);
+                    show_live!(platform.widget_id(), init, |ev| match ev {
+                        LiveEvent::Click(1) => {
+                            telemetry::refresh_social_follower(
+                                &self.social,
+                                platform,
+                                handle,
+                                true,
+                            );
+                            LiveOutcome::Update(self.social_follower_flyout(platform, settings))
+                        }
+                        LiveEvent::Click(2) => {
+                            crate::dock::spawn_settings_for_widget(platform.widget_id());
+                            LiveOutcome::Close
+                        }
+                        _ => LiveOutcome::Update(self.social_follower_flyout(platform, settings)),
+                    });
+                }
+            }
             sticky_notes::WIDGET_ID => {
                 let mut panel = sticky_notes::NotesPanel::default();
                 let init = panel.spec(self.sticky_notes.book(), is_dark);
@@ -2509,6 +2545,7 @@ impl WidgetRuntime {
                             settings.crypto_refresh_minutes(),
                             settings.crypto_period_hours(),
                             true,
+                            crate::widgets::island_quotes::island_quote_enabled(settings, "crypto"),
                         );
                         LiveOutcome::Update(Self::crypto_spec(
                             &crypto_flyout_display_from_shared(&cache, settings),
@@ -2546,6 +2583,7 @@ impl WidgetRuntime {
                             settings.stock_market_refresh_minutes(),
                             period,
                             true,
+                            crate::widgets::stock_market::island_stock_list_enabled(settings),
                         );
                         LiveOutcome::Update(Self::stock_market_spec(
                             &stock_market_flyout_display_from_shared(&cache, settings),
@@ -2561,6 +2599,7 @@ impl WidgetRuntime {
                             settings.stock_market_refresh_minutes(),
                             period,
                             true,
+                            crate::widgets::stock_market::island_stock_list_enabled(settings),
                         );
                         LiveOutcome::Update(Self::stock_market_spec(
                             &stock_market_flyout_display_from_shared(&cache, settings),
@@ -2905,14 +2944,13 @@ impl WidgetRuntime {
                         // Hide the *selected* device by its stable id (not the first row and
                         // not every device that happens to share its name).
                         if let Some(d) = selected_device(settings, selected_id.as_deref()) {
-                            let mut list = setting_string_list(settings, "IgnoredWirelessDevices");
-                            if !list.iter().any(|n| n.eq_ignore_ascii_case(&d.id)) {
-                                list.push(d.id.clone());
-                                set_setting(
-                                    settings,
-                                    "IgnoredWirelessDevices",
-                                    serde_json::json!(list),
-                                );
+                            // Typed field is the single authority for the ignored list.
+                            if !settings
+                                .ignored_wireless_devices
+                                .iter()
+                                .any(|n| n.eq_ignore_ascii_case(&d.id))
+                            {
+                                settings.ignored_wireless_devices.push(d.id.clone());
                                 settings_changed = true;
                             }
                             selected_id = None;
@@ -2926,7 +2964,7 @@ impl WidgetRuntime {
                         ))
                     }
                     LiveEvent::Click(3) => {
-                        set_setting(settings, "IgnoredWirelessDevices", serde_json::json!([]));
+                        settings.ignored_wireless_devices.clear();
                         settings_changed = true;
                         selected_id = None;
                         LiveOutcome::Update(build(
@@ -2938,18 +2976,13 @@ impl WidgetRuntime {
                         ))
                     }
                     LiveEvent::Click(4) => {
-                        const STEPS: [i64; 5] = [15, 30, 60, 120, 300];
-                        let cur = setting_i64(settings, "WirelessBatteryPollSeconds", 60);
-                        let next = STEPS
+                        const STEPS: [i32; 5] = [15, 30, 60, 120, 300];
+                        let cur = settings.wireless_battery_poll_seconds;
+                        settings.wireless_battery_poll_seconds = STEPS
                             .iter()
                             .find(|&&s| s > cur)
                             .copied()
                             .unwrap_or(STEPS[0]);
-                        set_setting(
-                            settings,
-                            "WirelessBatteryPollSeconds",
-                            serde_json::json!(next),
-                        );
                         settings_changed = true;
                         LiveOutcome::Update(build(
                             self,
@@ -2961,12 +2994,8 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Click(5) => {
                         // reference cycles 0 / 10 / 20 / 30 percent (0 disables the low alert).
-                        let cur = setting_i64(settings, "WirelessBatteryLowThreshold", 20);
-                        set_setting(
-                            settings,
-                            "WirelessBatteryLowThreshold",
-                            serde_json::json!(bt_next_threshold(cur)),
-                        );
+                        let cur = i64::from(settings.wireless_battery_low_threshold);
+                        settings.wireless_battery_low_threshold = bt_next_threshold(cur) as i32;
                         settings_changed = true;
                         LiveOutcome::Update(build(
                             self,
@@ -3014,12 +3043,10 @@ impl WidgetRuntime {
                         ))
                     }
                     LiveEvent::Click(7) => {
-                        let next = !setting_bool(settings, "WirelessBatteryListenOnly", false);
-                        set_setting(
-                            settings,
-                            "WirelessBatteryListenOnly",
-                            serde_json::json!(next),
-                        );
+                        // Typed field is the single authority; the Settings switch
+                        // and this flyout switch now write the same source.
+                        settings.wireless_battery_listen_only =
+                            !settings.wireless_battery_listen_only;
                         settings_changed = true;
                         self.refresh_bluetooth_devices_forced(settings);
                         LiveOutcome::Update(build(

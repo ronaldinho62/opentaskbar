@@ -106,9 +106,13 @@ pub fn get_proc(module: Handle, name: &str) -> Option<*const c_void> {
 }
 
 pub fn probe_xinput(cancel: &AtomicBool) -> Vec<WirelessReading> {
-    let mut module = unsafe { LoadLibraryW(wide("xinput1_4.dll").as_ptr()) };
+    // LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800): bare system DLL names only, so a
+    // planted xinput*.dll beside the exe can never be picked up instead.
+    let mut module =
+        unsafe { LoadLibraryExW(wide("xinput1_4.dll").as_ptr(), std::ptr::null_mut(), 0x800) };
     if invalid(module) {
-        module = unsafe { LoadLibraryW(wide("xinput1_3.dll").as_ptr()) };
+        module =
+            unsafe { LoadLibraryExW(wide("xinput1_3.dll").as_ptr(), std::ptr::null_mut(), 0x800) };
     }
     if invalid(module) {
         return Vec::new();

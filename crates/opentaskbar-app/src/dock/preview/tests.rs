@@ -20,6 +20,62 @@ fn invalid_windows_produce_unavailable_thumbnail() {
 }
 
 #[test]
+fn side_preview_sits_beside_the_icon_on_the_main_axis() {
+    // Left dock: popup starts at the pill's right edge, vertically centered
+    // on the icon (400x200 on a 1920x1080 work area).
+    assert_eq!(
+        side_preview_origin(400, 200, 500, 80, (1920, 1080), 8, true),
+        (80, 400)
+    );
+    // Right dock: popup ends at the pill's left edge instead.
+    assert_eq!(
+        side_preview_origin(400, 200, 500, 1840, (1920, 1080), 8, false),
+        (1440, 400)
+    );
+    // Clamped inside the work area at both ends of the main axis.
+    assert_eq!(
+        side_preview_origin(400, 200, 0, 80, (1920, 1080), 8, true),
+        (80, 8)
+    );
+    assert_eq!(
+        side_preview_origin(400, 200, 5000, 5000, (1920, 1080), 8, true),
+        (1512, 872)
+    );
+    assert_eq!(
+        side_preview_origin(400, 200, 5000, -50, (1920, 1080), 8, false),
+        (8, 872)
+    );
+}
+
+#[test]
+fn preview_anchor_follows_the_dock_axis() {
+    let flyouts = include_str!("../flyouts.rs");
+    let show = flyouts
+        .split("pub(crate) fn show_preview_for_slot")
+        .nth(1)
+        .expect("preview show")
+        .split("preview.show_anchored")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        show.contains("layout::is_vertical(edge)"),
+        "vertical docks need the side anchor"
+    );
+    assert!(
+        show.contains("preview::PreviewAnchor::BesideIcon {"),
+        "vertical preview must anchor beside the icon"
+    );
+    assert!(
+        show.contains("center_y_px: win_y + rest_center_px"),
+        "the resting center is the Y coordinate on a vertical dock"
+    );
+    assert!(
+        show.contains("preview::PreviewAnchor::AboveCenter {"),
+        "horizontal preview keeps the above-icon anchor"
+    );
+}
+
+#[test]
 fn overlay_window_stays_inside_screen() {
     assert_eq!(
         position_overlay_window(400, 200, 500, 300, (1920, 1080), 8),

@@ -94,20 +94,21 @@ pub mod window_picker;
 use self::dcomp::{DcompEngine, PillNodes, ShellGlyph, VisualNode, WidgetInteraction};
 use self::dynamic_island::{InputDisposition, IslandInput, IslandState};
 use self::layout::{
-    CONTENT_EDGE_PAD_DIPS, MAX_FISHEYE_SCALE, SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK,
+    BufferedWinKey, CONTENT_EDGE_PAD_DIPS, MAX_FISHEYE_SCALE, SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK,
     SPRING_INDICATOR_ACTIVE, SPRING_INDICATOR_PRESENCE, SPRING_PRESS_DOWN, SPRING_PRESS_RELEASE,
-    SPRING_SLIDE, SPRING_TRAILING_HOVER, anchor_from_window_rect, bounce_direction,
-    capture_expansion_budget, centered_shell_rect, compute_preview_clearance, compute_safe_lift,
-    compute_slot_extras, content_alignment_offset, content_strip_width, cubic_ease_out,
-    drop_targets_recycle_bin, effective_animations_enabled, effective_edge, escape_cancels_drag,
-    escape_closes_transient, first_escape_keydown, fisheye_enabled, fisheye_target_scale,
-    group_reorder, has_scroll_overflow, hide_offset, is_full_screen_on_monitor,
-    is_injected_key_event, keyboard_escape_owns_foreground, keyboard_escape_should_route,
-    keyboard_next_index, launch_bounce_dips, magnification_expands_dock, restore_hop_dips,
-    revealed_guard_should_hide, section_width, shell_gap, show_search_button,
-    show_task_view_button, slot_gap, start_menu_hide_fallback, step_scalar_spring,
-    step_shell_spring, use_hover_icon, vsync_tick_allowed, wheel_scroll_step, wheel_to_axis_delta,
-    widget_gap, win_key_modifier_pressed, win_key_reveal_allowed, win_key_reveal_enabled,
+    SPRING_SLIDE, SPRING_TRAILING_HOVER, WinTapAction, WinTapContext, WinTapEvent,
+    anchor_from_window_rect, bounce_direction, capture_expansion_budget, centered_shell_rect,
+    compute_preview_clearance, compute_safe_lift, compute_slot_extras, content_alignment_offset,
+    content_strip_width, cubic_ease_out, drop_targets_recycle_bin, effective_animations_enabled,
+    effective_edge, escape_cancels_drag, escape_closes_transient, first_escape_keydown,
+    fisheye_enabled, fisheye_target_scale, group_reorder, has_scroll_overflow, hide_offset,
+    is_full_screen_on_monitor, is_injected_key_event, keyboard_escape_owns_foreground,
+    keyboard_escape_should_route, keyboard_next_index, launch_bounce_dips,
+    magnification_expands_dock, restore_hop_dips, revealed_guard_should_hide, section_width,
+    shell_gap, show_search_button, show_task_view_button, slot_gap, start_menu_hide_fallback,
+    step_scalar_spring, step_shell_spring, use_hover_icon, vsync_tick_allowed, wheel_scroll_step,
+    wheel_to_axis_delta, widget_gap, win_key_modifier_pressed, win_key_reveal_allowed,
+    win_key_reveal_enabled, win_tap_decide,
 };
 use self::preview::{PreviewItem, PreviewPopup};
 use self::show_desktop::ShowDesktopCorner;
@@ -190,7 +191,6 @@ const WINDOW_CLOSE_IDLE_MS: u32 = 250;
 const WINDOW_CLOSE_FAST_HOLD: Duration = Duration::from_millis(600);
 const TIMER_WIDGET_ANIM: usize = 7;
 const TIMER_REVEALED_GUARD: usize = 8;
-const TIMER_DRAG_HOVER: usize = 9;
 const TIMER_HOVER_INTENT: usize = 10;
 /// `DockMetrics.AutoHideDelayMs`: delayed hide after the pointer leaves.
 const TIMER_HIDE_DELAY: usize = 11;
@@ -211,9 +211,6 @@ const TIMER_CLOCK_SECOND: usize = 16;
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
-/// 15 Hz sound wave of the collapsed media chip, armed only while it is playing.
-const TIMER_MEDIA_WAVE: usize = 18;
-const MEDIA_WAVE_INTERVAL_MS: u32 = 66;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =
@@ -251,6 +248,25 @@ const WM_APP_NOTIFICATION_BADGE: u32 = WM_APP + 7;
 const WM_APP_SHELL_FLYOUT: u32 = WM_APP + 8;
 /// Window enumeration reply ready; drain it without waiting for TIMER_POLL.
 const WM_APP_WINDOW_SNAPSHOT: u32 = WM_APP + 9;
+
+/// Owner messages that must continue to run while the tray flyout holds
+/// the dock's mutable state in its nested message loop.
+pub(crate) fn tray_flyout_owner_message(message: u32, wparam: usize) -> bool {
+    matches!(
+        message,
+        WM_APP_WINDOW_SNAPSHOT | WM_APP_ICONS | WM_APP_VSYNC
+    ) || (message == WM_TIMER && matches!(wparam, TIMER_POLL | TIMER_WINDOW_CREATION))
+        || (message != 0 && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(crate) fn tray_flyout_owner_activation_message(message: u32, wparam: usize) -> bool {
+    message != 0
+        && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed)
+        && matches!(
+            wparam,
+            HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE
+        )
+}
 /// Start-menu state change posted from the WinEvent hook (WS-D): wakes hidden
 /// docks instantly on Start open/close and re-asserts the topmost Z-order.
 const WM_APP_START_MENU_STATE: u32 = WM_APP + 10;
@@ -272,6 +288,10 @@ const WM_APP_RECYCLE_BIN_REFRESH: u32 = WM_APP + 0x25;
 /// `MA_NOACTIVATE`), so this is the only reliable Escape delivery mid-drag.
 /// `0x26` is the next free private slot (`0x20..=0x25` are taken).
 const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
+/// Alone Win-key tap intercepted by the LL hook (`wparam` = monitor handle
+/// snapshotted at keydown): the dock on that monitor toggles Start through
+/// the button path, so keyboard opens never take Explorer's centering path.
+const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
 const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 /// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
@@ -564,9 +584,11 @@ pub(crate) fn maybe_trim_working_set() {
     drop(last);
 }
 
-/// `CF_HDROP` is placed on the clipboard by Explorer's OLE file drag. Checking it
-/// once when a dock drag becomes active keeps the 450 ms bring-to-front gesture
-/// scoped to external file drags rather than ordinary icon reordering.
+/// `CF_HDROP` is placed on the clipboard by Explorer's OLE file drag. Used by
+/// the Dynamic Island shelf drag zone to recognise an external file drag.
+/// (The dock's former 450 ms bring-to-front gesture was removed: it could
+/// only fire during internal icon drags, where clipboard CF_HDROP presence
+/// is sticky state from earlier copies.)
 const CF_HDROP: u32 = 15;
 
 #[link(name = "user32")]

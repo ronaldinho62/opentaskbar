@@ -10,8 +10,9 @@
 //!
 //! Nothing here calls a not-yet-existing API: every reference test keeps
 //! compiling. Private app/shell helpers now have in-crate unit tests that call
-//! the real functions; the sole remaining `#[ignore]` is a local reference
-//! vector for `apply_pinned_groups` (the app-side vector test is active).
+//! the real functions, so local-copy reference vectors were removed from the
+//! core integration tests; only bridges for invariants without an in-crate
+//! behavioural counterpart remain.
 
 #![allow(dead_code)]
 

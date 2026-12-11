@@ -78,6 +78,22 @@ pub(crate) fn run() {
             "Uninstall cleanup: startup registration not removed ({error})."
         ));
     }
+    // The elevated network-monitor helper installs outside the package
+    // (Program Files copy + scheduled task), so package removal alone
+    // cannot clean it up; run its elevated uninstall while we can still
+    // ask. When the helper is not installed this is a no-op without a
+    // prompt. (MSIX uninstall has no equivalent hook; there the helper's
+    // own owner-absence self-cleanup, including its logon trigger, is the
+    // removal path.)
+    if opentaskbar_platform::net_monitor::setup::is_installed()
+        && !opentaskbar_platform::net_monitor::setup::request(
+            opentaskbar_platform::net_monitor::setup::SetupAction::Uninstall,
+        )
+    {
+        opentaskbar_core::log::warn(
+            "Uninstall cleanup: network monitor helper uninstall was not completed.",
+        );
+    }
     #[cfg(not(feature = "store"))]
     if crate::platform::uri_protocol::is_registered()
         && let Err(error) = crate::platform::uri_protocol::unregister()

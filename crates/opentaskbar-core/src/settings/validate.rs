@@ -6,7 +6,7 @@ pub fn is_finite(value: f64) -> bool {
 
 pub fn clock_date_style_name(style: ClockDateStyle) -> &'static str {
     match style {
-        ClockDateStyle::DayAndShortDate => "DayAndShortDate",
+        ClockDateStyle::DayAndShortDate | ClockDateStyle::Unknown => "DayAndShortDate",
         ClockDateStyle::ShortDateOnly => "ShortDateOnly",
         ClockDateStyle::NumericDate => "NumericDate",
         ClockDateStyle::MonthDayWeekday => "MonthDayWeekday",
@@ -16,7 +16,7 @@ pub fn clock_date_style_name(style: ClockDateStyle) -> &'static str {
 
 pub fn clock_date_format_name(format: ClockDateFormat) -> &'static str {
     match format {
-        ClockDateFormat::System => "System",
+        ClockDateFormat::System | ClockDateFormat::Unknown => "System",
         ClockDateFormat::DdMmYyyy => "DdMmYyyy",
         ClockDateFormat::DdMmYy => "DdMmYy",
         ClockDateFormat::MmDdYyyy => "MmDdYyyy",
@@ -27,7 +27,7 @@ pub fn clock_date_format_name(format: ClockDateFormat) -> &'static str {
 
 pub fn island_visibility_name(mode: DynamicIslandVisibilityMode) -> &'static str {
     match mode {
-        DynamicIslandVisibilityMode::Always => "Always",
+        DynamicIslandVisibilityMode::Always | DynamicIslandVisibilityMode::Unknown => "Always",
         DynamicIslandVisibilityMode::DesktopOnly => "DesktopOnly",
     }
 }
@@ -93,6 +93,26 @@ pub fn culture_ignore_case_key(value: &str, turkish: bool) -> String {
 
 pub fn contains_blank(values: &[String]) -> bool {
     values.iter().any(|value| value.trim().is_empty())
+}
+
+/// Generates a fresh app-group id for a group persisted without one. The value is built
+/// from the current time and a process-wide sequence (not derived from the group name,
+/// which the merge path already slugifies), and suffixed until it is unique among the
+/// ids already present, compared case-insensitively like every other group id.
+fn generated_app_group_id(used_ids: &BTreeSet<String>) -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let base = format!("group-{millis}-{sequence}");
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while used_ids.contains(&ordinal_ignore_case_key(&candidate)) {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    candidate
 }
 
 /// Aladhan calculation-method ids offered by the Prayer Times widget.
@@ -335,11 +355,47 @@ impl DockSettings {
         self.plausible_site_id = Self::normalize_plausible_site_id(&self.plausible_site_id);
     }
 
-    pub(crate) fn extra_f64(&self, key: &str, default: f64) -> f64 {
-        self.extra
-            .get(key)
-            .and_then(Value::as_f64)
-            .unwrap_or(default)
+    /// Canonicalizes app groups at the settings load/save boundary: member paths are
+    /// trimmed, blank members dropped and case-insensitive duplicates collapsed to their
+    /// first occurrence — across groups too, so a path claimed by an earlier group is
+    /// stripped from later ones (first group wins; an app cannot render in two stacks,
+    /// and left-over cross-group duplicates previously made every settings save fail
+    /// validation with `AppGroupsInvalid`). Groups left with no members are dropped.
+    /// Single-member groups are kept (created from the context menu before a second
+    /// member is added; collapse already declines to render them). A group whose id is
+    /// blank receives a freshly generated unique id; an existing id is never rewritten
+    /// because layout tokens (`group:<id>`) persisted in `dock_item_order` refer to it.
+    pub fn normalize_app_groups(&mut self) {
+        let mut used_ids: BTreeSet<String> = self
+            .app_groups
+            .iter()
+            .filter(|group| !group.id.trim().is_empty())
+            .map(|group| ordinal_ignore_case_key(&group.id))
+            .collect();
+        let mut seen_global = BTreeSet::new();
+        let mut groups: Vec<DockAppGroup> = Vec::with_capacity(self.app_groups.len());
+        for group in std::mem::take(&mut self.app_groups) {
+            let mut paths: Vec<String> = Vec::with_capacity(group.executable_paths.len());
+            for raw in &group.executable_paths {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && seen_global.insert(ordinal_ignore_case_key(trimmed)) {
+                    paths.push(trimmed.to_owned());
+                }
+            }
+            if paths.is_empty() {
+                continue;
+            }
+            let mut group = DockAppGroup {
+                executable_paths: paths,
+                ..group
+            };
+            if group.id.trim().is_empty() {
+                group.id = generated_app_group_id(&used_ids);
+            }
+            used_ids.insert(ordinal_ignore_case_key(&group.id));
+            groups.push(group);
+        }
+        self.app_groups = groups;
     }
 
     pub(crate) fn extra_str(&self, key: &str) -> Option<&str> {
@@ -432,16 +488,7 @@ impl DockSettings {
             }
         }
 
-        // Surface opacity/border rules. The WIP port has typed fields; reference JSON values that were
-        // not claimed by a typed field remain in `extra` and are checked there as well.
-        let surface_opacity = if self.extra.contains_key("SurfaceOpacity") {
-            self.extra_f64("SurfaceOpacity", 0.9)
-        } else {
-            self.surface_opacity
-        };
-        if !is_finite(surface_opacity) || !(0.1..=1.0).contains(&surface_opacity) {
-            errors.push("SurfaceOpacityOutOfRange");
-        }
+        // Surface opacity/border rules.
         for (code, value) in [
             ("DockOpacityOutOfRange", self.dock_opacity),
             ("MenuOpacityOutOfRange", self.menu_opacity),
@@ -540,18 +587,11 @@ impl DockSettings {
         if HotkeyBinding::equals_binding(launcher.as_ref(), dock.as_ref()) {
             errors.push("HotkeysConflict");
         }
-        for (key, error_code) in [
-            ("IslandToggleHotkey", "IslandToggleHotkeyInvalid"),
-            ("OcrHotkey", "OcrHotkeyInvalid"),
-            ("ScreenshotHotkey", "ScreenshotHotkeyInvalid"),
-            ("ClipboardHotkey", "ClipboardHotkeyInvalid"),
-        ] {
-            if let Some(value) = self.extra_str(key)
-                && !value.trim().is_empty()
-                && !HotkeyBinding::is_valid_custom_string(Some(value))
-            {
-                errors.push(error_code);
-            }
+        if let Some(value) = self.extra_str("IslandToggleHotkey")
+            && !value.trim().is_empty()
+            && !HotkeyBinding::is_valid_custom_string(Some(value))
+        {
+            errors.push("IslandToggleHotkeyInvalid");
         }
 
         // Profiles: unique names (CurrentCultureIgnoreCase), valid widgets/ranges/hotkeys.
@@ -620,12 +660,17 @@ impl DockSettings {
         }
 
         // Groups: unique ids (ordinal ignore case), names (culture ignore case) and paths.
+        // Normalized settings never carry a blank member or a memberless group
+        // (`normalize_app_groups` drops both); flagging them here keeps direct
+        // `validate()` callers honest. A single member is valid.
         let mut group_ids = BTreeSet::new();
         let mut group_names = BTreeSet::new();
         let mut group_paths = BTreeSet::new();
         for group in &self.app_groups {
             if group.id.trim().is_empty()
                 || group.name.trim().is_empty()
+                || group.executable_paths.is_empty()
+                || contains_blank(&group.executable_paths)
                 || !group_ids.insert(ordinal_ignore_case_key(&group.id))
                 || !group_names.insert(culture_ignore_case_key(&group.name, turkish))
                 || group
@@ -641,9 +686,6 @@ impl DockSettings {
         // Flags, enum-like extras and misc lengths.
         if self.stats_meter_bits() & !stats_meters::ALL != 0 {
             errors.push("StatsMetersInvalid");
-        }
-        if self.ai_usage_providers & !ai_providers::ALL != 0 {
-            errors.push("AiUsageProvidersInvalid");
         }
         if self
             .dock_corner_radius
@@ -696,6 +738,18 @@ impl DockSettings {
         }
         if self.youtube_channel_id.len() > 128 {
             errors.push("YouTubeChannelIdTooLong");
+        }
+        if self.social_twitch_handle.len() > 128 {
+            errors.push("SocialTwitchHandleTooLong");
+        }
+        if self.social_kick_handle.len() > 128 {
+            errors.push("SocialKickHandleTooLong");
+        }
+        if self.social_instagram_handle.len() > 128 {
+            errors.push("SocialInstagramHandleTooLong");
+        }
+        if self.social_x_handle.len() > 128 {
+            errors.push("SocialXHandleTooLong");
         }
         if !is_finite(self.finance_monthly_goal_usd)
             || !(FINANCE_MONTHLY_GOAL_MIN_USD..=FINANCE_MONTHLY_GOAL_MAX_USD)
@@ -751,9 +805,6 @@ impl DockSettings {
         };
         if !is_safe_theme_id(theme_pack) && !theme_pack.trim().is_empty() {
             errors.push("ThemePackInvalid");
-        }
-        if !is_finite(surface_opacity) {
-            errors.push("SurfaceOpacityInvalid");
         }
         let island_visibility = self
             .extra_str("DynamicIslandVisibility")

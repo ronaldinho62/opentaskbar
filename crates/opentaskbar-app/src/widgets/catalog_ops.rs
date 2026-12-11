@@ -74,18 +74,61 @@ fn compact_ascii_key<'a>(key: &str, buf: &'a mut [u8; 64]) -> Option<&'a str> {
 }
 
 /// Reads a settings key from `DockSettings` without allocating a full JSON snapshot on the hot
-/// path. Checks `extra` first, then resolves hot typed fields and known `extra`-only keys
-/// directly, falling back to full JSON serialization only for unlisted keys.
+/// path. The typed-authority keys (`WeatherUnit`, `AiUsageRing`,
+/// `IgnoredWirelessDevices`, `WirelessBatteryListenOnly`) resolve from their typed field
+/// *before* `extra` is consulted: the typed field is the single authority for those keys,
+/// and a stale `extra` copy (retired on load by the core schema migration) must never
+/// shadow it. Every other key keeps the historical order below — `extra` first, then the
+/// remaining hot typed fields and known `extra`-only keys — falling back to full JSON
+/// serialization only for unlisted keys.
 pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::Value> {
+    let mut buf = [0u8; 64];
+    let compact = compact_ascii_key(key, &mut buf);
+    if let Some(compact) = compact {
+        use opentaskbar_core::settings::{AiUsageRing, TemperatureUnit};
+        use serde_json::Value;
+        match compact {
+            // Typed-authority keys win over any `extra` copy; resolved here so
+            // the stale-shadow case never reaches the `extra` lookup below.
+            "weatherunit" => {
+                let name = match settings.weather_unit {
+                    TemperatureUnit::Celsius | TemperatureUnit::Unknown => "Celsius",
+                    TemperatureUnit::Fahrenheit => "Fahrenheit",
+                };
+                return Some(Value::String(name.to_owned()));
+            }
+            "aiusagering" => {
+                let name = match settings.ai_usage_ring {
+                    AiUsageRing::Highest => "Highest",
+                    AiUsageRing::Session => "Session",
+                    AiUsageRing::Weekly => "Weekly",
+                    AiUsageRing::Unknown => "Unknown",
+                };
+                return Some(Value::String(name.to_owned()));
+            }
+            "ignoredwirelessdevices" => {
+                return Some(Value::Array(
+                    settings
+                        .ignored_wireless_devices
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ));
+            }
+            "wirelessbatterylistenonly" => {
+                return Some(Value::Bool(settings.wireless_battery_listen_only));
+            }
+            _ => {}
+        }
+    }
     if let Some(v) = settings.extra.get(key) {
         return Some(v.clone());
     }
     if let Some((_, v)) = settings.extra.iter().find(|(k, _)| keys_match(k, key)) {
         return Some(v.clone());
     }
-    let mut buf = [0u8; 64];
-    if let Some(compact) = compact_ascii_key(key, &mut buf) {
-        use opentaskbar_core::settings::TemperatureUnit;
+    if let Some(compact) = compact {
         use serde_json::Value;
         match compact {
             // Known `extra`-only keys: already checked above, so avoid serializing `DockSettings`.
@@ -144,33 +187,14 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "brightnessshowpercent"
             | "brightnesswheelenabled"
             | "brightnesswheelstep" => return None,
-            // Hot typed fields accessed by widget chip/flyout/layout renderers.
-            "weatherunit" => {
-                let name = match settings.weather_unit {
-                    TemperatureUnit::Celsius => "Celsius",
-                    TemperatureUnit::Fahrenheit => "Fahrenheit",
-                };
-                return Some(Value::String(name.to_owned()));
-            }
+            // Remaining hot typed fields accessed by widget chip/flyout/layout
+            // renderers; checked after `extra` as before (not typed-authority keys).
             "weathercity" => return Some(Value::String(settings.weather_city.clone())),
-            "ignoredwirelessdevices" => {
-                return Some(Value::Array(
-                    settings
-                        .ignored_wireless_devices
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ));
-            }
             "wirelessbatterylowthreshold" => {
                 return Some(Value::from(settings.wireless_battery_low_threshold));
             }
             "wirelessbatterypollseconds" => {
                 return Some(Value::from(settings.wireless_battery_poll_seconds));
-            }
-            "wirelessbatterylistenonly" => {
-                return Some(Value::Bool(settings.wireless_battery_listen_only));
             }
             "wirelessdevicealiases" => {
                 return serde_json::to_value(&settings.wireless_device_aliases).ok();

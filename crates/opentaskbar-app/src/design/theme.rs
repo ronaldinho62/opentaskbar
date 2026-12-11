@@ -23,7 +23,7 @@ use super::radius::RadiusManager;
 #[allow(unused_imports)]
 pub use super::tokens::editor_token_count;
 use super::tokens::{
-    CornerRadius, Gradient, Rgba, Thickness, TokenKind, TokenMap, TokenValue, editor_token_kind,
+    CornerRadius, Gradient, Rgba, TokenKind, TokenMap, TokenValue, editor_token_kind,
 };
 use super::widget_pack::parse_brush;
 use super::windows_palette;
@@ -282,13 +282,19 @@ impl ThemeState {
             let source = self.brush("SettingsSidebarOverlay");
             sidebar = Some(match background {
                 SurfaceBackground::None | SurfaceBackground::TrueBlack => transparent(),
-                SurfaceBackground::Solid => source.with_alpha(255),
-                SurfaceBackground::Glass => source.with_alpha(scaled_alpha(style.opacity)),
+                SurfaceBackground::Solid => source.with_alpha(scaled_alpha(style.opacity)),
+                SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+                    source.with_alpha(scaled_alpha(style.opacity))
+                }
             });
             content = Some(match background {
-                SurfaceBackground::Solid => self.brush("SettingsBackground").with_alpha(255),
+                SurfaceBackground::Solid => self
+                    .brush("SettingsBackground")
+                    .with_alpha(scaled_alpha(style.opacity)),
                 // TrueBlack must never pick up the themed (accent-tinted) content brush.
-                SurfaceBackground::TrueBlack => TokenValue::Solid(Rgba::new(0, 0, 0, 255)),
+                SurfaceBackground::TrueBlack => {
+                    TokenValue::Solid(Rgba::new(0, 0, 0, scaled_alpha(style.opacity)))
+                }
                 // SettingsFrame already paints behind the window: avoid double stacking.
                 _ => transparent(),
             });
@@ -317,10 +323,13 @@ impl ThemeState {
                 .cloned()
                 .unwrap_or_else(|| self.brush("WidgetCardPressed"))
         };
-        let scale = if background == SurfaceBackground::Glass {
-            style.opacity
-        } else {
+        let scale = if matches!(
+            background,
+            SurfaceBackground::None | SurfaceBackground::TrueBlack
+        ) {
             1.0
+        } else {
+            style.opacity
         };
 
         SurfaceMaterials {
@@ -388,7 +397,7 @@ pub fn background_for_opacity(requested: SurfaceBackground, opacity: f64) -> Sur
         SurfaceBackground::None => SurfaceBackground::None,
         SurfaceBackground::Solid => SurfaceBackground::Solid,
         SurfaceBackground::TrueBlack => SurfaceBackground::TrueBlack,
-        SurfaceBackground::Glass => {
+        SurfaceBackground::Glass | SurfaceBackground::Unknown => {
             let opacity = clamp_opacity(opacity);
             if opacity <= 0.0 {
                 SurfaceBackground::None
@@ -402,12 +411,20 @@ pub fn background_for_opacity(requested: SurfaceBackground, opacity: f64) -> Sur
 }
 
 fn apply_fill(source: TokenValue, style: SurfaceStyle) -> TokenValue {
+    // Opacity is a general surface setting: every material except `None`
+    // honours it (Solid/TrueBlack simply skip the glass host, they do not
+    // force an opaque fill). At opacity 1.0 this is exactly the old opaque
+    // behaviour.
     match style.background {
         SurfaceBackground::None => transparent(),
-        // Opaque black only: no accent tint, no themed source colour.
-        SurfaceBackground::TrueBlack => TokenValue::Solid(Rgba::new(0, 0, 0, 255)),
-        SurfaceBackground::Solid => source.with_alpha(255),
-        SurfaceBackground::Glass => source.with_alpha(scaled_alpha(style.opacity)),
+        // Black only: no accent tint, no themed source colour.
+        SurfaceBackground::TrueBlack => {
+            TokenValue::Solid(Rgba::new(0, 0, 0, scaled_alpha(style.opacity)))
+        }
+        SurfaceBackground::Solid => source.with_alpha(scaled_alpha(style.opacity)),
+        SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+            source.with_alpha(scaled_alpha(style.opacity))
+        }
     }
 }
 
@@ -518,10 +535,6 @@ fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
                 .or_insert(TokenValue::Solid(color));
         }
     };
-    let number = |map: &mut TokenMap, key: &str, value: f64| {
-        map.entry(key.to_owned())
-            .or_insert(TokenValue::Double(value));
-    };
     let radius = |map: &mut TokenMap, key: &str, value: i32| {
         map.entry(key.to_owned())
             .or_insert(TokenValue::CornerRadius(CornerRadius::uniform(value)));
@@ -541,46 +554,23 @@ fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
     radius(map, "DockInnerRadius", 19);
     radius(map, "ControlRadius", 12);
     radius(map, "PopupRadius", 12);
-    radius(map, "PopupInnerRadius", 11);
     radius(map, "WidgetRadius", 12);
     radius(map, "DockWidgetRadius", 12);
     radius(map, "DockWidgetActionRadius", 5);
     radius(map, "WidgetFieldRadius", 7);
     radius(map, "WidgetQuickActionRadius", 18);
-    map.entry("DockWidgetPadding".into())
-        .or_insert_with(|| TokenValue::Thickness(Thickness::parse("9,5").unwrap()));
-    map.entry("SettingsPageInset".into())
-        .or_insert_with(|| TokenValue::Thickness(Thickness::parse("28,24,28,36").unwrap()));
-    number(map, "DockShadowBlur", 28.0);
-    number(map, "DockShadowOpacity", 0.45);
-    number(map, "SettingsBackgroundOpacity", 0.95);
-    number(map, "MenuLabelWidth", 286.0);
-    number(map, "TextSizeBody", 13.0);
-    number(map, "TextSizeCaption", 12.0);
-    number(map, "TextSizeWidgetValue", 18.0);
-    solid(map, "DockShadowColor", "#FF000000");
 
     solid(map, "WidgetCard", "#00000000");
     solid(map, "WidgetCardHover", color("#22FFFFFF", "#18000000"));
     solid(map, "WidgetCardPressed", color("#38FFFFFF", "#2A000000"));
     solid(map, "WidgetCardStroke", "#00000000");
-    solid(map, "WidgetTrack", color("#2EFFFFFF", "#1F000000"));
     solid(map, "WidgetAccent", color("#FF2DD4BF", "#FF0D9488"));
     solid(map, "DockWidgetSurface", color("#38252B34", "#AFFFFFFF"));
     solid(map, "MenuDivider", color("#FF323A48", "#FFE8E8E8"));
     solid(map, "SurfacePopup", color("#F7252B37", "#F7FFFFFF"));
     solid(map, "SettingsControl", color("#FF252B37", "#FFFFFFFF"));
     solid(map, "SettingsControlHover", color("#14FFFFFF", "#0D000000"));
-    solid(map, "IconForeground", color("#FFF3F4F6", "#FF1B1B1B"));
-    solid(map, "StartTileBackground", "#00000000");
-    solid(map, "StartTileStroke", "#00000000");
-    solid(map, "StartTileHover", color("#2BFFFFFF", "#1E000000"));
     solid(map, "WidgetWarning", color("#FFFBBF24", "#FFD97706"));
-    solid(map, "WidgetFocusAccent", color("#FFEF4444", "#FFDC2626"));
-    map.entry("InterfaceFont".into())
-        .or_insert(TokenValue::FontFamily(
-            super::fonts::INTER_FAMILY.to_owned(),
-        ));
 
     let logo = if dark {
         ["#FF38BDF8", "#FF0284C7", "#FF0369A1"]
@@ -607,28 +597,6 @@ fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
             end: (1.0, 1.0),
         })
     });
-    let glow = if dark {
-        ["#267DD3FC", "#00000000"]
-    } else {
-        ["#300284C7", "#00FFFFFF"]
-    };
-    map.entry("IconHoverGlow".into()).or_insert_with(|| {
-        TokenValue::RadialGradient(super::tokens::RadialGradient::new(
-            vec![
-                super::tokens::GradientStop {
-                    color: Rgba::from_hex(glow[0]).unwrap(),
-                    position: 0.0,
-                },
-                super::tokens::GradientStop {
-                    color: Rgba::from_hex(glow[1]).unwrap(),
-                    position: 1.0,
-                },
-            ],
-            (0.5, 0.75),
-            (0.5, 0.8),
-            (0.6, 0.6),
-        ))
-    });
     add_editor_remainder_defaults(map, dark);
 }
 
@@ -640,51 +608,18 @@ fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
                 .or_insert(TokenValue::Solid(color));
         }
     };
-    let number = |map: &mut TokenMap, key: &str, value: f64| {
-        map.entry(key.to_owned())
-            .or_insert(TokenValue::Double(value));
-    };
     let color = |d: &'static str, l: &'static str| -> &'static str { if dark { d } else { l } };
 
-    solid(map, "AccentTrack", color("#FF0369A1", "#FF075985"));
-    solid(map, "CaptionCloseForeground", "#FFFFFFFF");
-    solid(map, "DangerText", color("#FFFF9DA7", "#FFAF2338"));
     solid(map, "IndicatorBrush", color("#90E2E8F0", "#601E293B"));
     solid(
         map,
         "IndicatorForegroundBrush",
         color("#FFFFFFFF", "#E00F172A"),
     );
-    solid(map, "NotificationBrush", color("#FFFF6673", "#FFD22D42"));
-    solid(map, "SettingsTrack", color("#FF141922", "#FFE9E9E9"));
-    solid(map, "ShellButtonHover", color("#2AFFFFFF", "#1A000000"));
-    solid(map, "ShellButtonPressed", color("#47FFFFFF", "#30000000"));
-    solid(map, "StartTileBorder", "#00000000");
-    solid(map, "StartTilePressed", color("#3EFFFFFF", "#30000000"));
     solid(map, "SurfaceDanger", "#FFC43846");
-    solid(map, "SurfaceKeyboardFocus", color("#FF2A303C", "#FFE9E9E9"));
-    solid(
-        map,
-        "SurfaceSelectedStrong",
-        color("#22FFFFFF", "#16000000"),
-    );
-    solid(map, "TextMuted", "#807C8698");
-    solid(map, "WidgetAccentText", "#FFFFFFFF");
     solid(map, "WidgetBlue", color("#FFA2C0FF", "#FF1D66D7"));
-    solid(
-        map,
-        "WidgetDangerForeground",
-        color("#FFF36C74", "#FFDC2626"),
-    );
-    solid(map, "WidgetDangerHover", color("#22DF4B53", "#1FDF4B53"));
-    solid(map, "WidgetDangerStroke", color("#42DF4B53", "#3ADF4B53"));
-    solid(map, "WidgetGlassCard", "#00000000");
-    solid(map, "WidgetGlassCardHover", color("#18FFFFFF", "#12000000"));
-    solid(map, "WidgetGlassCardStroke", "#00000000");
-    solid(map, "WidgetGreen", color("#FF58D8B2", "#FF0D9E78"));
     solid(map, "WidgetIsland", color("#08FFFFFF", "#0A000000"));
     solid(map, "WidgetIslandStroke", color("#10FFFFFF", "#12000000"));
-    solid(map, "WidgetOnStroke", color("#FF4F8EF7", "#FF2563EB"));
     solid(map, "WidgetSelectedFill", color("#335B92FF", "#262474E9"));
     solid(
         map,
@@ -692,10 +627,6 @@ fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
         color("#FFA2C0FF", "#FF1D66D7"),
     );
     solid(map, "WidgetSelectedStroke", color("#7891B8FF", "#702C74E9"));
-    if let Some(color) = Rgba::from_hex(color("#18FFFFFF", "#12162038")) {
-        map.entry("SurfaceHoverColor".into())
-            .or_insert(TokenValue::Color(color));
-    }
     map.entry("DockSheenRadius".into())
         .or_insert(TokenValue::CornerRadius(CornerRadius {
             top_left: 19,
@@ -703,19 +634,6 @@ fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
             bottom_right: 0,
             bottom_left: 0,
         }));
-    map.entry("MenuRowPadding".into())
-        .or_insert_with(|| TokenValue::Thickness(Thickness::parse("10,7").unwrap()));
-    map.entry("MenuDividerInset".into())
-        .or_insert_with(|| TokenValue::Thickness(Thickness::parse("12,7").unwrap()));
-    map.entry("WidgetActionFont".into())
-        .or_insert(TokenValue::FontFamily("Segoe MDL2 Assets".to_owned()));
-    number(map, "TextSizeWidgetLabel", 11.0);
-    number(map, "SurfaceOpacity", 0.9);
-    number(map, "DockOpacity", 0.9);
-    number(map, "MenuOpacity", 0.9);
-    number(map, "WidgetOpacity", 0.9);
-    number(map, "SettingsOpacity", 0.95);
-
     let gradient = |map: &mut TokenMap, key: &str, top: &str, bottom: &str| {
         map.entry(key.to_owned()).or_insert_with(|| {
             TokenValue::Gradient(Gradient::vertical(
@@ -724,18 +642,7 @@ fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
             ))
         });
     };
-    gradient(map, "DockInnerBevelMaterial", "#70FFFFFF", "#18000000");
-    gradient(map, "DockScrollScrimStart", "#55000000", "#00000000");
-    gradient(map, "DockScrollScrimEnd", "#55000000", "#00000000");
-    gradient(map, "DockScrollScrimTop", "#55000000", "#00000000");
-    gradient(map, "DockScrollScrimBottom", "#55000000", "#00000000");
     gradient(map, "MenuStroke", "#70FFFFFF", "#4A0B1220");
-    gradient(
-        map,
-        "WidgetAccentFill",
-        color("#FF2DD4BF", "#FF14B8A6"),
-        color("#FF0EA5E9", "#FF0284C7"),
-    );
 }
 
 fn transparent_color() -> Rgba {
@@ -1151,14 +1058,12 @@ pub(crate) fn resolve_windows_token(key: &str) -> Option<TokenValue> {
 }
 
 /// Authoritatively synchronizes `ThemeManager`, the Windows accent palette
-/// layer, the active theme pack's widget tokens, icon pack state, and saved
-/// manual token overrides from `settings`.
+/// layer, the active theme pack's widget tokens, and saved manual token
+/// overrides from `settings`.
 pub fn sync_from_settings(settings: &DockSettings) {
     ThemeManager::apply(settings.theme, Some(settings));
     let effective = ThemeManager::effective_theme();
     ThemeManager::set_windows_palette(&windows_palette::read_for(effective == AppTheme::Dark));
-    crate::platform::icon_pack::set_theme_application_icons(settings.theme_application_icons);
-
     let id = settings.theme_pack.trim();
     if !id.is_empty() && crate::platform::theme_packs::is_safe_id(id) {
         let dir = opentaskbar_core::paths::theme_root().join(id);
@@ -1168,14 +1073,11 @@ pub fn sync_from_settings(settings: &DockSettings) {
         if let Ok(pack) = crate::platform::theme_packs::ThemePack::load(&dir) {
             let pack_tokens = crate::platform::theme_packs::widgets_override(&pack, effective);
             apply_pack_tokens_to_palette(pack_tokens);
-            crate::platform::icon_pack::set_active_pack(Some(pack.directory.as_path()));
         } else {
             apply_pack_tokens_to_palette(TokenMap::new());
-            crate::platform::icon_pack::set_active_pack(None);
         }
     } else {
         apply_pack_tokens_to_palette(TokenMap::new());
-        crate::platform::icon_pack::set_active_pack(None);
     }
 
     let overrides = settings
@@ -1250,20 +1152,31 @@ fn style_from_settings(
             _ => typed,
         }
     };
+    // Typed fields are the single authority. An `extra` copy is only read when
+    // the typed value is unusable (non-finite), which the load path migrates
+    // away; the per-surface fallback (legacy global) comes last.
     let number = |name: &str, typed: f64, fallback: f64| -> f64 {
-        settings
-            .extra
-            .get(name)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(if typed.is_finite() { typed } else { fallback })
+        if typed.is_finite() {
+            typed
+        } else {
+            settings
+                .extra
+                .get(name)
+                .and_then(|v| v.as_f64())
+                .filter(|value| value.is_finite())
+                .unwrap_or(fallback)
+        }
     };
     // Legacy global opacity stays as the fallback for surfaces without their own
     // value; explicit per-surface overrides (set_opacity) win over everything.
+    // The settings load path migrates the legacy key into per-surface values
+    // and drops it, so the extra read only serves programmatic callers; the
+    // default matches the retired typed field's default (0.9).
     let global = settings
         .extra
         .get("SurfaceOpacity")
         .and_then(|value| value.as_f64())
-        .unwrap_or(settings.surface_opacity);
+        .unwrap_or(0.9);
     let color = |typed: Option<&str>, name: &str| -> Option<Rgba> {
         typed.and_then(Rgba::from_hex).or_else(|| {
             settings

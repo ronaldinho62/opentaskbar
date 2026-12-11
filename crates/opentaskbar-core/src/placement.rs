@@ -35,7 +35,7 @@ impl PopupSide {
     #[must_use]
     pub const fn outward_from(edge: DockEdge) -> Self {
         match edge {
-            DockEdge::Bottom => Self::Above,
+            DockEdge::Bottom | DockEdge::Unknown => Self::Above,
             DockEdge::Left => Self::Right,
             DockEdge::Right => Self::Left,
         }

@@ -28,7 +28,6 @@
     "StartupRestoreError": "Başlangıç tercihi de geri alınamadı. Windows başlangıç ayarlarını denetleyin.",
     "SectionBehavior": "Dock ve Davranış",
     "SectionDisplays": "Çoklu Ekran",
-    "SectionDockLayout": "Dock Düzeni ve Boyutu",
     "SectionHotkeys": "Klavye Kısayolları",
     "SectionInteractions": "Başlat Butonu ve Fare",
     "SectionSurfaces": "Yüzeyler",

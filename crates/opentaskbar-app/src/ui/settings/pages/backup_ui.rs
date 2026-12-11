@@ -4,11 +4,6 @@ use crate::ui::settings::*;
 
 impl SettingsView {
     pub(crate) fn render_backup_ui(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let status = if self.backup_status.is_empty() {
-            loc::t("BackupNoOperation")
-        } else {
-            self.backup_status.clone()
-        };
         // Every button here opens a blocking Win32 file picker. It must never run inside the
         // click listener, where `AppCell` is borrowed and the picker's own message pump would
         // dispatch pending tasks straight into a `RefCell already borrowed` panic.
@@ -112,27 +107,67 @@ impl SettingsView {
                             let Some(path) = path else {
                                 return;
                             };
-                            match std::fs::read(&path)
-                                .map_err(|e| e.to_string())
-                                .and_then(|data| import_backup(&data))
-                            {
-                                Ok(settings) => {
-                                    if this.replace_settings(settings, cx) {
-                                        this.backup_status = loc::t_fmt(
-                                            "BackupImported",
-                                            &[path.to_string_lossy().as_ref()],
-                                        );
-                                    } else if let Some(err) = &this.save_error {
-                                        this.backup_status =
-                                            loc::t_fmt("BackupImportFailed", &[err]);
+                            // Confirm before parsing: the import overwrites
+                            // every setting (incl. pending edits). Theme files
+                            // are only staged here and committed after the
+                            // settings write succeeds (see below).
+                            let has_pending = this.settings != this.saved_settings;
+                            let title = loc::t("SettingImportConfirmTitle");
+                            let message = loc::t(if has_pending {
+                                "SettingImportConfirmPendingMessage"
+                            } else {
+                                "SettingImportConfirmMessage"
+                            });
+                            run_modal_then(
+                                cx,
+                                move || prompt::confirm_replace(&title, &message),
+                                move |this, confirmed, cx| {
+                                    if !confirmed {
+                                        return;
                                     }
-                                }
-                                Err(err) => {
-                                    this.backup_status =
-                                        loc::t_fmt("BackupImportFailed", &[&err.to_string()]);
-                                }
-                            }
-                            cx.notify();
+                                    match std::fs::read(&path).map_err(|e| e.to_string()).and_then(
+                                        |data| {
+                                            PreparedBackupImport::prepare(&data, &theme_folder())
+                                        },
+                                    ) {
+                                        Ok(prepared) => {
+                                            // Settings first: `replace_settings`
+                                            // may refuse (unreadable file) — the
+                                            // staged themes must not be committed
+                                            // in that case; dropping `prepared`
+                                            // removes the staging directory.
+                                            if this
+                                                .replace_settings(prepared.settings().clone(), cx)
+                                            {
+                                                match prepared.commit_themes() {
+                                                    Ok(_) => {
+                                                        this.backup_status = loc::t_fmt(
+                                                            "BackupImported",
+                                                            &[path.to_string_lossy().as_ref()],
+                                                        );
+                                                    }
+                                                    Err(err) => {
+                                                        this.backup_status = loc::t_fmt(
+                                                            "BackupImportFailed",
+                                                            &[&err],
+                                                        );
+                                                    }
+                                                }
+                                            } else if let Some(err) = &this.save_error {
+                                                this.backup_status =
+                                                    loc::t_fmt("BackupImportFailed", &[err]);
+                                            }
+                                        }
+                                        Err(err) => {
+                                            this.backup_status = loc::t_fmt(
+                                                "BackupImportFailed",
+                                                &[&err.to_string()],
+                                            );
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            );
                         },
                     );
                 }),
@@ -141,22 +176,16 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = vec![
             // Three archive buttons: stacked below the label so they wrap inside the card
             // instead of overlapping the row title or the next row.
-            setting_row_stack(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{EDE1}"),
                 loc::t("FullBackupArchive"),
-                loc::t("SettingDescFullBackupArchive"),
+                Some(loc::t("SettingDescFullBackupArchive").into()),
                 action_bar,
+                SettingRowLayout::Stack,
             )
             .into_any_element(),
-            div()
-                .w_full()
-                .px(px(16.0))
-                .pb(px(8.0))
-                .text_size(px(11.0))
-                .text_color(rgba(t.text_secondary))
-                .child(status)
-                .into_any_element(),
         ];
         if let Some(preview) = &self.backup_preview
             && preview.valid

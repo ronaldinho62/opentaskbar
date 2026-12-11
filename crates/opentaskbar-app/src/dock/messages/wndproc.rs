@@ -56,7 +56,6 @@ fn apply_dock_profile(settings: &mut DockSettings, profile: &settings::DockProfi
         && profile.dock_width_percent.is_some()
         && profile.theme.is_some()
         && profile.theme_pack.is_some()
-        && profile.theme_application_icons.is_some()
         && profile.launcher_hotkey.is_some()
         && profile.dock_hotkey.is_some();
     if full_snapshot {
@@ -78,7 +77,6 @@ fn apply_dock_profile(settings: &mut DockSettings, profile: &settings::DockProfi
     let (show_clock, show_stats) = profile_widget_flags(&settings.enabled_widgets);
     settings.show_clock_widget = show_clock;
     settings.show_system_stats_widget = show_stats;
-    settings.show_media = settings.enabled_widgets.iter().any(|id| id == "Media");
 }
 
 /// Acquires capture for one mouse button, keeping a per-button mask.
@@ -441,6 +439,9 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
                 state.clear_keyboard_navigation(true);
                 state.handle_lbutton_down(mx, my);
+                state.tray_double_press = state.pressed_tray_pin.is_some()
+                    && state.pressed_tray_pin == state.last_tray_click;
+                state.last_tray_click = None;
                 if crate::platform::start_menu_state::is_open() {
                     crate::platform::start_menu_state::on_dock_activated();
                 }
@@ -520,6 +521,8 @@ unsafe extern "system" fn dock_wnd_proc(
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
             state.clear_keyboard_navigation(true);
+            state.last_tray_click = None;
+            state.tray_double_press = false;
             state.handle_lbutton_down(mx, my);
             // The dock can take focus while WS_EX_NOACTIVATE suppresses the
             // foreground hook; tell WS-B so Start's cached state is refreshed
@@ -551,7 +554,9 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_MBUTTONUP => {
-            state.handle_mbutton_up();
+            let mx = loword_i16(lparam) / state.dpi;
+            let my = hiword_i16(lparam) / state.dpi;
+            state.handle_mbutton_up(mx, my);
             0
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -610,6 +615,9 @@ unsafe extern "system" fn dock_wnd_proc(
                 if state.scroll_pan.take().is_some() {
                     changed = true;
                 }
+                if state.pressed_middle.take().is_some() {
+                    changed = true;
+                }
                 if state.pressed_shell.take().is_some()
                     || state.pressed_idx.take().is_some()
                     || state.pressed_stack.take().is_some()
@@ -665,34 +673,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_VSYNC => {
-            VSYNC_REPOST_PENDING.with(|pending| pending.set(false));
-            state.tick_pending.store(false, Ordering::Release);
-            if state.is_suspended() {
-                state.set_animating(false);
-                state.last_frame = None;
-                return 0;
-            }
-            let now = Instant::now();
-            if state.genie.is_none() && !state.is_animating() && !state.has_pending_motion(now) {
-                return 0;
-            }
-            let moving = state.step_animations(now);
-            if state.genie.is_some() {
-                state.tick_genie();
-            }
-            let effective = effective_animations_enabled(
-                state.settings.animations_enabled,
-                state.settings.focus_mode,
-            );
-            if !vsync_tick_allowed(effective, moving || state.genie.is_some()) {
-                // Park BEFORE submitting the final snapped frame so `sync_rect_quantized`
-                // sees `is_animating() == false` and snaps glass surfaces cleanly once.
-                state.set_animating(false);
-            }
-            state.update_visuals();
-            // Re-evaluate the input region after a frame so the headroom stops
-            // blocking the app behind it as soon as animations settle.
-            state.sync_input_region();
+            state.handle_dock_vsync();
             0
         }
         WM_APP_DOCK_ESCAPE => {
@@ -712,6 +693,9 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_ICONS => {
+            if state.sync_live_tray_icons() {
+                state.update_visuals();
+            }
             state.drain_loaded_icons();
             0
         }
@@ -754,6 +738,22 @@ unsafe extern "system" fn dock_wnd_proc(
                 // Re-assert top-of-topmost Z-order so a dock revealed from
                 // `SW_HIDE` over a fullscreen app or Start does not stay buried.
                 state.raise_dock_topmost();
+            }
+            0
+        }
+        WM_APP_WINKEY_START_TOGGLE => {
+            // Alone Win tap whose keyup the LL hook swallowed: act only on
+            // the dock owning the keydown-snapshotted monitor, through the
+            // same toggle the Start button uses (pre-positioned cloaked
+            // canvas + SC_TASKLIST open / verified close). Every dock gets
+            // the post; non-matching monitors ignore it.
+            let target_monitor = if wparam != 0 {
+                wparam
+            } else {
+                foreground_monitor_or_cursor_fallback()
+            };
+            if state.monitor.handle == target_monitor {
+                state.toggle_start_menu(true);
             }
             0
         }
@@ -807,7 +807,11 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_WIN_SLOT => {
-            state.activate_slot_by_hotkey(wparam, lparam != 0);
+            if wparam == crate::dock::run::WIN_TRAY_FOCUS {
+                state.start_tray_keyboard_navigation();
+            } else {
+                state.activate_slot_by_hotkey(wparam, lparam != 0);
+            }
             0
         }
         WM_APP_VOLUME_KEY => {
@@ -1022,10 +1026,6 @@ unsafe extern "system" fn dock_wnd_proc(
             state.settle_live_resize();
             0
         }
-        WM_TIMER if wparam == TIMER_MEDIA_WAVE => {
-            state.step_media_wave();
-            0
-        }
         WM_TIMER if wparam == TIMER_DRAG_MERGE => {
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_DRAG_MERGE);
@@ -1037,10 +1037,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 && drag.active
                 && let Some(cand) = drag.merge_candidate
                 && cand != drag.idx
-                && state
-                    .slots
-                    .get(cand)
-                    .is_some_and(|s| s.pinned && !s.is_exiting())
+                && state.slots.get(cand).is_some_and(|s| !s.is_exiting())
             {
                 drag.merge_target = Some(cand);
                 state.drag = Some(drag);
@@ -1079,24 +1076,6 @@ unsafe extern "system" fn dock_wnd_proc(
                 return 0;
             }
             state.evaluate_auto_hide();
-            0
-        }
-        WM_TIMER if wparam == TIMER_DRAG_HOVER => {
-            unsafe {
-                KillTimer(hwnd, TIMER_DRAG_HOVER);
-            }
-            if state.is_suspended() {
-                state.drag_hover_started = None;
-                return 0;
-            }
-            if let Some(drag) = state.drag
-                && drag.active
-                && let Some(slot) = state.slots.get(drag.idx)
-                && let Some(hwnd_target) = slot.windows.first().map(|w| w.hwnd)
-            {
-                tracker::activate_window(hwnd_target);
-            }
-            state.drag_hover_started = None;
             0
         }
         WM_TIMER if wparam == TIMER_PREVIEW_SHOW => {
@@ -1184,8 +1163,20 @@ unsafe extern "system" fn dock_wnd_proc(
             let alerts_changed = !state.renders_no_widgets() && state.check_ai_quota_resets();
             // A widgets tick repaints chips on the UI thread; while an
             // animation (scroll/magnification) is running, defer it to the
-            // next tick instead of dropping frames mid-gesture.
-            if !state.is_animating() && (state.refresh_widgets() || alerts_changed) {
+            // next tick instead of dropping frames mid-gesture. While the
+            // dock is fully auto-hidden the heavy telemetry refresh is
+            // throttled to every tenth tick (~20 s): nothing on screen can
+            // change, and the reveal path refreshes immediately anyway.
+            // Cheap alert checks above still run every tick.
+            let fully_hidden = state.target_hidden && state.hide_progress >= 0.98;
+            let skip_heavy = if fully_hidden {
+                state.hidden_widget_ticks = state.hidden_widget_ticks.wrapping_add(1);
+                state.hidden_widget_ticks % 10 != 0
+            } else {
+                state.hidden_widget_ticks = 0;
+                false
+            };
+            if !state.is_animating() && !skip_heavy && (state.refresh_widgets() || alerts_changed) {
                 state.update_visuals();
             }
             state.sync_clock_second_timer();
@@ -1251,36 +1242,16 @@ unsafe extern "system" fn dock_wnd_proc(
             state.note_external_foreground();
             state.reconcile_pointer_after_interaction();
             let slots_changed = state.sync_slots(true);
+            let tray_changed = state.sync_live_tray_icons();
+            state.request_tray_refresh();
             state.evaluate_auto_hide();
-            if slots_changed {
+            if slots_changed || tray_changed {
                 state.update_visuals();
             }
             0
         }
         WM_TIMER if wparam == TIMER_WINDOW_CREATION => {
-            // One-shot: Windows does not repeat it, but kill it explicitly so a
-            // re-armed chain always starts from a clean state.
-            unsafe {
-                let _ = KillTimer(hwnd, TIMER_WINDOW_CREATION);
-            }
-            if state.is_suspended() {
-                state.stop_window_creation_follow_up();
-                return 0;
-            }
-            // Bypass the poll throttle for this event-driven scan. If another
-            // scan is still in flight the dirty flag replays this one.
-            if state.any_drag_active() {
-                // A drag freezes snapshots; re-arm this step instead of consuming
-                // the chain empty. The dirty flag survives for the later scan.
-                state.window_snapshot_dirty = true;
-                state.defer_window_creation_follow_up();
-            } else {
-                state.window_snapshot_dirty = true;
-                if state.sync_slots(true) {
-                    state.update_visuals();
-                }
-                state.advance_window_creation_follow_up();
-            }
+            state.handle_window_creation_timer();
             0
         }
         WM_TIMER if wparam == TIMER_WINDOW_CLOSE => {
@@ -1323,13 +1294,11 @@ unsafe extern "system" fn dock_wnd_proc(
                 KillTimer(hwnd, TIMER_WIDGETS);
                 KillTimer(hwnd, TIMER_WIDGET_ANIM);
                 KillTimer(hwnd, TIMER_REVEALED_GUARD);
-                KillTimer(hwnd, TIMER_DRAG_HOVER);
                 KillTimer(hwnd, TIMER_HOVER_INTENT);
                 KillTimer(hwnd, TIMER_HIDE_DELAY);
                 KillTimer(hwnd, TIMER_HOTKEY_CAPTURE);
                 KillTimer(hwnd, TIMER_DRAG_MERGE);
                 KillTimer(hwnd, TIMER_WINDOW_CREATION);
-                KillTimer(hwnd, TIMER_MEDIA_WAVE);
                 WTSUnRegisterSessionNotification(hwnd);
                 if state.power_notify != 0 {
                     let _ = UnregisterPowerSettingNotification(state.power_notify);
@@ -1458,11 +1427,7 @@ impl DockState {
             return;
         }
         if let Some(index) = self.hit_tray_pin(tray_rc, mx, my)
-            && let Some(path) = self
-                .settings
-                .user_pinned_background_apps
-                .get(index)
-                .cloned()
+            && let Some(path) = self.active_tray_pins.get(index).cloned()
         {
             let click_point = self.click_screen_point(mx, my);
             self.hover_flyout_open = true;
@@ -1725,6 +1690,7 @@ impl DockState {
                 &slot.launch_path,
                 slot.pinned,
                 running,
+                slot.group_index.is_some(),
                 &self.settings,
                 self.dock_menu_anchor(),
             );
@@ -1743,10 +1709,9 @@ impl DockState {
                 AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
                 AppContextAction::TogglePin => self.toggle_pin_for_slot(idx),
                 AppContextAction::ToggleGroup(gidx) => {
-                    // WS-10: clicking a group this app already belongs to opens
-                    // its flyout; each row can then show the window picker for
-                    // the matching live windows. Clicking a foreign group still
-                    // adds this app, and the flyout's Remove button undoes it.
+                    // Clicking a group this app already belongs to opens its
+                    // flyout. Clicking a foreign group still adds this app;
+                    // clicking it again while a member removes it here.
                     let group_has_slot = self.settings.app_groups.get(gidx).is_some_and(|group| {
                         group.executable_paths.len() > 1
                             && group.executable_paths.iter().any(|path| {
@@ -1782,47 +1747,41 @@ impl DockState {
                     }
                 }
                 AppContextAction::CreateGroup => {
-                    let title = loc::t("NewGroup");
-                    let label = loc::t("GroupNamePrompt");
-                    if let Some(name) =
-                        crate::ui::prompt::ask_name(self.hwnd, self.is_dark, &title, &label, "")
+                    // No name prompt and no invisible single-member group:
+                    // pick the partner app first, then let the shared merge
+                    // path create/join the group and save it. A one-member
+                    // group renders as a plain slot, so creating one here
+                    // would look like nothing happened.
+                    self.open_group_picker(idx);
+                }
+                AppContextAction::RenameGroup => {
+                    if let Some(gidx) = slot.group_index
+                        && let Some(current) =
+                            self.settings.app_groups.get(gidx).map(|g| g.name.clone())
                     {
-                        if let Some(existing) = self
-                            .settings
-                            .app_groups
-                            .iter_mut()
-                            .find(|g| g.name.eq_ignore_ascii_case(&name))
+                        let title = loc::t("RenameGroup");
+                        let label = loc::t("GroupNamePrompt");
+                        // `ask_name` yields None for a blank entry, so an empty
+                        // rename leaves the stored name untouched.
+                        if let Some(name) = crate::ui::prompt::ask_name(
+                            self.hwnd,
+                            self.is_dark,
+                            &title,
+                            &label,
+                            &current,
+                        ) && let Some(group) = self.settings.app_groups.get_mut(gidx)
                         {
-                            if !existing.executable_paths.iter().any(|p| {
-                                group_member_matches_slot(
-                                    p,
-                                    &slot,
-                                    &self.pins,
-                                    &self.running_windows,
-                                )
-                            }) {
-                                existing.executable_paths.push(slot.launch_path.clone());
+                            group.name = name;
+                            if let Err(error) =
+                                self.save_settings_change(&settings::settings_path())
+                            {
+                                opentaskbar_core::log::error(format!(
+                                    "Could not save app group name: {error}"
+                                ));
+                                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
                             }
-                        } else {
-                            let id = name
-                                .to_lowercase()
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                                .collect::<String>();
-                            self.settings.app_groups.push(
-                                opentaskbar_core::settings::DockAppGroup {
-                                    id,
-                                    name,
-                                    executable_paths: vec![slot.launch_path.clone()],
-                                },
-                            );
+                            self.reload_settings_live();
                         }
-                        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
-                            opentaskbar_core::log::error(format!(
-                                "Could not save app group: {error}"
-                            ));
-                        }
-                        self.reload_settings_live();
                     }
                 }
                 AppContextAction::Close => {
@@ -2144,6 +2103,98 @@ impl DockState {
             .collect()
     }
 
+    /// The tray has a keyboard sequence independent of the ordinary dock items.
+    fn start_tray_keyboard_navigation(&mut self) {
+        if !self.settings.show_tray_button || self.is_suspended() {
+            return;
+        }
+        self.clear_keyboard_navigation(false);
+        self.keyboard_focus = Some("tray-overflow".to_owned());
+        self.scroll_content_item_into_view(layout::ContentItem::Tray);
+        self.set_target_hidden(false);
+        self.raise_dock_topmost();
+        // SAFETY: the explicit Win+B gesture requests keyboard focus for this dock.
+        unsafe {
+            SetForegroundWindow(self.hwnd as HWND);
+        }
+        self.ensure_animation();
+        self.update_visuals();
+    }
+
+    pub(crate) fn tray_keyboard_index(&self) -> Option<usize> {
+        let token = self.keyboard_focus.as_deref()?;
+        if token == "tray-overflow" {
+            return Some(self.tray_pin_visuals.len());
+        }
+        let pin = token.strip_prefix("tray-pin:")?;
+        self.active_tray_pins
+            .iter()
+            .take(self.tray_pin_visuals.len())
+            .position(|key| key == pin)
+    }
+
+    pub(crate) fn tray_keyboard_rect(&self) -> Option<DipRect> {
+        let index = self.tray_keyboard_index()?;
+        let count = self.tray_pin_visuals.len();
+        let tray = self.right_widget_rects_dips().0?;
+        if index == count {
+            return Some(tray);
+        }
+        Some(tray_pin_rect_for_axis(
+            layout::axis_for_edge(effective_edge(&self.settings)),
+            tray,
+            tray_pin_cell(self.size_profile().cell),
+            widget_gap(&self.settings),
+            count,
+            index,
+        ))
+    }
+
+    fn handle_tray_keyboard(&mut self, vk: u16) -> bool {
+        let Some(index) = self.tray_keyboard_index() else {
+            return false;
+        };
+        let count = self.tray_pin_visuals.len();
+        let reverse = vk == VK_LEFT || vk == VK_UP || (vk == VK_TAB && win32::is_shift_down());
+        if matches!(vk, VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+            let next = if reverse {
+                (index + count) % (count + 1)
+            } else {
+                (index + 1) % (count + 1)
+            };
+            self.keyboard_focus = Some(if next == count {
+                "tray-overflow".to_owned()
+            } else {
+                format!("tray-pin:{}", self.active_tray_pins[next])
+            });
+            self.ensure_animation();
+            self.update_visuals();
+            return true;
+        }
+        if matches!(vk, VK_RETURN | 0x20) {
+            let rect = self.tray_keyboard_rect();
+            self.clear_keyboard_navigation(false);
+            if let Some(rect) = rect {
+                if index == count {
+                    self.open_background_apps_menu(rect);
+                } else if let Some(pin) = self.active_tray_pins.get(index) {
+                    let point =
+                        self.click_screen_point((rect.0 + rect.2) * 0.5, (rect.1 + rect.3) * 0.5);
+                    tray::keyboard_activate_pinned_app(self.hwnd, pin, point);
+                }
+            }
+            self.update_visuals();
+            return true;
+        }
+        if vk == 0x5D || (vk == 0x79 && win32::is_shift_down()) {
+            if let Some(rect) = self.tray_keyboard_rect() {
+                self.handle_rbutton_up((rect.0 + rect.2) * 0.5, (rect.1 + rect.3) * 0.5);
+            }
+            return true;
+        }
+        false
+    }
+
     fn next_keyboard_focus_cell(&self, reverse: bool) -> Option<layout::ContentCell> {
         let cells = self.movable_content_cells();
         let index = layout::next_keyboard_focus_cell_index(
@@ -2230,7 +2281,7 @@ impl DockState {
         self.clear_keyboard_navigation(false);
         match cell.item {
             layout::ContentItem::App(index) => self.activate_keyboard_app(index),
-            layout::ContentItem::Stack(index) => self.open_stack_flyout(index),
+            layout::ContentItem::Stack(index) => self.open_stack_in_explorer(index),
             layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index),
             layout::ContentItem::Start | layout::ContentItem::Tray => {}
         }
@@ -2241,6 +2292,7 @@ impl DockState {
         let Some(slot) = self.slots.get_mut(idx) else {
             return;
         };
+        let group_index = slot.group_index;
         let identities: Vec<(usize, u32)> = slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
         let launch_path = slot.launch_path.clone();
         let hwnds = slot.hwnds();
@@ -2260,6 +2312,11 @@ impl DockState {
         }
         self.ensure_animation();
         self.update_visuals();
+        // Same group path as the mouse click and Win+1..9 hotkey.
+        if let Some(gidx) = group_index {
+            self.open_group_flyout(gidx, &launch_path);
+            return;
+        }
         if !self.activate_dock_windows(idx, &identities) {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         }
@@ -2449,6 +2506,9 @@ impl DockState {
     /// Keyboard navigation over dock items: Tab/arrows move focus, Escape closes any
     /// transient island/flyout/stack and returns focus to the originating dock item.
     pub(crate) fn handle_key_down(&mut self, vk: u16) {
+        if self.handle_tray_keyboard(vk) {
+            return;
+        }
         match vk {
             VK_LWIN | VK_RWIN => {
                 // `arm_win_key_reveal` applies the same gate as the low-level hook.
@@ -2523,6 +2583,97 @@ impl DockState {
     }
 }
 
+impl DockState {
+    fn handle_dock_vsync(&mut self) {
+        VSYNC_REPOST_PENDING.with(|pending| pending.set(false));
+        self.tick_pending.store(false, Ordering::Release);
+        if self.is_suspended() {
+            self.set_animating(false);
+            self.last_frame = None;
+            return;
+        }
+        let now = Instant::now();
+        if self.genie.is_none() && !self.is_animating() && !self.has_pending_motion(now) {
+            return;
+        }
+        let moving = self.step_animations(now);
+        if self.genie.is_some() {
+            self.tick_genie();
+        }
+        let effective = effective_animations_enabled(
+            self.settings.animations_enabled,
+            self.settings.focus_mode,
+        );
+        if !vsync_tick_allowed(effective, moving || self.genie.is_some()) {
+            // Park BEFORE submitting the final snapped frame so `sync_rect_quantized`
+            // sees `is_animating() == false` and snaps glass surfaces cleanly once.
+            self.set_animating(false);
+        }
+        self.update_visuals();
+        // Re-evaluate the input region after a frame so the headroom stops
+        // blocking the app behind it as soon as animations settle.
+        self.sync_input_region();
+    }
+
+    fn handle_window_creation_timer(&mut self) {
+        // One-shot: Windows does not repeat it, but kill it explicitly so a
+        // re-armed chain always starts from a clean self.
+        unsafe {
+            let _ = KillTimer(self.hwnd as HWND, TIMER_WINDOW_CREATION);
+        }
+        if self.is_suspended() {
+            self.stop_window_creation_follow_up();
+            return;
+        }
+        // Bypass the poll throttle for this event-driven scan. If another
+        // scan is still in flight the dirty flag replays this one.
+        if self.any_drag_active() {
+            // A drag freezes snapshots; re-arm this step instead of consuming
+            // the chain empty. The dirty flag survives for the later scan.
+            self.window_snapshot_dirty = true;
+            self.defer_window_creation_follow_up();
+        } else {
+            self.window_snapshot_dirty = true;
+            if self.sync_slots(true) {
+                self.update_visuals();
+            }
+            self.advance_window_creation_follow_up();
+        }
+    }
+
+    pub(super) fn handle_tray_owner_message(&mut self, message: u32, wparam: usize, lparam: isize) {
+        match message {
+            WM_APP_VSYNC => self.handle_dock_vsync(),
+            WM_APP_ICONS => {
+                if self.sync_live_tray_icons() {
+                    self.update_visuals();
+                }
+                self.drain_loaded_icons();
+            }
+            WM_TIMER if wparam == TIMER_WINDOW_CREATION => self.handle_window_creation_timer(),
+            WM_APP_WINDOW_SNAPSHOT
+                if !self.is_suspended()
+                    && self.window_snapshot_in_flight
+                    && self.sync_slots(true) =>
+            {
+                self.update_visuals();
+            }
+            WM_TIMER if wparam == TIMER_POLL && !self.is_suspended() => {
+                let slots_changed = self.sync_slots(true);
+                let tray_changed = self.sync_live_tray_icons();
+                self.request_tray_refresh();
+                if slots_changed || tray_changed {
+                    self.update_visuals();
+                }
+            }
+            _ if message == SHELLHOOK_MSG.load(Ordering::Relaxed) => {
+                self.handle_shell_hook(wparam, lparam as usize);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;
@@ -2545,7 +2696,6 @@ mod profile_tests {
             dock_width_percent: 70,
             theme: AppTheme::Dark,
             theme_pack: "nord".to_owned(),
-            theme_application_icons: false,
             launcher_hotkey: HotkeyChoice::CtrlSpace,
             dock_hotkey: HotkeyChoice::WinAltD,
             custom_launcher_hotkey: Some("Ctrl+Alt+W".to_owned()),
@@ -2559,7 +2709,6 @@ mod profile_tests {
         let profile = crate::ui::settings::snapshot_profile(&source, "Work".to_owned());
         let mut target = DockSettings {
             theme: AppTheme::Light,
-            theme_application_icons: true,
             show_system_stats_widget: true,
             user_pinned_apps: vec!["pinned.exe".to_owned()],
             ..DockSettings::default()
@@ -2582,16 +2731,12 @@ mod profile_tests {
         assert_eq!(target.dock_width_percent, source.dock_width_percent);
         assert_eq!(target.theme, source.theme);
         assert_eq!(target.theme_pack, source.theme_pack);
-        assert_eq!(
-            target.theme_application_icons,
-            source.theme_application_icons
-        );
         assert_eq!(target.launcher_hotkey, source.launcher_hotkey);
         assert_eq!(target.dock_hotkey, source.dock_hotkey);
         assert_eq!(target.custom_launcher_hotkey, source.custom_launcher_hotkey);
         assert_eq!(target.custom_dock_hotkey, source.custom_dock_hotkey);
         assert_eq!(target.extra, source.extra);
-        assert!(target.show_clock_widget && target.show_media);
+        assert!(target.show_clock_widget);
         assert!(!target.show_system_stats_widget);
 
         let legacy = DockProfile {
@@ -2609,7 +2754,7 @@ mod profile_tests {
         assert!(target.enabled_widgets.is_empty() && target.installed_widgets.is_empty());
         assert!(target.widget_order.is_empty() && target.dock_item_order.is_empty());
         assert_eq!(target.user_unpinned_apps, [] as [std::string::String; 0]);
-        assert!(!target.show_clock_widget && !target.show_media);
+        assert!(!target.show_clock_widget);
         assert_eq!(target.theme_pack, "");
     }
 }

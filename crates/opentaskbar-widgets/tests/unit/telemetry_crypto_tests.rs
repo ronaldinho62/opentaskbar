@@ -54,6 +54,7 @@ fn snapshot(closed_at: u64) -> CryptoMarketSnapshot {
                 status: CryptoAssetStatus::Available,
                 close_price: Some(100.0),
                 change_percent: Some(-1.24),
+                day_change_percent: Some(-1.24),
                 history: vec![99.0, 100.0],
                 last_closed_at_unix: Some(closed_at),
             })
@@ -74,10 +75,20 @@ fn kraken_ohlc_uses_the_last_completed_candle_and_requested_period() {
     assert_eq!(asset.status, CryptoAssetStatus::Available);
     assert_eq!(asset.close_price, Some(124.0));
     assert!((asset.change_percent.expect("a 24-hour comparison exists") - 24.0).abs() < 0.001);
+    assert_eq!(asset.change_percent, asset.day_change_percent);
     assert_eq!(asset.history.len(), 24);
     assert_eq!(asset.history.first(), Some(&101.0));
     assert_eq!(asset.history.last(), Some(&124.0));
     assert_eq!(asset.last_closed_at_unix, Some(now));
+}
+
+#[test]
+fn rolling_day_is_independent_of_the_selected_week() {
+    let body = ohlc_response(1_800_000_000, 4 * 3600, 43);
+    let asset = parse_kraken_ohlc(&body, "BTC", "USD", 240, 42).expect("valid weekly history");
+    let day = asset.day_change_percent.expect("six four-hour intervals");
+    assert!((day - (142.0 / 136.0 - 1.0) * 100.0).abs() < 0.001);
+    assert_ne!(asset.day_change_percent, asset.change_percent);
 }
 
 #[test]
@@ -230,6 +241,7 @@ fn failure_without_any_usable_snapshot_stays_failed() {
                 status: CryptoAssetStatus::Unavailable,
                 close_price: None,
                 change_percent: None,
+                day_change_percent: None,
                 history: Vec::new(),
                 last_closed_at_unix: None,
             })

@@ -8,14 +8,13 @@ use opentaskbar_core::settings::{
     DEFAULT_FINANCE_MONTHLY_GOAL_USD, is_valid_shopify_store_domain, normalize_shopify_store_domain,
 };
 
-use crate::ui::components::setting_row_desc;
 use crate::ui::settings::*;
 use crate::widgets::telemetry::{self, FinanceWidget};
 
 pub(crate) const FINANCE_CONFIG_FIELDS: [&str; 2] =
     ["finance_monthly_goal_usd", "shopify_store_domain"];
 
-/// Every Finance setting target row ID registered in `settings_search.rs` and marked by `mark_target`.
+/// Every Finance setting target row ID registered in `settings_search.rs` and rendered by `setting_row`.
 pub(crate) fn finance_setting_target_ids() -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = FinanceWidget::PROVIDERS
         .into_iter()
@@ -258,11 +257,14 @@ impl SettingsView {
                 }),
             ));
 
-        self.mark_target(
-            key,
+        self.setting_row(
+            Some(key),
             t,
-            setting_row_desc(t, Some(field.icon_glyph()), loc::t(label), desc, controls),
+            Some(field.icon_glyph()),
+            loc::t(label),
+            Some(desc.into()),
+            controls,
+            SettingRowLayout::Inline,
         )
-        .into_any_element()
     }
 }

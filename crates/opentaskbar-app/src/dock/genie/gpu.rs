@@ -34,7 +34,7 @@ fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
 
 fn target_axis(target: (i32, i32), edge: DockEdge) -> i32 {
     match edge {
-        DockEdge::Bottom => target.1,
+        DockEdge::Bottom | DockEdge::Unknown => target.1,
         DockEdge::Left => target.0,
         DockEdge::Right => target.0,
     }
@@ -59,7 +59,7 @@ fn genie_scissor(
     let reach = smoothstep_cpu(0.0, 0.43, p);
     let draw_in = smoothstep_cpu(0.23, 1.0, p);
     let (far, near) = match edge {
-        DockEdge::Bottom => (rect.top, rect.bottom),
+        DockEdge::Bottom | DockEdge::Unknown => (rect.top, rect.bottom),
         DockEdge::Left => (rect.right, rect.left),
         DockEdge::Right => (rect.left, rect.right),
     };
@@ -74,7 +74,7 @@ fn genie_scissor(
     let lo = (mouth.min(end) - 8.0).floor();
     let hi = (mouth.max(end) + 8.0).ceil();
     match edge {
-        DockEdge::Bottom => RECT {
+        DockEdge::Bottom | DockEdge::Unknown => RECT {
             left: local(rect.left, bounds.left),
             top: local(lo as i32, bounds.top),
             right: local(rect.right, bounds.left).min(width),
@@ -614,7 +614,7 @@ impl Overlay {
         let x = |value: i32| (value - self.bounds.left) as f32;
         let y = |value: i32| (value - self.bounds.top) as f32;
         let edge_f = match edge {
-            DockEdge::Bottom => 0.0,
+            DockEdge::Bottom | DockEdge::Unknown => 0.0,
             DockEdge::Left => 1.0,
             DockEdge::Right => 2.0,
         };

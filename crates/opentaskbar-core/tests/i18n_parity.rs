@@ -183,12 +183,9 @@ const C3_NEW_KEYS: &[&str] = &[
     "AnimationFpsCapHelp",
     "FpsUnlimited",
     // Theme gallery / shell-style slice T1.
-    "ThemeGallery",
     "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
-    "ThemePresetLiquidGlass2",
-    "ThemePresetRosePine",
     "ClipboardCollection",
     "ClipboardConsentQuestion",
     "ClipboardConsentBody",
@@ -594,7 +591,6 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "SectionDisplayCare",
     "SurfaceTrueBlack",
     // Theme gallery / shell-style slice T1.
-    "ThemeGallery",
     "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",

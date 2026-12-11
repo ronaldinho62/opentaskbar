@@ -2,15 +2,46 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones)]
-use crate::ui::components::hold_stepper;
 use crate::ui::components::{FocusPolicy, apply_focus_ring};
+use crate::ui::components::{hold_stepper, ios_switch, live_slider};
 use crate::ui::settings::*;
 use crate::ui::text_input::{TextInput, blinking_caret};
 
+/// Handler for a [`BoolSwitchBinding::Custom`] toggle; receives the window like the
+/// old `cx.listener` closures did.
+pub(crate) type BoolToggleHandler =
+    std::rc::Rc<dyn Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>)>;
+
+/// How a [`SettingsView::bool_switch`] reads and writes its value. `Field` and the
+/// `Extra` variants flip and `auto_save` exactly as the retired per-store wrappers did;
+/// `Custom` is for computed getter/setter pairs, guards and side-effecting toggles
+/// (the old direct `ios_switch` call sites), whose handler keeps its exact save path.
+pub(crate) enum BoolSwitchBinding {
+    /// Typed `bool` field on `DockSettings`; `checked` is the current value snapshot.
+    Field {
+        checked: bool,
+        field: fn(&mut DockSettings) -> &mut bool,
+    },
+    /// Boolean key in the widget `extra` settings map, read with an explicit default
+    /// so a setting whose documented default is ON reads as ON before it is ever flipped.
+    Extra { key: String, default: bool },
+    /// `extra` key whose displayed value is supplied by the caller (used when a legacy
+    /// global key acts as the fallback).
+    ExtraChecked { key: String, checked: bool },
+    /// Fully custom toggle: `checked` snapshot plus the handler, which receives the
+    /// window like the old `cx.listener` closures did.
+    Custom {
+        checked: bool,
+        on_toggle: BoolToggleHandler,
+    },
+}
+
 impl SettingsView {
-    /// Same treatment as [`Self::target_row`] for blocks that aren't setting rows
-    /// (section descriptions, filter pills, widget placement rows when empty).
-    pub(crate) fn mark_target(
+    /// Search-highlight treatment for blocks that aren't setting rows (section
+    /// descriptions, filter pills, surface rows, widget placement rows when empty):
+    /// the same stable id, scroll anchor and accent tint [`Self::setting_row`] applies,
+    /// without the row layout or accent bar.
+    pub(crate) fn highlight_target(
         &self,
         id: &'static str,
         t: &UiTheme,
@@ -148,64 +179,55 @@ impl SettingsView {
         )
     }
 
-    /// Toggle switch bound directly to a `bool` field on `DockSettings` with auto-save.
+    /// The one toggle-switch entry point for Settings pages; the backing store and
+    /// save path are named by the [`BoolSwitchBinding`] instead of by which wrapper
+    /// function happens to be called. Pages never call `ios_switch` directly.
     pub(crate) fn bool_switch(
         &self,
         id: impl Into<gpui::ElementId>,
         t: &UiTheme,
-        checked: bool,
-        field: fn(&mut DockSettings) -> &mut bool,
+        binding: BoolSwitchBinding,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        ios_switch(
-            id,
-            t,
-            checked,
-            cx.listener(move |this, _, _, cx| {
-                let slot = field(&mut this.settings);
-                *slot = !*slot;
-                this.auto_save(cx);
-            }),
-        )
+    ) -> AnyElement {
+        match binding {
+            BoolSwitchBinding::Field { checked, field } => ios_switch(
+                id,
+                t,
+                checked,
+                cx.listener(move |this, _, _, cx| {
+                    let slot = field(&mut this.settings);
+                    *slot = !*slot;
+                    this.auto_save(cx);
+                }),
+            )
+            .into_any_element(),
+            BoolSwitchBinding::Extra { key, default } => {
+                let checked = widgets::setting_bool(&self.settings, &key, default);
+                self.extra_switch(id, t, key, checked, cx)
+            }
+            BoolSwitchBinding::ExtraChecked { key, checked } => {
+                self.extra_switch(id, t, key, checked, cx)
+            }
+            BoolSwitchBinding::Custom { checked, on_toggle } => ios_switch(
+                id,
+                t,
+                checked,
+                cx.listener(move |this, _, window, cx| on_toggle(this, window, cx)),
+            )
+            .into_any_element(),
+        }
     }
 
-    /// Toggle switch bound to a boolean key in the widget `extra` settings map.
-    pub(crate) fn widget_bool_switch(
+    /// [`BoolSwitchBinding::Extra`] / [`BoolSwitchBinding::ExtraChecked`] write path:
+    /// flip the `extra` key to `!checked` and save.
+    fn extra_switch(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         t: &UiTheme,
-        key: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        self.extra_bool_switch(id, t, key, false, cx)
-    }
-
-    /// Toggle switch bound to a boolean `extra` key with an explicit default, so a setting whose
-    /// documented default is ON reads as ON before the user has ever flipped it.
-    pub(crate) fn extra_bool_switch(
-        &self,
-        id: &'static str,
-        t: &UiTheme,
-        key: impl Into<String>,
-        default: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let key = key.into();
-        let checked = widgets::setting_bool(&self.settings, &key, default);
-        self.extra_bool_switch_checked(id, t, key, checked, cx)
-    }
-
-    /// Toggle switch bound to an `extra` key whose displayed value is supplied
-    /// separately (used when a legacy global key acts as the fallback).
-    pub(crate) fn extra_bool_switch_checked(
-        &self,
-        id: &'static str,
-        t: &UiTheme,
-        key: impl Into<String>,
+        key: String,
         checked: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let key = key.into();
+    ) -> AnyElement {
         ios_switch(
             id,
             t,
@@ -215,8 +237,13 @@ impl SettingsView {
                 this.auto_save(cx);
             }),
         )
+        .into_any_element()
     }
 
+    /// Continuous-value control (ratios, percentages, fine-grained sizes): pages
+    /// use this gate — never `live_slider` directly — and handlers mark edits
+    /// dirty through `auto_save`/`live_save` instead of writing to disk.
+    ///
     /// Stepped slider that forwards each step index directly to a `&mut Self` handler.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn setting_slider<F>(
@@ -244,8 +271,10 @@ impl SettingsView {
         })
     }
 
-    /// Bounded integer stepper with one debounced save per click. Bounds are inclusive and
-    /// the read/write pair keeps each row tied to its own `DockSettings` field.
+    /// Bounded integer stepper for whole-number steps (indices, exact pixel
+    /// counts); each click marks the settings dirty. Bounds are inclusive and
+    /// the read/write pair keeps each row tied to its own field. Continuous
+    /// values use [`Self::setting_slider`] instead.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn number_stepper(
         &self,
@@ -279,15 +308,8 @@ impl SettingsView {
         let step = step.max(1);
         let read: std::rc::Rc<StepperRead> = std::rc::Rc::new(read);
         let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(write);
-        let minus_read = read.clone();
-        let minus_write = write.clone();
-        let plus_read = read.clone();
-        let plus_write = write.clone();
-        let edit_write = write;
-        let entity = cx.entity().downgrade();
-        let end_repeat = move |_window: &mut Window, app: &mut App| {
-            let _ = entity.update(app, SettingsView::end_stepper_repeat);
-        };
+        let edit_write = write.clone();
+        let step_read = read.clone();
         let readout = if let Some(edit) = self.stepper_edit.as_ref().filter(|edit| edit.id == id) {
             let edit_value = edit.value.clone();
             let edit_suffix = edit.suffix.clone();
@@ -373,6 +395,34 @@ impl SettingsView {
                 .child(display_value)
                 .into_any_element()
         };
+        self.stepper_with_readout(id, t, readout, min, max, step, step_read, write, cx)
+    }
+
+    /// Hold-to-repeat stepper with a caller-formatted readout. This is the one
+    /// gate pages use for steppers whose display is not a plain integer (for
+    /// example "Off" at zero or a one-decimal thickness); the press/hold/repeat
+    /// plumbing stays here so pages never call `hold_stepper` directly.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stepper_with_readout(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        readout: impl IntoElement + 'static,
+        min: i32,
+        max: i32,
+        step: i32,
+        read: std::rc::Rc<StepperRead>,
+        write: std::rc::Rc<StepperWrite>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let entity = cx.entity().downgrade();
+        let end_repeat = move |_window: &mut Window, app: &mut App| {
+            let _ = entity.update(app, SettingsView::end_stepper_repeat);
+        };
+        let minus_read = read.clone();
+        let minus_write = write.clone();
+        let plus_read = read;
+        let plus_write = write;
         hold_stepper(
             SharedString::from(format!("{id}-minus")),
             SharedString::from(format!("{id}-plus")),
@@ -476,22 +526,30 @@ impl SettingsView {
         }
     }
 
-    /// Synchronizes `ThemeManager`, Clear Crystal glass tint, and persists the settings change.
-    pub(crate) fn apply_theme_change(
+    /// Synchronizes `ThemeManager` and the Clear Crystal glass tint, leaving the
+    /// theme edit pending like every other setting (footer Save persists it).
+    pub(crate) fn apply_theme_change(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        sync_from_settings(&self.settings);
+        if let Some(win) = window {
+            self.sync_settings_glass(win);
+        }
+        self.auto_save(cx);
+    }
+
+    /// Applies a theme change that must persist right away (preset/studio apply,
+    /// theme deletion): only the caller's own theme delta — everything changed
+    /// since `pre_action` — is written, unrelated pending edits stay dirty.
+    pub(crate) fn apply_theme_change_immediate(
         &mut self,
         window: Option<&Window>,
-        immediate: bool,
+        pre_action: &DockSettings,
         cx: &mut Context<Self>,
     ) {
         sync_from_settings(&self.settings);
         if let Some(win) = window {
             self.sync_settings_glass(win);
         }
-        if immediate {
-            self.save_immediately(cx);
-        } else {
-            self.auto_save(cx);
-        }
+        self.save_immediately_scoped(pre_action, cx);
     }
 
     /// Opens the shared Brush Picker modal preloaded with the live color of `token_key`.
@@ -604,7 +662,7 @@ impl SettingsView {
                 };
                 *slot = Some(hex);
                 self.close_brush_picker(window, cx);
-                self.apply_theme_change(Some(window), false, cx);
+                self.apply_theme_change(Some(window), cx);
             }
             BrushPickerTarget::DynamicIslandBackground => {
                 let color = self.brush_active_color();
@@ -612,7 +670,7 @@ impl SettingsView {
                 self.settings.dynamic_island_background_color = Some(hex);
                 self.settings.dynamic_island_use_theme = false;
                 self.close_brush_picker(window, cx);
-                self.apply_theme_change(Some(window), false, cx);
+                self.apply_theme_change(Some(window), cx);
             }
             BrushPickerTarget::ThemeToken => {
                 let name = self.token_name.trim().to_owned();
@@ -668,7 +726,7 @@ impl SettingsView {
         };
         *slot = None;
         self.close_brush_picker(window, cx);
-        self.apply_theme_change(Some(window), false, cx);
+        self.apply_theme_change(Some(window), cx);
     }
 
     pub(crate) fn picker_state(&self, id: &str) -> &SearchableDropdownState {

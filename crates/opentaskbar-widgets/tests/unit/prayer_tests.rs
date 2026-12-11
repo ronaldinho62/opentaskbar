@@ -448,8 +448,11 @@ fn coordinator_claim_coalesces_and_commit_drops_stale_generations() {
     let state = Arc::new(Mutex::new(PrayerRuntime::default()));
     // First claim takes the slot; a second (manual) request coalesces into a queued
     // full reload instead of spawning a competing worker.
-    assert!(claim_prayer_refresh(&state, false));
-    assert!(!claim_prayer_refresh(&state, true));
+    // The claim captures the generation atomically: the returned value is the
+    // generation the worker must commit against. A later bump (selection
+    // change) must not be observable by this claim.
+    assert_eq!(claim_prayer_refresh(&state, false), Some(0));
+    assert_eq!(claim_prayer_refresh(&state, true), None);
     {
         let guard = state.lock().unwrap();
         let (in_flight, queued_manual) = (guard.in_flight, guard.queued_manual);
@@ -458,7 +461,7 @@ fn coordinator_claim_coalesces_and_commit_drops_stale_generations() {
         assert!(queued_manual);
     }
     // A second auto request neither queues nor takes the slot.
-    assert!(!claim_prayer_refresh(&state, false));
+    assert_eq!(claim_prayer_refresh(&state, false), None);
     {
         let guard = state.lock().unwrap();
         let queued_manual = guard.queued_manual;
@@ -505,6 +508,28 @@ fn coordinator_claim_coalesces_and_commit_drops_stale_generations() {
     assert_eq!(city, "Ankara");
     assert!(!has_error);
     assert!(in_flight, "commit does not release the slot itself");
+}
+
+#[test]
+fn claim_captures_the_generation_it_claimed_under() {
+    // Regression (W-03): the generation must be captured in the same lock
+    // acquisition as the claim. Simulate the selection-change race by
+    // bumping the generation after the claim: the captured value still
+    // names the pre-bump generation, so the worker's completion checks
+    // fail instead of committing the old city's cache under the new one.
+    let state = Arc::new(Mutex::new(PrayerRuntime {
+        generation: 5,
+        ..Default::default()
+    }));
+    assert_eq!(claim_prayer_refresh(&state, false), Some(5));
+    {
+        let mut guard = state.lock().unwrap();
+        guard.generation = 6;
+    }
+    let mut guard = state.lock().unwrap();
+    assert!(!commit_prayer_result(&mut guard, 5, Ok(fixture_cache())));
+    assert!(guard.cache.is_none());
+    drop(guard);
 }
 
 #[test]
@@ -645,12 +670,6 @@ fn settings_helpers_validate_and_normalize_imported_values() {
             .iter()
             .all(|error| !error.starts_with("Prayer"))
     );
-}
-
-#[test]
-fn wall_clock_unix_seconds_is_positive_after_epoch() {
-    let now = now_unix_sec().expect("wall clock must be after UNIX_EPOCH");
-    assert!(now > 1_700_000_000, "unexpected unix timestamp: {now}");
 }
 
 #[test]

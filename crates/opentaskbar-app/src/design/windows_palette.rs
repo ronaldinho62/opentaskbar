@@ -44,8 +44,8 @@ pub struct WindowsPalette {
 }
 
 impl WindowsPalette {
-    /// Number of tokens `WindowsPalette.Read` produces (33, including gradients).
-    pub const TOKEN_COUNT: usize = 33;
+    /// Number of tokens `WindowsPalette.Read` produces (including gradients).
+    pub const TOKEN_COUNT: usize = 23;
 
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
@@ -112,12 +112,12 @@ impl WindowsPalette {
             return p;
         }
         let [
-            light3,
+            _light3,
             _light2,
             light1,
             accent,
             _dark1,
-            dark2,
+            _dark2,
             _dark3,
             _dark4,
         ] = stops;
@@ -133,33 +133,23 @@ impl WindowsPalette {
         // Accent is reserved for interactive controls; chrome surfaces stay neutral.
         p.solid("AccentBrush", accent, 0xFF);
         p.solid("AccentText", foreground, 0xFF);
-        p.solid("AccentTrack", dark2, 0xFF);
         p.solid("StrokeFocus", accent, 0xFF);
         p.solid("IndicatorBrush", accent, 0x90);
         p.solid("IndicatorForegroundBrush", foreground, 0xFF);
         p.solid("WidgetAccent", accent, 0xFF);
-        p.solid("WidgetAccentText", foreground, 0xFF);
-        p.gradient("WidgetAccentFill", accent, light1);
         p.gradient("WindowsLogoBrush", light1, accent);
-        p.solid(
-            "SurfaceKeyboardFocus",
-            if dark { dark2 } else { light3 },
-            0xFF,
-        );
 
         // Windows Settings-style neutral ramp.
         let hex = |s: &str| Rgba::from_hex(s).unwrap_or_default();
         let page = hex(if dark { "#1B2029" } else { "#F3F3F3" });
         let sidebar = hex(if dark { "#171C26" } else { "#EEEEEE" });
         let card = hex(if dark { "#252B37" } else { "#FFFFFF" });
-        let track = hex(if dark { "#141922" } else { "#E9E9E9" });
         let border = hex(if dark { "#3A4352" } else { "#E5E5E5" });
         let divider = hex(if dark { "#323A48" } else { "#E8E8E8" });
 
         p.solid("SettingsBackground", page, 0xFF);
         p.solid("SettingsControl", card, 0xFF);
         p.solid("SettingsControlHover", overlay, overlay_alpha);
-        p.solid("SettingsTrack", track, 0xFF);
         p.solid("SettingsSidebarOverlay", sidebar, 0xFF);
         p.solid("SurfacePopup", card, 0xF7);
         p.solid("StrokeSubtle", border, 0xFF);
@@ -167,17 +157,6 @@ impl WindowsPalette {
         p.solid("SurfaceHover", overlay, overlay_alpha);
         p.solid("SurfacePressed", overlay, strong_alpha);
         p.solid("SurfaceSelected", overlay, overlay_alpha);
-        p.solid("SurfaceSelectedStrong", overlay, strong_alpha);
-        p.solid("ShellButtonHover", overlay, if dark { 0x22 } else { 0x14 });
-        p.solid(
-            "ShellButtonPressed",
-            overlay,
-            if dark { 0x33 } else { 0x22 },
-        );
-        p.put(
-            "SurfaceHoverColor",
-            TokenValue::Color(overlay.with_alpha(overlay_alpha)),
-        );
         p.solid("WidgetCardHover", overlay, if dark { 0x22 } else { 0x18 });
         p.solid("WidgetCardPressed", overlay, if dark { 0x38 } else { 0x2A });
 
@@ -199,8 +178,6 @@ impl WindowsPalette {
             },
             0xFF,
         );
-        p.solid("TextMuted", Rgba::from_rgb(124, 134, 152), 0x80);
-
         // Glass sources; ThemeManager applies each surface's own opacity on top.
         p.gradient(
             "DockMaterial",
@@ -311,7 +288,7 @@ pub fn effective_is_dark(theme: AppTheme) -> bool {
     match theme {
         AppTheme::Dark => true,
         AppTheme::Light => false,
-        AppTheme::System => system_is_dark(),
+        AppTheme::System | AppTheme::Unknown => system_is_dark(),
     }
 }
 

@@ -39,11 +39,14 @@ use std::path::Path;
 use opentaskbar_core::i18n as loc;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::PWSTR;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
 };
-use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    KF_FLAG_DONT_VERIFY, NOTIFYICONIDENTIFIER, SHGetKnownFolderPath, Shell_NotifyIconGetRect,
+};
 use windows_sys::core::GUID;
 
 const SETTINGS_KEY: &str = r"Control Panel\NotifyIconSettings";
@@ -65,6 +68,8 @@ pub struct TrayIconInfo {
     pub uid: Option<u32>,
     /// Windows görev çubuğu bildirim alanında terfi ettirilmiş (`IsPromoted == 1`).
     pub is_promoted: bool,
+    /// Last native tray artwork cached by Explorer, if requested and present.
+    pub snapshot: Option<crate::icon_cache::RawIcon>,
 }
 
 use crate::win32_helpers::wide;
@@ -175,6 +180,65 @@ fn read_reg_u32(key: HKEY, name: &str) -> Option<u32> {
         return None;
     }
     Some(value)
+}
+
+fn read_icon_snapshot(key: HKEY) -> Option<crate::icon_cache::RawIcon> {
+    let name = wide("IconSnapshot");
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    // SAFETY: query the registry value's type and length before allocating.
+    let status = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut kind,
+            std::ptr::null_mut(),
+            &raw mut size,
+        )
+    };
+    if status != 0 || kind != REG_BINARY || size == 0 || size > 256 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    // SAFETY: the allocated buffer has the length given to RegQueryValueExW.
+    let status = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut kind,
+            bytes.as_mut_ptr(),
+            &raw mut size,
+        )
+    };
+    if status != 0 || kind != REG_BINARY {
+        return None;
+    }
+    bytes.truncate(size as usize);
+    decode_icon_snapshot(&bytes)
+}
+
+fn decode_icon_snapshot(bytes: &[u8]) -> Option<crate::icon_cache::RawIcon> {
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    // Notification art is small. Bound decode resources even for corrupted registry data.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(256);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(4 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut pixels = rgba.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(crate::icon_cache::RawIcon {
+        width,
+        height,
+        pixels: pixels.into(),
+    })
 }
 
 fn read_uid(key: HKEY) -> Option<u32> {
@@ -359,21 +423,46 @@ fn normalize_guid(raw: &str) -> Option<String> {
     ))
 }
 
-/// Bir kayıtlı pin anahtarını üretir: GUID varsa `guid:<D>`, yoksa `path:<küçük yol>`.
-///
-/// `TrayPinIdentity.KeyFor` path tabanlı anahtara `|uid` ekler; burada
-/// istenen biçim korunur ve UID yalnızca `matches_pin()` içinde eski
-/// `path:<yol>|<uid>` / `path:<yol>|*` anahtarlarıyla karşılaştırmada kullanılır.
+/// Confirms that the Shell still has the notification icon registered.
+/// A successful query can also identify an icon in the collapsed overflow.
+pub fn notification_icon_exists(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> bool {
+    notification_icon_rect(hwnd, uid, guid).is_some()
+}
+
+/// Returns the Shell's rectangle for the registered notification icon.
+/// A collapsed overflow can report the chevron instead of the icon itself.
+pub fn notification_icon_rect(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> Option<RECT> {
+    let guid = guid
+        .and_then(normalize_guid)
+        .and_then(|guid| u128::from_str_radix(&guid.replace('-', ""), 16).ok());
+    if guid.is_none() && (hwnd == 0 || uid.is_none()) {
+        return None;
+    }
+    let identifier = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd as _,
+        uID: uid.unwrap_or_default(),
+        guidItem: GUID::from_u128(guid.unwrap_or_default()),
+    };
+    let mut rect = RECT::default();
+    // SAFETY: identifier contains a Shell GUID or HWND/UID; rect is writable.
+    // S_FALSE can describe the collapsed overflow, but a success status with
+    // an empty rectangle does not identify a registered icon.
+    let result = unsafe { Shell_NotifyIconGetRect(&raw const identifier, &raw mut rect) };
+    (result >= 0 && rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+}
+
+/// Stable pin key: GUID when available, otherwise executable path and icon ID.
 pub fn pin_key(guid: Option<&str>, path: Option<&str>, uid: Option<u32>) -> String {
-    let _ = uid;
     if let Some(guid) = guid.and_then(normalize_guid) {
         return format!("guid:{guid}");
     }
-    let path = path.unwrap_or("").trim();
+    let path = path.unwrap_or("").trim().to_lowercase();
     if path.is_empty() {
         return String::new();
     }
-    format!("path:{}", path.to_lowercase())
+    let key = format!("path:{path}");
+    uid.map_or_else(|| key.clone(), |uid| format!("{key}|{uid}"))
 }
 
 /// Registry kaydının gerçek bir arka plan uygulaması olup olmadığını söyler.
@@ -446,24 +535,19 @@ pub(super) fn registry_icon_record(
         guid,
         uid,
         is_promoted,
+        snapshot: None,
     })
 }
 
-/// Her pin anahtarını tek kanonik biçime indirger.
-///
-/// - `guid:{...}` / `uid:{id}|{GUID}` -> `guid:<D>`
-/// - `path:<yol>`, eski `path:<yol>|<uid>`, `path:<yol>|*` ve **ham exe yolu**
-///   -> `path:<küçük yol>`
-/// - `shell:AppsFolder\...` gibi spec'ler aynen (küçük harf) döner; bunlar
-///   registry ikonu olmadığı için host tarafından ikon olarak host edilmez.
-///
-/// `DockSettings.user_pinned_background_apps` ham exe yolu sakladığı için ham
-/// yolun kabul edilmesi yeni pinlerin çözümlenmesini sağlar.
+/// Normalize a persistent notification icon identity. Older path-only keys
+/// remain path wildcards; explicit UIDs remain distinct.
 pub fn canonical_pin_key(raw: &str) -> String {
     let raw = raw.trim();
     if raw.is_empty() {
         return String::new();
     }
+    let lower = raw.to_lowercase();
+    let raw = lower.as_str();
     if let Some(rest) = raw.strip_prefix("guid:") {
         return normalize_guid(rest)
             .map(|guid| format!("guid:{guid}"))
@@ -486,7 +570,7 @@ pub fn canonical_pin_key(raw: &str) -> String {
         return String::new();
     }
     if path.contains('\\') || path.contains('/') {
-        format!("path:{}", path.to_lowercase())
+        pin_key(None, Some(path), key_uid(raw).flatten())
     } else {
         path.to_ascii_lowercase()
     }
@@ -544,7 +628,7 @@ pub fn matches_pin(info: &TrayIconInfo, key: &str) -> bool {
         return false;
     }
     // GUID'li ikonlar registry'den gelen path anahtarıyla da eşleşmelidir.
-    canonical.eq_ignore_ascii_case(&format!("path:{}", path.to_lowercase()))
+    canonical.eq_ignore_ascii_case(&pin_key(None, Some(path), key_uid(key).flatten()))
 }
 
 /// Bir pin anahtarını kayıtlı ikonlar içinden gerçek exe yoluna çözümler.
@@ -630,6 +714,15 @@ fn clean_title(raw: Option<&str>, path: &str) -> String {
 /// yapılmaz, yalnızca bilinen yardımcı süreçler ayıklanır. Tekrarlar kanonik
 /// pin anahtarı (GUID, küçük yol, UID) üzerinden ayıklanır.
 pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
+    enumerate_tray_icons_impl(false)
+}
+
+/// Includes Explorer's cached tray artwork for notification-area snapshots.
+pub fn enumerate_tray_icons_with_artwork() -> Vec<TrayIconInfo> {
+    enumerate_tray_icons_impl(true)
+}
+
+fn enumerate_tray_icons_impl(with_artwork: bool) -> Vec<TrayIconInfo> {
     let Some(root) = open_key(SETTINGS_KEY) else {
         return Vec::new();
     };
@@ -667,6 +760,7 @@ pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
         let icon_guid = read_reg_string(child, "IconGuid");
         let uid = read_uid(child);
         let is_promoted = read_is_promoted(child);
+        let snapshot = with_artwork.then(|| read_icon_snapshot(child)).flatten();
         // SAFETY: `child` bu döngü yinelemesinde bir kez açıldı.
         unsafe { RegCloseKey(child) };
 
@@ -685,7 +779,7 @@ pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
         // Windows 11 uses a 64-bit decimal hash subkey and stores the GUID in
         // `IconGuid`; older Windows versions used the GUID as the subkey name.
         let guid_candidate = icon_guid.as_deref().or(Some(subkey.as_str()));
-        let Some(icon) = registry_icon_record(
+        let Some(mut icon) = registry_icon_record(
             raw_path.as_deref(),
             tooltip.as_deref(),
             guid_candidate,
@@ -695,6 +789,7 @@ pub fn enumerate_tray_icons() -> Vec<TrayIconInfo> {
         ) else {
             continue;
         };
+        icon.snapshot = snapshot;
         let has_tooltip = tooltip.as_deref().is_some_and(|tip| !tip.trim().is_empty());
         merge_registry_icon(&mut icons, &mut seen, icon, has_tooltip);
     }
@@ -716,6 +811,9 @@ fn merge_registry_icon(
             let (idx, previous_has_tooltip) = entry.get_mut();
             let existing = &mut icons[*idx];
             existing.is_promoted |= icon.is_promoted;
+            if existing.snapshot.is_none() {
+                existing.snapshot = icon.snapshot;
+            }
             if has_tooltip && !*previous_has_tooltip {
                 existing.name = icon.name;
                 *previous_has_tooltip = true;

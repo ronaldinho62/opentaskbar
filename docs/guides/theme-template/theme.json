@@ -3,6 +3,5 @@
   // See docs/guides/themes.md for every option.
   "name": "My Theme",
   "author": "",
-  "description": "",
-  "preserveOriginalIcons": true
+  "description": ""
 }

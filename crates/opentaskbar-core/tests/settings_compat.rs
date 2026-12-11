@@ -18,12 +18,13 @@ use std::path::PathBuf;
 use opentaskbar_core::hotkey::HotkeyChoice;
 use opentaskbar_core::paths;
 use opentaskbar_core::settings::{
-    AppTheme, AutoHideMode, DockGapUnit, DockHeightMode, DockPosition, DockProfile, DockSettings,
-    DockSize, DockWidthMode, SurfaceBackground, WidgetDensityMode, apply_full_profile,
+    AiUsageRing, AppTheme, AppearEffect, AutoHideMode, DockAppGroup, DockGapUnit, DockHeightMode,
+    DockPosition, DockProfile, DockSettings, DockSize, DockWidthMode, IconEffect,
+    SurfaceBackground, TemperatureUnit, VanishEffect, WidgetDensityMode, apply_full_profile,
     canonical_widget_setting_id, dock_metrics, effective_bottom_gap, effective_bottom_gap_for,
-    effective_height_for, effective_top_gap, effective_top_gap_for, effective_width,
-    is_supported_widget_id, load_from, normalize_legacy_json, resolve_widget_density, save_to,
-    widget_density_for, widget_shrink_priority,
+    effective_height, effective_height_for, effective_top_gap, effective_top_gap_for,
+    effective_width, is_supported_widget_id, load_from, normalize_legacy_json,
+    resolve_widget_density, save_to, widget_density_for, widget_shrink_priority,
 };
 
 fn temp_settings(name: &str) -> (PathBuf, PathBuf) {
@@ -160,12 +161,15 @@ fn reference_settings_file_survives_load_save_load() {
 
     let first = load_from(&path);
     assert_eq!(first.theme, AppTheme::Dark);
-    assert!(first.full_width);
+    assert_eq!(first.dock_width_mode, DockWidthMode::Fill);
     assert_eq!(first.enabled_widgets, ["Clock", "Media"]);
     assert_eq!(first.installed_widgets, ["Clock", "Media", "Focus"]);
     assert_eq!(first.content_alignment as i32, 2); // Right
     assert_eq!(first.launcher_hotkey, HotkeyChoice::AltSpace);
-    assert_eq!(first.dock_width_mode, DockWidthMode::Auto);
+    assert!(
+        !first.extra.contains_key("Layout") && !first.extra.contains_key("FullWidth"),
+        "retired full-width keys must not survive load"
+    );
     assert!(!first.magnification_expands_dock);
     assert_eq!(
         first.widget_density_overrides.get("Clock"),
@@ -197,6 +201,13 @@ fn reference_settings_file_survives_load_save_load() {
         Some(42)
     );
     assert!(first.extra.get("FutureReferenceOnlySetting").is_some());
+    // The retired application-icon toggle must not round-trip via `extra` (root or profile).
+    assert!(!first.extra.contains_key("ThemeApplicationIcons"));
+    assert!(
+        !first.profiles[0]
+            .extra
+            .contains_key("ThemeApplicationIcons")
+    );
     assert!(first.validate().is_empty(), "{:?}", first.validate());
 
     save_to(&path, &first).unwrap();
@@ -445,17 +456,40 @@ fn all_new_reference_properties_deserialize() {
         "WeatherUnit": "Fahrenheit",
         "MirrorMainDock": true
     }"#;
-    let parsed: DockSettings = serde_json::from_str(raw).unwrap();
+    let mut parsed: DockSettings = serde_json::from_str(raw).unwrap();
     assert!(!parsed.previews_enabled);
     assert!(!parsed.notification_badges_enabled);
-    assert!(
-        parsed.show_media && parsed.show_focus && parsed.show_audio && parsed.show_quick_settings
-    );
+    // Retired typed keys have no field anymore: plain serde tolerates them via
+    // `extra`, and the struct migration drops them without touching live fields.
+    for key in [
+        "ShowMedia",
+        "ShowFocus",
+        "ShowAudio",
+        "ShowQuickSettings",
+        "WheelVolumeEnabled",
+        "AiUsageProviders",
+        "ThemeApplicationIcons",
+    ] {
+        assert!(
+            parsed.extra.contains_key(key),
+            "{key} must survive plain serde"
+        );
+    }
+    parsed.migrate_legacy();
+    for key in [
+        "ShowMedia",
+        "ShowFocus",
+        "ShowAudio",
+        "ShowQuickSettings",
+        "WheelVolumeEnabled",
+        "AiUsageProviders",
+        "ThemeApplicationIcons",
+    ] {
+        assert!(!parsed.extra.contains_key(key), "{key} must be retired");
+    }
     assert_eq!(parsed.focus_minutes, 30);
     assert_eq!(parsed.start_widget_index, 3);
-    assert!(parsed.wheel_volume_enabled);
     assert_eq!(parsed.secondary_apps as i32, 1);
-    assert_eq!(parsed.ai_usage_providers, 251);
     assert!(!parsed.magnification_expands_dock);
     assert_eq!(parsed.dock_width_mode, DockWidthMode::Fill);
     assert_eq!(parsed.dock_height_percent, 10);
@@ -463,6 +497,145 @@ fn all_new_reference_properties_deserialize() {
     assert!(parsed.wireless_battery_listen_only);
     assert!(parsed.mirror_main_dock);
     assert!(parsed.validate().is_empty(), "{:?}", parsed.validate());
+}
+
+#[test]
+fn typed_authority_variant_spellings_migrate_on_load() {
+    let (dir, path) = temp_settings("typed-authority-variants");
+    // Only non-canonical spellings: serde would route these to `extra`, where
+    // they used to shadow the typed fields. The per-provider AI ring override
+    // map is `extra`-only by design and must survive untouched.
+    fs::write(
+        &path,
+        r#"{
+            "weather_unit": "Fahrenheit",
+            "wireless_battery_listen_only": true,
+            "ignored_wireless_devices": ["mouse", 7, "keyboard"],
+            "ai_usage_ring": "Weekly",
+            "AiUsageRingOverrides": {"aiusage_claude": "Session"}
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    assert_eq!(loaded.weather_unit, TemperatureUnit::Fahrenheit);
+    assert!(loaded.wireless_battery_listen_only);
+    assert_eq!(loaded.ignored_wireless_devices, ["mouse", "keyboard"]);
+    assert_eq!(loaded.ai_usage_ring, AiUsageRing::Weekly);
+    for key in [
+        "weather_unit",
+        "wireless_battery_listen_only",
+        "ignored_wireless_devices",
+        "ai_usage_ring",
+        "WeatherUnit",
+        "WirelessBatteryListenOnly",
+        "IgnoredWirelessDevices",
+        "AiUsageRing",
+    ] {
+        assert!(
+            !loaded.extra.contains_key(key),
+            "migrated key {key} must not survive in extra"
+        );
+    }
+    assert_eq!(
+        loaded
+            .extra
+            .get("AiUsageRingOverrides")
+            .and_then(|v| v.get("aiusage_claude"))
+            .and_then(serde_json::Value::as_str),
+        Some("Session")
+    );
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+
+    // The migrated values round-trip through the canonical typed keys only.
+    save_to(&path, &loaded).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"WeatherUnit\": \"Fahrenheit\""), "{raw}");
+    assert!(raw.contains("\"AiUsageRingOverrides\""), "{raw}");
+    assert!(!raw.contains("weather_unit"), "{raw}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typed_authority_canonical_key_wins_over_variant_spelling() {
+    let (dir, path) = temp_settings("typed-authority-canonical-wins");
+    fs::write(
+        &path,
+        r#"{
+            "WeatherUnit": "Celsius",
+            "weather_unit": "Fahrenheit",
+            "WirelessBatteryListenOnly": false,
+            "wireless_battery_listen_only": true,
+            "IgnoredWirelessDevices": ["typed"],
+            "ignored_wireless_devices": ["stale"],
+            "AiUsageRing": "Session",
+            "ai_usage_ring": "Weekly"
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    assert_eq!(loaded.weather_unit, TemperatureUnit::Celsius);
+    assert!(!loaded.wireless_battery_listen_only);
+    assert_eq!(loaded.ignored_wireless_devices, ["typed"]);
+    assert_eq!(loaded.ai_usage_ring, AiUsageRing::Session);
+    for key in [
+        "weather_unit",
+        "wireless_battery_listen_only",
+        "ignored_wireless_devices",
+        "ai_usage_ring",
+    ] {
+        assert!(
+            !loaded.extra.contains_key(key),
+            "variant {key} must be dropped on load"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn typed_authority_extra_variants_migrate_over_defaults_only() {
+    // Plain-serde callers bypass raw-JSON normalization; `migrate_legacy`
+    // adopts a variant copy only over the typed default and drops the copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "weather_unit": "Fahrenheit",
+            "wireless_battery_listen_only": true,
+            "ignored_wireless_devices": ["mouse"],
+            "ai_usage_ring": "5h"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.weather_unit, TemperatureUnit::Fahrenheit);
+    assert!(parsed.wireless_battery_listen_only);
+    assert_eq!(parsed.ignored_wireless_devices, ["mouse"]);
+    assert_eq!(parsed.ai_usage_ring, AiUsageRing::Session);
+    assert!(
+        parsed.extra.is_empty(),
+        "{:?}",
+        parsed.extra.keys().collect::<Vec<_>>()
+    );
+
+    // A non-default canonical value is never overwritten by a variant copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "WeatherUnit": "Fahrenheit",
+            "weather_unit": "Celsius",
+            "WirelessBatteryListenOnly": true,
+            "wireless_battery_listen_only": false,
+            "IgnoredWirelessDevices": ["typed"],
+            "ignored_wireless_devices": ["stale"],
+            "AiUsageRing": "Weekly",
+            "ai_usage_ring": "Session"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.weather_unit, TemperatureUnit::Fahrenheit);
+    assert!(parsed.wireless_battery_listen_only);
+    assert_eq!(parsed.ignored_wireless_devices, ["typed"]);
+    assert_eq!(parsed.ai_usage_ring, AiUsageRing::Weekly);
 }
 
 #[test]
@@ -530,22 +703,22 @@ fn dock_metrics_and_effective_layout_helpers_match_reference() {
     let mut settings = DockSettings::default();
     // Auto has no saved content width: the reference minimum surface width is used.
     assert_eq!(
-        settings.effective_width(1920.0),
+        effective_width(&settings, 1920.0),
         dock_metrics::MIN_DOCK_SURFACE_WIDTH
     );
     settings.dock_width_mode = DockWidthMode::Pixels;
     settings.dock_width_pixels = 900;
-    assert_eq!(settings.effective_width(1920.0), 900.0);
+    assert_eq!(effective_width(&settings, 1920.0), 900.0);
     settings.dock_width_mode = DockWidthMode::Percent;
     settings.dock_width_percent = 60;
     assert_eq!(effective_width(&settings, 1920.0), 1152.0);
     settings.dock_width_mode = DockWidthMode::Fill;
-    assert_eq!(settings.effective_width(1366.0), 1366.0);
+    assert_eq!(effective_width(&settings, 1366.0), 1366.0);
 
     settings.dock_width_mode = DockWidthMode::Auto;
-    assert_eq!(settings.effective_height(), 44.0);
+    assert_eq!(effective_height(&settings), 44.0);
     settings.dock_height_mode = DockHeightMode::Fill;
-    assert_eq!(settings.effective_height(), 44.0);
+    assert_eq!(effective_height(&settings), 44.0);
     settings.dock_height_mode = DockHeightMode::Pixels;
     settings.dock_height_pixels = 80;
     assert_eq!(effective_height_for(&settings, 1080.0), 80.0);
@@ -609,7 +782,6 @@ fn full_profile_applies_all_fifteen_scoped_fields() {
         dock_width_percent: Some(70),
         theme: Some(AppTheme::Dark),
         theme_pack: Some("nord".to_owned()),
-        theme_application_icons: Some(false),
         launcher_hotkey: Some(HotkeyChoice::CtrlSpace),
         dock_hotkey: Some(HotkeyChoice::WinAltD),
         auto_hide: AutoHideMode::Smart,
@@ -630,7 +802,6 @@ fn full_profile_applies_all_fifteen_scoped_fields() {
     assert_eq!(settings.dock_width_percent, 70);
     assert_eq!(settings.theme, AppTheme::Dark);
     assert_eq!(settings.theme_pack, "nord");
-    assert!(!settings.theme_application_icons);
     assert_eq!(settings.launcher_hotkey, HotkeyChoice::CtrlSpace);
     assert_eq!(
         settings.custom_launcher_hotkey.as_deref(),
@@ -681,7 +852,7 @@ fn old_settings_with_retired_provider_data_are_migrated() {
     assert_eq!(settings.enabled_widgets, ["Clock"]);
     assert_eq!(settings.installed_widgets, [] as [std::string::String; 0]);
     assert!(settings.widget_density_overrides.is_empty());
-    assert_eq!(settings.ai_usage_providers, 1);
+    assert!(!settings.extra.contains_key("AiUsageProviders"));
     assert!(!is_supported_widget_id(&retired_widget));
     assert!(!settings.is_widget_enabled(&retired_widget));
     settings.migrate_legacy();
@@ -690,7 +861,7 @@ fn old_settings_with_retired_provider_data_are_migrated() {
     // A numeric flag with the retired bit set must survive normalization as well.
     let numeric = normalize_legacy_json(r#"{"AiUsageProviders":255}"#);
     let numeric: DockSettings = serde_json::from_str(&numeric).unwrap();
-    assert_eq!(numeric.ai_usage_providers & 4, 0);
+    assert!(!numeric.extra.contains_key("AiUsageProviders"));
     assert!(numeric.validate().is_empty(), "{:?}", numeric.validate());
 }
 
@@ -720,7 +891,7 @@ fn struct_migration_drops_retired_provider_data() {
     settings.migrate_legacy();
     assert_eq!(settings.enabled_widgets, ["Clock"]);
     assert_eq!(settings.installed_widgets, ["Clock"]);
-    assert_eq!(settings.ai_usage_providers & 4, 0);
+    assert!(!settings.extra.contains_key("AiUsageProviders"));
     assert!(settings.validate().is_empty(), "{:?}", settings.validate());
 }
 
@@ -816,7 +987,7 @@ fn rust_save_emits_the_keys_the_reference_loader_needs() {
     let (dir, path) = temp_settings("rust-to-reference");
     let mut settings = DockSettings::default();
     settings.set_widget_enabled("stats", true);
-    settings.full_width = true;
+    settings.dock_width_mode = DockWidthMode::Fill;
     settings.focus_mode = true;
     settings.dynamic_island_enable = false;
     settings
@@ -831,7 +1002,8 @@ fn rust_save_emits_the_keys_the_reference_loader_needs() {
     assert_eq!(root["ShowSystemStats"], root["ShowSystemStatsWidget"]);
     assert_eq!(root["FocusModeEnabled"], root["FocusMode"]);
     assert_eq!(root["PinnedTrayIcons"], root["UserPinnedBackgroundApps"]);
-    assert_eq!(root["Layout"], "FullWidth");
+    assert_eq!(root["DockWidthMode"], "Fill");
+    assert!(root.get("Layout").is_none() && root.get("FullWidth").is_none());
     assert_eq!(root["DynamicIslandEnabled"], false);
     assert_eq!(root["DynamicIslandEnable"], false);
     assert!(root["DynamicIslandPlacements"].get("Clock").is_some());
@@ -839,8 +1011,34 @@ fn rust_save_emits_the_keys_the_reference_loader_needs() {
     // The reference loader repairs and validates the same object without resetting it.
     let reloaded = load_from(&path);
     assert!(reloaded.validate().is_empty(), "{:?}", reloaded.validate());
-    assert!(reloaded.full_width && reloaded.focus_mode);
+    assert!(reloaded.dock_width_mode == DockWidthMode::Fill && reloaded.focus_mode);
     assert!(!reloaded.dynamic_island_enable);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_full_width_bool_migrates_to_fill_width_mode() {
+    let (dir, path) = temp_settings("legacy-full-width");
+    // The retired bool spelling, with the Auto mode it was written alongside.
+    fs::write(&path, r#"{"FullWidth": true, "DockWidthMode": "Auto"}"#).unwrap();
+    let loaded = load_from(&path);
+    assert_eq!(loaded.dock_width_mode, DockWidthMode::Fill);
+    assert!(
+        !loaded.extra.contains_key("FullWidth") && !loaded.extra.contains_key("Layout"),
+        "retired keys must be dropped after migration"
+    );
+
+    // A legacy `false` must not clobber an explicit width mode.
+    fs::write(&path, r#"{"FullWidth": false, "DockWidthMode": "Percent"}"#).unwrap();
+    assert_eq!(load_from(&path).dock_width_mode, DockWidthMode::Percent);
+
+    // Saving the migrated settings writes only the Fill mode, never the retired keys.
+    save_to(&path, &loaded).unwrap();
+    let root: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(root["DockWidthMode"], "Fill");
+    assert!(root.get("FullWidth").is_none() && root.get("Layout").is_none());
+    assert_eq!(load_from(&path).dock_width_mode, DockWidthMode::Fill);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1360,6 +1558,55 @@ fn merged_write_merges_unrelated_map_entries_from_both_windows() {
 }
 
 #[test]
+fn merged_write_merges_string_array_additions_and_deletions_from_both_windows() {
+    // F-1: string-array fields used to take the edited value wholesale, so a
+    // concurrent writer's additions to the same list were silently lost.
+    let baseline = DockSettings {
+        pin_order: Some(vec!["a.exe".to_owned(), "b.exe".to_owned()]),
+        widget_order: vec!["Clock".to_owned(), "Weather".to_owned()],
+        user_pinned_apps: vec!["x.exe".to_owned(), "y.exe".to_owned()],
+        stack_folders: vec![r"C:\a".to_owned()],
+        ..DockSettings::default()
+    };
+
+    // Edited window: drops a.exe, adds c.exe; reorders widgets and adds Media;
+    // reorders pins and adds z.exe; leaves stack folders alone.
+    let mut edited = baseline.clone();
+    edited.pin_order = Some(vec!["b.exe".to_owned(), "c.exe".to_owned()]);
+    edited.widget_order = vec!["Weather".to_owned(), "Clock".to_owned(), "Media".to_owned()];
+    edited.user_pinned_apps = vec!["y.exe".to_owned(), "x.exe".to_owned(), "z.exe".to_owned()];
+
+    // Latest window: adds d.exe (keeps a.exe), adds Focus, deletes y.exe, adds a
+    // stack folder.
+    let mut latest = baseline.clone();
+    latest.pin_order = Some(vec![
+        "a.exe".to_owned(),
+        "b.exe".to_owned(),
+        "d.exe".to_owned(),
+    ]);
+    latest.widget_order = vec!["Clock".to_owned(), "Weather".to_owned(), "Focus".to_owned()];
+    latest.user_pinned_apps = vec!["x.exe".to_owned()];
+    latest.stack_folders = vec![r"C:\a".to_owned(), r"C:\b".to_owned()];
+
+    let merged =
+        opentaskbar_core::settings::merge_edited_settings(&baseline, &edited, latest).unwrap();
+    // Edited order first, edited deletions honoured, latest-only additions appended.
+    assert_eq!(
+        merged.pin_order,
+        Some(vec![
+            "b.exe".to_owned(),
+            "c.exe".to_owned(),
+            "d.exe".to_owned()
+        ])
+    );
+    assert_eq!(merged.widget_order, ["Weather", "Clock", "Media", "Focus"]);
+    // The latest writer's deletion of a baseline element wins over the edit keeping it.
+    assert_eq!(merged.user_pinned_apps, ["x.exe", "z.exe"]);
+    // A field only the latest writer changed is untouched by the merge.
+    assert_eq!(merged.stack_folders, [r"C:\a", r"C:\b"]);
+}
+
+#[test]
 fn merged_write_without_concurrent_change_equals_the_edit() {
     let baseline = DockSettings::default();
     let mut edited = baseline.clone();
@@ -1368,6 +1615,88 @@ fn merged_write_without_concurrent_change_equals_the_edit() {
         opentaskbar_core::settings::merge_edited_settings(&baseline, &edited, baseline.clone())
             .unwrap();
     assert_eq!(merged, edited);
+}
+
+#[test]
+fn merged_write_merges_profile_edits_from_both_windows() {
+    // Object arrays (`Profiles` keyed by Name) used to be replaced wholesale,
+    // so the edited snapshot's profile list silently dropped a profile the
+    // other window had just added or edited.
+    let profile = |name: &str| DockProfile {
+        name: name.to_owned(),
+        ..DockProfile::default()
+    };
+    let baseline = DockSettings {
+        profiles: vec![profile("Alpha"), profile("Beta")],
+        ..DockSettings::default()
+    };
+
+    // Edited window: moves Alpha, changes its size, deletes Beta, adds Gamma.
+    let mut edited = baseline.clone();
+    edited.profiles[0].position = DockPosition::Left;
+    edited.profiles[0].size = DockSize::Large;
+    edited.profiles.remove(1);
+    edited.profiles.push(profile("Gamma"));
+
+    // Latest window: changes Alpha's theme pack, edits Beta (the edited
+    // deletion must still win), and adds Delta.
+    let mut latest = baseline.clone();
+    latest.profiles[0].theme_pack = Some("nord".to_owned());
+    latest.profiles[1].hidden_apps = vec!["beta.exe".to_owned()];
+    latest.profiles.push(profile("Delta"));
+
+    let merged =
+        opentaskbar_core::settings::merge_edited_settings(&baseline, &edited, latest).unwrap();
+    let names: Vec<&str> = merged.profiles.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Alpha", "Gamma", "Delta"]);
+    let alpha = &merged.profiles[0];
+    assert_eq!(
+        alpha.position,
+        DockPosition::Left,
+        "edited edit must survive"
+    );
+    assert_eq!(alpha.size, DockSize::Large, "edited edit must survive");
+    assert_eq!(
+        alpha.theme_pack.as_deref(),
+        Some("nord"),
+        "latest edit to the same profile must survive"
+    );
+}
+
+#[test]
+fn merged_write_merges_app_group_edits_from_both_windows() {
+    // `AppGroups` keyed by stable Id: a rename on one side and a member edit
+    // plus a new group on the other must all survive one merge.
+    let group = |id: &str, name: &str, members: &[&str]| DockAppGroup {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        executable_paths: members.iter().copied().map(ToString::to_string).collect(),
+    };
+    let baseline = DockSettings {
+        app_groups: vec![
+            group("g1", "Browsers", &["firefox.exe"]),
+            group("g2", "Editors", &["code.exe"]),
+        ],
+        ..DockSettings::default()
+    };
+
+    let mut edited = baseline.clone();
+    edited.app_groups[0].name = "Web".to_owned();
+
+    let mut latest = baseline.clone();
+    latest.app_groups[1].executable_paths = vec!["code.exe".to_owned(), "vim.exe".to_owned()];
+    latest.app_groups.push(group("g3", "Games", &["steam.exe"]));
+
+    let merged =
+        opentaskbar_core::settings::merge_edited_settings(&baseline, &edited, latest).unwrap();
+    assert_eq!(merged.app_groups.len(), 3);
+    assert_eq!(merged.app_groups[0].name, "Web");
+    assert_eq!(
+        merged.app_groups[1].executable_paths,
+        ["code.exe", "vim.exe"],
+        "latest member edit must survive"
+    );
+    assert_eq!(merged.app_groups[2].id, "g3", "latest addition appended");
 }
 
 #[test]
@@ -1440,6 +1769,164 @@ fn explicit_overwrite_backs_up_the_rejected_file() {
 }
 
 #[test]
+fn app_groups_are_canonicalized_on_load_without_rejecting_the_file() {
+    let (dir, path) = temp_settings("app-groups-normalize");
+    fs::write(
+        &path,
+        r#"{
+          "AppGroups": [
+            {
+              "Id": "",
+              "Name": "Tools",
+              "ExecutablePaths": ["", "  ", "C:\\Apps\\a.exe", "c:\\apps\\A.EXE", "C:\\Apps\\b.exe"]
+            },
+            {
+              "Id": "keep-me",
+              "Name": "Dev",
+              "ExecutablePaths": ["C:\\Apps\\c.exe"]
+            },
+            {
+              "Id": "empty-group",
+              "Name": "Empty",
+              "ExecutablePaths": [" ", ""]
+            },
+            {
+              "Id": "",
+              "Name": "Solo",
+              "ExecutablePaths": ["C:\\Apps\\solo.exe"]
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    // The memberless group is dropped; the single-member groups stay.
+    let names: Vec<&str> = loaded.app_groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Tools", "Dev", "Solo"]);
+    // Blank members dropped, case-insensitive duplicates collapsed to the first spelling.
+    assert_eq!(
+        loaded.app_groups[0].executable_paths,
+        [r"C:\Apps\a.exe", r"C:\Apps\b.exe"]
+    );
+    // An existing id is a layout token and must never be rewritten.
+    assert_eq!(loaded.app_groups[1].id, "keep-me");
+    // Missing ids are filled with unique non-empty values.
+    let tools_id = loaded.app_groups[0].id.clone();
+    let solo_id = loaded.app_groups[2].id.clone();
+    assert_ne!(tools_id.trim(), "");
+    assert_ne!(solo_id.trim(), "");
+    assert!(!tools_id.eq_ignore_ascii_case(&solo_id));
+    assert!(!tools_id.eq_ignore_ascii_case("keep-me"));
+    assert!(!solo_id.eq_ignore_ascii_case("keep-me"));
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+    // A repairable file must not be backed up as invalid.
+    assert!(
+        !fs::read_dir(&dir).unwrap().flatten().any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .starts_with("settings.json.invalid-")),
+        "a repairable AppGroups file must not be backed up as invalid"
+    );
+
+    // Once assigned, a generated id is persisted and survives the next load unchanged.
+    save_to(&path, &loaded).unwrap();
+    let reloaded = load_from(&path);
+    assert_eq!(reloaded.app_groups, loaded.app_groups);
+    assert!(reloaded.validate().is_empty(), "{:?}", reloaded.validate());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn normalize_app_groups_is_idempotent_and_preserves_existing_ids() {
+    let mut settings = DockSettings {
+        app_groups: vec![
+            DockAppGroup {
+                id: "Tools".to_owned(),
+                name: "Tools".to_owned(),
+                executable_paths: vec![
+                    " C:\\Apps\\a.exe ".to_owned(),
+                    "c:\\apps\\A.exe".to_owned(),
+                    String::new(),
+                ],
+            },
+            DockAppGroup {
+                id: String::new(),
+                name: "Bare".to_owned(),
+                executable_paths: vec!["C:\\Apps\\b.exe".to_owned()],
+            },
+        ],
+        ..DockSettings::default()
+    };
+    settings.normalize_app_groups();
+    let once = settings.app_groups.clone();
+    settings.normalize_app_groups();
+    assert_eq!(
+        settings.app_groups, once,
+        "normalizing twice must be a no-op"
+    );
+    assert_eq!(once[0].id, "Tools");
+    assert_eq!(once[0].executable_paths, [r"C:\Apps\a.exe"]);
+    assert_ne!(once[1].id.trim(), "");
+    assert!(!once[1].id.eq_ignore_ascii_case(&once[0].id));
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+}
+
+#[test]
+fn normalize_app_groups_first_group_wins_cross_group_duplicates() {
+    // Regression: an app that already belonged to one group could also be
+    // appended to a second one. The in-memory copy then failed validation
+    // on every save (`AppGroupsInvalid`), so group creation silently did
+    // nothing. Normalizing must strip the later claim (first group wins)
+    // and drop a group left with no members.
+    let mut settings = DockSettings {
+        app_groups: vec![
+            DockAppGroup {
+                id: "first".to_owned(),
+                name: "First".to_owned(),
+                executable_paths: vec![r"C:\Apps\a.exe".to_owned(), r"C:\Apps\b.exe".to_owned()],
+            },
+            DockAppGroup {
+                id: "second".to_owned(),
+                name: "Second".to_owned(),
+                executable_paths: vec![r"c:\apps\A.exe".to_owned(), r"C:\Apps\c.exe".to_owned()],
+            },
+            DockAppGroup {
+                id: "third".to_owned(),
+                name: "Third".to_owned(),
+                executable_paths: vec![r"C:\Apps\B.exe".to_owned()],
+            },
+        ],
+        ..DockSettings::default()
+    };
+    settings.normalize_app_groups();
+    assert_eq!(settings.app_groups.len(), 2, "memberless group must drop");
+    assert_eq!(
+        settings.app_groups[0].executable_paths,
+        [r"C:\Apps\a.exe", r"C:\Apps\b.exe"]
+    );
+    assert_eq!(settings.app_groups[1].id, "second");
+    assert_eq!(settings.app_groups[1].executable_paths, [r"C:\Apps\c.exe"]);
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+}
+
+#[test]
+fn validate_flags_blank_group_members_and_memberless_groups() {
+    let mut settings = DockSettings::default();
+    settings.app_groups.push(DockAppGroup {
+        id: "tools".to_owned(),
+        name: "Tools".to_owned(),
+        executable_paths: vec![" ".to_owned()],
+    });
+    assert_eq!(settings.validate(), ["AppGroupsInvalid"]);
+    settings.app_groups[0].executable_paths.clear();
+    assert_eq!(settings.validate(), ["AppGroupsInvalid"]);
+    // A single real member is a valid group.
+    settings.app_groups[0].executable_paths = vec!["C:\\Apps\\a.exe".to_owned()];
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+}
+
+#[test]
 fn invalid_settings_recovery_is_distinct_from_corrupt_json() {
     let (dir, path) = temp_settings("invalid-kind");
     // Parses as JSON, but fails the validate() contract (duplicate pin entries).
@@ -1449,5 +1936,63 @@ fn invalid_settings_recovery_is_distinct_from_corrupt_json() {
         loaded.unreadable,
         Some(opentaskbar_core::settings::UnreadableSettings::Invalid)
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_enum_values_from_newer_builds_load_as_defaults() {
+    // Forward compatibility: a value this build does not know must degrade
+    // to the enum's default behaviour, not reject the whole file.
+    let (dir, path) = temp_settings("unknown-enum");
+    let mut value = serde_json::to_value(DockSettings::default()).unwrap();
+    value["DockWidthMode"] = serde_json::json!("Diagonal");
+    value["Position"] = serde_json::json!("SomewhereNew");
+    value["Theme"] = serde_json::json!("Ultraviolet");
+    fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let loaded = load_from(&path);
+    assert_eq!(loaded.dock_width_mode, DockWidthMode::Unknown);
+    assert_eq!(loaded.position, DockPosition::Unknown);
+    assert_eq!(loaded.theme, AppTheme::Unknown);
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+    // Unknown behaves as the default downstream (Auto width).
+    assert_eq!(
+        effective_width(&loaded, 1920.0),
+        effective_width(&DockSettings::default(), 1920.0)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_hotkey_and_animation_effect_values_load_as_defaults() {
+    // F-3: hotkey choices and animation effects written by a newer build must
+    // degrade to their defaults instead of rejecting the whole settings file.
+    let (dir, path) = temp_settings("unknown-hotkey-effect-enum");
+    let mut value = serde_json::to_value(DockSettings::default()).unwrap();
+    value["LauncherHotkey"] = serde_json::json!("WinAltSpace");
+    value["DockHotkey"] = serde_json::json!("HyperSpace");
+    value["Profiles"] = serde_json::json!([{
+        "Name": "P",
+        "LauncherHotkey": "NewCombo",
+        "DockHotkey": "OtherNewCombo"
+    }]);
+    value["IconAnimations"]["Launch"]["Effect"] = serde_json::json!("Wiggle");
+    value["IconAnimations"]["Appear"]["Effect"] = serde_json::json!("Teleport");
+    value["IconAnimations"]["Vanish"]["Effect"] = serde_json::json!("Dissolve");
+    fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+    let loaded = load_from(&path);
+    assert_eq!(loaded.launcher_hotkey, HotkeyChoice::Unknown);
+    assert_eq!(loaded.dock_hotkey, HotkeyChoice::Unknown);
+    assert_eq!(
+        loaded.profiles[0].launcher_hotkey,
+        Some(HotkeyChoice::Unknown)
+    );
+    assert_eq!(loaded.profiles[0].dock_hotkey, Some(HotkeyChoice::Unknown));
+    assert_eq!(loaded.icon_animations.launch.effect, IconEffect::Unknown);
+    assert_eq!(loaded.icon_animations.appear.effect, AppearEffect::Unknown);
+    assert_eq!(loaded.icon_animations.vanish.effect, VanishEffect::Unknown);
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+    // Unknown behaves as the default downstream (no hotkey binding, like Disabled).
+    assert!(opentaskbar_core::hotkey::HotkeyBinding::from_choice(HotkeyChoice::Unknown).is_none());
     let _ = fs::remove_dir_all(&dir);
 }

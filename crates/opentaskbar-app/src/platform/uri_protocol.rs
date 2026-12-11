@@ -406,7 +406,10 @@ mod tests {
     fn store_build_stubs_disable_hkcu_writes() {
         #[cfg(feature = "store")]
         {
-            assert!(!is_supported());
+            // Supported via the manifest protocol extension; registration
+            // is active exactly while running packaged (a cargo test
+            // binary never is). HKCU writes stay disabled in this channel.
+            assert!(is_supported());
             assert!(!is_registered());
             assert_eq!(register(), Err("UriProtocolStoreManaged"));
             assert_eq!(unregister(), Err("UriProtocolStoreManaged"));

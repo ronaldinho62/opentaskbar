@@ -11,8 +11,7 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        // Only the 8 legacy material presets are handled here; the gallery's 15 shell
-        // presets apply through `crate::design::shell_style::apply_shell_preset`.
+        // Only the 8 legacy material presets are handled here.
         if !matches!(
             preset_id,
             "liquid_glass"
@@ -26,9 +25,9 @@ impl SettingsView {
         ) {
             return;
         }
-        // A gallery preset owns the shell geometry, border and brush overrides: when one was
-        // active, drop its leftovers first so the legacy arms below render exactly as before
-        // the gallery existed. A never-preset-driven setup keeps its hand-tuned values.
+        // An older settings file may still carry a shell-preset label: drop its leftovers
+        // first so the legacy arms below render exactly as before. A never-preset-driven
+        // setup keeps its hand-tuned values.
         if self.settings.active_shell_preset.take().is_some() {
             self.settings.dock_corner_radius = None;
             self.settings.dock_border_thickness = 1.0;
@@ -183,7 +182,7 @@ impl SettingsView {
             // Unreachable: the `matches!` guard above already rejected every other id.
             _ => {}
         }
-        // Every legacy preset restores the pre-gallery shell vocabulary, so switching from
+        // Every legacy preset restores the classic shell vocabulary, so switching from
         // e.g. `SplitIslands` back to `liquid_glass` cleanly restores the classic look.
         self.settings.dock_shell_style = DockShellStyle::FloatingPill;
         self.settings.dock_corner_style = DockCornerStyle::Theme;
@@ -193,6 +192,6 @@ impl SettingsView {
         self.settings.glass_noise = 0.0;
         self.settings.active_shell_preset = None;
         crate::design::shell_style::forget_user_look(&mut self.settings);
-        self.apply_theme_change(Some(window), false, cx);
+        self.apply_theme_change(Some(window), cx);
     }
 }

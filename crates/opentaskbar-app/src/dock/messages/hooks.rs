@@ -34,6 +34,42 @@ fn redraw_ends_flash_phase(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now
     now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
 }
 
+fn window_attention_slot_index(slots: &[DockSlot], hwnd: usize, root: usize) -> Option<usize> {
+    slots.iter().position(|slot| {
+        slot.windows
+            .iter()
+            .any(|window| window.hwnd == hwnd || (root != 0 && window.hwnd == root))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn attention_is_bound_to_tracked_windows() {
+    let pin = PinnedApp {
+        name: "Tray".into(),
+        launch_path: "C:/Apps/Tray.exe".into(),
+        target_exe: Some("C:/Apps/Tray.exe".into()),
+        aumid: None,
+        icon_source: "C:/Apps/Tray.exe".into(),
+    };
+    let settings = DockSettings::default();
+    let empty = build_slots_for(std::slice::from_ref(&pin), &[], &[], &settings);
+    assert_eq!(empty.len(), 1);
+    assert_eq!(window_attention_slot_index(&empty, 123, 123), None);
+    let running = RunningWindow {
+        hwnd: 456,
+        pid: 100,
+        title: "Tray".into(),
+        exe_path: pin.launch_path.clone(),
+        aumid: String::new(),
+        is_foreground: false,
+    };
+    let slots = build_slots_for(&[pin], &[running], &[], &settings);
+    assert_eq!(window_attention_slot_index(&slots, 123, 123), None);
+    assert_eq!(window_attention_slot_index(&slots, 456, 456), Some(0));
+    assert_eq!(window_attention_slot_index(&slots, 789, 456), Some(0));
+}
+
 /// Foreground transitions are one of the points where Explorer can move a
 /// topmost dock behind another topmost window. Reassert the dock's normal band
 /// after ordinary app activation, while preserving launcher yield, hidden and
@@ -134,7 +170,7 @@ impl DockState {
                 if unsafe { GetForegroundWindow() } as usize == target_hwnd {
                     return;
                 }
-                let Some(idx) = self.find_slot_index_for_hwnd(target_hwnd) else {
+                let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
                     return;
                 };
                 let animate = self.animations_effective();
@@ -252,6 +288,24 @@ impl DockState {
         }
     }
 
+    /// A pinned shortcut can outlive all of its windows. Window attention
+    /// belongs to a tracked window (or an owned popup of one), not to that
+    /// shortcut's executable.
+    fn find_window_attention_slot(&self, hwnd: usize) -> Option<usize> {
+        // SAFETY: IsWindowVisible validates the candidate HWND.
+        if hwnd == 0 || unsafe { IsWindowVisible(hwnd as HWND) } == 0 {
+            return None;
+        }
+        // SAFETY: the candidate window was checked above.
+        let root = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(
+                hwnd as HWND,
+                windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOTOWNER,
+            )
+        } as usize;
+        window_attention_slot_index(&self.slots, hwnd, root)
+    }
+
     /// Windows flashes a button by alternating `HSHELL_FLASH` (lit) and `HSHELL_REDRAW`
     /// (unlit) and ends on a lit flash. Without animations there is no hop, so the amber
     /// highlight follows those phases and blinks in step with the app; a redraw that does
@@ -264,7 +318,7 @@ impl DockState {
             return;
         }
         let Some(slot) = self
-            .find_slot_index_for_hwnd(hwnd)
+            .find_window_attention_slot(hwnd)
             .and_then(|idx| self.slots.get_mut(idx))
         else {
             return;
@@ -287,10 +341,12 @@ impl DockState {
         hwnd: usize,
         count: u32,
     ) {
-        let idx = (hwnd != 0)
-            .then(|| self.find_slot_index_for_hwnd(hwnd))
-            .flatten()
-            .or_else(|| self.find_slot_index_for_path(launch_path));
+        let idx = if hwnd != 0 {
+            self.find_window_attention_slot(hwnd)
+        } else {
+            self.find_slot_index_for_path(launch_path)
+                .filter(|&idx| !self.slots[idx].windows.is_empty())
+        };
         let mut updated = false;
         if let Some(idx) = idx
             && let Some(slot) = self.slots.get_mut(idx)
@@ -476,6 +532,32 @@ impl DockState {
             }
         };
         update_background_pin(&mut next, path, pinned);
+        self.save_pin_change(&next);
+    }
+
+    pub(crate) fn reorder_background_pin(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        let mut next = match settings::try_load_from(&settings::settings_path()) {
+            Ok(next) => next,
+            Err(error) => {
+                opentaskbar_core::log::error(format!(
+                    "Could not read settings for tray reorder: {error}"
+                ));
+                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                return;
+            }
+        };
+        let pins = &mut next.user_pinned_background_apps;
+        let (Some(from), Some(to)) = (
+            pins.iter().position(|pin| pin == from),
+            pins.iter().position(|pin| pin == to),
+        ) else {
+            return;
+        };
+        let moved = pins.remove(from);
+        pins.insert(to, moved);
         self.save_pin_change(&next);
     }
 

@@ -1447,6 +1447,86 @@ pub(crate) fn search_monitor_action(
     (!positions_near((rect.0, rect.1), target)).then_some(target)
 }
 
+/// Last successfully anchored Search window, for synchronous
+/// pre-positioning on the next open. SearchHost's window persists
+/// cloaked between opens (like the Start canvas), so it can be moved
+/// while still hidden — the same lever as `apply_cached_start_canvas`.
+#[derive(Clone, Copy)]
+struct CachedSearchWindow {
+    hwnd: usize,
+    pid: u32,
+    work: Anchor,
+    dpi: u32,
+}
+
+static CACHED_SEARCH_WINDOW: Mutex<Option<CachedSearchWindow>> = Mutex::new(None);
+
+fn remember_search_window(hwnd: usize, work: Anchor) {
+    let Some(rect) = window_rect(hwnd) else {
+        return;
+    };
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width < 100 || height < 100 {
+        return;
+    }
+    if let Ok(mut slot) = CACHED_SEARCH_WINDOW.lock() {
+        *slot = Some(CachedSearchWindow {
+            hwnd,
+            pid: window_pid(hwnd),
+            work,
+            dpi: dpi_for(hwnd),
+        });
+    }
+}
+
+/// Moves the cached Search window to its anchored position synchronously,
+/// on the caller's thread. Call sites mirror the Start paths: the dock's
+/// Search-button press (before `open_search_with_owner`, while the window
+/// is still cloaked) and the shell-flyout-opened handler (before queueing
+/// the worker, for Win+S opens). The cached size can be stale when Search
+/// content changed height since the last open; the queued worker's
+/// stability pass recomputes from the live rect and corrects. Honors the
+/// same master switch as the worker path.
+pub fn apply_cached_search_window(anchor: Anchor) -> bool {
+    if !is_enabled() || !anchor.is_valid() {
+        return false;
+    }
+    let work = work_area(anchor);
+    let Some(entry) = CACHED_SEARCH_WINDOW.lock().ok().and_then(|slot| *slot) else {
+        return false;
+    };
+    if entry.work != work || window_pid(entry.hwnd) != entry.pid {
+        return false;
+    }
+    // Cloaked windows fail the visible-liveness check but still report a
+    // rect; require a panel-sized one so a destroyed/resized host reads as
+    // a cache miss instead of moving a recycled handle.
+    let Some(rect) = window_rect(entry.hwnd) else {
+        return false;
+    };
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if !search_rect_is_panel(width, height, work.width()) {
+        return false;
+    }
+    let dpi = dpi_for(entry.hwnd);
+    if dpi != entry.dpi {
+        return false;
+    }
+    let configured_edge = load_from(&settings_path()).edge;
+    let edge = consistent_edge(configured_edge, anchor, work, dpi);
+    let target = compute_search_target(anchor, width, height, work, edge, dpi);
+    if !apply_position(entry.hwnd, target.0, target.1) {
+        return false;
+    }
+    log::info(format!(
+        "SearchAnchor pre-positioned hwnd={:#x} x={} y={}.",
+        entry.hwnd, target.0, target.1
+    ));
+    true
+}
+
 /// `RepositionSearchAsync` parity: bounded discovery, journal the original
 /// rect, re-assert across settle frames. Search uses its own generation, so it
 /// never cancels a Start worker running at the same time.
@@ -1550,6 +1630,7 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
                 ("y", target.1.to_string()),
             ],
         );
+        remember_search_window(hwnd, work);
         monitor_search_while_open(hwnd, anchor, edge, token, writer_token);
         return;
     }

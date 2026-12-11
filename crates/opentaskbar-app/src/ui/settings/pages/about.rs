@@ -10,19 +10,22 @@ impl SettingsView {
                 t,
                 loc::t("Application"),
                 vec![
-                    self.target_row(
-                        "Version",
+                    self.setting_row(
+                        Some("Version"),
                         t,
                         Some("\u{E946}"),
                         loc::t("Version"),
+                        None,
                         badge_primary(t, update::DISPLAY_VERSION),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("GitHubRepository"),
                         t,
                         Some("\u{E1D2}"),
                         loc::t("GitHubRepository"),
-                        loc::t("SettingDescGitHubRepository"),
+                        Some(loc::t("SettingDescGitHubRepository").into()),
                         button(
                             "btn-github",
                             t,
@@ -32,13 +35,14 @@ impl SettingsView {
                                 pins::launch("https://github.com/alztrk/opentaskbar".to_owned());
                             },
                         ),
-                    )
-                    .into_any_element(),
-                    self.target_row(
-                        "PrivacyPolicy",
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("PrivacyPolicy"),
                         t,
                         Some("\u{E72E}"),
                         loc::t("PrivacyPolicy"),
+                        None,
                         button(
                             "btn-privacy-policy",
                             t,
@@ -51,6 +55,7 @@ impl SettingsView {
                                 );
                             },
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 ],
@@ -60,11 +65,12 @@ impl SettingsView {
                 t,
                 loc::t("Diagnostics"),
                 vec![
-                    self.target_row(
-                        "DataFolder",
+                    self.setting_row(
+                        Some("DataFolder"),
                         t,
                         Some("\u{E8B7}"),
                         loc::t("DataFolder"),
+                        None,
                         button(
                             "btn-open-data",
                             t,
@@ -72,13 +78,15 @@ impl SettingsView {
                             ButtonVariant::Secondary,
                             move |_, _, _| pins::launch(data_dir.clone()),
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    self.target_row(
-                        "OpenLogFile",
+                    self.setting_row(
+                        Some("OpenLogFile"),
                         t,
                         Some("\u{E9F5}"),
                         loc::t("OpenLogFile"),
+                        None,
                         button(
                             "btn-open-log",
                             t,
@@ -86,13 +94,15 @@ impl SettingsView {
                             ButtonVariant::Secondary,
                             move |_, _, _| pins::launch(log_file.clone()),
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    self.target_row(
-                        "WindowsTaskbar",
+                    self.setting_row(
+                        Some("WindowsTaskbar"),
                         t,
                         Some("\u{E777}"),
                         loc::t("WindowsTaskbar"),
+                        None,
                         button(
                             "btn-restore-tb",
                             t,
@@ -100,6 +110,7 @@ impl SettingsView {
                             ButtonVariant::Warning,
                             |_, _, _| opentaskbar_shell::taskbar::restore_from_journal(),
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 ],

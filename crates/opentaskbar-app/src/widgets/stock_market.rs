@@ -86,7 +86,7 @@ fn apply_snapshot(
     display.price = Some(format_price(snapshot.smart_mid));
     display.last_trade = snapshot.last_trade.map(format_price);
     display.previous_close = snapshot.previous_close.map(format_price);
-    display.change = snapshot.smart_mid_change_percent.map(format_percent);
+    display.change = snapshot.smart_mid_change_percent.map(format_stock_percent);
     display.change_positive = snapshot
         .smart_mid_change_percent
         .is_some_and(|change| change >= 0.0);
@@ -118,14 +118,20 @@ fn status_key(status: StockMarketStatus) -> &'static str {
     }
 }
 
-fn format_price(value: f64) -> String {
+pub(crate) fn island_stock_list_enabled(settings: &DockSettings) -> bool {
+    ["markets", "stockmarket"]
+        .into_iter()
+        .any(|id| super::island_quotes::island_quote_enabled(settings, id))
+}
+
+pub(crate) fn format_price(value: f64) -> String {
     if !value.is_finite() || value <= 0.0 {
         return "—".to_owned();
     }
     format!("${}", format_number(value, 2, true))
 }
 
-fn format_percent(value: f64) -> String {
+pub(crate) fn format_stock_percent(value: f64) -> String {
     if !value.is_finite() {
         return "—".to_owned();
     }

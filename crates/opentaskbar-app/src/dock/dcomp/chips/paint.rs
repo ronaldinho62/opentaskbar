@@ -23,9 +23,96 @@ use windows::Win32::Graphics::Direct2D::{
 
 /// Crescent ink of the clock chip on a kandil.
 const KANDIL_GOLD: Rgb = (0xf6, 0xc8, 0x5f);
+/// Native Direct2D vector path for Developer & Analytics Dynamic Island marks.
+pub(crate) fn island_dev_icon_path(icon: crate::widgets::IslandDevIcon) -> &'static str {
+    use crate::widgets::IslandDevIcon as Icon;
+    match icon {
+        Icon::GitHub => design::brand_paths::brand_path_data("dev_github_notifications")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::PullRequest => design::brand_paths::GITHUB_PR_PATH,
+        Icon::Issue => design::brand_paths::GITHUB_ISSUE_PATH,
+        Icon::Star => design::brand_paths::GITHUB_STAR_PATH,
+        Icon::GitBranch => design::brand_paths::GIT_BRANCH_PATH,
+        Icon::Linear => design::brand_paths::brand_path_data("dev_linear")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::Supabase => design::brand_paths::brand_path_data("dev_supabase")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::Resend => design::brand_paths::brand_path_data("dev_resend")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::LeetCode => design::brand_paths::brand_path_data("dev_leetcode")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::Plausible => design::brand_paths::brand_path_data("dev_plausible")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::DataFast => design::brand_paths::brand_path_data("dev_datafast")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+        Icon::Dub => design::brand_paths::brand_path_data("dev_dub")
+            .unwrap_or(design::brand_paths::GITHUB_PR_PATH),
+    }
+}
 
 const VERTICAL_WIDGET_ICON_CENTER_X_OFFSET_DIPS: f32 = -1.0;
 const VERTICAL_WIDGET_ICON_CENTER_Y_DIPS: f32 = 16.0;
+
+struct IslandQuotePill<'a> {
+    ticker: &'a str,
+    value: &'a str,
+    delta: Option<&'a str>,
+    icon: Option<&'a WidgetIcon>,
+    color: Option<Rgb>,
+    stale: bool,
+}
+
+fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
+    use design::brand_paths::{crypto_brand_color, stock_brand_color};
+    match spec {
+        WidgetChipSpec::Crypto {
+            icon,
+            symbol,
+            price,
+            change,
+            stale,
+            status,
+            ..
+        }
+        | WidgetChipSpec::StockMarket {
+            icon,
+            symbol,
+            price,
+            change,
+            stale,
+            status,
+            ..
+        } => Some(IslandQuotePill {
+            ticker: symbol,
+            value: price.as_deref().unwrap_or(status),
+            delta: change.as_deref(),
+            icon: Some(icon),
+            color: if matches!(spec, WidgetChipSpec::Crypto { .. }) {
+                crypto_brand_color(symbol)
+            } else if symbol == "AAPL" {
+                None
+            } else {
+                stock_brand_color(symbol)
+            },
+            stale: *stale,
+        }),
+        WidgetChipSpec::Currency {
+            pair,
+            rate,
+            stale,
+            status,
+            ..
+        } => Some(IslandQuotePill {
+            ticker: pair,
+            value: rate.as_deref().unwrap_or(status),
+            delta: None,
+            icon: None,
+            color: None,
+            stale: *stale,
+        }),
+        _ => None,
+    }
+}
 
 fn vertical_primary_font_size(id: &str) -> f32 {
     if id == "crypto" { 9.0 } else { 12.0 }
@@ -279,13 +366,10 @@ fn vertical_widget_summary(
             position_text,
             duration_text,
             progress,
-            time_left,
         } => (
             title.clone(),
             if !artist.trim().is_empty() {
                 artist.clone()
-            } else if let Some(remaining) = time_left {
-                remaining.clone()
             } else if !position_text.is_empty() {
                 format!("{position_text} / {duration_text}")
             } else {
@@ -310,18 +394,17 @@ fn vertical_widget_summary(
         WidgetChipSpec::AiDual { .. }
         | WidgetChipSpec::AiOpenCode { .. }
         | WidgetChipSpec::AiCopilot { .. }
-        | WidgetChipSpec::AiBalance { .. } => crate::dock::compact_ai_summary(spec).map_or_else(
-            || {
-                spec.details_lines().first().map_or_else(
-                    || (unavailable(), String::new(), None),
-                    |(label, value)| (value.clone(), label.clone(), None),
-                )
-            },
-            |(label, value)| (value, label, None),
+        | WidgetChipSpec::AiBalance { .. } => spec.details_lines().first().map_or_else(
+            || (unavailable(), String::new(), None),
+            |(label, value)| (value.clone(), label.clone(), None),
         ),
         WidgetChipSpec::Simple { top, bottom, .. } => (top.clone(), bottom.clone(), None),
         WidgetChipSpec::Keyboard { code } => (code.clone(), String::new(), None),
         WidgetChipSpec::Icon { .. } => (String::new(), String::new(), None),
+        WidgetChipSpec::IslandProductivity(chip) => {
+            let (primary, secondary) = chip.summary();
+            (primary, secondary, None)
+        }
         WidgetChipSpec::Custom {
             label,
             value,
@@ -342,6 +425,18 @@ fn vertical_widget_summary(
         WidgetChipSpec::Social {
             label, value_text, ..
         } => (value_text.clone(), label.clone(), None),
+        WidgetChipSpec::SocialFollowers {
+            handle,
+            primary_count,
+            secondary_count,
+            ..
+        } => {
+            let value = match secondary_count {
+                Some(sec) => format!("{sec} · {primary_count}"),
+                None => primary_count.clone(),
+            };
+            (value, handle.clone(), None)
+        }
         WidgetChipSpec::Awake {
             label, remaining, ..
         } => match remaining {
@@ -356,6 +451,9 @@ fn vertical_widget_summary(
             || (unavailable(), String::new(), None),
             |(label, value)| (value.clone(), label.clone(), None),
         ),
+        WidgetChipSpec::IslandDevPill {
+            primary, secondary, ..
+        } => (primary.clone(), secondary.clone().unwrap_or_default(), None),
         WidgetChipSpec::Markets {
             available,
             symbol,
@@ -388,6 +486,7 @@ fn vertical_widget_summary(
             channel_count,
             primary_viewers,
             primary_followers,
+            ..
         } => (
             crate::widgets::kick_chip_label(
                 *configured,
@@ -457,7 +556,12 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
 
 impl DcompEngine {
     /// The same tabular DirectWrite metrics are used for chip sizing and drawing.
-    fn measure_chip_text(&self, text: &str, fmt: &IDWriteTextFormat, height: f32) -> f32 {
+    pub(crate) fn measure_chip_text(
+        &self,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        height: f32,
+    ) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
@@ -536,6 +640,16 @@ impl DcompEngine {
                 .ok()?;
             Some(self.measure_chip_text(text, &fmt, 38.0))
         };
+        if let Some(pill) = quote_pill(spec) {
+            let delta_width = pill
+                .delta
+                .map_or(Some(0.0), |d| measure(d, 11.0, true).map(|w| w + 12.0))?;
+            return Some(
+                52.0 + measure(pill.ticker, 13.0, true)?
+                    + measure(pill.value, 12.0, true)?
+                    + delta_width,
+            );
+        }
         match spec {
             WidgetChipSpec::Clock {
                 layout,
@@ -778,37 +892,6 @@ impl DcompEngine {
             border_rgb,
             border_width_dips,
             chrome,
-            None,
-        )
-    }
-
-    /// An AI usage chip part way between its summary and its full layout.
-    /// `width_dips` is the current card width.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_collapsible_chip_surface(
-        &self,
-        spec: &WidgetChipSpec,
-        width_dips: f32,
-        height_dips: f32,
-        dpi: f32,
-        is_dark: bool,
-        interaction: WidgetInteraction,
-        border_rgb: Option<Rgb>,
-        border_width_dips: f32,
-        chrome: ChipChrome,
-        collapse: ChipCollapse<'_>,
-    ) -> Result<IDCompositionSurface> {
-        self.paint_widget_chip_surface(
-            spec,
-            width_dips,
-            height_dips,
-            dpi,
-            is_dark,
-            interaction,
-            border_rgb,
-            border_width_dips,
-            chrome,
-            Some(collapse),
         )
     }
 
@@ -824,7 +907,6 @@ impl DcompEngine {
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
         chrome: ChipChrome,
-        collapse: Option<ChipCollapse<'_>>,
     ) -> Result<IDCompositionSurface> {
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
@@ -1287,57 +1369,6 @@ impl DcompEngine {
                 }
                 Ok(())
             };
-            // Runs `draw` clipped to `left..right` at `opacity`.
-            let in_layer = |left: f32,
-                            right: f32,
-                            opacity: f32,
-                            draw: &dyn Fn() -> Result<()>|
-             -> Result<()> {
-                if opacity <= 0.0 || right <= left {
-                    return Ok(());
-                }
-                let layer = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: rect(left, 0.0, right, height_dips),
-                    geometricMask: std::mem::ManuallyDrop::new(None),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: opacity.min(1.0),
-                    opacityBrush: std::mem::ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                };
-                dc.PushLayer(&layer, None);
-                let drawn = draw();
-                dc.PopLayer();
-                drawn
-            };
-
-            // A collapsed media chip is its card and artwork; the sound wave is
-            // made of compositor nodes and the rest of the chip is not drawn.
-            let media_summary = collapse.is_some() && matches!(spec, WidgetChipSpec::Media { .. });
-            if let Some(collapse) = collapse.filter(|_| !media_summary) {
-                draw_card(border_rgb)?;
-                let full = || draw_ai_body(collapse.full_width_dips);
-                let summary = || -> Result<()> {
-                    let tx = 39.0;
-                    let right = width_dips - 6.0;
-                    if collapse.caption.is_empty() {
-                        draw_text(collapse.value, &fmt_12_b_l, rect(tx, 0.0, right, height_dips), &p_brush);
-                    } else {
-                        let mid = height_dips * 0.49;
-                        draw_text(collapse.caption, &fmt_10_b_l, rect(tx, (mid - 13.0).max(2.0), right, mid), &s_brush);
-                        draw_text(collapse.value, &fmt_12_b_l, rect(tx, mid - 0.5, right, (mid + 14.0).min(height_dips - 2.0)), &p_brush);
-                    }
-                    Ok(())
-                };
-                // Logo and divider sit at the same place in both states.
-                let text_left = 33.0_f32;
-                in_layer(0.0, text_left.min(width_dips), 1.0, &full)?;
-                // The summary is gone by half way; the full rows fade in behind it.
-                in_layer(text_left, width_dips - 2.0, (collapse.progress - 0.25) / 0.75, &full)?;
-                in_layer(text_left, width_dips, 1.0 - collapse.progress * 2.0, &summary)?;
-                return Ok(());
-            }
-
             if has_sky_chrome && chrome != ChipChrome::Bare {
                 draw_card(border_rgb)?;
                 let radius = match chrome {
@@ -1416,6 +1447,10 @@ impl DcompEngine {
                 }
             };
             match spec {
+                WidgetChipSpec::IslandProductivity(chip) => {
+                    draw_card(border_rgb)?;
+                    self.draw_productivity_chip(dc, chip, width_dips, height_dips, is_dark)?;
+                }
                 WidgetChipSpec::WorldClock {
                     code,
                     time,
@@ -2912,7 +2947,6 @@ impl DcompEngine {
                     position_text,
                     duration_text,
                     progress,
-                    time_left,
                 } => {
                     let hint = crate::widgets::chip_media_hint();
                     let is_bare = chrome == ChipChrome::Bare;
@@ -2950,7 +2984,6 @@ impl DcompEngine {
                         }
                     }
                     let has_timeline_row = !is_bare
-                        && time_left.is_none()
                         && hint.has_media
                         && (hint.timeline_status.is_ready() || hint.timeline_status.is_live());
                     let bottom_reserve = if has_timeline_row { 14.0_f32 } else { 0.0_f32 };
@@ -3043,9 +3076,6 @@ impl DcompEngine {
                         )?;
                     }
 
-                    if media_summary {
-                        return Ok(());
-                    }
 
                     let info_l = 7.0 + art_sz + 8.0;
                     let bh = 26.0_f32.min(height_dips - 8.0).max(20.0);
@@ -3085,15 +3115,7 @@ impl DcompEngine {
                     } else {
                         let controls_l =
                             (width_dips - if is_bare { 98.0 } else { 88.0 }).max(info_l + 24.0);
-                        // The time left sits between the title and the controls.
-                        let time_left_w = time_left
-                            .as_deref()
-                            .map_or(0.0, |text| measure_text_w(text, &fmt_11_b_l));
-                        let text_r = if time_left_w > 0.0 {
-                            controls_l - 12.0 - time_left_w
-                        } else {
-                            controls_l - 6.0
-                        };
+                        let text_r = controls_l - 6.0;
                         let mid = top_band_h * 0.50;
                         let show_artist = top_band_h >= 28.0 && !artist.is_empty();
                         let title_bottom = if show_artist { mid + 2.0 } else { top_band_h };
@@ -3112,17 +3134,6 @@ impl DcompEngine {
                                 &s_brush,
                             );
                         }
-                        if let Some(text) = time_left.as_deref()
-                            && time_left_w > 0.0
-                        {
-                            draw_text(
-                                text,
-                                &fmt_11_b_l,
-                                rect(controls_l - 6.0 - time_left_w, 0.0, controls_l - 4.0, top_band_h),
-                                &s_brush,
-                            );
-                        }
-
                         if has_timeline_row && hint.timeline_status.is_ready() {
                             let raw_elapsed = measure_text_w(position_text, &fmt_9_l);
                             let raw_duration = measure_text_w(duration_text, &fmt_9_l);
@@ -4129,9 +4140,26 @@ impl DcompEngine {
                     }
                 }
         WidgetChipSpec::Twitch {
+            live: Some(pill), ..
+        } if chrome == ChipChrome::Bare => {
+            // Bare chips narrower than 180 DIPs already drew their hover pill above.
+            if width_dips >= 180.0 {
+                draw_card(None)?;
+            }
+            self.paint_live_channel_pill(
+                dc,
+                crate::widgets::LivePlatform::Twitch,
+                pill,
+                width_dips,
+                height_dips,
+                is_dark,
+            )?;
+        }
+        WidgetChipSpec::Twitch {
             live_count,
             configured,
             label,
+            ..
         } => {
             let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
             let ink_brush =
@@ -4162,11 +4190,27 @@ impl DcompEngine {
             );
         }
                 WidgetChipSpec::Kick {
+                    live: Some(pill), ..
+                } if chrome == ChipChrome::Bare => {
+                    if width_dips >= 180.0 {
+                        draw_card(None)?;
+                    }
+                    self.paint_live_channel_pill(
+                        dc,
+                        crate::widgets::LivePlatform::Kick,
+                        pill,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                    )?;
+                }
+                WidgetChipSpec::Kick {
                     live_count,
                     configured,
                     channel_count,
                     primary_viewers,
                     primary_followers,
+                    ..
                 } => {
                     let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
                     let ink_brush =
@@ -4309,6 +4353,23 @@ impl DcompEngine {
                     }
                 }
                 WidgetChipSpec::Social {
+                    label,
+                    brand_color,
+                    playback: Some(playback),
+                    ..
+                } if chrome == ChipChrome::Bare => {
+                    draw_card(border_rgb)?;
+                    self.paint_video_playback_pill(
+                        dc,
+                        label,
+                        playback,
+                        *brand_color,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                    )?;
+                }
+                WidgetChipSpec::Social {
                     widget_id,
                     brand_color,
                     label,
@@ -4341,6 +4402,50 @@ impl DcompEngine {
                     } else {
                         draw_text(
                             value_text,
+                            &fmt_13_b_l,
+                            rect(31.0, 0.0, width_dips - 8.0, height_dips),
+                            &p_brush,
+                        );
+                    }
+                }
+                WidgetChipSpec::SocialFollowers {
+                    widget_id,
+                    brand_color,
+                    handle,
+                    primary_count,
+                    secondary_count,
+                    ..
+                } => {
+                    draw_card(border_rgb)?;
+                    draw_brand(widget_id, rect(10.0, cy - 8.0, 26.0, cy + 8.0), *brand_color)?;
+                    let value_display = match secondary_count {
+                        Some(sec) => format!("{sec}  |  {primary_count}"),
+                        None => primary_count.clone(),
+                    };
+                    if width_dips >= 96.0 && height_dips >= 30.0 && !handle.is_empty() {
+                        draw_vdiv(32.0, 18.0);
+                        let tx = 39.0;
+                        let mid = height_dips * 0.49;
+                        draw_text(
+                            handle,
+                            &fmt_10_l,
+                            rect(tx, (mid - 13.0).max(2.0), width_dips - 8.0, mid),
+                            &s_brush,
+                        );
+                        draw_text(
+                            &value_display,
+                            &fmt_12_b_l,
+                            rect(
+                                tx,
+                                mid - 0.5,
+                                width_dips - 8.0,
+                                (mid + 14.0).min(height_dips - 3.0),
+                            ),
+                            &p_brush,
+                        );
+                    } else {
+                        draw_text(
+                            &value_display,
                             &fmt_13_b_l,
                             rect(31.0, 0.0, width_dips - 8.0, height_dips),
                             &p_brush,
@@ -4634,6 +4739,161 @@ impl DcompEngine {
                             dc.FillRoundedRectangle(
                                 &rrect(x, y, x + cell, y + cell, cr),
                                 &brushes[level],
+                            );
+                        }
+                    }
+                }
+                WidgetChipSpec::IslandDevPill {
+                    icon,
+                    primary,
+                    secondary,
+                    secondary_positive,
+                    primary_mono: _,
+                    progress,
+                    heatmap_strip,
+                } => {
+                    draw_card(border_rgb)?;
+                    let pad = 10.0_f32;
+                    let right = (width_dips - pad).max(pad + 20.0);
+                    let fmt_sec_r =
+                        self.cached_text_format(design::fonts::scaled_size(11.5), false, 2)?;
+                    if let Some(strip) = heatmap_strip {
+                        // Katkılar compact pill: single-row 2px-gap green heatmap strip + tabular streak.
+                        let text_w = measure_text_w(primary, &fmt_11_b_r).clamp(28.0, 64.0);
+                        let strip_right = (right - text_w - 8.0).max(pad + 20.0);
+                        let avail_w = (strip_right - pad).max(14.0);
+                        let count = strip.len();
+                        let gap = 2.0_f32;
+                        let cell = ((avail_w - gap * (count as f32 - 1.0)) / count as f32)
+                            .clamp(4.0, 9.0);
+                        let cell_y = cy - cell * 0.5;
+                        let palette = design::HeatmapPalette::GitHubGreen;
+                        let mut brushes = Vec::with_capacity(5);
+                        for level in 0..=4u8 {
+                            let (rgb, alpha) = palette.level_rgba(level, is_dark);
+                            brushes.push(dc.CreateSolidColorBrush(
+                                &color_rgba(rgb.0, rgb.1, rgb.2, alpha),
+                                None,
+                            )?);
+                        }
+                        for (i, &raw) in strip.iter().enumerate() {
+                            let x = pad + i as f32 * (cell + gap);
+                            if x + cell > strip_right + 0.5 {
+                                break;
+                            }
+                            let level = usize::from(raw.min(4));
+                            dc.FillRoundedRectangle(
+                                &rrect(x, cell_y, x + cell, cell_y + cell, 2.0),
+                                &brushes[level],
+                            );
+                        }
+                        draw_text(
+                            primary,
+                            &fmt_11_b_r,
+                            rect(strip_right + 4.0, 0.0, right, height_dips),
+                            &p_brush,
+                        );
+                    } else {
+                        // Monochrome 15px vector mark + bold primary + optional thin 2px progress bar + pure secondary.
+                        let mark_sz = 15.0_f32;
+                        let _ = design::brand_paths::draw_path_data_logo(
+                            &self.d2d_factory,
+                            dc,
+                            island_dev_icon_path(*icon),
+                            rect(
+                                pad,
+                                cy - mark_sz * 0.5,
+                                pad + mark_sz,
+                                cy + mark_sz * 0.5,
+                            ),
+                            pal.text_secondary,
+                            0.92,
+                        );
+                        let tx = pad + mark_sz + 8.0;
+                        if let Some(sec) = secondary.as_deref().filter(|s| !s.is_empty()) {
+                            let sec_fmt = if *secondary_positive {
+                                &fmt_11_b_r
+                            } else {
+                                &fmt_sec_r
+                            };
+                            let sec_w = measure_text_w(sec, sec_fmt).clamp(18.0, width_dips * 0.48);
+                            let sec_left = (right - sec_w - 2.0).max(tx + 24.0);
+                            if let Some(ratio) = progress {
+                                let pri_w =
+                                    measure_text_w(primary, &fmt_12_b_l).clamp(24.0, 68.0);
+                                let bar_l = tx + pri_w + 8.0;
+                                let bar_r = sec_left - 8.0;
+                                draw_text(
+                                    primary,
+                                    &fmt_12_b_l,
+                                    rect(tx, 0.0, (bar_l - 4.0).max(tx + 12.0), height_dips),
+                                    &p_brush,
+                                );
+                                if bar_r - bar_l >= 16.0 {
+                                    let bar_y = cy - 1.0;
+                                    let track_brush = dc.CreateSolidColorBrush(
+                                        &color_rgba(pal.hover.0, pal.hover.1, pal.hover.2, 0.9),
+                                        None,
+                                    )?;
+                                    let fill_brush = dc.CreateSolidColorBrush(
+                                        &color_rgba(
+                                            pal.text_secondary.0,
+                                            pal.text_secondary.1,
+                                            pal.text_secondary.2,
+                                            0.9,
+                                        ),
+                                        None,
+                                    )?;
+                                    dc.FillRoundedRectangle(
+                                        &rrect(bar_l, bar_y, bar_r, bar_y + 2.0, 1.0),
+                                        &track_brush,
+                                    );
+                                    let fill_w = (bar_r - bar_l) * ratio.clamp(0.0, 1.0);
+                                    if fill_w > 0.5 {
+                                        dc.FillRoundedRectangle(
+                                            &rrect(bar_l, bar_y, bar_l + fill_w, bar_y + 2.0, 1.0),
+                                            &fill_brush,
+                                        );
+                                    }
+                                }
+                            } else {
+                                draw_text(
+                                    primary,
+                                    &fmt_12_b_l,
+                                    rect(tx, 0.0, (sec_left - 6.0).max(tx + 12.0), height_dips),
+                                    &p_brush,
+                                );
+                            }
+                            if *secondary_positive {
+                                let ok_brush = dc.CreateSolidColorBrush(
+                                    &color_rgba(
+                                        pal.success.0,
+                                        pal.success.1,
+                                        pal.success.2,
+                                        0.96,
+                                    ),
+                                    None,
+                                )?;
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &ok_brush,
+                                );
+                            } else {
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &s_brush,
+                                );
+                            }
+                        } else {
+                            draw_text(
+                                primary,
+                                &fmt_12_b_l,
+                                rect(tx, 0.0, right, height_dips),
+                                &p_brush,
                             );
                         }
                     }
@@ -7084,6 +7344,8 @@ mod vertical_icon_tests {
         assert_eq!(primary, "42.5");
         assert_eq!(secondary, "");
 
+        let pill = quote_pill(&currency).expect("currency pill");
+        assert!(pill.delta.is_none());
         let crypto = WidgetChipSpec::Crypto {
             icon: WidgetIcon::Glyph(0),
             symbol: "BTC".into(),
@@ -7100,6 +7362,8 @@ mod vertical_icon_tests {
         assert_eq!(secondary, "");
         assert_eq!(vertical_primary_font_size("crypto"), 9.0);
 
+        let pill = quote_pill(&crypto).expect("crypto pill");
+        assert!(pill.icon.is_some());
         let stock = WidgetChipSpec::StockMarket {
             icon: WidgetIcon::Glyph(0),
             symbol: "AAPL".into(),

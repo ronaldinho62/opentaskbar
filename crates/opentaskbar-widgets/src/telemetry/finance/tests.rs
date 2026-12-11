@@ -454,3 +454,40 @@ fn opt_in_default_settings_trigger_zero_finance_polls() {
     assert_eq!(parse_finance_goal_usd("0"), None);
     assert_eq!(parse_finance_goal_usd("abc"), None);
 }
+
+#[test]
+fn invalidate_bumps_generation_and_preserves_in_flight() {
+    // Secret rotation mid-fetch: invalidation must clear data and arm the
+    // generation guard WITHOUT clearing in_flight (the running worker owns
+    // it), so no second fetch spawns concurrently and the stale completion
+    // is dropped instead of resurrecting the entry.
+    let provider = FinanceWidget::Stripe;
+    {
+        let mut map = FINANCE_CACHE.lock().unwrap();
+        let entry = map.entry(provider).or_default();
+        entry.generation = 7;
+        entry.in_flight = true;
+        entry.snapshot.loading = true;
+        entry.next_poll_at = Some(std::time::Instant::now());
+        drop(map);
+    }
+    invalidate_finance_cache(provider);
+    let (generation, in_flight, loading, next_poll_at, rate_limit_until) = {
+        let map = FINANCE_CACHE.lock().unwrap();
+        let entry = map.get(&provider).expect("entry kept after invalidate");
+        let snapshot = (
+            entry.generation,
+            entry.in_flight,
+            entry.snapshot.loading,
+            entry.next_poll_at,
+            entry.rate_limit_until,
+        );
+        drop(map);
+        snapshot
+    };
+    assert_eq!(generation, 8);
+    assert!(in_flight, "in-flight worker still owns the flag");
+    assert!(!loading);
+    assert!(next_poll_at.is_none());
+    assert!(rate_limit_until.is_none());
+}

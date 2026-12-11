@@ -78,7 +78,7 @@ impl SettingsView {
             action_bar = action_bar.child(badge(t, self.theme_status.clone(), true));
         }
         gallery_rows.push(
-            self.mark_target("ThemePack", t, action_bar)
+            self.highlight_target("ThemePack", t, action_bar)
                 .into_any_element(),
         );
 
@@ -127,7 +127,6 @@ impl SettingsView {
                 title: loc::t("ThemeWindowsAppearance"),
                 is_built_in: true,
                 swatches: win_default_swatches,
-                preserve_original_icons: true,
             },
             cx,
         ));
@@ -135,7 +134,6 @@ impl SettingsView {
             let swatches = theme_packs::preview_swatches(&pack, effective_theme);
             let is_built_in = theme_packs::is_built_in(&pack.id);
             let title = pack.display_name().to_owned();
-            let preserve_original_icons = pack.manifest.preserve_original_icons;
             theme_cards.push(self.render_theme_card(
                 t,
                 ThemeCardSpec {
@@ -143,7 +141,6 @@ impl SettingsView {
                     title,
                     is_built_in,
                     swatches,
-                    preserve_original_icons,
                 },
                 cx,
             ));
@@ -174,7 +171,7 @@ impl SettingsView {
             self.settings.theme,
             |this, th, win, cx| {
                 this.settings.theme = th;
-                this.apply_theme_change(Some(win), false, cx);
+                this.apply_theme_change(Some(win), cx);
             },
             cx,
         );
@@ -185,28 +182,21 @@ impl SettingsView {
         );
 
         let mut color_mode_rows: Vec<AnyElement> = vec![
-            self.target_row("Theme", t, Some("\u{E790}"), loc::t("Theme"), theme_dd),
-            self.target_row(
-                "ThemeApplicationIcons",
+            self.setting_row(
+                Some("Theme"),
                 t,
-                Some("\u{E91B}"),
-                loc::t("ThemeSectionIcons"),
-                ios_switch(
-                    "sw-theme-app-icons",
-                    t,
-                    self.settings.theme_application_icons,
-                    cx.listener(|this, _, win, cx| {
-                        this.settings.theme_application_icons =
-                            !this.settings.theme_application_icons;
-                        this.apply_theme_change(Some(win), false, cx);
-                    }),
-                ),
+                Some("\u{E790}"),
+                loc::t("Theme"),
+                None,
+                theme_dd,
+                SettingRowLayout::Inline,
             ),
-            self.target_row(
-                "DockCornerRadius",
+            self.setting_row(
+                Some("DockCornerRadius"),
                 t,
                 Some("\u{F158}"),
                 loc::t("DockCornerRadius"),
+                None,
                 div()
                     .flex()
                     .items_center()
@@ -238,6 +228,7 @@ impl SettingsView {
                             }),
                         ))
                     }),
+                SettingRowLayout::Inline,
             ),
         ];
 
@@ -267,7 +258,7 @@ impl SettingsView {
                 if this.settings.dock_shell_style != style {
                     this.settings.dock_shell_style = style;
                     this.settings.active_shell_preset = None;
-                    this.apply_theme_change(Some(win), false, cx);
+                    this.apply_theme_change(Some(win), cx);
                 }
             },
             cx,
@@ -286,7 +277,7 @@ impl SettingsView {
                 if this.settings.dock_corner_style != style {
                     this.settings.dock_corner_style = style;
                     this.settings.active_shell_preset = None;
-                    this.apply_theme_change(Some(win), false, cx);
+                    this.apply_theme_change(Some(win), cx);
                 }
             },
             cx,
@@ -310,7 +301,7 @@ impl SettingsView {
                 if this.settings.icon_container_style != style {
                     this.settings.icon_container_style = style;
                     this.settings.active_shell_preset = None;
-                    this.apply_theme_change(Some(win), false, cx);
+                    this.apply_theme_change(Some(win), cx);
                 }
             },
             cx,
@@ -328,7 +319,7 @@ impl SettingsView {
                 if this.settings.active_indicator_style != style {
                     this.settings.active_indicator_style = style;
                     this.settings.active_shell_preset = None;
-                    this.apply_theme_change(Some(win), false, cx);
+                    this.apply_theme_change(Some(win), cx);
                 }
             },
             cx,
@@ -347,7 +338,7 @@ impl SettingsView {
                 if this.settings.glass_rim_style != style {
                     this.settings.glass_rim_style = style;
                     this.settings.active_shell_preset = None;
-                    this.apply_theme_change(Some(win), false, cx);
+                    this.apply_theme_change(Some(win), cx);
                 }
             },
             cx,
@@ -356,18 +347,24 @@ impl SettingsView {
         let container_pct =
             (self.settings.icon_container_opacity.clamp(0.0, 1.0) * 100.0).round() as i32;
         color_mode_rows.extend([
-            crate::ui::components::setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E7F4}"),
                 loc::t("ShellStyleLabel"),
+                None,
                 shell_style_dd,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            crate::ui::components::setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{F158}"),
                 loc::t("CornerStyleLabel"),
+                None,
                 corner_style_dd,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
             disabled_hint(
@@ -375,10 +372,12 @@ impl SettingsView {
                 t,
                 self.settings.dock_shell_style != DockShellStyle::SplitIslands,
                 loc::t("DisabledReasonSplitIslands"),
-                crate::ui::components::setting_row(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E71E}"),
                     loc::t("IslandGapLabel"),
+                    None,
                     self.setting_slider(
                         "island-gap",
                         t,
@@ -390,21 +389,25 @@ impl SettingsView {
                             if this.settings.island_gap_dips != next {
                                 this.settings.island_gap_dips = next;
                                 this.settings.active_shell_preset = None;
-                                this.apply_theme_change(Some(win), false, cx);
+                                this.apply_theme_change(Some(win), cx);
                             }
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
                 self.disabled_hint_state(),
                 cx,
             )
             .into_any_element(),
-            crate::ui::components::setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E8B0}"),
                 loc::t("IconContainerLabel"),
+                None,
                 icon_container_dd,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
             disabled_hint(
@@ -412,10 +415,12 @@ impl SettingsView {
                 t,
                 self.settings.icon_container_style == IconContainerStyle::None,
                 loc::t("DisabledReasonIconContainerNone"),
-                crate::ui::components::setting_row(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E771}"),
                     loc::t("IconContainerOpacityLabel"),
+                    None,
                     self.setting_slider(
                         "icon-bubble-opacity",
                         t,
@@ -427,28 +432,35 @@ impl SettingsView {
                             if (this.settings.icon_container_opacity - next).abs() > 0.001 {
                                 this.settings.icon_container_opacity = next;
                                 this.settings.active_shell_preset = None;
-                                this.apply_theme_change(Some(win), false, cx);
+                                this.apply_theme_change(Some(win), cx);
                             }
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
                 self.disabled_hint_state(),
                 cx,
             )
             .into_any_element(),
-            crate::ui::components::setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E945}"),
                 loc::t("ActiveIndicatorLabel"),
+                None,
                 indicator_dd,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            crate::ui::components::setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E706}"),
                 loc::t("GlassRimLabel"),
+                None,
                 rim_dd,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         ]);
@@ -466,11 +478,12 @@ impl SettingsView {
             let readability_pct =
                 (self.settings.glass_readability.clamp(0.0, 1.0) * 100.0).round() as i32;
             color_mode_rows.extend([
-                self.target_row(
-                    "GlassBlurLabel",
+                self.setting_row(
+                    Some("GlassBlurLabel"),
                     t,
                     Some("\u{EB42}"),
                     loc::t("GlassBlurLabel"),
+                    None,
                     self.setting_slider(
                         "glass-blur",
                         t,
@@ -487,12 +500,14 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "GlassSaturationLabel",
+                self.setting_row(
+                    Some("GlassSaturationLabel"),
                     t,
                     Some("\u{E771}"),
                     loc::t("GlassSaturationLabel"),
+                    None,
                     self.setting_slider(
                         "glass-sat",
                         t,
@@ -510,12 +525,14 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "GlassEdgeGlowLabel",
+                self.setting_row(
+                    Some("GlassEdgeGlowLabel"),
                     t,
                     Some("\u{E706}"),
                     loc::t("GlassEdgeGlowLabel"),
+                    None,
                     self.setting_slider(
                         "glass-edge",
                         t,
@@ -532,12 +549,14 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "GlassReadabilityLabel",
+                self.setting_row(
+                    Some("GlassReadabilityLabel"),
                     t,
                     Some("\u{E7B3}"),
                     loc::t("GlassReadabilityLabel"),
+                    None,
                     self.setting_slider(
                         "glass-readability",
                         t,
@@ -554,27 +573,36 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "GlassPointerLightLabel",
+                self.setting_row(
+                    Some("GlassPointerLightLabel"),
                     t,
                     Some("\u{E8B0}"),
                     loc::t("GlassPointerLightLabel"),
-                    ios_switch(
+                    None,
+                    self.bool_switch(
                         "sw-glass-ptr",
                         t,
-                        self.settings.glass_pointer_light,
-                        cx.listener(|this, _, win, cx| {
-                            this.settings.glass_pointer_light = !this.settings.glass_pointer_light;
-                            this.sync_settings_glass(win);
-                            this.auto_save(cx);
-                        }),
+                        BoolSwitchBinding::Custom {
+                            checked: self.settings.glass_pointer_light,
+                            on_toggle: std::rc::Rc::new(|this, win, cx| {
+                                this.settings.glass_pointer_light =
+                                    !this.settings.glass_pointer_light;
+                                this.sync_settings_glass(win);
+                                this.auto_save(cx);
+                            }),
+                        },
+                        cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                crate::ui::components::setting_row(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{EB42}"),
                     loc::t("GlassNoiseLabel"),
+                    None,
                     self.setting_slider(
                         "glass-noise",
                         t,
@@ -586,11 +614,12 @@ impl SettingsView {
                             if (this.settings.glass_noise - next).abs() > 0.001 {
                                 this.settings.glass_noise = next;
                                 this.settings.active_shell_preset = None;
-                                this.apply_theme_change(Some(win), false, cx);
+                                this.apply_theme_change(Some(win), cx);
                             }
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             ]);
@@ -601,9 +630,10 @@ impl SettingsView {
         // SECTION 4: Consolidated Surfaces & Borders (ZERO duplication!)
         // Preserves ALL search targets: DockBackground, DockOpacity, SurfaceDock/Menu/Widget/Settings,
         // SurfaceOpacityLabel:Dock/Menu/Widget/Settings/Surfaces.
+        // The island surface/opacity/theme/background rows live on the Dynamic Island page.
         // ---------------------------------------------------------------------
         let mut surface_rows: Vec<AnyElement> = vec![
-            self.mark_target(
+            self.highlight_target(
                 "DockBackground",
                 t,
                 div().child(self.surface_row(
@@ -644,197 +674,106 @@ impl SettingsView {
                 self.settings.settings_background,
                 |settings, value| settings.settings_background = value,
             ),
-            self.surface_row(
-                t,
-                cx,
-                "surf-island",
-                "DynamicIslandSurface",
-                loc::t("DynamicIslandTitle"),
-                self.settings.dynamic_island_background,
-                |settings, value| settings.dynamic_island_background = value,
-            ),
-            self.mark_target(
+            self.highlight_target(
                 "DockOpacity",
                 t,
-                div().child(self.surface_opacity_row(
+                div().child(disabled_hint(
+                    SharedString::from("hint-opacity-0"),
                     t,
-                    cx,
-                    "SurfaceOpacityLabel:Dock",
-                    "surf-op-dock",
-                    SurfaceKind::Dock,
-                    format!(
-                        "{} · {}",
-                        loc::t("SurfaceDock"),
-                        loc::t("SurfaceOpacityLabel")
+                    self.settings.dock_background == SurfaceBackground::None,
+                    loc::t("DisabledReasonOpacityNeedsSurface"),
+                    self.surface_opacity_row(
+                        t,
+                        cx,
+                        "SurfaceOpacityLabel:Dock",
+                        "surf-op-dock",
+                        SurfaceKind::Dock,
+                        format!(
+                            "{} · {}",
+                            loc::t("SurfaceDock"),
+                            loc::t("SurfaceOpacityLabel")
+                        ),
+                        self.settings.dock_background,
+                        self.settings.dock_opacity,
                     ),
-                    self.settings.dock_background,
-                    self.settings.dock_opacity,
+                    self.disabled_hint_state(),
+                    cx,
                 )),
             )
             .into_any_element(),
-            self.mark_target(
+            self.highlight_target(
                 "SurfaceOpacityLabel:Surfaces",
                 t,
-                div().child(self.surface_opacity_row(
+                div().child(disabled_hint(
+                    SharedString::from("hint-opacity-1"),
                     t,
-                    cx,
-                    "SurfaceOpacityLabel:Menu",
-                    "surf-op-menu",
-                    SurfaceKind::Menu,
-                    format!(
-                        "{} · {}",
-                        loc::t("SurfaceMenu"),
-                        loc::t("SurfaceOpacityLabel")
+                    self.settings.menu_background == SurfaceBackground::None,
+                    loc::t("DisabledReasonOpacityNeedsSurface"),
+                    self.surface_opacity_row(
+                        t,
+                        cx,
+                        "SurfaceOpacityLabel:Menu",
+                        "surf-op-menu",
+                        SurfaceKind::Menu,
+                        format!(
+                            "{} · {}",
+                            loc::t("SurfaceMenu"),
+                            loc::t("SurfaceOpacityLabel")
+                        ),
+                        self.settings.menu_background,
+                        self.settings.menu_opacity,
                     ),
-                    self.settings.menu_background,
-                    self.settings.menu_opacity,
+                    self.disabled_hint_state(),
+                    cx,
                 )),
             )
             .into_any_element(),
-            self.surface_opacity_row(
+            disabled_hint(
+                SharedString::from("hint-opacity-2"),
                 t,
-                cx,
-                "SurfaceOpacityLabel:Widget",
-                "surf-op-widget",
-                SurfaceKind::Widget,
-                format!(
-                    "{} · {}",
-                    loc::t("SurfaceWidget"),
-                    loc::t("SurfaceOpacityLabel")
-                ),
-                self.settings.widget_background,
-                self.settings.widget_opacity,
-            ),
-            self.surface_opacity_row(
-                t,
-                cx,
-                "SurfaceOpacityLabel:Settings",
-                "surf-op-settings",
-                SurfaceKind::Settings,
-                format!(
-                    "{} · {}",
-                    loc::t("SurfaceSettings"),
-                    loc::t("SurfaceOpacityLabel")
-                ),
-                self.settings.settings_background,
-                self.settings.settings_opacity,
-            ),
-            self.target_row_desc(
-                "DynamicIslandOpacity",
-                t,
-                Some("\u{E8A1}"),
-                format!(
-                    "{} · {}",
-                    loc::t("DynamicIslandTitle"),
-                    loc::t("SurfaceOpacityLabel")
-                ),
-                loc::t("DynamicIslandOpacityDescription"),
-                self.setting_slider(
-                    "di-opacity",
+                self.settings.widget_background == SurfaceBackground::None,
+                loc::t("DisabledReasonOpacityNeedsSurface"),
+                self.surface_opacity_row(
                     t,
-                    ((self.settings.dynamic_island_opacity as f32) - 0.1) / 0.9,
-                    19,
-                    {
-                        let pct = (self.settings.dynamic_island_opacity * 100.0).round() as i32;
-                        loc::t_fmt("OpacityPercent", &[&pct.to_string()])
-                    },
-                    |this, i, _, cx| {
-                        let next = (0.10 + (i as f64) * 0.05).clamp(0.10, 1.0);
-                        if (this.settings.dynamic_island_opacity - next).abs() > 0.001 {
-                            this.settings.dynamic_island_opacity = next;
-                            this.live_save(cx);
-                        }
-                    },
                     cx,
+                    "SurfaceOpacityLabel:Widget",
+                    "surf-op-widget",
+                    SurfaceKind::Widget,
+                    format!(
+                        "{} · {}",
+                        loc::t("SurfaceWidget"),
+                        loc::t("SurfaceOpacityLabel")
+                    ),
+                    self.settings.widget_background,
+                    self.settings.widget_opacity,
                 ),
-            ),
-            self.target_row_desc(
-                "DynamicIslandUseTheme",
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
+            disabled_hint(
+                SharedString::from("hint-opacity-3"),
                 t,
-                Some("\u{E790}"),
-                format!(
-                    "{} · {}",
-                    loc::t("DynamicIslandTitle"),
-                    loc::t("DynamicIslandUseTheme")
-                ),
-                loc::t("SettingDescDynamicIslandUseTheme"),
-                self.bool_switch(
-                    "di-use-theme",
+                self.settings.settings_background == SurfaceBackground::None,
+                loc::t("DisabledReasonOpacityNeedsSurface"),
+                self.surface_opacity_row(
                     t,
-                    self.settings.dynamic_island_use_theme,
-                    |s| &mut s.dynamic_island_use_theme,
                     cx,
+                    "SurfaceOpacityLabel:Settings",
+                    "surf-op-settings",
+                    SurfaceKind::Settings,
+                    format!(
+                        "{} · {}",
+                        loc::t("SurfaceSettings"),
+                        loc::t("SurfaceOpacityLabel")
+                    ),
+                    self.settings.settings_background,
+                    self.settings.settings_opacity,
                 ),
-            ),
-            {
-                let island_color = self
-                    .settings
-                    .dynamic_island_background_hex()
-                    .map(str::to_owned);
-                let has_island_color = island_color.is_some();
-                let swatch_rgba = island_color
-                    .as_deref()
-                    .and_then(parse_hex_color)
-                    .unwrap_or(t.border);
-                let color_hover = t.surface_hover;
-                let color_btn = div()
-                    .id("di-bg-color")
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(t.surface_muted))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgba(color_hover)))
-                    .active(|s| s.opacity(0.86))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_brush_picker(BrushPickerTarget::DynamicIslandBackground, cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgba(t.border))
-                            .bg(rgba(swatch_rgba)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_primary))
-                            .child(island_color.unwrap_or_else(|| loc::t("Automatic"))),
-                    );
-                self.target_row_desc(
-                    "DynamicIslandBackground",
-                    t,
-                    Some("\u{E790}"),
-                    loc::t("DynamicIslandBackground"),
-                    loc::t("DynamicIslandBackgroundDescription"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(color_btn)
-                        .when(has_island_color, |row| {
-                            row.child(compact_card_button(
-                                "di-bg-color-clear",
-                                t,
-                                "×",
-                                ButtonVariant::DangerSubtle,
-                                cx.listener(|this, _, win, cx| {
-                                    this.settings.dynamic_island_background_color = None;
-                                    this.settings.dynamic_island_use_theme = true;
-                                    this.apply_theme_change(Some(win), false, cx);
-                                }),
-                            ))
-                        }),
-                )
-            },
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
         ];
 
         let border_surfaces = [
@@ -867,10 +806,6 @@ impl SettingsView {
                 3usize,
             ),
         ];
-        let repeat_entity = cx.entity().downgrade();
-        let end_repeat = move |_window: &mut gpui::Window, app: &mut gpui::App| {
-            let _ = repeat_entity.update(app, SettingsView::end_stepper_repeat);
-        };
         for (id, label, thickness, color, index) in border_surfaces {
             let read: std::rc::Rc<StepperRead> = std::rc::Rc::new(move |settings| {
                 let value = match index {
@@ -884,115 +819,100 @@ impl SettingsView {
             let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(move |settings, value| {
                 set_border_thickness(settings, index, f64::from(value) / 10.0);
             });
-            let step = hold_stepper(
-                SharedString::from(format!("{id}-minus")),
-                SharedString::from(format!("{id}-plus")),
+            let step = self.stepper_with_readout(
+                id,
                 t,
                 format!("{thickness:.1}"),
-                {
-                    let read = read.clone();
-                    let write = write.clone();
-                    cx.listener(move |this, kind, _, cx| {
-                        this.begin_stepper_repeat(
-                            0,
-                            80,
-                            5,
-                            *kind,
-                            -1,
-                            read.clone(),
-                            write.clone(),
-                            cx,
-                        );
-                    })
-                },
-                {
-                    let read = read.clone();
-                    let write = write.clone();
-                    cx.listener(move |this, kind, _, cx| {
-                        this.begin_stepper_repeat(
-                            0,
-                            80,
-                            5,
-                            *kind,
-                            1,
-                            read.clone(),
-                            write.clone(),
-                            cx,
-                        );
-                    })
-                },
-                end_repeat.clone(),
+                0,
+                80,
+                5,
+                read,
+                write,
+                cx,
             );
-            let has_custom_color = color.is_some();
-            let color_id = SharedString::from(format!("{id}-color"));
-            let swatch_rgba = color
-                .as_deref()
-                .and_then(parse_hex_color)
-                .unwrap_or(t.border);
-            let color_hover = t.surface_hover;
-            let color_btn = div()
-                .id(color_id)
-                .h(px(30.0))
-                .px(px(9.0))
-                .rounded(px(8.0))
-                .bg(rgba(t.surface_muted))
-                .border_1()
-                .border_color(rgba(t.border))
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgba(color_hover)))
-                .active(|s| s.opacity(0.86))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let color_btn = color_field(
+                SharedString::from(format!("{id}-color")),
+                t,
+                color.as_deref().and_then(parse_hex_color),
+                color.unwrap_or_else(|| loc::t("Automatic")),
+                None,
+                false,
+                cx.listener(move |this, _, _, cx| {
                     this.edit_border_color(index, cx);
-                }))
-                .child(
-                    div()
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .bg(rgba(swatch_rgba)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .text_color(rgba(t.text_primary))
-                        .child(color.unwrap_or_else(|| loc::t("Automatic"))),
-                );
+                }),
+                Some(cx.listener(move |this, _, win, cx| {
+                    this.reset_border_picker_color(index, win, cx);
+                })),
+            );
+            let border_target = match index {
+                0 => "SurfaceBorderDock",
+                1 => "SurfaceBorderMenu",
+                2 => "SurfaceBorderWidget",
+                _ => "SurfaceBorderSettings",
+            };
             surface_rows.push(
-                setting_row_desc(
+                self.setting_row(
+                    Some(border_target),
                     t,
                     Some("\u{E790}"),
                     loc::t_fmt(
                         "BorderStyleRowLabel",
                         &[&label, &loc::t("BorderStyleLabel")],
                     ),
-                    loc::t("SettingDescBorderStyle"),
+                    Some(loc::t("SettingDescBorderStyle").into()),
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .child(step)
-                        .child(color_btn)
-                        .when(has_custom_color, |row| {
-                            row.child(compact_card_button(
-                                SharedString::from(format!("{id}-color-clear")),
-                                t,
-                                "×",
-                                ButtonVariant::DangerSubtle,
-                                cx.listener(move |this, _, win, cx| {
-                                    this.reset_border_picker_color(index, win, cx);
-                                }),
-                            ))
-                        }),
-                )
-                .into_any_element(),
+                        .child(color_btn),
+                    SettingRowLayout::Inline,
+                ),
             );
         }
         out.push(section_card(t, loc::t("SectionSurfaces"), surface_rows).into_any_element());
+
+        // Shell button icon colors (moved from the Dock page: they are theme
+        // colors, not layout behavior).
+        out.push(
+            section_card(
+                t,
+                loc::t("SectionShellButtonColors"),
+                vec![
+                    self.setting_row(
+                        Some("StartButtonColor"),
+                        t,
+                        Some("\u{E790}"),
+                        loc::t("StartButtonColor"),
+                        None,
+                        self.shell_color_control(t, cx, crate::dock::ShellButton::Start),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                    self.setting_row(
+                        Some("SearchButtonColor"),
+                        t,
+                        Some("\u{E790}"),
+                        loc::t("SearchButtonColor"),
+                        None,
+                        self.shell_color_control(t, cx, crate::dock::ShellButton::Search),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                    self.setting_row(
+                        Some("TaskViewButtonColor"),
+                        t,
+                        Some("\u{E790}"),
+                        loc::t("TaskViewButtonColor"),
+                        None,
+                        self.shell_color_control(t, cx, crate::dock::ShellButton::TaskView),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                ],
+            )
+            .into_any_element(),
+        );
 
         // ---------------------------------------------------------------------
         // SECTION 5: Typography
@@ -1051,11 +971,12 @@ impl SettingsView {
                                 }),
                             });
                         }
-                        setting_row_desc(
+                        self.setting_row(
+                            Some("UiFontFamily"),
                             t,
                             Some("\u{E8D3}"),
                             loc::t("UiFontFamily"),
-                            loc::t("SettingDescUiFontFamily"),
+                            Some(loc::t("SettingDescUiFontFamily").into()),
                             self.make_searchable_dropdown(
                                 "ui-font-family",
                                 t,
@@ -1063,14 +984,15 @@ impl SettingsView {
                                 &font_options,
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         )
-                        .into_any_element()
                     },
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("UiFontSize"),
                         t,
                         Some("\u{E8D3}"),
                         loc::t("UiFontSize"),
-                        loc::t("SettingDescUiFontSize"),
+                        Some(loc::t("SettingDescUiFontSize").into()),
                         self.setting_slider(
                             "ui-font-size",
                             t,
@@ -1090,186 +1012,17 @@ impl SettingsView {
                             },
                             cx,
                         ),
-                    )
-                    .into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        );
-
-        // ---------------------------------------------------------------------
-        // SECTION 6: Animations (all 5 controls intact)
-        // ---------------------------------------------------------------------
-        out.push(
-            section_card(
-                t,
-                loc::t("Animations"),
-                vec![
-                    self.target_row(
-                        "Animations",
-                        t,
-                        Some("\u{E945}"),
-                        loc::t("Animations"),
-                        self.bool_switch(
-                            "sw-anim",
-                            t,
-                            self.settings.animations_enabled,
-                            |s| &mut s.animations_enabled,
-                            cx,
-                        ),
+                        SettingRowLayout::Inline,
                     ),
-                    disabled_hint(
-                        SharedString::from("hint-page-2"),
-                        t,
-                        !self.settings.animations_enabled,
-                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
-                        self.target_row(
-                            "Magnification",
-                            t,
-                            Some("\u{E71E}"),
-                            loc::t("Magnification"),
-                            self.bool_switch(
-                                "sw-mag",
-                                t,
-                                self.settings.magnification_enabled,
-                                |s| &mut s.magnification_enabled,
-                                cx,
-                            ),
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    disabled_hint(
-                        SharedString::from("hint-page-3"),
-                        t,
-                        !self.settings.magnification_enabled,
-                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
-                        self.target_row_desc(
-                            "MagnificationExpandsDock",
-                            t,
-                            Some("\u{E71E}"),
-                            loc::t("MagnificationExpandsDock"),
-                            loc::t("MagnificationExpandsDockDescription"),
-                            self.bool_switch(
-                                "sw-mag-expands-dock",
-                                t,
-                                self.settings.magnification_expands_dock,
-                                |s| &mut s.magnification_expands_dock,
-                                cx,
-                            ),
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    disabled_hint(
-                        SharedString::from("hint-page-4"),
-                        t,
-                        !self.settings.animations_enabled || !self.settings.magnification_enabled,
-                        DisabledReasons::from_iter(
-                            [
-                                (!self.settings.animations_enabled).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("Animations")],
-                                    )
-                                }),
-                                (!self.settings.magnification_enabled).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("Magnification")],
-                                    )
-                                }),
-                            ]
-                            .into_iter()
-                            .flatten(),
-                        ),
-                        self.target_row(
-                            "FisheyeIntensity",
-                            t,
-                            Some("\u{E9E9}"),
-                            loc::t("FisheyeIntensity"),
-                            self.enum_dropdown(
-                                "themes-fisheye",
-                                t,
-                                vec![
-                                    (loc::t("FisheyeLow"), FisheyeIntensity::Low),
-                                    (loc::t("FisheyeNormal"), FisheyeIntensity::Normal),
-                                    (loc::t("FisheyeStrong"), FisheyeIntensity::Strong),
-                                ],
-                                self.settings.fisheye_intensity,
-                                |this, level, cx| {
-                                    this.settings.fisheye_intensity = level;
-                                    this.settings.icon_animations.magnify_size = None;
-                                    this.auto_save(cx);
-                                },
-                                cx,
-                            ),
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    {
-                        let max_hz = win32::max_connected_refresh_hz().max(15);
-                        let max_step = (max_hz - 15 + 1) as usize;
-                        let current_step = match self.settings.animation_fps {
-                            Some(fps) => (fps.clamp(15, max_hz) - 15) as usize,
-                            None => max_step,
-                        };
-                        let fps_label = match self.settings.animation_fps {
-                            Some(fps) => loc::t_fmt(
-                                "AnimationFpsValue",
-                                &[&fps.clamp(15, max_hz).to_string()],
-                            ),
-                            None => loc::t_fmt(
-                                "AnimationFpsAutoWithCap",
-                                &[&loc::t("AnimationFpsAuto"), &max_hz.to_string()],
-                            ),
-                        };
-                        disabled_hint(
-                            SharedString::from("hint-page-5"),
-                            t,
-                            !self.settings.animations_enabled,
-                            loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
-                            self.target_row(
-                                "AnimationFps",
-                                t,
-                                Some("\u{EC4A}"),
-                                loc::t("AnimationFps"),
-                                self.setting_slider(
-                                    "anim-fps",
-                                    t,
-                                    current_step as f32 / max_step.max(1) as f32,
-                                    max_step + 1,
-                                    fps_label,
-                                    move |this, i, _, cx| {
-                                        let next = if i >= max_step {
-                                            None
-                                        } else {
-                                            Some((15 + i as u32).min(max_hz))
-                                        };
-                                        if this.settings.animation_fps != next {
-                                            this.settings.animation_fps = next;
-                                            this.auto_save(cx);
-                                        }
-                                    },
-                                    cx,
-                                ),
-                            ),
-                            self.disabled_hint_state(),
-                            cx,
-                        )
-                        .into_any_element()
-                    },
                 ],
             )
             .into_any_element(),
         );
 
         // ---------------------------------------------------------------------
-        // SECTION 7: OLED & Display Care (all 8 controls intact)
+        // SECTION 6: OLED & Display Care. The separate FPS-cap dropdown that
+        // used to live here is gone: the Animations page owns the single FPS
+        // control (`animation_fps`), which folds any legacy cap on first edit.
         // ---------------------------------------------------------------------
         let threshold_options: Vec<(String, i32)> = [0, 10, 20, 30, 50]
             .into_iter()
@@ -1282,24 +1035,13 @@ impl SettingsView {
                 (label, value)
             })
             .collect();
-        let fps_cap_options: Vec<(String, i32)> = [0, 30, 60, 120]
-            .into_iter()
-            .map(|value| {
-                let label = if value == 0 {
-                    loc::t("FpsUnlimited")
-                } else {
-                    loc::t_fmt("AnimationFpsValue", &[&value.to_string()])
-                };
-                (label, value)
-            })
-            .collect();
         let shift_minutes = self.settings.burn_in_shift_minutes.clamp(5, 120);
         out.push(
             section_card(
                 t,
                 loc::t("SectionDisplayCare"),
                 vec![
-                    self.mark_target(
+                    self.highlight_target(
                         "SurfaceTrueBlack",
                         t,
                         div()
@@ -1312,48 +1054,56 @@ impl SettingsView {
                             .child(loc::t("SurfaceTrueBlack")),
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("OledReduceGlow"),
                         t,
                         Some("\u{E706}"),
                         loc::t("OledReduceGlow"),
-                        loc::t("OledReduceGlowHelp"),
-                        ios_switch(
+                        Some(loc::t("OledReduceGlowHelp").into()),
+                        self.bool_switch(
                             "sw-oled-reduce-glow",
                             t,
-                            self.settings.oled_reduce_glow_enabled,
-                            cx.listener(|this, _, win, cx| {
-                                this.settings.oled_reduce_glow_enabled =
-                                    !this.settings.oled_reduce_glow_enabled;
-                                this.sync_settings_glass(win);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.oled_reduce_glow_enabled,
+                                on_toggle: std::rc::Rc::new(|this, win, cx| {
+                                    this.settings.oled_reduce_glow_enabled =
+                                        !this.settings.oled_reduce_glow_enabled;
+                                    this.sync_settings_glass(win);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
-                    )
-                    .into_any_element(),
-                    setting_row_desc(
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("BurnInShift"),
                         t,
                         Some("\u{EC4A}"),
                         loc::t("BurnInShift"),
-                        loc::t("BurnInShiftHelp"),
+                        Some(loc::t("BurnInShiftHelp").into()),
                         self.bool_switch(
                             "sw-burn-in-shift",
                             t,
-                            self.settings.burn_in_shift_enabled,
-                            |s| &mut s.burn_in_shift_enabled,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.burn_in_shift_enabled,
+                                field: |s| &mut s.burn_in_shift_enabled,
+                            },
                             cx,
                         ),
-                    )
-                    .into_any_element(),
+                        SettingRowLayout::Inline,
+                    ),
                     disabled_hint(
                         SharedString::from("hint-page-6"),
                         t,
                         !self.settings.burn_in_shift_enabled,
                         loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("BurnInShift")]),
-                        setting_row_desc(
+                        self.setting_row(
+                            Some("BurnInShiftInterval"),
                             t,
                             Some("\u{EC4A}"),
                             loc::t("BurnInShiftInterval"),
-                            loc::t("BurnInShiftHelp"),
+                            Some(loc::t("BurnInShiftHelp").into()),
                             self.setting_slider(
                                 "burn-in-interval",
                                 t,
@@ -1369,35 +1119,40 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("OledAutoTrigger"),
                         t,
                         Some("\u{E81E}"),
                         loc::t("OledAutoTrigger"),
-                        loc::t("OledAutoTriggerHelp"),
+                        Some(loc::t("OledAutoTriggerHelp").into()),
                         self.bool_switch(
                             "sw-oled-auto-trigger",
                             t,
-                            self.settings.oled_auto_trigger_enabled,
-                            |s| &mut s.oled_auto_trigger_enabled,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.oled_auto_trigger_enabled,
+                                field: |s| &mut s.oled_auto_trigger_enabled,
+                            },
                             cx,
                         ),
-                    )
-                    .into_any_element(),
+                        SettingRowLayout::Inline,
+                    ),
                     disabled_hint(
                         SharedString::from("hint-page-7"),
                         t,
                         !self.settings.oled_auto_trigger_enabled,
                         loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("OledAutoTrigger")]),
-                        setting_row_desc(
+                        self.setting_row(
+                            Some("OledLowBatteryThreshold"),
                             t,
                             Some("\u{E81E}"),
                             loc::t("OledLowBatteryThreshold"),
-                            loc::t("OledAutoTriggerHelp"),
+                            Some(loc::t("OledAutoTriggerHelp").into()),
                             self.enum_dropdown(
                                 "oled-low-battery-threshold",
                                 t,
@@ -1409,57 +1164,46 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("OledAutoOnNightLight"),
                         t,
                         Some("\u{E706}"),
                         loc::t("OledAutoOnNightLight"),
-                        loc::t("OledAutoOnNightLightHelp"),
+                        Some(loc::t("OledAutoOnNightLightHelp").into()),
                         self.bool_switch(
                             "sw-oled-night-light",
                             t,
-                            self.settings.oled_auto_on_night_light,
-                            |s| &mut s.oled_auto_on_night_light,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    setting_row_desc(
-                        t,
-                        Some("\u{E81E}"),
-                        loc::t("AmbientMode"),
-                        loc::t("AmbientModeHelp"),
-                        self.bool_switch(
-                            "sw-ambient-mode",
-                            t,
-                            self.settings.ambient_mode_enabled,
-                            |s| &mut s.ambient_mode_enabled,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    setting_row_desc(
-                        t,
-                        Some("\u{E945}"),
-                        loc::t("AnimationFpsCap"),
-                        loc::t("AnimationFpsCapHelp"),
-                        self.enum_dropdown(
-                            "animation-fps-cap",
-                            t,
-                            fps_cap_options,
-                            self.settings.animation_fps_cap,
-                            |this, value, cx| {
-                                this.settings.animation_fps_cap = value;
-                                this.auto_save(cx);
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.oled_auto_on_night_light,
+                                field: |s| &mut s.oled_auto_on_night_light,
                             },
                             cx,
                         ),
-                    )
-                    .into_any_element(),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("AmbientMode"),
+                        t,
+                        Some("\u{E81E}"),
+                        loc::t("AmbientMode"),
+                        Some(loc::t("AmbientModeHelp").into()),
+                        self.bool_switch(
+                            "sw-ambient-mode",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.ambient_mode_enabled,
+                                field: |s| &mut s.ambient_mode_enabled,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
                 ],
             )
             .into_any_element(),

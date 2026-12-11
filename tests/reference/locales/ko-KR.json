@@ -28,7 +28,6 @@
     "StartupRestoreError": "시작 설정을 복원하지 못했습니다. Windows 시작 설정을 확인하세요.",
     "SectionBehavior": "동작",
     "SectionDisplays": "디스플레이",
-    "SectionDockLayout": "레이아웃",
     "SectionHotkeys": "키보드 단축키",
     "SectionInteractions": "시작 단추 및 마우스",
     "SectionSurfaces": "표면",

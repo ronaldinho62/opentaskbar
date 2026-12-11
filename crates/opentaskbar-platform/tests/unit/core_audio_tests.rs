@@ -122,6 +122,6 @@ fn app_session_setters_reject_invalid_ids_without_com() {
 fn endpoint_events_are_queued_for_widgets() {
     let _guard = ENDPOINT_EVENT_TEST_LOCK.lock().unwrap();
     push_event(AudioEventKind::DeviceAdded, &PCWSTR::null());
-    assert!(!take_events().is_empty());
-    assert!(take_events().is_empty());
+    assert_ne!(take_events().len(), 0);
+    assert_eq!(take_events().len(), 0);
 }

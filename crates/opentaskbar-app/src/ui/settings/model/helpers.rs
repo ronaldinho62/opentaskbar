@@ -127,7 +127,9 @@ pub const fn settings_page_for_section(
         SettingsSection::Displays => SettingsPage::Displays,
         SettingsSection::Themes => SettingsPage::Themes,
         SettingsSection::AiAccounts => SettingsPage::AiAccounts,
-        SettingsSection::Shortcuts => SettingsPage::Shortcuts,
+        // Shortcuts is a section inside Preferences now; the `shortcuts` slug
+        // stays as a deep-link alias so existing links keep landing somewhere useful.
+        SettingsSection::Shortcuts => SettingsPage::Preferences,
         SettingsSection::Preferences => SettingsPage::Preferences,
         SettingsSection::About => SettingsPage::About,
     }
@@ -193,7 +195,6 @@ pub enum SettingsPage {
     Displays,
     Themes,
     AiAccounts,
-    Shortcuts,
     Preferences,
     About,
 }
@@ -207,12 +208,7 @@ impl SettingsPage {
         Self::Displays,
         Self::Themes,
     ];
-    pub(crate) const BOTTOM: [Self; 4] = [
-        Self::AiAccounts,
-        Self::Shortcuts,
-        Self::Preferences,
-        Self::About,
-    ];
+    pub(crate) const BOTTOM: [Self; 3] = [Self::AiAccounts, Self::Preferences, Self::About];
 
     pub(crate) fn title(self) -> String {
         match self {
@@ -223,7 +219,6 @@ impl SettingsPage {
             Self::Displays => loc::t("SectionDisplays"),
             Self::Themes => loc::t("Themes"),
             Self::AiAccounts => loc::t("AiAccountsHeading"),
-            Self::Shortcuts => loc::t("Shortcuts"),
             Self::Preferences => loc::t("Preferences"),
             Self::About => loc::t("About"),
         }
@@ -238,7 +233,6 @@ impl SettingsPage {
             Self::Displays => crate::design::icons::AppIcon::Monitor,
             Self::Themes => crate::design::icons::AppIcon::NavThemes,
             Self::AiAccounts => crate::design::icons::AppIcon::Shield,
-            Self::Shortcuts => crate::design::icons::AppIcon::Terminal,
             Self::Preferences => crate::design::icons::AppIcon::Settings,
             Self::About => crate::design::icons::AppIcon::NavAbout,
         }
@@ -257,7 +251,6 @@ impl SettingsPage {
             Self::Displays => loc::t("SettingsPageDisplaysDescription"),
             Self::Themes => loc::t("SettingsPageThemesDescription"),
             Self::AiAccounts => loc::t("SettingDescAiUsageAccount"),
-            Self::Shortcuts => loc::t("SettingsPageShortcuts"),
             Self::Preferences => loc::t("SettingsPagePreferencesDescription"),
             Self::About => loc::t("SettingsPageAboutDescription"),
         }
@@ -356,17 +349,6 @@ pub fn let_size_controls_set_height(settings: &mut DockSettings) {
     settings.dock_height_mode = DockHeightMode::Auto;
 }
 
-/// Minimum spacing between the writes of a dragged sizing slider.
-pub const LIVE_SAVE_INTERVAL: Duration = Duration::from_millis(33);
-
-/// How long a live edit made at `now` must wait before it may be written.
-/// `Duration::ZERO` means write immediately.
-pub fn live_save_delay(last: Option<Instant>, now: Instant) -> Duration {
-    last.map_or(Duration::ZERO, |last| {
-        LIVE_SAVE_INTERVAL.saturating_sub(now.saturating_duration_since(last))
-    })
-}
-
 /// `(min, max, step)` bounds for the dock width stepper, matching `DockSettings::validate`.
 pub fn dock_width_stepper_bounds(mode: DockWidthMode) -> (i32, i32, i32) {
     match mode {
@@ -387,7 +369,7 @@ pub fn dock_height_stepper_bounds(mode: DockHeightMode) -> (i32, i32, i32) {
 pub fn dock_top_gap_stepper_bounds(unit: DockGapUnit) -> (i32, i32, i32) {
     match unit {
         DockGapUnit::Percent => (0, 100, 1),
-        DockGapUnit::Pixels => (0, 200, 2),
+        DockGapUnit::Pixels | DockGapUnit::Unknown => (0, 200, 2),
     }
 }
 
@@ -433,6 +415,10 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("yt_studio", "\u{E8B2}"),
     ("obs", "\u{E960}"),
     ("releases", "\u{E8EC}"),
+    ("social_twitch", "\u{E8F2}"),
+    ("social_kick", "\u{E898}"),
+    ("social_instagram", "\u{E722}"),
+    ("social_x", "\u{E8BD}"),
     ("stickynotes", "\u{E70F}"),
     ("markets", "\u{EB05}"),
     ("uptime", "\u{E95E}"),
@@ -445,7 +431,7 @@ pub const DEVELOPER_WIDGET_GLYPH: &str = "\u{E943}";
 pub const FINANCE_WIDGET_GLYPH: &str = "\u{E8C7}";
 pub const FALLBACK_WIDGET_GLYPH: &str = "\u{F246}";
 
-/// Maps every Settings `target_row` ID to its localized description key so no setting row
+/// Maps every Settings row ID to its localized description key so no setting row
 /// renders without a concise explanation.
 pub fn setting_description_key(id: &str) -> Option<&'static str> {
     Some(match id {
@@ -463,10 +449,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "DockScale" => "SettingDescDockScale",
         "DockBottomGap" => "DockBottomGapDescription",
         "DockIconScale" => "SettingDescDockIconScale",
-        "AiUsageCompact" => "SettingDescAiUsageCompact",
-        "WidgetMediaCompact" => "SettingDescMediaCompact",
         "DockIconPadding" => "SettingDescDockIconPadding",
-        "LayoutFullWidth" => "SettingDescLayoutFullWidth",
         "AutoHide" => "SettingDescAutoHide",
         "WheelVolumeEnabled" => "SettingDescWheelVolume",
         "FocusMode" => "FocusModeDescription",
@@ -483,7 +466,6 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "WidgetShowDesktop" => "WidgetShowDesktopDescription",
         "MiddleClickAction" => "SettingDescMiddleClickAction",
         "Theme" => "SettingDescTheme",
-        "ThemeApplicationIcons" => "SettingDescThemeApplicationIcons",
         "DockCornerRadius" => "DockCornerRadiusDescription",
         "GlassBlurLabel" => "SettingDescGlassBlur",
         "GlassSaturationLabel" => "SettingDescGlassSaturation",
@@ -608,10 +590,15 @@ pub fn country_flag_path(country: &str) -> Option<SharedString> {
     country_city::country_code_for(country).map(|code| SharedString::from(fonts::flag_path(&code)))
 }
 
-/// Every widget card in the Settings UI exposes an inline Settings drawer
-/// (widget-specific options, AI auth, density override, Dynamic Island placement, flyout preview).
-pub fn widget_has_card_drawer(_id: &str) -> bool {
-    true
+/// True when the widget's inline drawer renders at least one widget-specific
+/// row (see `render_widget_inline_settings` in `widget_cards/drawer.rs`).
+/// The shared per-widget density row appended to every drawer does not count
+/// on its own: it stays editable from the density card above the widget grid,
+/// so a widget with no drawer-specific rows gets no gear button at all.
+/// Delegates to the descriptor `has_settings` flag, which is kept aligned
+/// with the drawer arms in `widgets::registry`.
+pub fn widget_has_card_drawer(id: &str) -> bool {
+    widgets::descriptor_has_settings(id)
 }
 
 /// Configures the GPUI Settings HWND (`WS_EX_NOREDIRECTIONBITMAP`) for `HostBackdropBrush`
@@ -793,7 +780,6 @@ pub fn snapshot_profile(
         dock_width_percent: Some(settings.dock_width_percent),
         theme: Some(settings.theme),
         theme_pack: Some(settings.theme_pack.clone()),
-        theme_application_icons: Some(settings.theme_application_icons),
         launcher_hotkey: Some(settings.launcher_hotkey),
         dock_hotkey: Some(settings.dock_hotkey),
         custom_launcher_hotkey: settings.custom_launcher_hotkey.clone(),
@@ -953,6 +939,11 @@ pub struct SettingsView {
     pub search_text: String,
     pub search_selection: Range<usize>,
     pub search_focus: FocusHandle,
+    /// Active IME composition ("marked") range in UTF-16 offsets, tagged with
+    /// the field it belongs to. GPUI's Windows platform passes `None` as the
+    /// replacement range for every composition update, so the handler must
+    /// replace this tracked range in place instead of appending each update.
+    pub(crate) ime_marked: Option<(ActiveTextField, Range<usize>)>,
     pub(crate) stepper_edit: Option<StepperEdit>,
     pub(crate) stepper_edit_focus: FocusHandle,
     /// Custom theme name input inside Theme Studio (routed through `EntityInputHandler`).
@@ -1069,6 +1060,11 @@ pub struct SettingsView {
     /// and consumed once `ScrollAnchor::scroll_to` has been scheduled.
     pub scroll_anchor: Option<ScrollAnchor>,
     pub save_error: Option<String>,
+    /// Brief "Saved" footer confirmation after a successful save. Cleared on
+    /// the next edit (`auto_save`) or when its timer expires.
+    pub(crate) saved_confirmation: bool,
+    pub(crate) saved_confirmation_generation: u64,
+    pub(crate) saved_confirmation_task: Option<gpui::Task<()>>,
     /// Set when the settings file was rejected at load time. Saving would replace the
     /// recoverable original with defaults, so writes stay blocked until the user
     /// explicitly discards it with "Start clean".
@@ -1081,18 +1077,17 @@ pub struct SettingsView {
     pub recording_generation: u64,
     pub hotkey_error: Option<(HotkeySlot, String)>,
     pub theme_status: String,
-    /// True trailing-edge debounce: every edit replaces `save_task` (cancelling the
-    /// prior timer immediately) and bumps `save_generation` so only the latest edit flushes.
+    /// True while unsaved edits exist in memory. The footer Save button is the
+    /// ordinary path that writes them; closing the window discards them.
     pub save_pending: bool,
-    pub save_generation: u64,
-    pub save_task: Option<gpui::Task<()>>,
+    /// True while the native "discard unsaved changes?" dialog for a close
+    /// request is open, so repeated X / Alt+F4 requests cannot stack dialogs.
+    pub(crate) close_confirm_pending: bool,
     /// Generation guard and task for a held +/- stepper. No timer exists while idle.
     pub stepper_repeat_generation: u64,
     pub stepper_repeat_task: Option<gpui::Task<()>>,
-    /// True after a held step changed a value; release flushes one debounced save.
+    /// True after a held step changed a value; release marks one dirty state.
     pub stepper_repeat_dirty: bool,
-    /// When `live_save` last wrote, which paces the writes of a dragged slider.
-    pub last_live_save: Option<Instant>,
     pub saved_settings: DockSettings,
     pub update_status: String,
     pub update_release: Option<update::Release>,
@@ -1375,11 +1370,6 @@ pub(crate) fn apply_widget_island_placement(
         .retain(|k, _| !dynamic_island::same_widget_id(k, wid));
     if let Some(dev) = target {
         settings.set_widget_enabled(wid, true);
-        if wid == "media" {
-            settings.show_media = true;
-        } else if wid == "clipboard" {
-            settings.set_clipboard_history_enabled(true);
-        }
         let canonical = settings::canonical_widget_setting_id(wid);
         settings
             .dynamic_island_placements
@@ -1512,6 +1502,53 @@ impl SettingsView {
     /// animating closed.
     pub(crate) fn widget_card_open_id(&self) -> Option<&'static str> {
         self.expanded_widget.or(self.collapsing_widget)
+    }
+
+    /// Runs `then` once the user has consented to reading `wid`'s local AI
+    /// CLI sign-in. Providers without a local credential source, and
+    /// providers the user already consented to, run `then` immediately.
+    /// Otherwise a native consent dialog is shown first: accepting records
+    /// the consent (and invalidates the cached AI probe/identity so the
+    /// newly readable local sign-in is picked up), then runs `then`;
+    /// declining runs nothing, so the widget stays off and the next
+    /// activation attempt asks again.
+    pub(crate) fn with_ai_local_consent<F>(
+        &mut self,
+        wid: &'static str,
+        cx: &mut Context<Self>,
+        then: F,
+    ) where
+        F: FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    {
+        if !widgets::telemetry::ai_requires_local_consent(wid)
+            || widgets::telemetry::ai_local_consent_granted(&self.settings, wid)
+        {
+            then(self, cx);
+            return;
+        }
+        let provider_name = widgets::telemetry::ai_provider_meta(wid)
+            .map_or(wid, |meta| meta.name)
+            .to_owned();
+        let title = loc::t("AiUsageLocalConsentTitle");
+        let message = loc::t_fmt(
+            "AiUsageLocalConsentMessage",
+            &[
+                &provider_name,
+                widgets::telemetry::ai_local_credential_source_hint(wid),
+            ],
+        );
+        run_modal_then(
+            cx,
+            move || crate::ui::prompt::confirm_ai_local_consent(&title, &message),
+            move |this, accepted, cx| {
+                if accepted {
+                    widgets::telemetry::record_ai_local_consent(&mut this.settings, wid);
+                    this.invalidate_ai_identity(wid);
+                    then(this, cx);
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Opens/closes a widget card without stacking animations. A monotonic generation

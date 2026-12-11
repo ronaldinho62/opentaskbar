@@ -1,4 +1,4 @@
-use crate::ui::components::{setting_row, setting_row_desc};
+use crate::ui::settings::fork_compat::{setting_row, setting_row_desc};
 use crate::ui::settings::*;
 use crate::widgets::telemetry;
 

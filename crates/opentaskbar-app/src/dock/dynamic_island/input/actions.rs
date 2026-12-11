@@ -690,7 +690,12 @@ impl DynamicIslandWindow {
         unsafe {
             KillTimer(self.hwnd as HWND, TIMER_AUTO_CLOSE);
         }
-        if self.pointer_inside || self.pinned || self.flyout_open || self.pointer_down {
+        if self.pointer_inside
+            || self.pinned
+            || self.flyout_open
+            || self.pointer_down
+            || self.clock_note_input_focused
+        {
             return;
         }
         if self.island.expanded {

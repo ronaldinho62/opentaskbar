@@ -110,17 +110,19 @@ impl SettingsView {
             let placement_rows = active_widgets
                 .iter()
                 .map(|widget| {
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8A1}"),
                         widgets::widget_name(widget.id),
-                        loc::t("DynamicIslandWidgetLocationDescription"),
+                        Some(loc::t("DynamicIslandWidgetLocationDescription").into()),
                         self.render_widget_placement_dropdown(
                             format!("widget-placement-{}", widget.id),
                             widget.id,
                             t,
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element()
                 })
@@ -165,24 +167,28 @@ impl SettingsView {
                 ],
             );
             let mut density_rows: Vec<AnyElement> = vec![
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E8B0}"),
                     loc::t("WidgetDensity"),
-                    loc::t("SettingDescWidgetDensityScope"),
+                    Some(loc::t("SettingDescWidgetDensityScope").into()),
                     scope,
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             ];
             if per_widget {
                 for widget in &active_widgets {
                     density_rows.push(
-                        setting_row_desc(
+                        self.setting_row(
+                            None,
                             t,
                             Some("\u{E80A}"),
                             widgets::widget_name(widget.id),
-                            loc::t("SettingDescWidgetDensity"),
+                            Some(loc::t("SettingDescWidgetDensity").into()),
                             self.render_widget_density_dropdown(widget.id, t, cx),
+                            SettingRowLayout::Inline,
                         )
                         .into_any_element(),
                     );
@@ -211,12 +217,14 @@ impl SettingsView {
                     }
                 })
                 .collect();
-                density_rows.push(self.target_row(
-                    "WidgetDensityCompact",
+                density_rows.push(self.setting_row(
+                    Some("WidgetDensityCompact"),
                     t,
                     Some("\u{E80A}"),
                     loc::t("General"),
+                    None,
                     self.make_dropdown("widget-density", t, density_opts, cx),
+                    SettingRowLayout::Inline,
                 ));
             }
 
@@ -248,16 +256,15 @@ impl SettingsView {
                 }
             })
             .collect();
-            density_rows.push(
-                setting_row_desc(
-                    t,
-                    Some("\u{E8B0}"),
-                    loc::t("WidgetFlyoutTrigger"),
-                    loc::t("SettingDescWidgetFlyoutTrigger"),
-                    self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
-                )
-                .into_any_element(),
-            );
+            density_rows.push(self.setting_row(
+                Some("WidgetFlyoutTrigger"),
+                t,
+                Some("\u{E8B0}"),
+                loc::t("WidgetFlyoutTrigger"),
+                Some(loc::t("SettingDescWidgetFlyoutTrigger").into()),
+                self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
+                SettingRowLayout::Inline,
+            ));
             let shrink_priority = self.number_stepper(
                 "shrink-priority",
                 t,
@@ -268,13 +275,14 @@ impl SettingsView {
                 |s, value| s.set_shrink_priority_bias(value),
                 cx,
             );
-            density_rows.push(self.target_row_desc(
-                "ShrinkPriority",
+            density_rows.push(self.setting_row(
+                Some("ShrinkPriority"),
                 t,
                 Some("\u{E80A}"),
                 loc::t("ShrinkPriority"),
-                loc::t("ShrinkPriorityDesc"),
+                Some(loc::t("ShrinkPriorityDesc").into()),
                 shrink_priority,
+                SettingRowLayout::Inline,
             ));
             out.push(section_card(t, loc::t("WidgetDensity"), density_rows).into_any_element());
         }

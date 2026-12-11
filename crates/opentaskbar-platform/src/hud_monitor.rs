@@ -842,7 +842,9 @@ mod win {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, GetKeyboardLayout, VK_CAPITAL, VK_NUMLOCK,
@@ -1054,8 +1056,15 @@ mod win {
 
     fn load_dxva2() -> Option<Dxva2> {
         let path = super::super::win32_helpers::wide("dxva2.dll");
-        // SAFETY: NUL-terminated system DLL name.
-        let module = unsafe { LoadLibraryW(path.as_ptr()) };
+        // SAFETY: NUL-terminated system DLL name; SYSTEM32-only search keeps
+        // a planted dxva2.dll in the dock directory from being loaded.
+        let module = unsafe {
+            LoadLibraryExW(
+                path.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return None;
         }
@@ -1076,7 +1085,7 @@ mod win {
         };
         let api = resolve();
         if api.is_none() {
-            // SAFETY: balances the `LoadLibraryW` above; no pointers into it escaped.
+            // SAFETY: balances the `LoadLibraryExW` above; no pointers into it escaped.
             unsafe { FreeLibrary(module) };
         }
         // On success the module stays loaded for the process lifetime (fn pointers are cached).

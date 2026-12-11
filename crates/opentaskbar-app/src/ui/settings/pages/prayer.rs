@@ -1,6 +1,5 @@
 // Best-effort async city refresh; dropped entity updates are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 use crate::widgets::telemetry::{PRAYER_METHODS, auto_prayer_method, prayer_method_key};
 
@@ -286,11 +285,12 @@ impl SettingsView {
             let city_for_apply = s_city;
             let name_for_fetch = s_country_name;
             rows.push(
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E81D}"),
                     loc::t("PrayerChooseCity"),
-                    suggestion_text,
+                    Some(suggestion_text.into()),
                     button(
                         "btn-prayer-apply-suggestion",
                         t,
@@ -308,16 +308,18 @@ impl SettingsView {
                             );
                         }),
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
         }
 
-        rows.push(self.target_row(
-            "PrayerCountryLabel",
+        rows.push(self.setting_row(
+            Some("PrayerCountryLabel"),
             t,
             Some("\u{E774}"),
             loc::t("PrayerCountryLabel"),
+            None,
             self.make_searchable_dropdown(
                 "prayer-country",
                 t,
@@ -325,12 +327,14 @@ impl SettingsView {
                 &country_opts,
                 cx,
             ),
+            SettingRowLayout::Inline,
         ));
-        rows.push(self.target_row(
-            "PrayerCityLabel",
+        rows.push(self.setting_row(
+            Some("PrayerCityLabel"),
             t,
             Some("\u{E707}"),
             loc::t("PrayerCityLabel"),
+            None,
             self.make_searchable_dropdown(
                 "prayer-city",
                 t,
@@ -338,26 +342,34 @@ impl SettingsView {
                 &city_opts,
                 cx,
             ),
+            SettingRowLayout::Inline,
         ));
-        rows.push(self.target_row(
-            "PrayerMethodLabel",
+        rows.push(self.setting_row(
+            Some("PrayerMethodLabel"),
             t,
             Some("\u{E823}"),
             loc::t("PrayerMethodLabel"),
+            None,
             method,
+            SettingRowLayout::Inline,
         ));
         rows.push(
-            setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E916}"),
                 loc::t("PrayerCountdownHours"),
-                self.extra_bool_switch(
+                None,
+                self.bool_switch(
                     "prayer-countdown-hours",
                     t,
-                    widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
-                    false,
+                    BoolSwitchBinding::Extra {
+                        key: widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING.into(),
+                        default: false,
+                    },
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );
@@ -379,16 +391,20 @@ impl SettingsView {
         let reminder = self.bool_switch(
             "prayer-reminders",
             t,
-            self.settings.prayer_reminder_enabled,
-            |s| &mut s.prayer_reminder_enabled,
+            BoolSwitchBinding::Field {
+                checked: self.settings.prayer_reminder_enabled,
+                field: |s| &mut s.prayer_reminder_enabled,
+            },
             cx,
         );
-        rows.push(self.target_row(
-            "PrayerReminders",
+        rows.push(self.setting_row(
+            Some("PrayerReminders"),
             t,
             Some("\u{EA8F}"),
             loc::t("PrayerReminders"),
+            None,
             reminder,
+            SettingRowLayout::Inline,
         ));
 
         if self.settings.prayer_reminder_enabled {
@@ -411,12 +427,14 @@ impl SettingsView {
                 },
                 cx,
             );
-            rows.push(self.target_row(
-                "PrayerReminderAtTime",
+            rows.push(self.setting_row(
+                Some("PrayerReminderAtTime"),
                 t,
                 Some("\u{E916}"),
                 loc::t("PrayerReminderAtTime"),
+                None,
                 lead,
+                SettingRowLayout::Inline,
             ));
         }
 

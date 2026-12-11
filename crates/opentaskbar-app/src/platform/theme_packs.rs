@@ -23,25 +23,18 @@ use serde_json::{Map, Value};
 use zip::write::SimpleFileOptions;
 
 use gpui::AssetSource;
-use image::{Rgba, RgbaImage};
 
 use crate::design::fonts::{BUNDLED_THEME_IDS, EmbeddedAssets};
-use crate::design::tokens::{CornerRadius, Gradient, Rgba as TokenRgba, TokenMap};
+use crate::design::tokens::{Rgba as TokenRgba, TokenMap};
 use crate::design::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
 
-use super::icon_pack::{
-    IconPack, IconPackCorner, IconPackFallback, IconPackShape, MANIFEST_FILE_NAME as ICON_MANIFEST,
-};
-use super::json_ext::{json_get_ci, object_get_ci, relaxed_json, string_ci};
+use super::json_ext::{json_get_ci, relaxed_json, string_ci};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// File at the root of a theme folder that describes it.
 pub const MANIFEST_FILE_NAME: &str = "theme.json";
-/// Optional custom icon pack inside a theme.
-pub const ICON_FOLDER: &str = "icons";
 /// Optional design-token overrides inside a theme.
 pub const WIDGET_FOLDER: &str = "widgets";
-pub const RENDER_SIZE: u32 = 128;
 pub const MAX_AUTHOR_LEN: usize = 200;
 pub const MAX_DESCRIPTION_LEN: usize = 1000;
 
@@ -62,25 +55,22 @@ pub struct ThemeManifest {
     pub name: String,
     pub author: String,
     pub description: String,
-    pub preserve_original_icons: bool,
 }
 
 /// A discovered theme folder. `id` is the folder name.
 ///
-/// The optional `icons`/`widgets`/`problems` fields carry WS-F's richer reference parity view of a
+/// The optional `widgets`/`problems` fields carry WS-F's richer reference parity view of a
 /// pack; the WIP discovery/export/import APIs keep using `id`, `directory` and `manifest`.
 #[derive(Clone, Debug, Default)]
 pub struct ThemePack {
     pub id: String,
     pub directory: PathBuf,
     pub manifest: ThemeManifest,
-    pub icons: Option<IconPack>,
     pub widgets: Option<WidgetPackManifest>,
     pub problems: Vec<String>,
 }
 
-/// Themes bundled with the application; they keep native Windows icons even when no
-/// custom icon pack is present.
+/// Themes bundled with the application.
 pub fn built_in_ids() -> &'static [&'static str] {
     &BUNDLED_THEME_IDS
 }
@@ -226,9 +216,6 @@ fn load_manifest(directory: &Path) -> Option<ThemeManifest> {
         name: string_ci(&value, "name"),
         author: string_ci(&value, "author"),
         description: string_ci(&value, "description"),
-        preserve_original_icons: json_get_ci(&value, "preserveOriginalIcons")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
     })
 }
 
@@ -496,7 +483,7 @@ fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<()
 
 fn find_theme_dir(staging: &Path) -> Option<PathBuf> {
     // The archive may hold a single theme folder, or the theme laid out at its root.
-    if staging.join(MANIFEST_FILE_NAME).is_file() || staging.join(ICON_FOLDER).is_dir() {
+    if staging.join(MANIFEST_FILE_NAME).is_file() {
         return Some(staging.to_path_buf());
     }
     for entry in fs::read_dir(staging).ok()? {
@@ -516,24 +503,6 @@ fn validate_theme(directory: &Path) -> Result<(), String> {
         || manifest.description.chars().count() > MAX_DESCRIPTION_LEN
     {
         return Err("ErrorThemeInvalid: manifest fields too long".to_string());
-    }
-
-    let icons = directory.join(ICON_FOLDER).join("pack.json");
-    if icons.is_file() {
-        let value = read_json_object(&icons, MAX_MANIFEST_BYTES)
-            .ok_or_else(|| "ErrorThemeInvalid: icons/pack.json".to_string())?;
-        if json_get_ci(&value, "icons")
-            .and_then(Value::as_object)
-            .is_some_and(|map| map.len() > MAX_FILE_COUNT)
-        {
-            return Err("ErrorThemeInvalid: too many icon mappings".to_string());
-        }
-        if let Some(fallback) = json_get_ci(&value, "fallback").and_then(Value::as_object)
-            && let Some(scale) = object_get_ci(fallback, "iconScale").and_then(Value::as_f64)
-            && !(0.1..=2.0).contains(&scale)
-        {
-            return Err("ErrorThemeInvalid: icon scale out of range".to_string());
-        }
     }
 
     let widgets = directory.join(WIDGET_FOLDER).join("pack.json");
@@ -612,7 +581,6 @@ fn to_theme_manifest(value: &ThemePackManifest) -> ThemeManifest {
         name: value.name.clone().unwrap_or_default(),
         author: value.author.clone().unwrap_or_default(),
         description: value.description.clone().unwrap_or_default(),
-        preserve_original_icons: value.preserve_original_icons,
     }
 }
 
@@ -636,7 +604,6 @@ pub struct ThemePackManifest {
     pub name: Option<String>,
     pub author: Option<String>,
     pub description: Option<String>,
-    pub preserve_original_icons: bool,
 }
 
 impl ThemePackManifest {
@@ -650,10 +617,6 @@ impl ThemePackManifest {
             name: string("name"),
             author: string("author"),
             description: string("description"),
-            preserve_original_icons: object
-                .get("preserveOriginalIcons")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
         })
     }
 
@@ -668,10 +631,6 @@ impl ThemePackManifest {
                 object.insert(key.to_owned(), Value::String(value.to_owned()));
             }
         }
-        object.insert(
-            "preserveOriginalIcons".into(),
-            Value::Bool(self.preserve_original_icons),
-        );
         serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
     }
 }
@@ -700,7 +659,6 @@ impl ThemePack {
                     name: Some(legacy.name).filter(|name| !name.is_empty()),
                     author: Some(legacy.author).filter(|author| !author.is_empty()),
                     description: Some(legacy.description).filter(|text| !text.is_empty()),
-                    preserve_original_icons: legacy.preserve_original_icons,
                 })
             })
             .ok_or_else(|| format!("{}: invalid theme.json", manifest_path.display()))?;
@@ -709,17 +667,6 @@ impl ThemePack {
         }
 
         let mut problems = Vec::new();
-        let mut icons = None;
-        let icon_dir = directory.join(ICON_FOLDER);
-        if !manifest.preserve_original_icons
-            && !is_built_in_theme(&id)
-            && icon_dir.join(ICON_MANIFEST).exists()
-        {
-            match IconPack::load(&icon_dir) {
-                Ok(pack) => icons = Some(pack),
-                Err(error) => problems.push(error),
-            }
-        }
         let widget_dir = directory.join(WIDGET_FOLDER);
         let widget_path = widget_dir.join(crate::design::widget_pack::MANIFEST_FILE_NAME);
         let mut widgets = None;
@@ -733,7 +680,6 @@ impl ThemePack {
             id,
             directory: directory.to_path_buf(),
             manifest: to_theme_manifest(&manifest),
-            icons,
             widgets,
             problems,
         })
@@ -846,12 +792,8 @@ pub fn copy_directory(source: &Path, destination: &Path) -> std::io::Result<()> 
     Ok(())
 }
 
-/// C5 API: creates a theme based on an existing pack (or blank), carrying over the
-/// `preserveOriginalIcons` flag for built-in themes.
-pub fn create_theme(
-    based_on_id: Option<&str>,
-    preserve_original_icons: bool,
-) -> Result<ThemePack, String> {
+/// C5 API: creates a theme based on an existing pack (or blank).
+pub fn create_theme(based_on_id: Option<&str>) -> Result<ThemePack, String> {
     let base_name = based_on_id
         .and_then(|id| ThemePack::load(&root().join(id)).ok())
         .map(|pack| {
@@ -862,7 +804,7 @@ pub fn create_theme(
             )
         })
         .unwrap_or_else(|| opentaskbar_core::i18n::t("ThemePackNewDefault"));
-    create_theme_named(&base_name, None, based_on_id, preserve_original_icons)
+    create_theme_named(&base_name, None, based_on_id)
 }
 
 /// Full creation API used by the settings UI (name + author).
@@ -870,7 +812,6 @@ pub fn create_theme_named(
     name: &str,
     author: Option<&str>,
     based_on_id: Option<&str>,
-    preserve_original_icons: bool,
 ) -> Result<ThemePack, String> {
     let themes_root = root();
     fs::create_dir_all(&themes_root).map_err(|e| e.to_string())?;
@@ -878,14 +819,9 @@ pub fn create_theme_named(
     let target = themes_root.join(&id);
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
 
-    let mut preserve = preserve_original_icons;
     if let Some(based) = based_on_id.filter(|id| is_safe_id(id)) {
         let source = themes_root.join(based);
         if source.is_dir() {
-            preserve |= is_built_in_theme(based)
-                || ThemePack::load(&source)
-                    .map(|pack| pack.manifest.preserve_original_icons)
-                    .unwrap_or(false);
             copy_directory(&source, &target).map_err(|e| e.to_string())?;
         }
     }
@@ -897,7 +833,6 @@ pub fn create_theme_named(
             .filter(|a| !a.is_empty())
             .map(str::to_owned),
         description: None,
-        preserve_original_icons: preserve,
     };
     if let Some(error) = validate_manifest(&manifest) {
         return Err(error.to_owned());
@@ -940,7 +875,8 @@ pub fn preview_swatches(
     let effective = match theme {
         opentaskbar_core::settings::AppTheme::Dark => opentaskbar_core::settings::AppTheme::Dark,
         opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
-        opentaskbar_core::settings::AppTheme::System => {
+        opentaskbar_core::settings::AppTheme::System
+        | opentaskbar_core::settings::AppTheme::Unknown => {
             if crate::design::windows_palette::system_is_dark() {
                 opentaskbar_core::settings::AppTheme::Dark
             } else {
@@ -1044,191 +980,6 @@ pub fn save_custom_theme(
         &widgets_json,
     )?;
     ThemePack::load(&target)
-}
-
-/// Shape used when clipping an icon onto its plate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlateShape {
-    Circle,
-    Rounded(CornerRadius),
-}
-
-/// `ThemePacks.CreateShape`: per-corner radii in pixels for a 128px plate.
-pub fn plate_shape(fallback: &IconPackFallback, size: u32) -> PlateShape {
-    let clamped = fallback.clamped();
-    if clamped.shape == IconPackShape::Circle {
-        return PlateShape::Circle;
-    }
-    let radius = (clamped.corner_radius.clamp(0.0, 0.5) * f64::from(size)).round() as i32;
-    let mut corners = CornerRadius::uniform(radius);
-    let square = clamped.square_corners();
-    for corner in square {
-        match corner {
-            IconPackCorner::TopLeft => corners.top_left = 0,
-            IconPackCorner::TopRight => corners.top_right = 0,
-            IconPackCorner::BottomLeft => corners.bottom_left = 0,
-            IconPackCorner::BottomRight => corners.bottom_right = 0,
-        }
-    }
-    PlateShape::Rounded(corners)
-}
-
-fn inside_shape(x: f64, y: f64, size: f64, shape: PlateShape) -> bool {
-    match shape {
-        PlateShape::Circle => {
-            let center = size / 2.0;
-            ((x - center).powi(2) + (y - center).powi(2)).sqrt() <= center
-        }
-        PlateShape::Rounded(c) => {
-            let radius = |rx: i32, ry: i32, cx: f64, cy: f64| -> bool {
-                if rx <= 0 || ry <= 0 {
-                    return true;
-                }
-                let dx = x - cx;
-                let dy = y - cy;
-                if dx < 0.0 && dy < 0.0 {
-                    (dx * dx + dy * dy) <= (rx as f64 * rx as f64)
-                } else {
-                    true
-                }
-            };
-            radius(c.top_left, c.top_left, 0.0, 0.0)
-                && radius(c.top_right, c.top_right, size, 0.0)
-                && radius(c.bottom_right, c.bottom_right, size, size)
-                && radius(c.bottom_left, c.bottom_left, 0.0, size)
-        }
-    }
-}
-
-/// Average opaque color of an icon (R, G, B, sample count).
-pub fn sample_icon_channels(icon: &RgbaImage) -> (f64, f64, f64, u64) {
-    let (mut r, mut g, mut b, mut weight) = (0.0, 0.0, 0.0, 0u64);
-    for pixel in icon.pixels() {
-        if pixel.0[3] < 128 {
-            continue;
-        }
-        r += f64::from(pixel.0[0]);
-        g += f64::from(pixel.0[1]);
-        b += f64::from(pixel.0[2]);
-        weight += 1;
-    }
-    (r, g, b, weight)
-}
-
-/// Pale tint of the icon's average color, light enough for the icon to stay readable (light mode).
-pub fn auto_background(icon: &RgbaImage) -> TokenRgba {
-    let (r, g, b, weight) = sample_icon_channels(icon);
-    if weight == 0 {
-        return TokenRgba::from_rgb(255, 255, 255);
-    }
-    let tint = |channel: f64| {
-        (channel / weight as f64 * 0.22 + 255.0 * 0.78)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    TokenRgba::from_rgb(tint(r), tint(g), tint(b))
-}
-
-/// Dark plate color derived from the icon's average color (dark mode).
-pub fn dark_plate_color(icon: &RgbaImage) -> TokenRgba {
-    let (r, g, b, weight) = sample_icon_channels(icon);
-    if weight == 0 {
-        return TokenRgba::from_rgb(24, 28, 36);
-    }
-    let tint = |channel: f64, base: u8| {
-        (f64::from(base) + channel / weight as f64 * 0.16)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    TokenRgba::from_rgb(tint(r, 22), tint(g, 26), tint(b, 34))
-}
-
-fn hex_or_auto(value: &str) -> Option<TokenRgba> {
-    if value.trim().eq_ignore_ascii_case("auto") || value.trim().is_empty() {
-        None
-    } else {
-        TokenRgba::from_hex(value)
-    }
-}
-
-/// `ThemePacks.RenderPlate`: plates an arbitrary icon onto a shaped, shaded tile.
-pub fn render_plate(icon: &RgbaImage, fallback: &IconPackFallback, is_dark: bool) -> RgbaImage {
-    let size = RENDER_SIZE;
-    let fallback = fallback.clamped();
-    let shape = plate_shape(&fallback, size);
-    let plate = hex_or_auto(&fallback.background).unwrap_or_else(|| {
-        if is_dark {
-            dark_plate_color(icon)
-        } else {
-            auto_background(icon)
-        }
-    });
-    let top = if is_dark {
-        plate.lighten(0.22)
-    } else {
-        plate.lighten(0.18)
-    };
-    let bottom = if is_dark {
-        plate.darken(0.12)
-    } else {
-        plate.darken(0.08)
-    };
-    let gradient = Gradient::vertical(top, bottom);
-    let scale = fallback.icon_scale.clamp(0.2, 1.0);
-    let inner = f64::from(size) * scale;
-    let offset = (f64::from(size) - inner) / 2.0;
-
-    let mut out = RgbaImage::new(size, size);
-    let (iw, ih) = icon.dimensions();
-    for y in 0..size {
-        let t = y as f64 / size.saturating_sub(1).max(1) as f64;
-        let fill = gradient
-            .stops
-            .first()
-            .map(|s| s.color)
-            .unwrap_or(plate)
-            .mix(bottom, t);
-        for x in 0..size {
-            let px = x as f64 + 0.5;
-            let py = y as f64 + 0.5;
-            if !inside_shape(px, py, f64::from(size), shape) {
-                out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
-                continue;
-            }
-            let mut color = fill;
-            let sx = ((px - offset) / inner * f64::from(iw)).floor() as i32;
-            let sy = ((py - offset) / inner * f64::from(ih)).floor() as i32;
-            if iw > 0 && ih > 0 && sx >= 0 && sy >= 0 && (sx as u32) < iw && (sy as u32) < ih {
-                let source = icon.get_pixel(sx as u32, sy as u32);
-                if source.0[3] > 0 {
-                    let alpha = f64::from(source.0[3]) / 255.0;
-                    color = TokenRgba::new(
-                        ((f64::from(source.0[0]) * alpha + f64::from(color.r) * (1.0 - alpha))
-                            .round()) as u8,
-                        ((f64::from(source.0[1]) * alpha + f64::from(color.g) * (1.0 - alpha))
-                            .round()) as u8,
-                        ((f64::from(source.0[2]) * alpha + f64::from(color.b) * (1.0 - alpha))
-                            .round()) as u8,
-                        255,
-                    );
-                }
-            }
-            out.put_pixel(x, y, Rgba([color.r, color.g, color.b, color.a]));
-        }
-    }
-    out
-}
-
-/// `ThemePacks.PlateIcon`: default macOS-style squircle plate.
-pub fn plate_icon(icon: &RgbaImage, is_dark: bool) -> RgbaImage {
-    let fallback = IconPackFallback {
-        shape: IconPackShape::Rounded,
-        corner_radius: 0.24,
-        background: "auto".to_owned(),
-        icon_scale: 0.72,
-        ..IconPackFallback::default()
-    };
-    render_plate(icon, &fallback, is_dark)
 }
 
 #[cfg(test)]

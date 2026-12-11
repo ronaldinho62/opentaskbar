@@ -10,6 +10,9 @@ pub enum DockPosition {
     #[default]
     Center,
     Right,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +21,9 @@ pub enum DockEdge {
     Bottom,
     Left,
     Right,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +35,9 @@ pub enum DockSize {
     Medium,
     Large,
     ExtraLarge,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +46,9 @@ pub enum AppTheme {
     Light,
     #[default]
     System,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +57,9 @@ pub enum AutoHideMode {
     Disabled,
     Smart,
     Always,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +70,9 @@ pub enum SurfaceBackground {
     None,
     /// Opaque, pure-black fill with no rim, sheen or shadow (OLED display care).
     TrueBlack,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +80,9 @@ pub enum DockLayout {
     #[default]
     Floating,
     FullWidth,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Dock container silhouette of the curated shell styles. `FloatingPill` is the
@@ -73,6 +94,9 @@ pub enum DockShellStyle {
     SplitIslands,
     FullWidthBar,
     Bare,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Corner geometry source for the dock surface. `Theme` keeps resolving through
@@ -85,6 +109,9 @@ pub enum DockCornerStyle {
     Capsule,
     Squircle,
     Subtle,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Optional per-icon container drawn behind each icon. `None` keeps bare icon
@@ -95,6 +122,9 @@ pub enum IconContainerStyle {
     None,
     FrostedBubble,
     SolidBubble,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Shape of the running-app indicator. `Dot` matches the historic dot badge.
@@ -104,6 +134,9 @@ pub enum ActiveIndicatorStyle {
     Dot,
     Bar,
     Tile,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Optical rim treatment of the glass surface. `Sheen` is the classic Clear
@@ -115,6 +148,9 @@ pub enum GlassRimStyle {
     GradientRim,
     SoftHalo,
     None,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +162,9 @@ pub enum DockContentAlignment {
     /// Windows taskbar layout: Start and apps at the start edge, widgets and
     /// the trailing tray group at the end edge.
     Split,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +172,9 @@ pub enum StartButtonAction {
     #[default]
     WindowsStart,
     Launcher,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +184,9 @@ pub enum StartButtonPlacement {
     End,
     Hidden,
     InWidgets,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +198,9 @@ pub enum ClockDateStyle {
     /// Compact `M/D weekday` form (issue #406), e.g. `12/8 Tue`.
     MonthDayWeekday,
     Hidden,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +212,9 @@ pub enum ClockDateFormat {
     MmDdYyyy,
     YyyyMmDd,
     DdMmYyyyDots,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +223,9 @@ pub enum ClockDateLayout {
     Beside,
     Below,
     DateFirst,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +233,9 @@ pub enum TemperatureUnit {
     #[default]
     Celsius,
     Fahrenheit,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +244,9 @@ pub enum MiddleClickAction {
     NewWindow,
     CloseWindow,
     Nothing,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +255,9 @@ pub enum FisheyeIntensity {
     #[default]
     Normal,
     Strong,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 impl FisheyeIntensity {
@@ -202,7 +265,7 @@ impl FisheyeIntensity {
     pub fn peak(self) -> f32 {
         match self {
             Self::Low => 0.20,
-            Self::Normal => 0.42,
+            Self::Normal | Self::Unknown => 0.42,
             Self::Strong => 0.70,
         }
     }
@@ -213,6 +276,9 @@ pub enum SecondaryAppScope {
     #[default]
     CurrentMonitorOnly,
     AllMonitors,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +287,9 @@ pub enum WidgetDensityMode {
     Auto,
     Compact,
     Full,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +297,9 @@ pub enum WidgetFlyoutTrigger {
     #[default]
     Click,
     Hover,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +307,9 @@ pub enum DynamicIslandVisibilityMode {
     #[default]
     Always,
     DesktopOnly,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -276,6 +351,9 @@ pub enum DockWidthMode {
     Pixels,
     Percent,
     Fill,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +363,9 @@ pub enum DockHeightMode {
     Pixels,
     Percent,
     Fill,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +373,9 @@ pub enum DockGapUnit {
     #[default]
     Pixels,
     Percent,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +384,9 @@ pub enum AiUsageRing {
     Highest,
     Session,
     Weekly,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// `DockMetrics`: the single source of truth for dock geometry (all values DIPs).
@@ -393,7 +480,7 @@ pub mod dock_metrics {
                 cell_height: 0.0,
                 icon_padding: 0.0,
             },
-            DockSize::Compact => SizeProfile {
+            DockSize::Compact | DockSize::Unknown => SizeProfile {
                 shelf: 48.0,
                 bottom_gap: 3.0,
                 cell: 38.0,
@@ -465,7 +552,7 @@ pub mod dock_metrics {
     /// `DockMetrics.ResolveGap`.
     pub fn resolve_gap(unit: DockGapUnit, pixels: i32, percent: i32, extent: f32) -> f32 {
         let requested = match unit {
-            DockGapUnit::Pixels => pixels as f32,
+            DockGapUnit::Pixels | DockGapUnit::Unknown => pixels as f32,
             DockGapUnit::Percent => extent.max(0.0) * percent.clamp(0, 100) as f32 / 100.0,
         };
         requested.max(0.0)
@@ -571,7 +658,7 @@ pub fn is_retired_ai_provider_widget(id: &str) -> bool {
 }
 
 /// All `DockWidgetService` IDs, including the hidden legacy aliases `Date` and `ShowDesktop`.
-pub const SUPPORTED_WIDGET_IDS: [&str; 71] = [
+pub const SUPPORTED_WIDGET_IDS: [&str; 75] = [
     "Clock",
     "WorldClock",
     "Prayer",
@@ -641,6 +728,10 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 71] = [
     "YtStudio",
     "Obs",
     "Releases",
+    "SocialTwitch",
+    "SocialKick",
+    "SocialInstagram",
+    "SocialX",
     "Date",
     "ShowDesktop",
 ];
@@ -770,12 +861,24 @@ pub fn canonical_builtin_widget_id(id: &str) -> Option<&'static str> {
     if eq_compact_ascii(id, "youtube") {
         return Some("SocialYouTube");
     }
+    if eq_compact_ascii(id, "instagram") {
+        return Some("SocialInstagram");
+    }
+    if eq_compact_ascii(id, "twitter") || eq_compact_ascii(id, "x") {
+        return Some("SocialX");
+    }
     None
 }
 
 pub fn canonical_widget_setting_id(id: &str) -> String {
     let id = id.trim();
     if let Some(canonical) = canonical_builtin_widget_id(id) {
+        return canonical.to_owned();
+    }
+    // Dynamic Island instances such as `worldclock@tokyo` belong to their widget.
+    if let Some((base, _)) = id.split_once('@')
+        && let Some(canonical) = canonical_builtin_widget_id(base)
+    {
         return canonical.to_owned();
     }
     if let Some(slug) = custom_widget_slug(id) {
@@ -856,7 +959,6 @@ pub struct DockProfile {
     pub dock_width_percent: Option<i32>,
     pub theme: Option<AppTheme>,
     pub theme_pack: Option<String>,
-    pub theme_application_icons: Option<bool>,
     pub launcher_hotkey: Option<HotkeyChoice>,
     pub dock_hotkey: Option<HotkeyChoice>,
     pub custom_launcher_hotkey: Option<String>,
@@ -907,9 +1009,6 @@ pub struct DockSettings {
     pub show_tray_button: bool,
     pub show_on_all_monitors: bool,
     pub show_desktop_button: bool,
-    /// reference persists `Layout` as the `DockLayout` enum string; the port stores a bool.
-    #[serde(alias = "Layout", deserialize_with = "deserialize_layout_bool")]
-    pub full_width: bool,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -967,7 +1066,6 @@ pub struct DockSettings {
     pub menu_background: SurfaceBackground,
     pub widget_background: SurfaceBackground,
     pub settings_background: SurfaceBackground,
-    pub surface_opacity: f64,
     /// Clear Crystal optical glass blur sigma in DIPs (`0.0..=36.0`, default `9.0`).
     #[serde(default = "default_glass_blur_sigma")]
     pub glass_blur_sigma: f64,
@@ -1076,6 +1174,18 @@ pub struct DockSettings {
     /// Non-secret YouTube channel ID (`UC...`) or `@handle`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub youtube_channel_id: String,
+    /// Non-secret Twitch handle for the minimal Twitch Followers counter widget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub social_twitch_handle: String,
+    /// Non-secret Kick handle for the minimal Kick Followers counter widget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub social_kick_handle: String,
+    /// Non-secret Instagram `@handle` for the Instagram Followers/Following widget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub social_instagram_handle: String,
+    /// Non-secret X (Twitter) `@handle` for the X Followers/Following widget.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub social_x_handle: String,
     /// Primary pinned ticker for the Markets widget (`"BTC"`, `"ETH"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`).
     #[serde(default = "default_markets_primary_symbol")]
     pub markets_primary_symbol: String,
@@ -1116,10 +1226,6 @@ pub struct DockSettings {
     #[serde(deserialize_with = "deserialize_null_default")]
     pub installed_widgets: Vec<String>,
     pub content_alignment: DockContentAlignment,
-    pub show_media: bool,
-    pub show_focus: bool,
-    pub show_audio: bool,
-    pub show_quick_settings: bool,
     pub focus_minutes: i32,
     pub focus_break_minutes: i32,
     pub focus_sessions: i32,
@@ -1131,23 +1237,15 @@ pub struct DockSettings {
     pub start_action: StartButtonAction,
     pub start_placement: StartButtonPlacement,
     pub start_widget_index: i32,
-    pub wheel_volume_enabled: bool,
-    pub show_weather: bool,
     pub target_display: Option<String>,
     pub secondary_apps: SecondaryAppScope,
     pub secondary_widgets: bool,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub widget_order: Vec<String>,
-    pub theme_application_icons: bool,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub widget_density_overrides: BTreeMap<String, WidgetDensityMode>,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub dock_item_order: Vec<String>,
-    #[serde(
-        deserialize_with = "deserialize_ai_providers",
-        serialize_with = "serialize_ai_providers"
-    )]
-    pub ai_usage_providers: u32,
     pub ai_usage_ring: AiUsageRing,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
@@ -1291,7 +1389,6 @@ impl Default for DockSettings {
             show_tray_button: true,
             show_on_all_monitors: true,
             show_desktop_button: true,
-            full_width: false,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,
@@ -1319,7 +1416,6 @@ impl Default for DockSettings {
             menu_background: SurfaceBackground::Glass,
             widget_background: SurfaceBackground::Glass,
             settings_background: SurfaceBackground::Glass,
-            surface_opacity: 0.9,
             glass_blur_sigma: default_glass_blur_sigma(),
             glass_saturation: default_glass_saturation(),
             glass_edge_glow: default_glass_edge_glow(),
@@ -1359,6 +1455,10 @@ impl Default for DockSettings {
             plausible_site_id: String::new(),
             worldclock_cities: Vec::new(),
             youtube_channel_id: String::new(),
+            social_twitch_handle: String::new(),
+            social_kick_handle: String::new(),
+            social_instagram_handle: String::new(),
+            social_x_handle: String::new(),
             markets_primary_symbol: default_markets_primary_symbol(),
             stack_folders: Vec::new(),
             uptime_urls: Vec::new(),
@@ -1377,10 +1477,6 @@ impl Default for DockSettings {
             settings_opacity: 0.9,
             installed_widgets: Vec::new(),
             content_alignment: DockContentAlignment::Center,
-            show_media: false,
-            show_focus: false,
-            show_audio: false,
-            show_quick_settings: false,
             focus_minutes: 25,
             focus_break_minutes: 5,
             focus_sessions: 4,
@@ -1389,16 +1485,12 @@ impl Default for DockSettings {
             start_action: StartButtonAction::WindowsStart,
             start_placement: StartButtonPlacement::Start,
             start_widget_index: 0,
-            wheel_volume_enabled: false,
-            show_weather: false,
             target_display: None,
             secondary_apps: SecondaryAppScope::AllMonitors,
             secondary_widgets: true,
             widget_order: Vec::new(),
-            theme_application_icons: true,
             widget_density_overrides: BTreeMap::new(),
             dock_item_order: Vec::new(),
-            ai_usage_providers: 0,
             ai_usage_ring: AiUsageRing::Highest,
             show_start_button: true,
             show_search_button: true,

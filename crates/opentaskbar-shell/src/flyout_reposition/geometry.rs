@@ -70,7 +70,7 @@ pub fn edge_implied_by_anchor(anchor: Anchor, work: Anchor, dpi: u32) -> DockEdg
 #[must_use]
 pub fn anchor_fits_edge(edge: DockEdge, anchor: Anchor, work: Anchor, dpi: u32) -> bool {
     let distance = match edge {
-        DockEdge::Bottom => work
+        DockEdge::Bottom | DockEdge::Unknown => work
             .bottom
             .saturating_sub(anchor.bottom)
             .min(anchor.top.saturating_sub(work.top)),
@@ -167,7 +167,7 @@ fn place_dock_popup(placement: DockPopupPlacement) -> PlacementResult {
         bottom: work.bottom,
     };
     let alignment = match edge {
-        DockEdge::Bottom => bottom_alignment,
+        DockEdge::Bottom | DockEdge::Unknown => bottom_alignment,
         DockEdge::Left | DockEdge::Right => side_flyout_alignment(anchor, work),
     };
     place_popup(PlacementRequest {

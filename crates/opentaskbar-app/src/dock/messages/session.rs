@@ -41,9 +41,7 @@ impl DockState {
         self.cancel_content_order_drag();
         self.resize_drag = None;
         self.scroll_pan = None;
-        self.drag_hover_started = None;
         unsafe {
-            let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
             let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
         }
         self.session_max_scale = layout::MAX_FISHEYE_SCALE;

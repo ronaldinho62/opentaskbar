@@ -409,6 +409,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("geometry.rs"),
         include_str!("render.rs"),
         include_str!("input/pointer.rs"),
+        include_str!("tooltip.rs"),
         include_str!("builtin_atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
@@ -440,6 +441,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("input/helpers.rs"),
         include_str!("input/keyboard.rs"),
         include_str!("input/pointer.rs"),
+        include_str!("tooltip.rs"),
         include_str!("model.rs"),
         include_str!("render.rs"),
         include_str!("strip.rs"),
@@ -900,40 +902,153 @@ fn detail_layout_fits_the_expanded_island() {
 }
 
 #[test]
-fn notch_stats_layout_pins_header_and_clamps_the_scrolled_body() {
-    let initial = island_notch_stats_detail_layout(328.0, 226.0, 4, 5, false, 0.0);
-    let stats = initial.notch_stats.as_ref().unwrap();
-    assert_eq!(stats.viewport, (0.0, 44.0, 328.0, 226.0));
-    assert_eq!(stats.metrics.len(), 4);
-    assert_eq!(stats.metrics[0].tile, (18.0, 56.0, 152.0, 120.0));
-    assert_eq!(stats.metrics[1].tile, (164.0, 56.0, 298.0, 120.0));
-    assert!(stats.max_scroll > 0.0);
-    assert!(stats.scroll_thumb.is_some());
+fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
+    use crate::widgets::island_system::{
+        AudioCard, NetCard, ProcessList, ProcessRow, QuickCard, QuickTile, StatsCard, StatsMetric,
+        SystemCard, SystemSlider,
+    };
 
-    let scrolled =
-        island_notch_stats_detail_layout(328.0, 226.0, 4, 5, false, stats.max_scroll + 40.0);
-    let scrolled_stats = scrolled.notch_stats.as_ref().unwrap();
-    assert_eq!(scrolled_stats.scroll_offset, stats.max_scroll);
-    assert_eq!(scrolled_stats.viewport, stats.viewport);
-    assert!(scrolled_stats.metrics[0].tile.1 < stats.metrics[0].tile.1);
+    let stats_card = SystemCard::Stats(StatsCard {
+        metrics: vec![
+            StatsMetric {
+                label: "CPU".into(),
+                value: "28%".into(),
+                temperature: None,
+                history: vec![0.2, 0.3],
+            },
+            StatsMetric {
+                label: "GPU".into(),
+                value: "16%".into(),
+                temperature: Some("54°C".into()),
+                history: vec![0.1, 0.2],
+            },
+        ],
+        app_label: "App".into(),
+        cpu_label: "CPU".into(),
+        processes: ProcessList::Ready(vec![
+            ProcessRow {
+                name: "Chrome".into(),
+                icon: None,
+                value: "12%".into(),
+            },
+            ProcessRow {
+                name: "Code".into(),
+                icon: None,
+                value: "8%".into(),
+            },
+        ]),
+    });
+    let stats_layout = island_system_detail_layout(
+        &stats_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + stats_card.expanded_height(),
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    let sys = stats_layout.system.as_ref().unwrap();
+    assert_eq!(sys.tiles.len(), 2);
+    assert!(sys.tiles[0].2 < sys.tiles[1].0);
+    assert_eq!(sys.rows.len(), 2);
+    assert!(sys.row_header.is_some());
+
+    let net_card = SystemCard::Net(NetCard {
+        down_label: "Download".into(),
+        up_label: "Upload".into(),
+        down: "84.6".into(),
+        up: "12.3".into(),
+        unit: "MB/s".into(),
+        down_history: vec![0.4, 0.8],
+        up_history: vec![0.1, 0.2],
+    });
+    let net_layout = island_system_detail_layout(
+        &net_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + net_card.expanded_height(),
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    let net_sys = net_layout.system.as_ref().unwrap();
+    let chart = net_sys.chart.unwrap();
+    assert_eq!(net_sys.values.len(), 2);
+    assert!(chart.2 < net_sys.values[0].0);
+
+    let audio_card = SystemCard::Audio(AudioCard {
+        device_label: "Output".into(),
+        device: "Speakers".into(),
+        volume_label: "Volume".into(),
+        volume: 64,
+        muted: false,
+    });
+    let audio_layout = island_system_detail_layout(
+        &audio_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + audio_card.expanded_height(),
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    assert_eq!(audio_layout.buttons.len(), 1);
+    let audio_sys = audio_layout.system.as_ref().unwrap();
+    assert_eq!(audio_sys.sliders.len(), 1);
+    assert_eq!(audio_sys.sliders[0].kind, SystemSlider::Volume);
+
+    let tile = |label: &str, on: bool| QuickTile {
+        glyph: "",
+        label: label.into(),
+        on,
+    };
+    let quick_card = SystemCard::Quick(QuickCard {
+        wifi: tile("Wi-Fi", true),
+        bluetooth: tile("Bluetooth", true),
+        night_light: tile("Night light", false),
+        do_not_disturb: tile("Do not disturb", false),
+        brightness_label: "Brightness".into(),
+        brightness: Some(72),
+        opacity_label: "Opacity".into(),
+        opacity: 96,
+    });
+    let quick_layout = island_system_detail_layout(
+        &quick_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + quick_card.expanded_height(),
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    // 2 split tiles (4 buttons) + 2 standard tiles = 6 buttons.
+    assert_eq!(quick_layout.buttons.len(), 6);
+    assert!((quick_layout.buttons[0].2 - quick_layout.buttons[1].0).abs() < 0.01);
+    assert!((quick_layout.buttons[2].2 - quick_layout.buttons[3].0).abs() < 0.01);
+    let quick_sys = quick_layout.system.as_ref().unwrap();
+    assert_eq!(quick_sys.sliders.len(), 2);
+    assert_eq!(quick_sys.sliders[0].kind, SystemSlider::Brightness);
+    assert_eq!(quick_sys.sliders[1].kind, SystemSlider::Opacity);
+
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, f32::NAN), 50.0);
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, 80.0), 100.0);
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, -80.0), 0.0);
 }
 
 #[test]
-fn notch_stats_layout_handles_short_screens_and_invalid_scroll_offsets() {
-    let layout = island_notch_stats_detail_layout(150.0, 150.0, 4, 8, false, f32::NAN);
-    let stats = layout.notch_stats.as_ref().unwrap();
-    assert_eq!(stats.metrics.len(), 4);
-    assert!(stats.max_scroll > 0.0);
-    assert_eq!(stats.scroll_offset, 0.0);
-    assert!(stats.metrics.iter().all(|metric| {
-        [metric.tile, metric.label, metric.value]
-            .into_iter()
-            .flat_map(|rect| [rect.0, rect.1, rect.2, rect.3])
-            .all(f32::is_finite)
-    }));
+fn system_detail_layout_handles_non_finite_dimensions() {
+    use crate::widgets::island_system::SystemCard;
+
+    let card = SystemCard::Day {
+        percent: "59%".into(),
+        hours: 14.0,
+    };
+    let layout = island_system_detail_layout(&card, f32::NAN, 34.0, 220.0, 8.0);
+    let sys = layout.system.as_ref().unwrap();
+    assert!(sys.timeline.is_some());
+    assert!(sys.timeline_labels.is_some());
+    assert!(
+        [
+            layout.panel.0,
+            layout.panel.1,
+            layout.panel.2,
+            layout.panel.3
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+    );
 }
 
 #[test]
@@ -1946,6 +2061,76 @@ fn finance_widgets_participate_in_dynamic_island_order_and_details() {
     }
 }
 
+#[test]
+fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_specs() {
+    let settings = DockSettings::default();
+    let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
+
+    for id in [
+        "dev_github_notifications",
+        "dev_github_activity",
+        "dev_github_overview",
+        "dev_linear",
+        "dev_supabase",
+        "dev_resend",
+        "dev_leetcode",
+        "dev_plausible",
+        "dev_datafast",
+        "dev_dub",
+        "gitstatus",
+        "githubactivity",
+    ] {
+        assert!(
+            is_dev_analytics_widget(id),
+            "{id} should be recognized as a Pack 5-6 Developer/Analytics widget"
+        );
+        let pill = runtime.island_chip_spec(id, &settings, true);
+        assert!(
+            matches!(
+                pill,
+                crate::dock::dcomp::WidgetChipSpec::IslandDevPill { .. }
+            ),
+            "{id} should build an IslandDevPill in compact island mode"
+        );
+        let detail = runtime.island_detail_spec(id, &settings);
+        assert!(
+            detail.dev.is_some(),
+            "{id} should build an IslandDevDetail in expanded island mode"
+        );
+    }
+
+    // Strict exclusion: AI quota widgets must never be treated as Pack 5-6 dev/analytics cards.
+    for ai_id in [
+        "aiusage_claude",
+        "aiusage_codex",
+        "aiusage_cursor",
+        "aiusage_copilot",
+        "aiusage_deepseek",
+        "aiusage_ollama",
+        "aiusage_kimi",
+        "aiusage_openrouter",
+        "aiusage_opencode",
+    ] {
+        assert!(
+            !is_dev_analytics_widget(ai_id),
+            "{ai_id} must be strictly excluded from Pack 5-6"
+        );
+        let detail = runtime.island_detail_spec(ai_id, &settings);
+        assert!(detail.dev.is_none(), "{ai_id} must not use IslandDevDetail");
+    }
+
+    let layout = island_dev_detail_layout(
+        440.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        DEV_EXPANDED_HEIGHT_DIPS,
+        DETAILS_BOTTOM_WITH_DOTS_DIPS,
+        2,
+    );
+    assert_eq!(layout.buttons.len(), 2);
+    assert!(layout.panel.2 - layout.panel.0 > 380.0);
+    assert!(layout.panel.3 - layout.panel.1 > 140.0);
+}
+
 mod finance_tests {
     use super::*;
     use crate::design::tokens::Rgba;
@@ -2107,4 +2292,306 @@ fn island_chips_render_idle_without_hover_or_press_background() {
         !render.contains("WidgetInteraction::Hovered("),
         "Dynamic Island widget chips must not paint a hover background overlay"
     );
+}
+
+#[test]
+fn clock_notes_drawer_keeps_upper_columns_stable_and_fits_inside_panel() {
+    let base = island_clock_detail_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        CLOCK_EXPANDED_HEIGHT_DIPS,
+        DETAILS_BOTTOM_WITH_DOTS_DIPS,
+    );
+    let expanded = island_clock_detail_layout_with_notes(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS,
+        DETAILS_BOTTOM_WITH_DOTS_DIPS,
+        Some(2),
+    );
+    let base_c = base.clock.as_ref().expect("base clock layout");
+    let exp_c = expanded.clock.as_ref().expect("expanded clock layout");
+    assert_eq!(base_c.time_rect, exp_c.time_rect);
+    assert_eq!(base_c.cal_grid, exp_c.cal_grid);
+    assert!(base_c.notes_drawer.is_none());
+
+    let drawer = exp_c.notes_drawer.as_ref().expect("notes drawer layout");
+    assert!(drawer.divider_y > exp_c.cal_grid.3);
+    assert!(drawer.heading_rect.1 >= drawer.divider_y);
+    assert!(drawer.close_btn.0 >= drawer.heading_rect.2);
+    assert_eq!(drawer.note_chips.len(), 2);
+    assert!(drawer.input_rect.3 <= expanded.panel.3);
+    assert!(drawer.add_btn.0 >= drawer.input_rect.2);
+    assert!(drawer.add_btn.2 <= expanded.panel.2);
+
+    // Clicking inside the calendar grid resolves an in-month day (1..=31).
+    let (gl, gt, gr, gb) = exp_c.cal_grid;
+    let mid_day = hit_clock_calendar_day(
+        exp_c.cal_grid,
+        2026,
+        12,
+        1,
+        (gl + gr) * 0.5,
+        (gt + gb) * 0.5,
+    );
+    assert!(mid_day.is_some_and(|d| (1..=31).contains(&d)));
+    assert_eq!(
+        hit_clock_calendar_day(exp_c.cal_grid, 2026, 12, 1, gl - 4.0, gt),
+        None
+    );
+}
+
+#[test]
+fn quote_list_scrolls_last_row_into_view_above_fixed_actions() {
+    for width in [240.0, 420.0] {
+        let first = island_quote_layout(width, 344.0, 16.0, 10, 1, 0.0);
+        let (viewport, max_scroll) = first.quote_viewport.expect("quote viewport");
+        assert_eq!(first.rows[0].1, viewport.1);
+        assert!(max_scroll > 0.0);
+        let last = island_quote_layout(width, 344.0, 16.0, 10, 1, max_scroll + 48.0);
+        assert_eq!(last.rows[9].3, viewport.3);
+        assert_eq!(first.buttons, last.buttons);
+        assert!(viewport.3 < last.buttons[0].1);
+        assert_eq!(
+            island_quote_layout(width, 344.0, 16.0, 1, 0, 100.0)
+                .quote_viewport
+                .expect("quote viewport")
+                .1,
+            0.0
+        );
+    }
+}
+
+#[test]
+fn live_card_layout_stacks_a_16_9_preview_above_the_channel_timeline_and_link() {
+    let inset = island_geo::DETAILS_PADDING_BOTTOM_DIPS;
+    let total = island_live_expanded_height(FIXED_WIDTH_DIPS, inset);
+    let layout = island_live_detail_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        total,
+        inset,
+        true,
+        1,
+    );
+    let live = layout.live.as_ref().expect("live layout");
+    let inside = |r: DipRect| {
+        r.0 >= layout.panel.0
+            && r.2 <= layout.panel.2
+            && r.1 >= layout.panel.1
+            && r.3 <= layout.panel.3
+    };
+
+    let (tw, th) = (
+        live.thumbnail.2 - live.thumbnail.0,
+        live.thumbnail.3 - live.thumbnail.1,
+    );
+    assert!((tw / th - 16.0 / 9.0).abs() < 1e-3, "preview is {tw}x{th}");
+    // Avatar is a square directly left of the channel name, meta on the right.
+    let avatar = live.avatar;
+    assert!(((avatar.2 - avatar.0) - (avatar.3 - avatar.1)).abs() < 1e-3);
+    assert!(avatar.2 < live.channel.0 && live.channel.2 <= live.meta.0);
+    // Vertical order: preview, channel row, title, bar, times, footer.
+    assert!(live.thumbnail.3 < avatar.1);
+    assert!(avatar.3 <= live.title.1);
+    assert!(live.title.3 <= live.progress_bar.1);
+    assert!(live.progress_bar.3 <= live.elapsed_label.1);
+    assert!(live.elapsed_label.3 <= live.eyebrow.1);
+    // The link is the only control and shares the footer row with the eyebrow.
+    assert_eq!(layout.buttons.len(), 1);
+    let link = layout.buttons[0];
+    assert!((link.1 - live.eyebrow.1).abs() < 1e-3 && link.0 > live.eyebrow.2);
+    for rect in [
+        live.thumbnail,
+        avatar,
+        live.channel,
+        live.meta,
+        live.title,
+        live.progress_bar,
+        live.eyebrow,
+        link,
+    ] {
+        assert!(inside(rect), "{rect:?} escapes {:?}", layout.panel);
+    }
+    // The expanded height fits the stack exactly (12 DIP panel padding below the footer).
+    assert!((layout.panel.3 - link.3 - 12.0).abs() < 1e-3);
+}
+
+#[test]
+fn live_card_layout_caps_wide_previews_and_lays_out_setup_actions() {
+    let inset = DETAILS_BOTTOM_WITH_DOTS_DIPS;
+    let wide = 760.0;
+    let total = island_live_expanded_height(wide, inset);
+    let layout =
+        island_live_detail_layout(wide, MEDIA_EXPANDED_HEADER_DIPS, total, inset, false, 2);
+    let live = layout.live.as_ref().expect("live layout");
+    let th = live.thumbnail.3 - live.thumbnail.1;
+    assert!(th <= 220.0 + 1e-3);
+    // A capped preview is centered in the card.
+    let left_gap = live.thumbnail.0 - layout.panel.0;
+    let right_gap = layout.panel.2 - live.thumbnail.2;
+    assert!((left_gap - right_gap).abs() < 1e-3);
+    // Without a link, the setup actions own the footer row.
+    assert_eq!(layout.buttons.len(), 2);
+    assert!(layout.buttons[0].2 < layout.buttons[1].0);
+    assert!(total < island_live_expanded_height(wide, inset + 10.0));
+    // Non-finite widths fall back to the fixed island width.
+    assert_eq!(
+        island_live_expanded_height(f32::NAN, inset),
+        island_live_expanded_height(FIXED_WIDTH_DIPS, inset)
+    );
+}
+
+mod productivity {
+    use super::*;
+    use crate::widgets::island_productivity::{
+        AWAKE_ISLAND_PRESETS, AwakePreset, ClipLine, FlipCity, NoteLine, ProductivityChip,
+        ProductivityDetail, expanded_height,
+    };
+
+    fn note(text: &str) -> NoteLine {
+        NoteLine {
+            text: text.to_owned(),
+            meta: String::new(),
+        }
+    }
+
+    fn details() -> Vec<(&'static str, ProductivityDetail)> {
+        let city = FlipCity {
+            hours: "14".to_owned(),
+            minutes: "12".to_owned(),
+            name: "Tokyo".to_owned(),
+            offset: "+6".to_owned(),
+        };
+        vec![
+            (
+                "worldclock",
+                ProductivityDetail::WorldClock {
+                    date: String::new(),
+                    cities: vec![city; 3],
+                },
+            ),
+            (
+                "stickynotes",
+                ProductivityDetail::Notes {
+                    notes: vec![note("a"), note("b"), note("c")],
+                    empty: String::new(),
+                    placeholder: String::new(),
+                    submit: String::new(),
+                },
+            ),
+            (
+                "clipboardhistory",
+                ProductivityDetail::Clipboard {
+                    clips: vec![
+                        ClipLine {
+                            text: "git status".to_owned(),
+                            mono: true,
+                            copied: false,
+                        };
+                        4
+                    ],
+                    empty: String::new(),
+                    copied_label: String::new(),
+                },
+            ),
+            (
+                "awake",
+                ProductivityDetail::Awake {
+                    countdown: "00:42:18".to_owned(),
+                    active: true,
+                    ends: String::new(),
+                    presets: AWAKE_ISLAND_PRESETS
+                        .iter()
+                        .map(|&minutes| AwakePreset {
+                            minutes,
+                            label: String::new(),
+                            selected: minutes == 60,
+                        })
+                        .collect(),
+                    keep_display_label: String::new(),
+                    keep_display: false,
+                },
+            ),
+        ]
+    }
+
+    fn inside(outer: DipRect, inner: DipRect) -> bool {
+        inner.0 >= outer.0 - 2.5
+            && inner.1 >= outer.1
+            && inner.2 <= outer.2 + 2.5
+            && inner.3 <= outer.3
+    }
+
+    #[test]
+    fn every_card_fits_its_island_and_lists_all_items() {
+        for (id, detail) in details() {
+            let height = expanded_height(id).expect("productivity height");
+            for inset in [
+                island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+                DETAILS_BOTTOM_WITH_DOTS_DIPS,
+            ] {
+                let layout = island_productivity_layout(FIXED_WIDTH_DIPS, height, inset, &detail);
+                assert_eq!(layout.buttons.len(), detail.targets().len(), "{id}");
+                for rect in layout.rows.iter().chain(&layout.buttons) {
+                    assert!(
+                        inside(layout.panel, *rect),
+                        "{id}: {rect:?} outside {:?}",
+                        layout.panel
+                    );
+                }
+                let listed = match &detail {
+                    ProductivityDetail::WorldClock { cities, .. } => cities.len(),
+                    ProductivityDetail::Notes { notes, .. } => notes.len(),
+                    ProductivityDetail::Clipboard { clips, .. } => clips.len(),
+                    ProductivityDetail::Awake { .. } => 4,
+                };
+                assert_eq!(layout.rows.len(), listed, "{id} at inset {inset}");
+            }
+        }
+    }
+
+    #[test]
+    fn note_rows_stay_above_the_compose_field() {
+        let (_, detail) = details().remove(1);
+        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 284.0, 20.0, &detail);
+        let compose = *layout.buttons.last().expect("compose field");
+        for row in &layout.rows {
+            assert!(row.3 <= compose.1 - 8.0, "{row:?} overlaps {compose:?}");
+        }
+    }
+
+    #[test]
+    fn awake_pills_split_the_duration_track_evenly() {
+        let (_, detail) = details().remove(3);
+        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 252.0, 12.0, &detail);
+        let track = layout.rows[2];
+        let pills = &layout.buttons[1..=AWAKE_ISLAND_PRESETS.len()];
+        let width = pills[0].2 - pills[0].0;
+        for pair in pills.windows(2) {
+            assert!(pair[0].2 < pair[1].0, "pills overlap");
+            assert!(((pair[1].2 - pair[1].0) - width).abs() < 0.01);
+        }
+        assert!(pills.iter().all(|pill| inside(track, *pill)));
+        // The main switch sits beside the countdown, the display row spans the card.
+        assert!(layout.buttons[0].0 >= layout.rows[0].2);
+        assert_eq!(layout.buttons.last(), layout.rows.get(3));
+    }
+
+    #[test]
+    fn only_a_running_timed_session_needs_the_second_tick() {
+        let settings = DockSettings::default();
+        let awake = |countdown: &str, active| {
+            WidgetChipSpec::IslandProductivity(ProductivityChip::Awake {
+                countdown: countdown.to_owned(),
+                active,
+            })
+        };
+        assert!(chip_is_time_sensitive(&awake("00:42:18", true), &settings));
+        assert!(!chip_is_time_sensitive(&awake("\u{221E}", true), &settings));
+        assert!(!chip_is_time_sensitive(
+            &awake("01:00:00", false),
+            &settings
+        ));
+    }
 }

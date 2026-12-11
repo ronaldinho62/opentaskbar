@@ -57,7 +57,7 @@ fn first_poll_seeds_baseline_silently() {
     assert_eq!(tick(&mut monitor, HudFlags::ALL, full_sample(&bt)), None);
     // Same readings again: still nothing.
     assert_eq!(tick(&mut monitor, HudFlags::ALL, full_sample(&bt)), None);
-    assert!(monitor.pending.is_empty());
+    assert_eq!(monitor.pending.len(), 0);
 }
 
 #[test]

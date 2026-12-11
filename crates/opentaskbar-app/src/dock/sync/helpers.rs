@@ -9,10 +9,22 @@ impl DockState {
         let (pill_cross_start, pill_cross_end) = axis.cross_span(pill);
         let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let edge = effective_edge(&self.settings);
-        let count = self.tray_pin_visuals.len();
+        // Never walk past the pinned list: a reload that removed a pin should
+        // already have rebuilt (pruned) the visuals, but clamp defensively so a
+        // stale count can never panic here; excess visuals are hidden below.
+        let count = self
+            .tray_pin_visuals
+            .len()
+            .min(self.settings.user_pinned_background_apps.len());
         for index in 0..count {
-            let path = &self.settings.user_pinned_background_apps[index];
-            let loaded = self.icon_surfaces.get(path);
+            let Some(path) = self.active_tray_pins.get(index) else {
+                break;
+            };
+            let live_key = tray::live_pin_surface_key(path);
+            let loaded = self
+                .icon_surfaces
+                .get(&live_key)
+                .or_else(|| self.icon_surfaces.get(path));
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
             if self.tray_pin_visuals[index].source != *path
@@ -20,11 +32,15 @@ impl DockState {
                 || self.tray_pin_visuals[index].bound_surface_gen != surface_gen
             {
                 let path = path.clone();
-                let (mut surface, backdrop) = match self.icon_surfaces.get(&path) {
+                let (mut surface, backdrop) = match loaded {
                     Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
                     None => (None, None),
                 };
-                let label = tray::friendly_name(&path);
+                let label = self
+                    .tray_live_labels
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| tray::friendly_name(&path));
                 if surface.is_none() {
                     surface = self.fallback_surface_for(&label);
                 }
@@ -40,8 +56,13 @@ impl DockState {
                 visual.bound_surface_gen = surface_gen;
                 visual.label = label;
             }
-            let path = &self.settings.user_pinned_background_apps[index];
+            let Some(path) = self.active_tray_pins.get(index) else {
+                break;
+            };
             let pressed = self.pressed_tray_pin.as_deref() == Some(path);
+            if let Some(label) = self.tray_live_labels.get(path) {
+                self.tray_pin_visuals[index].label.clone_from(label);
+            }
             let visual = &self.tray_pin_visuals[index];
             let pin_rect =
                 tray_pin_rect_for_axis(axis, tray, cell, widget_gap(&self.settings), count, index);
@@ -94,6 +115,10 @@ impl DockState {
             visual
                 .icon
                 .set_transform(scale, scale, icon_x * dpi, icon_y * dpi);
+        }
+        for visual in self.tray_pin_visuals.iter().skip(count) {
+            visual.bg.hide();
+            visual.icon.hide();
         }
     }
 

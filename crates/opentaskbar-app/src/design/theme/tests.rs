@@ -21,9 +21,10 @@ fn dock_material_token_helpers_distinguish_defaults_from_overrides() {
 
 #[test]
 fn glass_solid_none_alpha_behaviour() {
+    // Opacity is general: Solid honours it like Glass (255 at opacity 1.0).
     for (mode, expected_a) in [
         (SurfaceBackground::Glass, scaled_alpha(0.5)),
-        (SurfaceBackground::Solid, 255),
+        (SurfaceBackground::Solid, scaled_alpha(0.5)),
         (SurfaceBackground::None, 0),
     ] {
         let fill = apply_fill(
@@ -43,12 +44,21 @@ fn glass_solid_none_alpha_behaviour() {
 #[test]
 fn true_black_is_opaque_black_without_stroke_sheen_or_shadow() {
     let state = ThemeState::default();
-    let style = SurfaceStyle::new(SurfaceBackground::TrueBlack, 0.9, 3.0, None);
+    let style = SurfaceStyle::new(SurfaceBackground::TrueBlack, 1.0, 3.0, None);
     let m = state.build_with_style(SurfaceKind::Dock, style);
     assert_eq!(
         m.fill,
         TokenValue::Solid(Rgba::new(0, 0, 0, 255)),
         "TrueBlack must not inherit the accent-tinted dock material"
+    );
+    // General opacity also applies to TrueBlack: black at the surface alpha.
+    let translucent = state.build_with_style(
+        SurfaceKind::Dock,
+        SurfaceStyle::new(SurfaceBackground::TrueBlack, 0.5, 3.0, None),
+    );
+    assert_eq!(
+        translucent.fill,
+        TokenValue::Solid(Rgba::new(0, 0, 0, scaled_alpha(0.5)))
     );
     assert_eq!(m.stroke, transparent());
     assert_eq!(m.sheen, transparent());
@@ -101,7 +111,7 @@ fn editor_token_overrides_reach_the_real_palette_and_clear() {
 }
 
 #[test]
-fn saved_json_tokens_parse_to_solids_doubles_and_gradients() {
+fn saved_json_tokens_parse_to_solids_and_gradients_and_ignore_opacity_tokens() {
     use serde_json::{Map, json};
     let mut map = Map::new();
     map.insert("AccentBrush".to_owned(), json!("#102030"));
@@ -115,7 +125,9 @@ fn saved_json_tokens_parse_to_solids_doubles_and_gradients() {
         tokens.get("AccentBrush"),
         Some(&TokenValue::Solid(Rgba::from_rgb(0x10, 0x20, 0x30)))
     );
-    assert_eq!(tokens.get("MenuOpacity"), Some(&TokenValue::Double(0.75)));
+    // Per-surface opacity is owned by the typed settings fields, not the token
+    // registry: a saved token override under that name must be ignored.
+    assert_eq!(tokens.get("MenuOpacity"), None);
     let Some(TokenValue::Gradient(g)) = tokens.get("DockMaterial") else {
         panic!("expected gradient")
     };
@@ -193,11 +205,13 @@ fn per_surface_opacity_wins_over_global_fallback_and_survives_reapply() {
 
     // Legacy global fallback applies only where no per-kind value is usable.
     ThemeManager::clear_opacity_overrides();
-    let settings = DockSettings {
-        surface_opacity: 0.75,
+    let mut settings = DockSettings {
         menu_opacity: f64::NAN,
         ..DockSettings::default()
     };
+    settings
+        .extra
+        .insert("SurfaceOpacity".into(), serde_json::json!(0.75));
     ThemeManager::apply(AppTheme::Dark, Some(&settings));
     assert_eq!(opacity(SurfaceKind::Menu), 0.75);
 
@@ -267,7 +281,7 @@ fn editor_tokens_accept_short_hex_named_colors_and_radial_brushes() {
     map.insert("AccentBrush".into(), json!("#0af"));
     map.insert("TextPrimary".into(), json!("Transparent"));
     map.insert(
-        "IconHoverGlow".into(),
+        "WidgetIsland".into(),
         json!({
             "type": "radial",
             "stops": ["#fff", "#0000"],
@@ -287,13 +301,13 @@ fn editor_tokens_accept_short_hex_named_colors_and_radial_brushes() {
         Some(&TokenValue::Solid(Rgba::new(0, 0, 0, 0)))
     );
     assert!(matches!(
-        tokens.get("IconHoverGlow"),
+        tokens.get("WidgetIsland"),
         Some(TokenValue::RadialGradient(_))
     ));
     assert!(!tokens.contains_key("UnknownToken"));
     apply_token_overrides(tokens);
     assert!(matches!(
-        ThemeManager::resolve("IconHoverGlow"),
+        ThemeManager::resolve("WidgetIsland"),
         Some(TokenValue::RadialGradient(_))
     ));
     apply_token_overrides(TokenMap::new());
@@ -327,6 +341,52 @@ fn style_from_settings_reads_typed_border_colors_and_alpha_hex() {
     assert_eq!(
         style_from_settings(&settings, SurfaceKind::Settings, &overrides).border_color,
         Some(Rgba::new(0x44, 0x55, 0x66, 0xCC))
+    );
+}
+
+#[test]
+fn typed_surface_opacity_wins_over_extra_copy() {
+    let overrides = BTreeMap::new();
+    // A finite typed value is the authority; an `extra` copy must not shadow it.
+    let mut settings = DockSettings {
+        menu_opacity: 0.6,
+        widget_opacity: 0.55,
+        settings_opacity: 0.7,
+        ..DockSettings::default()
+    };
+    settings
+        .extra
+        .insert("MenuOpacity".into(), serde_json::json!(0.2));
+    settings
+        .extra
+        .insert("WidgetOpacity".into(), serde_json::json!(0.25));
+    settings
+        .extra
+        .insert("SettingsOpacity".into(), serde_json::json!(0.3));
+    assert_eq!(
+        style_from_settings(&settings, SurfaceKind::Menu, &overrides).opacity,
+        0.6
+    );
+    assert_eq!(
+        style_from_settings(&settings, SurfaceKind::Widget, &overrides).opacity,
+        0.55
+    );
+    assert_eq!(
+        style_from_settings(&settings, SurfaceKind::Settings, &overrides).opacity,
+        0.7
+    );
+
+    // Only a non-finite typed value falls through to the `extra` copy.
+    let mut settings = DockSettings {
+        menu_opacity: f64::NAN,
+        ..DockSettings::default()
+    };
+    settings
+        .extra
+        .insert("MenuOpacity".into(), serde_json::json!(0.2));
+    assert_eq!(
+        style_from_settings(&settings, SurfaceKind::Menu, &overrides).opacity,
+        0.2
     );
 }
 

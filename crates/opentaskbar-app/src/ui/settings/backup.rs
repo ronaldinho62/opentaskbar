@@ -219,82 +219,125 @@ pub fn import_backup(bytes: &[u8]) -> Result<DockSettings, String> {
     import_backup_into(bytes, &theme_folder())
 }
 
+/// Full backup import prepared in two phases: [`PreparedBackupImport::prepare`]
+/// validates the archive and stages theme payloads, and
+/// [`PreparedBackupImport::commit_themes`] copies them into the live theme
+/// folder. Callers that must persist settings first (the unreadable-settings
+/// guard in `replace_settings`) can prepare, save, and only then commit, so a
+/// refused settings write never leaves imported theme files behind. Dropping
+/// a prepared import removes its staging directory.
+pub struct PreparedBackupImport {
+    settings: DockSettings,
+    root: std::path::PathBuf,
+    staging: std::path::PathBuf,
+    themes: Vec<std::path::PathBuf>,
+}
+
+impl Drop for PreparedBackupImport {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.staging);
+    }
+}
+
+impl PreparedBackupImport {
+    pub fn settings(&self) -> &DockSettings {
+        &self.settings
+    }
+
+    /// Copies the staged theme payloads into the live folder, removes the
+    /// staging directory, and returns the imported settings.
+    pub fn commit_themes(mut self) -> Result<DockSettings, String> {
+        let committed = (|| -> Result<(), String> {
+            for rel in &self.themes {
+                let source = self.staging.join(rel);
+                let target = self.root.join(rel);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                let data = std::fs::read(&source).map_err(|e| e.to_string())?;
+                std::fs::write(&target, data).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&self.staging);
+        // The staging folder is gone either way; keep Drop from removing a
+        // recycled path later in this process.
+        self.staging = self.root.join("nonexistent-after-commit");
+        committed?;
+        Ok(self.settings.clone())
+    }
+}
+
 /// Real import path with an injectable theme root. All theme payloads land in
 /// a unique staging directory first, are committed with a second pass, and the
 /// staging directory is removed on success, failure and cancellation alike.
 pub fn import_backup_into(bytes: &[u8], root: &std::path::Path) -> Result<DockSettings, String> {
-    let preview = inspect_backup(bytes);
-    if !preview.valid {
-        return Err(preview
-            .error
-            .unwrap_or_else(|| loc::t("BackupInvalidArchive")));
-    }
-    let entries = zip_unstore(bytes)?;
-    let mut next = preview
-        .settings
-        .ok_or_else(|| loc::t("BackupNoSettingsInArchive"))?;
-    if let Some(pins) = entries.get("pins.json")
-        && let Ok(value) = serde_json::from_slice::<Value>(pins)
-    {
-        let list = |key: &str| -> Vec<String> {
-            value
-                .get(key)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        next.user_pinned_apps = list("PinnedApps");
-        next.user_unpinned_apps = list("UnpinnedApps");
-        next.user_pinned_background_apps = list("PinnedBackgroundApps");
-        next.pin_order = value.get("PinOrder").and_then(Value::as_array).map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        });
-    }
+    PreparedBackupImport::prepare(bytes, root).and_then(PreparedBackupImport::commit_themes)
+}
 
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let staging = staging_dir(root);
-    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let cleanup = || {
-        let _ = std::fs::remove_dir_all(&staging);
-    };
-
-    let themes = theme_entries(&entries);
-    let staged = (|| -> Result<(), String> {
-        for (rel, data) in &themes {
-            let target = staging.join(rel);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&target, data).map_err(|e| e.to_string())?;
+impl PreparedBackupImport {
+    pub fn prepare(bytes: &[u8], root: &std::path::Path) -> Result<Self, String> {
+        let preview = inspect_backup(bytes);
+        if !preview.valid {
+            return Err(preview
+                .error
+                .unwrap_or_else(|| loc::t("BackupInvalidArchive")));
         }
-        Ok(())
-    })();
-    if let Err(err) = staged {
-        cleanup();
-        return Err(err);
-    }
-
-    let committed = (|| -> Result<(), String> {
-        for (rel, _) in &themes {
-            let source = staging.join(rel);
-            let target = root.join(rel);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let data = std::fs::read(&source).map_err(|e| e.to_string())?;
-            std::fs::write(&target, data).map_err(|e| e.to_string())?;
+        let entries = zip_unstore(bytes)?;
+        let mut next = preview
+            .settings
+            .ok_or_else(|| loc::t("BackupNoSettingsInArchive"))?;
+        if let Some(pins) = entries.get("pins.json")
+            && let Ok(value) = serde_json::from_slice::<Value>(pins)
+        {
+            let list = |key: &str| -> Vec<String> {
+                value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            next.user_pinned_apps = list("PinnedApps");
+            next.user_unpinned_apps = list("UnpinnedApps");
+            next.user_pinned_background_apps = list("PinnedBackgroundApps");
+            next.pin_order = value.get("PinOrder").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
         }
-        Ok(())
-    })();
-    cleanup();
-    committed?;
-    Ok(next)
+
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let staging = staging_dir(root);
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+        let themes = theme_entries(&entries);
+        let staged = (|| -> Result<(), String> {
+            for (rel, data) in &themes {
+                let target = staging.join(rel);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&target, data).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = staged {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+
+        Ok(Self {
+            settings: next,
+            root: root.to_path_buf(),
+            staging,
+            themes: themes.into_iter().map(|(rel, _)| rel).collect(),
+        })
+    }
 }

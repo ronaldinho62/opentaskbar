@@ -105,6 +105,32 @@ impl Drop for WirelessRefreshGuard {
     }
 }
 
+/// Releases the privacy poll's single-flight claim on worker exit, including
+/// panic unwind, so a wedged snapshot can never block later polls.
+pub struct PrivacyFlightGuard {
+    pub(crate) in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for PrivacyFlightGuard {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
+/// Releases a boolean single-flight claim on worker exit, including panic
+/// unwind. Same contract as [`PrivacyFlightGuard`], for the stats top-process
+/// sweep and the SystemInfo read whose `*_loading`/`in_flight` flags would
+/// otherwise wedge forever after one panic.
+pub struct BoolFlightGuard {
+    pub(crate) in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for BoolFlightGuard {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
 pub fn wireless_kind_to_bt(kind: wireless_battery::WirelessDeviceKind) -> BluetoothDeviceKind {
     match kind {
         wireless_battery::WirelessDeviceKind::Mouse => BluetoothDeviceKind::Mouse,
@@ -259,6 +285,11 @@ const REL_MARKETS: u64 = 1 << 19;
 const REL_UPTIME: u64 = 1 << 20;
 const REL_PRIVACY: u64 = 1 << 21;
 const REL_KICK: u64 = 1 << 22;
+const REL_FINANCE: u64 = 1 << 24;
+const REL_SOCIAL_TWITCH: u64 = 1 << 28;
+const REL_SOCIAL_KICK: u64 = 1 << 29;
+const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
+const REL_SOCIAL_X: u64 = 1 << 31;
 
 impl WidgetRuntime {
     /// Monotonic seconds on the media timeline clock.
@@ -638,6 +669,10 @@ impl WidgetRuntime {
             (REL_EMAIL, "email"),
             (REL_BRIGHTNESS, "brightness"),
             (REL_SOCIAL_YOUTUBE, "social_youtube"),
+            (REL_SOCIAL_TWITCH, "social_twitch"),
+            (REL_SOCIAL_KICK, "social_kick"),
+            (REL_SOCIAL_INSTAGRAM, "social_instagram"),
+            (REL_SOCIAL_X, "social_x"),
             (REL_MARKETS, "markets"),
             (REL_UPTIME, "uptime"),
             (REL_PRIVACY, "privacy"),
@@ -646,6 +681,9 @@ impl WidgetRuntime {
             if settings.is_widget_enabled(id) {
                 mask |= bit;
             }
+        }
+        if super::stock_market::island_stock_list_enabled(settings) {
+            mask |= REL_STOCK_MARKET;
         }
         // The provider chips share one grouped bit, so the per-provider lookups only run
         // when at least one provider is enabled.
@@ -660,6 +698,13 @@ impl WidgetRuntime {
             .any(|provider| settings.is_widget_enabled(provider.id))
         {
             mask |= REL_ANALYTICS;
+        }
+        if settings.is_widget_enabled(telemetry::FinanceWidget::TotalRevenue.id())
+            || telemetry::FinanceWidget::PROVIDERS
+                .iter()
+                .any(|provider| settings.is_widget_enabled(provider.id()))
+        {
+            mask |= REL_FINANCE;
         }
         mask
     }
@@ -886,6 +931,9 @@ impl WidgetRuntime {
         if released & REL_PRIVACY != 0 {
             self.privacy = telemetry::PrivacySnapshot::default();
             self.privacy_last_poll = None;
+            // Drop the receiver so a late worker result is discarded
+            // instead of resurrecting a disabled widget's snapshot.
+            self.privacy_rx = None;
             self.privacy_width = privacy_width_dips(false);
         }
         if released & REL_KICK != 0 {
@@ -907,8 +955,10 @@ impl WidgetRuntime {
                 full.shrink_to_fit();
             }
             if let Ok(mut in_flight) = self.ai_full_in_flight.lock() {
-                in_flight.clear();
-                in_flight.shrink_to_fit();
+                // Bump the generation so a full-detail worker started before
+                // the disable drops its result instead of resurrecting the
+                // cleared cache entry (and cannot release a newer claim).
+                in_flight.invalidate();
             }
             if let Ok(mut retry_at) = self.ai_full_retry_at.lock() {
                 retry_at.clear();
@@ -925,6 +975,11 @@ impl WidgetRuntime {
                 *slot = None;
             }
         }
+        if released & REL_FINANCE != 0 {
+            // Static cache: invalidation bumps generations so an in-flight
+            // fetch for the just-disabled provider is dropped on completion.
+            telemetry::invalidate_finance_cache(telemetry::FinanceWidget::TotalRevenue);
+        }
         if released & REL_SOCIAL_YOUTUBE != 0
             && let Ok(mut guard) = self.social.lock()
         {
@@ -933,13 +988,34 @@ impl WidgetRuntime {
                 generation: next_gen,
                 ..Default::default()
             };
+            guard.youtube_baseline = None;
         }
-    }
-
-    /// Live 4-bar audio peak waveform of the collapsed media chip: flat while
-    /// nothing is playing.
-    pub fn compact_media_wave_bars(&self) -> [u8; 4] {
-        media_ext::sample_audio_waveform_bars(self.is_media_playing())
+        for (bit, platform) in [
+            (REL_SOCIAL_TWITCH, telemetry::SocialFollowerPlatform::Twitch),
+            (REL_SOCIAL_KICK, telemetry::SocialFollowerPlatform::Kick),
+            (
+                REL_SOCIAL_INSTAGRAM,
+                telemetry::SocialFollowerPlatform::Instagram,
+            ),
+            (REL_SOCIAL_X, telemetry::SocialFollowerPlatform::X),
+        ] {
+            if released & bit != 0
+                && let Ok(mut guard) = self.social.lock()
+            {
+                let slot = match platform {
+                    telemetry::SocialFollowerPlatform::Twitch => &mut guard.twitch,
+                    telemetry::SocialFollowerPlatform::Kick => &mut guard.kick,
+                    telemetry::SocialFollowerPlatform::Instagram => &mut guard.instagram,
+                    telemetry::SocialFollowerPlatform::X => &mut guard.x,
+                    telemetry::SocialFollowerPlatform::YouTube => continue,
+                };
+                let next_gen = slot.generation.wrapping_add(1);
+                *slot = telemetry::SocialWidgetSnapshot {
+                    generation: next_gen,
+                    ..Default::default()
+                };
+            }
+        }
     }
 
     /// Live 4-bar audio peak waveform for the Dynamic Island media pill.
@@ -1055,20 +1131,28 @@ impl WidgetRuntime {
         let slot = Arc::clone(&self.system_info);
         let loading = Arc::clone(&self.system_info_loading);
         let live_update = Arc::clone(&self.stats_live_update);
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("otb-sysinfo".to_owned())
             .spawn(move || {
+                let _flight = BoolFlightGuard {
+                    in_flight: Arc::clone(&loading),
+                };
                 let info = super::system_info::SystemInfo::read();
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(info);
                 }
-                loading.store(false, Ordering::Release);
                 if let Ok(guard) = live_update.lock()
                     && let Some(handle) = guard.as_ref()
                 {
                     handle.notify();
                 }
-            });
+            })
+            .is_ok();
+        if !spawned {
+            // The CAS claim above must be handed back, otherwise the missing
+            // worker wedges every later ensure call.
+            self.system_info_loading.store(false, Ordering::Release);
+        }
     }
 
     /// Samples every System Stats reading and its chart history. Runs on the
@@ -1279,13 +1363,28 @@ impl WidgetRuntime {
             self.brightness
                 .refresh_async(false, Some(self.brightness_live_notify_cb()));
         }
-        if settings.is_widget_enabled("privacy")
-            && self
+        if settings.is_widget_enabled("privacy") {
+            // Fold in a finished async poll first, then kick the next one
+            // when due. The ConsentStore walk itself never runs here.
+            if let Some(rx) = &self.privacy_rx {
+                match rx.try_recv() {
+                    Ok(snapshot) => {
+                        self.privacy = snapshot;
+                        self.privacy_rx = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.privacy_rx = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if self
                 .privacy_last_poll
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(2500))
-        {
-            self.privacy = telemetry::poll_privacy_snapshot();
-            self.privacy_last_poll = Some(now);
+            {
+                self.privacy_last_poll = Some(now);
+                self.spawn_privacy_poll();
+            }
         }
         if need_media {
             telemetry::refresh_media_session(&self.media_session, false);
@@ -1362,9 +1461,12 @@ impl WidgetRuntime {
                 settings.crypto_refresh_minutes(),
                 settings.crypto_period_hours(),
                 false,
+                crate::widgets::island_quotes::island_quote_enabled(settings, "crypto"),
             );
         }
-        if settings.is_widget_enabled("stockmarket") {
+        if settings.is_widget_enabled("stockmarket")
+            || super::stock_market::island_stock_list_enabled(settings)
+        {
             let symbol = settings.stock_market_symbol();
             let default_period = settings.stock_market_period();
             let period = self.stock_market.lock().map_or(default_period, |cache| {
@@ -1381,6 +1483,7 @@ impl WidgetRuntime {
                 settings.stock_market_refresh_minutes(),
                 period,
                 false,
+                crate::widgets::stock_market::island_stock_list_enabled(settings),
             );
         }
         if settings.is_widget_enabled("gitstatus") {
@@ -1662,6 +1765,28 @@ impl WidgetRuntime {
                 telemetry::RELEASES_AUTO_REFRESH,
             );
         }
+        for (platform, handle) in [
+            (
+                telemetry::SocialFollowerPlatform::Twitch,
+                settings.social_twitch_handle.as_str(),
+            ),
+            (
+                telemetry::SocialFollowerPlatform::Kick,
+                settings.social_kick_handle.as_str(),
+            ),
+            (
+                telemetry::SocialFollowerPlatform::Instagram,
+                settings.social_instagram_handle.as_str(),
+            ),
+            (
+                telemetry::SocialFollowerPlatform::X,
+                settings.social_x_handle.as_str(),
+            ),
+        ] {
+            if settings.is_widget_enabled(platform.widget_id()) {
+                telemetry::refresh_social_follower(&self.social, platform, handle, false);
+            }
+        }
     }
 
     /// Triggers an opt-in background refresh for one Developer analytics widget and wakes
@@ -1837,8 +1962,8 @@ impl WidgetRuntime {
             "clock" => clock_width_dips(settings),
             "weather" => weather_width_dips_for(settings),
             "prayer" => {
-                let compact = setting_bool(settings, "PrayerCompactMode", false)
-                    || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
+                let compact =
+                    opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                         == WidgetDensityMode::Compact;
                 let hours =
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
@@ -2047,10 +2172,35 @@ impl WidgetRuntime {
         self.privacy.mood
     }
 
-    /// Immediately refreshes hardware microphone state and ConsentStore active apps.
+    /// Starts an immediate hardware microphone / ConsentStore refresh on the
+    /// privacy worker. The result folds into `self.privacy` on the next
+    /// tick; a poll already in flight satisfies the request.
     pub fn refresh_privacy_now(&mut self) {
-        self.privacy = telemetry::poll_privacy_snapshot();
         self.privacy_last_poll = Some(Instant::now());
+        self.spawn_privacy_poll();
+    }
+
+    /// Single-flight async privacy poll. The RAII guard releases the claim
+    /// on every exit path (including panic), and a spawn failure clears the
+    /// claim at once so the next tick can retry.
+    fn spawn_privacy_poll(&mut self) {
+        if self.privacy_rx.is_some() || self.privacy_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.privacy_rx = Some(rx);
+        let in_flight = Arc::clone(&self.privacy_in_flight);
+        let spawned = std::thread::Builder::new()
+            .name("widget-privacy".into())
+            .spawn(move || {
+                let _guard = PrivacyFlightGuard { in_flight };
+                let snapshot = telemetry::poll_privacy_snapshot();
+                let _ = tx.send(snapshot);
+            });
+        if spawned.is_err() {
+            self.privacy_rx = None;
+            self.privacy_in_flight.store(false, Ordering::Release);
+        }
     }
 
     /// Instant 1-click capture microphone mute/unmute toggle for the flyout button and
@@ -2432,32 +2582,80 @@ impl WidgetRuntime {
     /// Requests a background top-process refresh at most once per interval / while one is
     /// running.
     pub(crate) fn sample_top_processes_async(&mut self, now: Instant) {
+        // The expanded island Stats card refreshes like an open flyout while it is shown.
+        let watched = self.stats_flyout_open()
+            || self
+                .stats_island_seen
+                .is_some_and(|seen| now.saturating_duration_since(seen) < Duration::from_secs(10));
         // TTL gate first: it is a pure read. Checking it after the `swap` leaked
         // `in_flight = true` on the early-return path and wedged the sweep forever.
-        if self.last_stats_top.is_some_and(|t| {
-            now.duration_since(t) < Self::stats_top_process_interval(self.stats_flyout_open())
-        }) || self.stats_top_in_flight.swap(true, Ordering::AcqRel)
+        if self
+            .last_stats_top
+            .is_some_and(|t| now.duration_since(t) < Self::stats_top_process_interval(watched))
+            || self.stats_top_in_flight.swap(true, Ordering::AcqRel)
         {
             return;
         }
         self.last_stats_top = Some(now);
         let shared = Arc::clone(&self.stats_top);
+        let shared_cpu = Arc::clone(&self.stats_top_cpu);
+        let baseline = Arc::clone(&self.stats_cpu_baseline);
         let in_flight = Arc::clone(&self.stats_top_in_flight);
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-stats".to_owned())
             .spawn(move || {
-                let top = telemetry::sample_top_processes(5)
-                    .into_iter()
-                    .map(|proc| {
-                        let icon = proc
-                            .exe_path
-                            .as_deref()
-                            .and_then(crate::platform::icon_cache::process_flyout_icon);
-                        (proc.name, icon, proc.bytes)
-                    })
+                let _flight = BoolFlightGuard {
+                    in_flight: Arc::clone(&in_flight),
+                };
+                let sampled_at = Instant::now();
+                let mut processes = telemetry::sample_processes();
+                let icon = |process: &telemetry::TopProcess| {
+                    process
+                        .exe_path
+                        .as_deref()
+                        .and_then(crate::platform::icon_cache::process_flyout_icon)
+                };
+                let busiest = baseline.lock().map_or_else(
+                    |_| Vec::new(),
+                    |mut slot| {
+                        let ranked = slot.as_ref().map_or_else(Vec::new, |(at, previous)| {
+                            let elapsed = sampled_at.saturating_duration_since(*at);
+                            telemetry::rank_processes_by_cpu(
+                                previous,
+                                &processes,
+                                u64::try_from(elapsed.as_nanos() / 100).unwrap_or(u64::MAX),
+                                std::thread::available_parallelism()
+                                    .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
+                                3,
+                            )
+                        });
+                        *slot = Some((
+                            sampled_at,
+                            processes
+                                .iter()
+                                .map(|p| (p.name.clone(), p.cpu_time))
+                                .collect(),
+                        ));
+                        ranked
+                            .into_iter()
+                            .map(|(index, percent)| {
+                                let process = &processes[index];
+                                (process.name.clone(), icon(process), percent)
+                            })
+                            .collect::<Vec<_>>()
+                    },
+                );
+                processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+                let top = processes
+                    .iter()
+                    .take(5)
+                    .map(|process| (process.name.clone(), icon(process), process.bytes))
                     .collect();
                 if let Ok(mut guard) = shared.lock() {
                     *guard = top;
+                }
+                if let Ok(mut guard) = shared_cpu.lock() {
+                    *guard = busiest;
                 }
                 in_flight.store(false, Ordering::Release);
             })
@@ -2590,8 +2788,8 @@ mod release_tests {
         let (mut runtime, mut settings) = seeded_runtime();
         settings.set_widget_enabled("netspeed", false);
         runtime.release_disabled_widget_state(&settings);
-        assert!(runtime.net_down_history.is_empty());
-        assert!(runtime.net_up_history.is_empty());
+        assert_eq!(runtime.net_down_history.len(), 0);
+        assert_eq!(runtime.net_up_history.len(), 0);
     }
 
     #[test]
@@ -2601,7 +2799,7 @@ mod release_tests {
         runtime.release_disabled_widget_state(&settings);
         assert_eq!(runtime.cpu_pct, 42);
         assert_eq!(runtime.stats_top.lock().unwrap().len(), 1);
-        assert!(!runtime.net_down_history.is_empty());
+        assert_ne!(runtime.net_down_history.len(), 0);
     }
 
     #[test]

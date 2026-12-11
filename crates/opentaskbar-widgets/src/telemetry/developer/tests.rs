@@ -357,6 +357,18 @@ fn shared_transport_handles_authentication_rate_limits_and_malformed_json() {
         (403, Some(900), Error::RateLimited(Duration::from_mins(15))),
         (429, None, Error::RateLimited(Duration::from_mins(5))),
         (429, Some(600), Error::RateLimited(Duration::from_mins(10))),
+        // Absurd Retry-After values are clamped to one hour so a faulty
+        // proxy cannot park the widget for years.
+        (
+            429,
+            Some(999_999_999),
+            Error::RateLimited(Duration::from_hours(1)),
+        ),
+        (
+            403,
+            Some(u32::MAX),
+            Error::RateLimited(Duration::from_hours(1)),
+        ),
         (200, None, Error::InvalidResponse),
     ] {
         assert_eq!(

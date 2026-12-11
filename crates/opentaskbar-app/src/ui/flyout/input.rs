@@ -180,8 +180,8 @@ impl FlyoutState<'_> {
         settling
     }
 
-    /// Starts tracking a press on row `id` of drag group `group` at client `y`.
-    pub(crate) fn begin_row_drag(&mut self, group: u32, id: u32, y: i32) {
+    /// Starts tracking a press on row `id` of drag group `group` at client `(x, y)`.
+    pub(crate) fn begin_row_drag(&mut self, group: u32, id: u32, x: i32, y: i32) {
         let Some(from) = self
             .targets
             .iter()
@@ -197,6 +197,7 @@ impl FlyoutState<'_> {
             group,
             id,
             from,
+            press_x: x,
             press_y: y,
             to: None,
         });
@@ -244,18 +245,28 @@ impl FlyoutState<'_> {
         }
     }
 
-    /// Follows the pointer at client `y` once it has moved far enough to be a drag.
-    pub(crate) fn move_row_drag(&mut self, y: i32) {
+    /// Follows the pointer at client `(x, y)` once it has moved far enough to
+    /// be a drag. List groups keep the y-based drop index; grid groups (rows
+    /// sharing a `top`) resolve the drop cell under the pointer instead.
+    pub(crate) fn move_row_drag(&mut self, x: i32, y: i32) {
         let threshold = (ROW_DRAG_THRESHOLD_DIPS * self.dpi).round() as i32;
         let rows_y = y + self.scroll_y;
         let Some(drag) = self.row_drag.as_mut() else {
             return;
         };
-        if drag.to.is_none() && (y - drag.press_y).abs() < threshold {
+        if drag.to.is_none()
+            && (x - drag.press_x).abs() < threshold
+            && (y - drag.press_y).abs() < threshold
+        {
             return;
         }
-        let rows = group_rows(&self.targets, drag.group);
-        let to = Some(reorder_drop_index(&rows, drag.from, rows_y));
+        let to = Some(reorder_drop_target(
+            &self.targets,
+            drag.group,
+            drag.from,
+            x,
+            rows_y,
+        ));
         if drag.to != to {
             drag.to = to;
             unsafe {
@@ -763,6 +774,34 @@ impl FlyoutState<'_> {
         self.tray_click = TrayClickState::default();
     }
 
+    /// Keep the flyout above the Dock after Explorer forwarding or a Dock
+    /// activation raised its owner window. This runs on the flyout thread.
+    pub(crate) fn restore_tray_layer(&self, reorder: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, HWND_TOP, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        };
+        if self.tag != "tray"
+            || self.closing
+            || self
+                .live_update
+                .as_ref()
+                .is_some_and(LiveUpdateHandle::forwarding_native_tray)
+        {
+            return;
+        }
+        // SAFETY: self.hwnd is this flyout's live window on the owning thread.
+        unsafe {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let topmost = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+            if !topmost {
+                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+            if (!topmost || reorder) && !external_context_menu_active() {
+                SetWindowPos(self.hwnd, HWND_TOP, 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
     fn dismiss_on_blur(&self) -> bool {
         // Explorer's notification overflow remains open when a tray icon
         // activates an app and transfers focus. Outside clicks dismiss it.
@@ -827,7 +866,7 @@ impl FlyoutState<'_> {
                 if self.editing.is_some() {
                     self.commit_editing();
                 }
-                self.begin_row_drag(group, target.id, y);
+                self.begin_row_drag(group, target.id, x, y);
             } else if self.editing.is_some() {
                 self.commit_editing();
             }
@@ -854,7 +893,7 @@ impl FlyoutState<'_> {
             glass.set_pointer(x as f32, y as f32);
         }
         if self.row_drag.is_some() {
-            self.move_row_drag(y);
+            self.move_row_drag(x, y);
             return;
         }
         if let Some((sid, rect, seek)) = self.dragging_slider {
@@ -1243,6 +1282,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if live_tick_allowed(state.closing, state.on_live.is_some()) {
                 state.dispatch_live(LiveEvent::Update);
             }
+            state.restore_tray_layer(false);
             0
         }
         WM_TIMER if wparam == TIMER_DISMISS => {

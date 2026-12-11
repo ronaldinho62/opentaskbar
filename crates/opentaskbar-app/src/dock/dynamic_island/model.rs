@@ -457,6 +457,10 @@ pub struct DynamicIslandWindow {
     pub(crate) monitor: MonitorInfo,
     pub(crate) all_monitors: Vec<MonitorInfo>,
     pub(crate) settings: DockSettings,
+    /// Last island-known persisted snapshot; the 3-way merge baseline for
+    /// island-originated saves so a concurrent Settings edit is kept
+    /// instead of overwritten (same contract as the dock's baseline).
+    pub(crate) settings_baseline: DockSettings,
     pub(crate) is_dark: bool,
     pub(crate) reload_msg: u32,
     pub(crate) runtime: SharedRuntime,
@@ -495,6 +499,10 @@ pub struct DynamicIslandWindow {
     pub(crate) expanded_focus_id: Option<String>,
     /// Scroll position for the Notch System Stats body only.
     pub(crate) detail_scroll_offset: f32,
+    /// Clipboard History row copied from the expanded card, shown as copied briefly.
+    pub(crate) copied_clip: Option<(u64, std::time::Instant)>,
+    /// Hover tooltip of capsules that hide their label, created on first use.
+    pub(crate) chip_tooltip: Option<super::tooltip::ChipTooltip>,
     pub(crate) width_dips: f32,
     pub(crate) slide_offset_px: f32,
     pub(crate) slide_anim: Option<SlideAnim>,
@@ -511,12 +519,31 @@ pub struct DynamicIslandWindow {
     /// Active drag-scrub preview ratio (`0.0..=1.0`) on the expanded Media timeline.
     /// Committed as a single coalesced seek on pointer release; discarded on capture cancel.
     pub(crate) media_scrub_ratio: Option<f32>,
+    /// Expanded System & Controls card of the current widget: `(widget id, spec, card)`,
+    /// rebuilt at the start of every render so the capsule height follows its content.
+    pub(crate) system_card: Option<(
+        String,
+        crate::widgets::IslandDetailSpec,
+        crate::widgets::island_system::SystemCard,
+    )>,
+    /// Slider dragged on an expanded card or the compact Quick Settings capsule, with its
+    /// track in island-local DIPs.
+    pub(crate) slider_drag: Option<(crate::widgets::island_system::SystemSlider, DipRect)>,
+    /// Compact Quick Settings control under the pressed pointer (action id).
+    pub(crate) pressed_quick: Option<&'static str>,
     pub(crate) pressed_btn: Option<IslandButton>,
     pub(crate) hovered_chip: Option<usize>,
     pub(crate) hovered_widget_sub: Option<u8>,
     pub(crate) pressed_chip: Option<usize>,
     pub(crate) hovered_action: Option<usize>,
     pub(crate) pressed_action: Option<usize>,
+    /// Selected calendar day `(year, month, day)` for the Dynamic Island Clock bottom note drawer.
+    pub(crate) clock_selected_day: Option<(i32, u32, u32)>,
+    pub(crate) clock_hovered_day: Option<u32>,
+    pub(crate) clock_note_draft: String,
+    pub(crate) clock_note_input_focused: bool,
+    pub(crate) clock_note_ids: Vec<u64>,
+    pub(crate) clock_hovered_drawer_target: Option<ClockDrawerTarget>,
     pub(crate) tracking_mouse: bool,
     /// Pure touch gesture state machine fed by this island's `WM_TOUCH`
     /// contacts. One instance per island; the UI thread owns it, no locking.
@@ -664,6 +691,15 @@ pub struct IslandState {
     pub details: Option<WidgetDetails>,
     pub(crate) animation_started: Option<Instant>,
     pub(crate) details_requested: bool,
+}
+
+/// Interactive hit target inside the expanded Clock card's bottom day-notes drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockDrawerTarget {
+    Close,
+    Input,
+    Add,
+    DeleteNote(usize),
 }
 
 impl IslandState {

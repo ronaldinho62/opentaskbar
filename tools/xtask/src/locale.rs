@@ -13,7 +13,7 @@ const LANGS: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
     "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
-const EXPECTED_REFERENCE_KEYS: usize = 1046;
+const EXPECTED_REFERENCE_KEYS: usize = 1045;
 
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
@@ -26,7 +26,6 @@ const REQUIRED: &[&str] = &[
     "DisplayLayoutHeading",
     "DisplaySelectedHeading",
     "DisplayDockBehaviorHeading",
-    "DisplayIslandBehaviorHeading",
     "DisplaySetMainDock",
     "DisplayMainDockBadge",
     "DisplayFollowPrimary",
@@ -242,12 +241,9 @@ const REQUIRED: &[&str] = &[
     "AnimationFpsCapHelp",
     "FpsUnlimited",
     // Theme gallery / shell-style slice T1.
-    "ThemeGallery",
     "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
-    "ThemePresetLiquidGlass2",
-    "ThemePresetSimplyTransparent",
     // Local Quick Notes and Todo widgets.
     "WidgetQuickNotes",
     "QuickNotesCountOne",
@@ -1147,6 +1143,6 @@ mod tests {
         let schema: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["additionalProperties"]["type"], "string");
-        assert!(schema["minProperties"].as_u64().unwrap() >= 1046);
+        assert!(schema["minProperties"].as_u64().unwrap() >= 1045);
     }
 }

@@ -105,6 +105,16 @@ pub struct ExplorerTrayTarget<'a> {
     pub exe_path: &'a str,
     /// Owning process, granted foreground rights for its popup menu (`0` if unknown).
     pub pid: u32,
+    /// Shell-confirmed notification icon owner and identifier, if available.
+    pub hwnd: usize,
+    pub uid: Option<u32>,
+    pub guid: Option<&'a str>,
+}
+
+struct RegisteredTrayIcon {
+    hwnd: usize,
+    uid: Option<u32>,
+    guid: Option<String>,
 }
 
 /// Outcome of [`forward_explorer_tray_context_menu`].
@@ -760,6 +770,17 @@ fn double_click_native_button(
                     .is_ok_and(windows::core::BOOL::as_bool)
         }
     };
+    double_click_native_point(point, source, hit_matches, is_current)
+}
+
+/// Forward only while the actual Windows notification button remains at the
+/// verified point; the first click may dismiss the native overflow.
+fn double_click_native_point(
+    point: POINT,
+    source: POINT,
+    hit_matches: impl Fn() -> bool,
+    is_current: &impl Fn() -> bool,
+) -> ExplorerTrayForward {
     if !hit_matches() {
         return ExplorerTrayForward::NotFound;
     }
@@ -871,14 +892,63 @@ fn double_click_native_button(
     ExplorerTrayForward::ClickPosted
 }
 
+fn registered_overflow_point(
+    icon: &RegisteredTrayIcon,
+    target_pid: u32,
+    explorer_pid: u32,
+) -> Option<POINT> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    if icon.hwnd != 0 && window_pid(icon.hwnd as HWND) != target_pid {
+        return None;
+    }
+    let rect = crate::tray_host::notification_icon_rect(icon.hwnd, icon.uid, icon.guid.as_deref())?;
+    let point = rect_center(rect)?;
+    // SAFETY: read-only hit test. The collapsed chevron, other windows and
+    // offscreen buttons must never receive the forwarded mouse gesture.
+    let root = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+    [XAML_OVERFLOW_CLASS, CLASSIC_OVERFLOW_CLASS]
+        .iter()
+        .any(|class| {
+            find_owned_window(std::ptr::null_mut(), class, explorer_pid, true)
+                .is_some_and(|hwnd| std::ptr::eq(hwnd, root))
+        })
+        .then_some(point)
+}
+
 fn find_and_forward(
     tray: &ExplorerTray,
     keys: &MatchKeys,
     target_pid: u32,
+    registration: &RegisteredTrayIcon,
     dispatch_state: &AtomicU8,
     action: TrayAction,
     is_current: &impl Fn() -> bool,
 ) -> ExplorerTrayForward {
+    // A registered icon can be located by its identity even if its tooltip
+    // changed, is empty, or the native UIA tree reports an inaccessible child.
+    if let TrayAction::DoubleClick(source) = action
+        && let Some(point) = registered_overflow_point(registration, target_pid, tray.pid)
+    {
+        if !is_current() || !pointer_still_at(source) || !begin_forward_dispatch(dispatch_state) {
+            return ExplorerTrayForward::Unavailable;
+        }
+        // SAFETY: Explorer and the application own the verified notification icon.
+        unsafe {
+            AllowSetForegroundWindow(tray.pid);
+            if target_pid != 0 {
+                AllowSetForegroundWindow(target_pid);
+            }
+        }
+        return double_click_native_point(
+            point,
+            source,
+            || {
+                registered_overflow_point(registration, target_pid, tray.pid)
+                    .is_some_and(|current| current.x == point.x && current.y == point.y)
+            },
+            is_current,
+        );
+    }
     let Some(_apartment) = ComApartment::mta() else {
         return ExplorerTrayForward::Unavailable;
     };
@@ -973,18 +1043,24 @@ fn find_and_forward(
 /// button in Explorer's real notification area, so the app opens its own tray
 /// menu exactly as for a click on the Windows taskbar.
 ///
-/// Blocks for at most [`FORWARD_TIMEOUT`]. Anything but a forwarded outcome
-/// means the caller should continue with its own fallbacks.
+/// Uses bounded UI Automation requests and may reveal the native overflow
+/// once if the target is unavailable in the initial search.
 pub fn forward_explorer_tray_context_menu(target: &ExplorerTrayTarget<'_>) -> ExplorerTrayForward {
-    forward_explorer_tray(target, TrayAction::ContextMenu, || true)
+    let mut source = POINT::default();
+    // SAFETY: source is a valid cursor position out parameter.
+    if unsafe { GetCursorPos(&raw mut source) } == 0 {
+        return ExplorerTrayForward::Unavailable;
+    }
+    forward_with_overflow_retry(target, TrayAction::ContextMenu, source, || true)
 }
 
 /// Invokes the uniquely matched native Explorer notification icon.
 pub fn forward_explorer_tray_primary_activation(
     target: &ExplorerTrayTarget<'_>,
-    is_current: impl Fn() -> bool + Send + 'static,
+    source: POINT,
+    is_current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> ExplorerTrayForward {
-    forward_explorer_tray(target, TrayAction::Primary, is_current)
+    forward_with_overflow_retry(target, TrayAction::Primary, source, is_current)
 }
 
 /// Forward an explicit double-click to Explorer's actual tray button. If the
@@ -994,10 +1070,27 @@ pub fn forward_explorer_tray_double_click(
     source: POINT,
     is_current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> ExplorerTrayForward {
+    forward_with_overflow_retry(target, TrayAction::DoubleClick(source), source, is_current)
+}
+
+fn forward_with_overflow_retry(
+    target: &ExplorerTrayTarget<'_>,
+    action: TrayAction,
+    source: POINT,
+    is_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> ExplorerTrayForward {
     let current = Arc::new(is_current);
     let check = Arc::clone(&current);
-    let outcome = forward_explorer_tray(target, TrayAction::DoubleClick(source), move || check());
-    if outcome != ExplorerTrayForward::NotFound || !current() || !pointer_still_at(source) {
+    let outcome = forward_explorer_tray(target, action, move || check());
+    // A target without any matchable identity can never appear in the
+    // overflow either; opening it would be a pointless side effect.
+    if MatchKeys::new(target).is_empty() {
+        return outcome;
+    }
+    let retryable = outcome == ExplorerTrayForward::NotFound
+        || (matches!(action, TrayAction::DoubleClick(_))
+            && outcome == ExplorerTrayForward::Unavailable);
+    if !retryable || !current() || !pointer_still_at(source) {
         return outcome;
     }
     let Some((_, pid)) = find_explorer_taskbar() else {
@@ -1021,7 +1114,7 @@ pub fn forward_explorer_tray_double_click(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
-    forward_explorer_tray(target, TrayAction::DoubleClick(source), move || current())
+    forward_explorer_tray(target, action, move || current())
 }
 
 fn forward_explorer_tray(
@@ -1039,6 +1132,11 @@ fn forward_explorer_tray(
     let dispatch_state = Arc::new(AtomicU8::new(FORWARD_PENDING));
     let worker_dispatch_state = Arc::clone(&dispatch_state);
     let target_pid = target.pid;
+    let registration = RegisteredTrayIcon {
+        hwnd: target.hwnd,
+        uid: target.uid,
+        guid: target.guid.map(str::to_owned),
+    };
     let (sender, receiver) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-explorer-tray".to_owned())
@@ -1047,6 +1145,7 @@ fn forward_explorer_tray(
                 &tray,
                 &keys,
                 target_pid,
+                &registration,
                 &worker_dispatch_state,
                 action,
                 &is_current,

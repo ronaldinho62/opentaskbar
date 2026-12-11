@@ -43,10 +43,22 @@ pub struct StockCandle {
     pub close: f64,
 }
 
+pub const ISLAND_STOCKS: [&str; 10] = [
+    "AAPL", "NVDA", "MSFT", "TSLA", "GOOGL", "AMZN", "META", "NFLX", "AMD", "SPOT",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StockListQuote {
+    pub symbol: String,
+    pub price: f64,
+    pub change_percent: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockMarketSnapshot {
     pub symbol: String,
     pub smart_mid: f64,
+    pub list: Vec<StockListQuote>,
     pub smart_mid_change_percent: Option<f64>,
     pub previous_close: Option<f64>,
     pub smart_mid_updated_unix: u64,
@@ -103,6 +115,7 @@ struct StockMarketRefreshRequest<'a> {
     refresh_minutes: u32,
     period: StockMarketPeriod,
     force: bool,
+    include_list: bool,
 }
 
 /// Reads Market Data only when the widget is enabled and refresh is due. The API key is
@@ -114,6 +127,7 @@ pub fn refresh_stock_market(
     refresh_minutes: u32,
     period: StockMarketPeriod,
     force: bool,
+    include_list: bool,
 ) {
     refresh_stock_market_with(
         cache,
@@ -123,8 +137,9 @@ pub fn refresh_stock_market(
             refresh_minutes,
             period,
             force,
+            include_list,
         },
-        fetch_stock_market_snapshot,
+        move |symbol, period| fetch_stock_market_snapshot(symbol, period, include_list),
         |name, work| {
             std::thread::Builder::new()
                 .name(name)
@@ -170,10 +185,16 @@ fn refresh_stock_market_with<F, S>(
         let interval = Duration::from_secs(u64::from(request.refresh_minutes.clamp(15, 60)) * 60);
         let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
         let retry_blocked = guard.retry_at.is_some_and(|retry_at| now < retry_at);
-        let refresh_due = guard.retry_at.is_none()
+        let list_needed = request.include_list
             && guard
-                .last_success
-                .is_none_or(|last_success| now.duration_since(last_success) >= interval);
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.list.is_empty());
+        let refresh_due = guard.retry_at.is_none()
+            && (list_needed
+                || guard
+                    .last_success
+                    .is_none_or(|last_success| now.duration_since(last_success) >= interval));
         if guard.loading || retry_blocked || (!request.force && !retry_due && !refresh_due) {
             return;
         }
@@ -307,11 +328,36 @@ fn record_stock_market_failure(
 fn fetch_stock_market_snapshot(
     symbol: String,
     period: StockMarketPeriod,
+    include_list: bool,
 ) -> Result<StockMarketSnapshot, StockMarketFetchError> {
     let api_key = read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET)
         .filter(|key| !key.trim().is_empty())
         .ok_or(StockMarketFetchError::Unconfigured)?;
-    let prices = request_market_data(&format!("/v1/stocks/prices/{symbol}/"), &api_key)?;
+    let mut symbols = vec![symbol.as_str()];
+    if include_list {
+        symbols.extend(ISLAND_STOCKS.into_iter().filter(|s| *s != symbol));
+    }
+    let path = if include_list {
+        format!("/v1/stocks/prices/?symbols={}", symbols.join(","))
+    } else {
+        format!("/v1/stocks/prices/{symbol}/")
+    };
+    let prices = request_market_data(&path, &api_key)?;
+    let list = if include_list {
+        symbols
+            .iter()
+            .filter_map(|ticker| {
+                let price = parse_stock_price(&prices, ticker).ok()?;
+                Some(StockListQuote {
+                    symbol: (*ticker).to_owned(),
+                    price: price.mid,
+                    change_percent: price.change_percent,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let smart_mid = parse_stock_price(&prices, &symbol)?;
     let quotes = request_market_data(&format!("/v1/stocks/quotes/{symbol}/"), &api_key)?;
     let quote = parse_stock_quote(&quotes, &symbol)?;
@@ -324,6 +370,7 @@ fn fetch_stock_market_snapshot(
         .filter(|close| close.is_finite() && *close > 0.0);
     Ok(StockMarketSnapshot {
         symbol,
+        list,
         smart_mid: smart_mid.mid,
         smart_mid_change_percent: smart_mid.change_percent,
         previous_close,
@@ -716,6 +763,7 @@ mod tests {
 
     fn snapshot() -> StockMarketSnapshot {
         StockMarketSnapshot {
+            list: Vec::new(),
             symbol: "MSFT".to_owned(),
             smart_mid: 425.18,
             smart_mid_change_percent: Some(0.84),
@@ -866,6 +914,7 @@ mod tests {
                 refresh_minutes: 15,
                 period: StockMarketPeriod::Day,
                 force: true,
+                include_list: false,
             },
             move |_, _| {
                 fetch_calls.fetch_add(1, Ordering::SeqCst);

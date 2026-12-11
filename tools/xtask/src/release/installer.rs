@@ -622,7 +622,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let options = super::parse(&build_args)?;
     let arch = &options.arch;
     println!(
-        "Unsigned multilingual MSI: OpenTaskbar-{tag}-win-{arch}.msi (13 embedded transforms)"
+        "Unsigned multilingual MSI: {} (13 embedded transforms)",
+        super::msi_name(arch)
     );
     if options.dry_run {
         return Ok(());
@@ -689,7 +690,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             ]);
             super::execute(&root, &wix, &args)
         };
-        let base = format!("OpenTaskbar-{tag}-win-{arch}");
+        let base = format!("OpenTaskbar-{arch}");
         let msi = staging.join(format!("{base}.msi"));
         build("en-US", &msi)?;
         let msi_path = msi.to_str().ok_or("invalid MSI path")?;

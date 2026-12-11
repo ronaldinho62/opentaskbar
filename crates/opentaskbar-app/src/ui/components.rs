@@ -270,29 +270,38 @@ impl UiTheme {
     /// non-Glass mode must paint an opaque canvas, otherwise GPUI's premultiplied swapchain
     /// composites alpha 0 through DWM and the dialog becomes see-through over whatever is
     /// behind it.
-    pub fn for_settings(is_dark: bool, glass_mode: bool) -> Self {
-        let bg = if glass_mode {
-            opentaskbar_core::settings::SurfaceBackground::Glass
-        } else {
-            opentaskbar_core::settings::SurfaceBackground::Solid
-        };
-        Self::for_settings_background(is_dark, bg)
-    }
-
     pub fn for_settings_background(
         is_dark: bool,
         background: opentaskbar_core::settings::SurfaceBackground,
+        opacity: f64,
     ) -> Self {
         use opentaskbar_core::settings::SurfaceBackground;
+        // The GPUI theme must follow the same effective-background decision as the
+        // glass host: Glass at full opacity is Solid (opaque canvas), Glass at zero
+        // opacity is None. Otherwise the host detaches while this theme keeps
+        // painting a transparent canvas over the window background.
+        let background = design::theme::background_for_opacity(background, opacity);
+        // General surface opacity: in Solid/TrueBlack the canvas (and its
+        // sidebar) carry the opacity alpha like the dock pill does; text and
+        // controls stay opaque. At opacity 1.0 nothing changes.
+        let scale_alpha = |argb: u32| -> u32 {
+            let alpha = (f64::from(argb & 0xff) * design::theme::clamp_opacity(opacity)).round();
+            (argb & !0xff) | (alpha as u32).min(0xff)
+        };
         match background {
             // Every surface/text/accent token follows the live palette.
-            SurfaceBackground::Solid => Self::new(is_dark),
+            SurfaceBackground::Solid => {
+                let mut t = Self::new(is_dark);
+                t.canvas_bg = scale_alpha(t.canvas_bg);
+                t.sidebar_bg = scale_alpha(t.sidebar_bg);
+                t
+            }
             // OLED care: the black canvas, sidebar and neutral text stay fixed; only the
             // accent family follows the themed palette (inherited from `new`).
             SurfaceBackground::TrueBlack => {
                 let mut t = Self::new(true);
-                t.canvas_bg = 0x0000_00ff;
-                t.sidebar_bg = 0x0000_00ff;
+                t.canvas_bg = scale_alpha(0x0000_00ff);
+                t.sidebar_bg = scale_alpha(0x0000_00ff);
                 t.surface = 0x0c0c_0eff;
                 t.surface_muted = 0x1414_18ff;
                 t.surface_hover = 0x1e1e_24ff;
@@ -312,7 +321,7 @@ impl UiTheme {
                 t.sidebar_bg = gpui_rgba(design::active_palette(is_dark).sidebar, 0xff);
                 t
             }
-            SurfaceBackground::Glass => {
+            SurfaceBackground::Glass | SurfaceBackground::Unknown => {
                 let mut t = Self::new(is_dark);
                 if design::theme::has_active_theme_customization() {
                     // Themed glass: translucent palette tints over the transparent canvas
@@ -390,7 +399,8 @@ pub enum ButtonVariant {
     Warning,
 }
 
-/// Opacity applied to a disabled interactive button; it also drops hover, focus and click handling.
+/// The one opacity for disabled state: disabled buttons (which also drop hover, focus and
+/// click handling) and dimmed dependent setting rows alike.
 pub const DISABLED_OPACITY: f32 = 0.45;
 
 /// Semantic button size tiers shared across standard, card, and compact action buttons.

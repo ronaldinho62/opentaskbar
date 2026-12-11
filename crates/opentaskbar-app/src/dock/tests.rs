@@ -230,6 +230,46 @@ fn windows_key_start_picks_the_dock_on_the_start_windows_monitor() {
 }
 
 #[test]
+fn win_key_preposition_picks_the_dock_on_the_snapshotted_monitor() {
+    // The Win-key hook snapshots the foreground monitor at keydown and must
+    // anchor to that monitor's dock — never the first-inserted (primary) one.
+    let anchors = [
+        (11, FlyoutKind::Start, (100, 900, 160, 940)),
+        (22, FlyoutKind::Start, (-1860, 900, -1800, 940)),
+        (33, FlyoutKind::Start, (0, 0, 0, 0)),
+        (22, FlyoutKind::Search, (-700, 900, -640, 940)),
+    ];
+    let monitors = |hwnd: usize| match hwnd {
+        11 => 1,
+        22 | 33 => 2,
+        _ => 0,
+    };
+    assert_eq!(
+        select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, 2, monitors),
+        (-1860, 900, -1800, 940)
+    );
+    assert_eq!(
+        select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, 1, monitors),
+        (100, 900, 160, 940)
+    );
+    // Unknown monitor handle keeps the deterministic first-valid dock.
+    assert_eq!(
+        select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, 0, monitors),
+        (100, 900, 160, 940)
+    );
+    // A monitor without a dock falls back the same way; hidden rects never win.
+    assert_eq!(
+        select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, 9, monitors),
+        (100, 900, 160, 940)
+    );
+    // Kind-scoped: the Search rect on monitor 2 is not a Start anchor.
+    assert_eq!(
+        select_anchor_for_monitor_handle(&anchors, FlyoutKind::Search, 2, monitors),
+        (-700, 900, -640, 940)
+    );
+}
+
+#[test]
 fn resting_start_anchor_matches_the_painted_cell_not_a_magnified_one() {
     use crate::dock::layout::centered_shell_rect;
     use crate::dock::shell_buttons::is_shell_button_visible;
@@ -330,17 +370,22 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
@@ -537,8 +582,7 @@ fn full_width_modes_span_the_signed_monitor_bounds() {
         is_primary: false,
     };
     let legacy = DockSettings {
-        full_width: true,
-        dock_width_mode: DockWidthMode::Pixels,
+        dock_width_mode: DockWidthMode::Fill,
         dock_custom_width_dips: Some(280.0),
         ..Default::default()
     };
@@ -594,7 +638,7 @@ fn build_slots_preserves_unified_user_order() {
 }
 
 #[test]
-fn background_pin_moves_only_the_explicitly_selected_legacy_pin() {
+fn background_pin_is_independent_of_the_application_pin() {
     let path = r"C:\Apps\Steam.exe";
     let other = r"C:\Apps\Normal.exe".to_owned();
     let mut settings = DockSettings {
@@ -605,8 +649,14 @@ fn background_pin_moves_only_the_explicitly_selected_legacy_pin() {
     update_background_pin(&mut settings, path, true);
     update_background_pin(&mut settings, &path.to_lowercase(), true);
     assert_eq!(settings.user_pinned_background_apps, [path]);
-    assert_eq!(settings.user_pinned_apps, std::slice::from_ref(&other));
-    assert_eq!(settings.pin_order.as_deref(), Some(&[other][..]));
+    assert_eq!(
+        settings.user_pinned_apps,
+        [path.to_lowercase(), other.clone()]
+    );
+    assert_eq!(
+        settings.pin_order.as_deref(),
+        Some(&[other, path.to_lowercase()][..])
+    );
 
     update_background_pin(&mut settings, &path.to_lowercase(), false);
     assert_eq!(
@@ -647,6 +697,40 @@ fn compact_pins_fit_before_the_background_button_and_overflow_on_narrow_monitors
 }
 
 #[test]
+fn tray_pin_visuals_go_stale_when_a_pin_is_removed_or_added_on_reload() {
+    // Regression for the tray-pin removal crash: the live visuals keep the old
+    // count across a reload, so removing a pin must read as stale (triggering
+    // a rebuild that prunes them) instead of walking off the pinned list.
+    let mut settings = DockSettings {
+        user_pinned_background_apps: vec!["a.exe".to_owned(), "b.exe".to_owned()],
+        ..DockSettings::default()
+    };
+    assert!(!tray_pin_visual_count_stale(2, &settings, 3, 1920.0));
+
+    settings.user_pinned_background_apps.pop();
+    assert!(tray_pin_visual_count_stale(2, &settings, 3, 1920.0));
+    assert!(!tray_pin_visual_count_stale(1, &settings, 3, 1920.0));
+
+    settings
+        .user_pinned_background_apps
+        .push("c.exe".to_owned());
+    assert!(tray_pin_visual_count_stale(1, &settings, 3, 1920.0));
+    assert!(!tray_pin_visual_count_stale(2, &settings, 3, 1920.0));
+
+    // Hiding the tray button drops the visible count to zero.
+    settings.show_tray_button = false;
+    assert!(tray_pin_visual_count_stale(2, &settings, 3, 1920.0));
+    assert!(!tray_pin_visual_count_stale(0, &settings, 3, 1920.0));
+
+    // A narrower monitor budget shrinks the visible count the same way.
+    settings.show_tray_button = true;
+    settings.user_pinned_background_apps = (0..12).map(|index| format!("app{index}")).collect();
+    let wide = visible_tray_pin_count(&settings, 3, 1920.0);
+    assert_eq!(wide, 12);
+    assert!(tray_pin_visual_count_stale(wide, &settings, 3, 570.0));
+}
+
+#[test]
 fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
     let mut windows = vec![RunningWindow {
         hwnd: 100,
@@ -670,7 +754,7 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
     let mut closing = build_slots(&[], &[], &next);
     keep_closing_slots(&next, &mut closing, now, |_| false);
     assert!(closing[0].is_exiting());
-    assert!(closing[0].windows.is_empty());
+    assert_eq!(closing[0].windows.len(), 0);
     assert!(closing[0].layout_fraction(now + CLOSE_DURATION / 2) < 0.5);
     assert_eq!(closing[0].layout_fraction(now + CLOSE_DURATION), 0.0);
 
@@ -679,7 +763,7 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
     assert!(!reopened[0].is_exiting());
     let mut expired = Vec::new();
     keep_closing_slots(&closing, &mut expired, now + CLOSE_DURATION, |_| false);
-    assert!(expired.is_empty());
+    assert_eq!(expired.len(), 0);
 
     let pin = PinnedApp {
         name: "Running".into(),
@@ -934,7 +1018,6 @@ fn dock_timer_ids_are_unique() {
         TIMER_WINDOW_CLOSE,
         TIMER_WIDGET_ANIM,
         TIMER_REVEALED_GUARD,
-        TIMER_DRAG_HOVER,
         TIMER_HOVER_INTENT,
         TIMER_HIDE_DELAY,
         TIMER_HOTKEY_CAPTURE,
@@ -943,7 +1026,6 @@ fn dock_timer_ids_are_unique() {
         TIMER_WINDOW_CREATION,
         TIMER_CLOCK_SECOND,
         TIMER_FULLSCREEN_RECHECK,
-        TIMER_MEDIA_WAVE,
     ];
     assert_eq!(
         ids.len(),
@@ -951,20 +1033,6 @@ fn dock_timer_ids_are_unique() {
         "dock timer IDs must be unique; a duplicate makes one WM_TIMER arm dead and \
          lets one feature's KillTimer stop another"
     );
-}
-
-#[test]
-fn media_wave_timer_retry_waits_until_backoff_deadline() {
-    let now = std::time::Instant::now();
-    let retry_after = now + std::time::Duration::from_secs(1);
-
-    assert!(media_wave_retry_allowed(None, now));
-    assert!(!media_wave_retry_allowed(Some(retry_after), now));
-    assert!(!media_wave_retry_allowed(
-        Some(retry_after),
-        retry_after - std::time::Duration::from_nanos(1)
-    ));
-    assert!(media_wave_retry_allowed(Some(retry_after), retry_after));
 }
 
 #[test]
@@ -1061,17 +1129,22 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1165,17 +1238,22 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1261,17 +1339,22 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1297,7 +1380,6 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
     );
     for needle in [
         "SetCapture(self.hwnd as HWND);",
-        "layout::drag_hover_allowed(external_file_drag_active())",
         "layout::AUTOHIDE_DELAY_MS as u32",
         "release_held_keys()",
         "register_global_hotkeys(hwnd, &state.settings)",
@@ -1337,17 +1419,22 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1418,17 +1505,22 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1490,17 +1582,22 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1560,17 +1657,22 @@ fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -1648,11 +1750,14 @@ fn picker_is_gated_and_closed_on_session_settings_and_fullscreen() {
             include_str!("dcomp/chips/helpers.rs"),
             include_str!("dcomp/chips/paint.rs"),
             include_str!("dcomp/chips/text.rs"),
+            include_str!("dcomp/chips/productivity.rs"),
             include_str!("dynamic_island.rs"),
             include_str!("dynamic_island/input/actions.rs"),
             include_str!("dynamic_island/input/helpers.rs"),
             include_str!("dynamic_island/input/keyboard.rs"),
             include_str!("dynamic_island/input/pointer.rs"),
+            include_str!("dynamic_island/input/system.rs"),
+            include_str!("dynamic_island/tooltip.rs"),
             include_str!("layout.rs"),
             include_str!("layout/geometry.rs"),
             include_str!("layout/helpers.rs"),
@@ -1719,17 +1824,22 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -2038,17 +2148,22 @@ fn dock_production_sources() -> String {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/live_card.rs"),
+        include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/chips/builtin_motif.rs"),
         include_str!("dcomp/chips/caffeine.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
         include_str!("dcomp/chips/text.rs"),
+        include_str!("dcomp/chips/productivity.rs"),
         include_str!("dynamic_island.rs"),
         include_str!("dynamic_island/input/actions.rs"),
         include_str!("dynamic_island/input/helpers.rs"),
         include_str!("dynamic_island/input/keyboard.rs"),
         include_str!("dynamic_island/input/pointer.rs"),
+        include_str!("dynamic_island/input/system.rs"),
+        include_str!("dynamic_island/tooltip.rs"),
         include_str!("layout.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
@@ -2111,7 +2226,7 @@ fn audio_wheel_is_never_gated_and_menus_use_the_dock_anchor() {
     assert!(!code.contains(&["show_dock_context", "_menu(self.hwnd"].concat()));
     assert!(code.contains("open_widget_flyout_on_edge("));
     assert!(code.contains("handle_middle_click(wid, &self.settings)"));
-    // Dock behavior uses widget enablement. Profile application also maintains the legacy flag.
+    // Dock behavior uses widget enablement; there is no `show_media` mirror/gate.
     assert!(!code.contains("self.settings.show_media"));
 }
 
@@ -2153,7 +2268,9 @@ fn wide_pill_keeps_widgets_flush_against_the_trail_group() {
             DockContentAlignment::Left => {
                 assert!((left_gap - CONTENT_EDGE_PAD_DIPS).abs() < 0.01);
             }
-            DockContentAlignment::Center => assert!((left_gap - right_gap).abs() < 1.0),
+            DockContentAlignment::Center | DockContentAlignment::Unknown => {
+                assert!((left_gap - right_gap).abs() < 1.0);
+            }
             DockContentAlignment::Right => {
                 assert!((right_gap - CONTENT_EDGE_PAD_DIPS).abs() < 0.01);
             }
@@ -2379,8 +2496,11 @@ fn burn_in_shift_cycles_one_pixel_steps_only_when_enabled() {
 #[test]
 fn shrink_priority_compacts_lowest_priority_widgets_first() {
     let widths = [("clock", 120.0), ("media", 314.0), ("weather", 168.0)];
-    assert!(widget_shrink_factors(&widths, 0.0, 0, 1.0, 0.0).is_empty());
-    assert!(widget_shrink_factors(&widths, f32::NAN, 0, 1.0, 0.0).is_empty());
+    assert_eq!(widget_shrink_factors(&widths, 0.0, 0, 1.0, 0.0).len(), 0);
+    assert_eq!(
+        widget_shrink_factors(&widths, f32::NAN, 0, 1.0, 0.0).len(),
+        0
+    );
     // A small overflow compacts only Media (priority 10) at the 0.84 scale.
     let small = widget_shrink_factors(&widths, 20.0, 0, 1.0, 0.0);
     assert_eq!(small.len(), 1);
@@ -2551,6 +2671,8 @@ fn slot_icon_representative_is_stable_when_foreground_window_changes() {
     );
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].rep_hwnd, Some(501));
+    let icon_key = slot_icon_key(&slots[0]).unwrap();
+    assert!(icon_key.starts_with("hwnd:501:"));
 
     // Foreground flips to the main window; representative must not move.
     let mut flipped = vec![main, secondary];
@@ -2559,6 +2681,7 @@ fn slot_icon_representative_is_stable_when_foreground_window_changes() {
     let rebuilt = build_slots_for(&[], &flipped, &slots, &DockSettings::default());
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(rebuilt[0].rep_hwnd, Some(501));
+    assert_eq!(slot_icon_key(&rebuilt[0]).unwrap(), icon_key);
 }
 
 #[test]
@@ -2869,14 +2992,14 @@ fn chrome_profiles_and_web_apps_keep_distinct_slots_with_default_settings() {
     );
     assert_eq!(slots.len(), 3);
     assert!(slots[0].pinned);
-    assert!(slots[0].windows.is_empty());
+    assert_eq!(slots[0].windows.len(), 0);
     assert_eq!(slots[1].hwnds(), vec![101]);
     assert_eq!(slots[2].hwnds(), vec![104]);
 
     // A legacy executable-only pin must not claim a different profile or PWA.
     let slots = build_slots_for(&[default_pin], &windows[1..], &[], &settings);
     assert_eq!(slots.len(), 3);
-    assert!(slots[0].windows.is_empty());
+    assert_eq!(slots[0].windows.len(), 0);
     assert_eq!(slots[1].hwnds(), vec![102, 103]);
     assert_eq!(slots[2].hwnds(), vec![104]);
 }
@@ -3231,6 +3354,214 @@ fn end_task_and_drop_target_resolve_real_non_host_exe_for_packaged_apps() {
 }
 
 #[test]
+fn group_member_matches_slot_falls_back_to_cross_form_pin_specs() {
+    // Model-only pin: a shortcut (`launch_path`) whose resolved target is the exe.
+    // Neither path exists on disk; matching must not need the filesystem.
+    let lnk = r"C:\Apps\App.lnk";
+    let exe = r"C:\Apps\App.exe";
+    let pin = PinnedApp {
+        name: "App".into(),
+        launch_path: lnk.into(),
+        target_exe: Some(exe.into()),
+        aumid: None,
+        icon_source: lnk.into(),
+    };
+    let mut slots = build_slots_for(
+        std::slice::from_ref(&pin),
+        &[],
+        &[],
+        &DockSettings::default(),
+    );
+    assert_eq!(slots.len(), 1);
+    // The same app reaches the dock persisted under its resolved-exe form.
+    let slot = &mut slots[0];
+    slot.launch_path = exe.into();
+
+    // Fast path control: identical exe forms match directly.
+    assert!(group_member_matches_slot(
+        exe,
+        slot,
+        std::slice::from_ref(&pin),
+        &[]
+    ));
+    // Fallback: the `.lnk` member spec matches the exe slot through the pin model.
+    assert!(
+        group_member_matches_slot(lnk, slot, std::slice::from_ref(&pin), &[]),
+        ".lnk member must match the exe slot via the pin-spec fallback"
+    );
+    // An unrelated spec still does not match.
+    assert!(!group_member_matches_slot(
+        r"C:\Apps\Other.exe",
+        slot,
+        &[pin],
+        &[]
+    ));
+}
+
+#[test]
+fn group_mosaic_cells_adapt_to_member_count_and_cap_at_four() {
+    assert_eq!(group_mosaic_cells(0).len(), 0);
+    let one = group_mosaic_cells(1);
+    assert_eq!(one.len(), 1);
+    assert_eq!(
+        (one[0].center_x, one[0].center_y, one[0].size),
+        (0.5, 0.5, 1.0)
+    );
+
+    let two = group_mosaic_cells(2);
+    assert_eq!(two.len(), 2);
+    assert!(two.iter().all(|c| (c.center_y - 0.5).abs() < f32::EPSILON));
+    assert!(two[0].center_x < two[1].center_x);
+
+    let three = group_mosaic_cells(3);
+    assert_eq!(three.len(), 3);
+    assert!(
+        (three[0].center_x - 0.5).abs() < f32::EPSILON,
+        "3rd layout: one on top"
+    );
+    assert!(
+        three[0].center_y < three[1].center_y,
+        "top cell sits above the pair"
+    );
+    assert!((three[1].center_y - three[2].center_y).abs() < f32::EPSILON);
+
+    for count in [4usize, 5, 9] {
+        let cells = group_mosaic_cells(count);
+        assert_eq!(cells.len(), 4, "count {count} caps at the 2x2 grid");
+        let centers: Vec<(i32, i32)> = cells
+            .iter()
+            .map(|c| ((c.center_x * 100.0) as i32, (c.center_y * 100.0) as i32))
+            .collect();
+        assert_eq!(centers, vec![(26, 26), (74, 26), (26, 74), (74, 74)]);
+    }
+
+    // Every cell stays inside the slot rect with a positive gap to spare.
+    for count in 1..=6 {
+        for cell in group_mosaic_cells(count) {
+            assert!(
+                cell.center_x - cell.size * 0.5 >= 0.0,
+                "count {count} overflows left"
+            );
+            assert!(
+                cell.center_x + cell.size * 0.5 <= 1.0,
+                "count {count} overflows right"
+            );
+            assert!(
+                cell.center_y - cell.size * 0.5 >= 0.0,
+                "count {count} overflows top"
+            );
+            assert!(
+                cell.center_y + cell.size * 0.5 <= 1.0,
+                "count {count} overflows bottom"
+            );
+        }
+    }
+}
+
+#[test]
+fn group_flyout_columns_balance_small_and_large_groups() {
+    assert_eq!(group_flyout_columns(0), 1);
+    assert_eq!(group_flyout_columns(1), 1);
+    assert_eq!(group_flyout_columns(2), 2);
+    assert_eq!(group_flyout_columns(3), 3);
+    assert_eq!(group_flyout_columns(4), 2, "four tiles form a balanced 2x2");
+    assert_eq!(group_flyout_columns(12), 4);
+}
+
+#[test]
+fn collapse_records_member_icons_in_group_order_for_the_mosaic() {
+    let mk_pin = |name: &str, exe: &str| PinnedApp {
+        name: name.into(),
+        launch_path: exe.into(),
+        target_exe: Some(exe.into()),
+        aumid: None,
+        icon_source: exe.into(),
+    };
+    let pins = [
+        mk_pin("A", r"C:\Apps\a.exe"),
+        mk_pin("B", r"C:\Apps\b.exe"),
+        mk_pin("C", r"C:\Apps\c.exe"),
+        mk_pin("D", r"C:\Apps\d.exe"),
+        mk_pin("E", r"C:\Apps\e.exe"),
+    ];
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "tools".to_owned(),
+            name: "Tools".to_owned(),
+            executable_paths: [
+                r"C:\Apps\b.exe".to_string(),
+                r"C:\Apps\a.exe".to_string(),
+                r"C:\Apps\c.exe".to_string(),
+                r"C:\Apps\d.exe".to_string(),
+                r"C:\Apps\e.exe".to_string(),
+            ]
+            .to_vec(),
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&pins, &[], &[], &settings);
+    assert_eq!(slots.len(), 1);
+    let labels: Vec<&str> = slots[0]
+        .group_members
+        .iter()
+        .map(|m| m.icon_source.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            r"C:\Apps\b.exe",
+            r"C:\Apps\a.exe",
+            r"C:\Apps\c.exe",
+            r"C:\Apps\d.exe",
+            r"C:\Apps\e.exe"
+        ],
+        "mosaic order follows the persisted group order, not dock order"
+    );
+    let keys: Vec<String> = slots[0]
+        .group_members
+        .iter()
+        .take(4)
+        .filter_map(|m| group_member_icon_key(m).map(Cow::into_owned))
+        .collect();
+    assert_eq!(
+        keys.len(),
+        4,
+        "only the first four members get mosaic icons"
+    );
+}
+
+#[test]
+fn collapse_sets_stable_group_id_on_the_group_slot() {
+    let pin_a = PinnedApp {
+        name: "A".into(),
+        launch_path: r"C:\Apps\a.exe".into(),
+        target_exe: Some(r"C:\Apps\a.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Apps\a.exe".into(),
+    };
+    let pin_b = PinnedApp {
+        name: "B".into(),
+        launch_path: r"C:\Apps\b.exe".into(),
+        target_exe: Some(r"C:\Apps\b.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Apps\b.exe".into(),
+    };
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "tools".to_owned(),
+            name: "Tools".to_owned(),
+            executable_paths: vec![r"C:\Apps\a.exe".to_owned(), r"C:\Apps\b.exe".to_owned()],
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&[pin_a, pin_b], &[], &[], &settings);
+    assert_eq!(slots.len(), 1, "both pinned members collapse into one slot");
+    assert_eq!(slots[0].key, "group:tools");
+    assert_eq!(slots[0].group_index, Some(0));
+    assert_eq!(slots[0].group_id, "tools");
+}
+
+#[test]
 fn icon_cache_probe_distinguishes_primary_hit_from_fallback_upgrade() {
     let candidates = vec![
         r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_owned(),
@@ -3390,19 +3721,22 @@ fn unread_badge_title_parser_handles_counts_dots_and_merge() {
 }
 
 #[test]
-fn drag_merge_zone_target_uses_center_40_percent_for_pinned_slots_only() {
+fn drag_merge_zone_target_uses_center_40_percent_for_any_app_slot() {
     let spans = [(0.0, 40.0), (50.0, 40.0), (100.0, 40.0)];
-    let pinned = [true, true, false];
     // Left 30% of slot 1 (50..62) -> reorder zone (None).
-    assert_eq!(drag_merge_zone_target(&spans, &pinned, 0, 55.0), None);
+    assert_eq!(drag_merge_zone_target(&spans, 0, 55.0), None);
     // Center 40% of slot 1 (62..78) -> merge zone (Some(1)).
-    assert_eq!(drag_merge_zone_target(&spans, &pinned, 0, 70.0), Some(1));
+    assert_eq!(drag_merge_zone_target(&spans, 0, 70.0), Some(1));
     // Right 30% of slot 1 (78..90) -> reorder zone (None).
-    assert_eq!(drag_merge_zone_target(&spans, &pinned, 0, 85.0), None);
-    // Center of unpinned slot 2 -> never merges.
-    assert_eq!(drag_merge_zone_target(&spans, &pinned, 0, 120.0), None);
-    // Unpinned dragged slot -> never merges.
-    assert_eq!(drag_merge_zone_target(&spans, &pinned, 2, 70.0), None);
+    assert_eq!(drag_merge_zone_target(&spans, 0, 85.0), None);
+    // Center of slot 2 (112..128) -> merge zone, pinned or not.
+    assert_eq!(drag_merge_zone_target(&spans, 0, 120.0), Some(2));
+    // A slot that is itself a merge target can also be dragged onto another.
+    assert_eq!(drag_merge_zone_target(&spans, 2, 70.0), Some(1));
+    // Non-app spans (zero width) neither merge nor get merged into.
+    let sparse = [(0.0, 40.0), (50.0, 0.0), (100.0, 40.0)];
+    assert_eq!(drag_merge_zone_target(&sparse, 0, 70.0), None);
+    assert_eq!(drag_merge_zone_target(&sparse, 1, 120.0), None);
 }
 
 #[test]
@@ -4113,181 +4447,6 @@ fn saved_size_edits_still_take_the_live_resize_path_after_a_reload() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn ai_rows(rows: &[(&str, Option<f32>)]) -> dcomp::WidgetChipSpec {
-    dcomp::WidgetChipSpec::AiDual {
-        provider_id: "aiusage_claude",
-        brand_color: None,
-        rows: rows
-            .iter()
-            .map(|(label, used)| ((*label).to_owned(), *used, (0, 0, 0), String::new()))
-            .collect(),
-        session_row: rows
-            .iter()
-            .position(|(label, _)| *label == "5h")
-            .unwrap_or(0),
-        percent: crate::widgets::telemetry::AiPercentMode::Off,
-        account_badge: None,
-    }
-}
-
-#[test]
-fn collapsed_ai_chip_reports_the_five_hour_limit() {
-    // The 5 hour row wins even when the full chip leads with the weekly one.
-    let (caption, value) =
-        compact_ai_summary(&ai_rows(&[("7d", Some(0.91)), ("5h", Some(0.374))])).expect("ai chip");
-    assert_eq!(caption, "5h");
-    // 37.4% used leaves 63%.
-    assert!(value.contains("63"), "{value}");
-
-    // No reading yet is a dash, never a made-up zero.
-    let (_, value) = compact_ai_summary(&ai_rows(&[("5h", None)])).expect("ai chip");
-    assert_eq!(value, "\u{2014}");
-
-    // A provider without a 5 hour window shows its own leading figure.
-    let (caption, _) = compact_ai_summary(&ai_rows(&[("30d", Some(0.2))])).expect("ai chip");
-    assert_eq!(caption, "30d");
-
-    let clock = dcomp::WidgetChipSpec::Clock {
-        layout: opentaskbar_core::settings::ClockDateLayout::Beside,
-        sky_time: crate::dock::dynamic_island::SkyTime::default(),
-        time: String::new(),
-        date: String::new(),
-        weekday: String::new(),
-        special_day: None,
-        civic_day: None,
-    };
-    assert!(compact_ai_summary(&clock).is_none());
-}
-
-fn media_spec(time_left: Option<&str>) -> dcomp::WidgetChipSpec {
-    dcomp::WidgetChipSpec::Media {
-        title: "Song".to_owned(),
-        artist: "Artist".to_owned(),
-        position_text: "0:10".to_owned(),
-        duration_text: "3:00".to_owned(),
-        progress: 0.1,
-        time_left: time_left.map(str::to_owned),
-    }
-}
-
-#[test]
-fn compact_media_is_off_until_enabled_and_collapses_like_an_ai_chip() {
-    let mut settings = DockSettings::default();
-    assert!(!media_compact_enabled(&settings));
-    settings
-        .extra
-        .insert(MEDIA_COMPACT_SETTING.to_owned(), serde_json::json!(true));
-    assert!(media_compact_enabled(&settings));
-    // The collapsed media face has no text of its own: artwork and wave only.
-    assert_eq!(
-        compact_chip_summary(&media_spec(None)),
-        Some((String::new(), String::new()))
-    );
-    assert!(compact_ai_summary(&media_spec(None)).is_none());
-}
-
-#[test]
-fn media_time_left_counts_down_in_minutes_and_seconds() {
-    assert_eq!(media_time_left_text(151), "-2:31");
-    assert_eq!(media_time_left_text(9), "-0:09");
-    assert_eq!(media_time_left_text(0), "-0:00");
-    assert_eq!(media_time_left_text(3725), "-1:02:05");
-}
-
-#[test]
-fn media_wave_sits_between_the_artwork_and_the_chip_edge() {
-    for height in [24.0_f32, 36.0, 44.0, 60.0] {
-        let (left, top, right, bottom) = media_wave_rect(height);
-        // Artwork ends at 35; the collapsed chip is MEDIA_COMPACT_WIDTH_DIPS wide.
-        assert!(left > 35.0 && right < MEDIA_COMPACT_WIDTH_DIPS, "{height}");
-        assert!(top >= 0.0 && bottom <= height && bottom > top, "{height}");
-    }
-}
-
-#[test]
-fn media_wave_stops_when_the_compact_chip_is_expanded() {
-    assert_eq!(visual::media_wave_opacity(0.0), 1.0);
-    assert!(visual::media_wave_opacity(0.49) > 0.0);
-    assert_eq!(visual::media_wave_opacity(0.5), 0.0);
-    assert_eq!(visual::media_wave_opacity(1.0), 0.0);
-}
-
-#[test]
-fn media_wave_bars_follow_the_level_and_stay_inside_the_band() {
-    let (_, top, _, bottom) = media_wave_rect(36.0);
-    let silent = media_wave_transforms((100.0, 50.0), 1.0, 1.0, 36.0, [0; 4]);
-    let loud = media_wave_transforms((100.0, 50.0), 1.0, 1.0, 36.0, [100, 50, 100, 0]);
-    for (quiet, high) in silent.iter().zip(&loud) {
-        // Same width and column whatever the level.
-        assert_eq!(quiet.0, high.0);
-        assert_eq!(quiet.2, high.2);
-        assert!(high.1 >= quiet.1);
-    }
-    // A silent bar is a 2 DIP dot; a full bar fills the band.
-    assert_eq!(silent[0].1, 2.0 / 16.0);
-    assert_eq!(loud[0].1, (bottom - top) / 16.0);
-    assert!(loud[1].1 < loud[0].1);
-    // Columns step left to right and start inside the chip.
-    assert!(loud.windows(2).all(|pair| pair[0].2 < pair[1].2));
-    assert!(loud[0].2 > 100.0);
-    // Bars sit centred on the band whatever their height.
-    let centre = |bar: &(f32, f32, f32, f32)| bar.3 + bar.1 * 16.0 * 0.5;
-    assert!((centre(&loud[0]) - centre(&loud[1])).abs() < 1e-3);
-    // Levels above 100 are clamped.
-    let over = media_wave_transforms((0.0, 0.0), 1.0, 1.0, 36.0, [200; 4]);
-    assert_eq!(over[0].1, loud[0].1);
-}
-
-#[test]
-fn media_wave_scales_with_fit_and_dpi() {
-    let base = media_wave_transforms((0.0, 0.0), 1.0, 1.0, 36.0, [80; 4]);
-    let scaled = media_wave_transforms((0.0, 0.0), 0.5, 2.0, 36.0, [80; 4]);
-    // fit 0.5 at 200% is the same size as fit 1.0 at 100%.
-    for (a, b) in base.iter().zip(&scaled) {
-        assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
-        assert!((a.2 - b.2).abs() < 1e-3 && (a.3 - b.3).abs() < 1e-3);
-    }
-}
-
-#[test]
-fn compact_media_time_left_changes_the_chip_surface_key() {
-    let mut open = String::new();
-    media_spec(Some("-2:50")).write_cache_key(&mut open);
-    let mut later = String::new();
-    media_spec(Some("-2:49")).write_cache_key(&mut later);
-    let mut full = String::new();
-    media_spec(None).write_cache_key(&mut full);
-    assert_ne!(open, later);
-    assert_ne!(open, full);
-}
-
-#[test]
-fn collapsed_ai_chip_width_moves_between_summary_and_full() {
-    assert_eq!(compact_ai_width("37%"), AI_COMPACT_MIN_WIDTH_DIPS);
-    // An unused quota reads 100%, which needs more room than the minimum.
-    assert!(compact_ai_width("100%") > AI_COMPACT_MIN_WIDTH_DIPS);
-    assert!(compact_ai_width("$1,234.56") > AI_COMPACT_MIN_WIDTH_DIPS);
-    assert_eq!(
-        compact_ai_width("a very long balance"),
-        AI_COMPACT_MAX_WIDTH_DIPS
-    );
-    assert_eq!(collapsible_width(78.0, 178.0, 0.0), 78.0);
-    assert_eq!(collapsible_width(78.0, 178.0, 0.5), 128.0);
-    assert_eq!(collapsible_width(78.0, 178.0, 1.0), 178.0);
-    // A chip already shrunk below the summary width never grows when closed.
-    assert_eq!(collapsible_width(78.0, 60.0, 0.0), 60.0);
-}
-
-#[test]
-fn compact_ai_usage_is_off_until_chosen() {
-    let mut settings = DockSettings::default();
-    assert!(!compact_ai_enabled(&settings));
-    settings
-        .extra
-        .insert(AI_COMPACT_SETTING.to_owned(), serde_json::json!(true));
-    assert!(compact_ai_enabled(&settings));
-}
-
 fn event(effect: IconEffect, strength: i32) -> opentaskbar_core::settings::EventAnimation {
     let mut anim = opentaskbar_core::settings::EventAnimation::new(effect, 600, 1);
     anim.strength = strength;
@@ -4437,7 +4596,7 @@ fn mouse_over_effect_starts_once_per_visit() {
         false,
         ms(1000)
     ));
-    assert!(effects.is_empty());
+    assert_eq!(effects.len(), 0);
     assert!(advance_hover_effects(
         &mut effects,
         Some("a"),
@@ -4491,7 +4650,7 @@ fn moving_to_another_icon_never_cuts_an_effect_off() {
     advance_hover_effects(&mut effects, None, &anim, false, ms(650));
     assert_eq!(effects.len(), 2);
     advance_hover_effects(&mut effects, None, &anim, false, ms(900));
-    assert!(effects.is_empty());
+    assert_eq!(effects.len(), 0);
 }
 
 #[test]
@@ -4815,6 +4974,23 @@ fn only_widget_less_docks_skip_widget_telemetry_and_quota_alerts() {
     assert!(visual::dock_renders_no_widgets(false, true, false));
     // A light strip never shows widgets.
     assert!(visual::dock_renders_no_widgets(true, true, true));
+}
+
+#[test]
+fn settings_reload_resets_session_max_scale_to_uncapped() {
+    // Regression (H4): the reload reset used 1.0 as a sentinel, but several
+    // consumers apply session_max_scale as a plain `.min()` cap, pinning
+    // magnification at the merge floor and keeping the spring awake. The
+    // reset must restore the uncapped MAX_FISHEYE_SCALE like the other sites.
+    let src = include_str!("sync/settings.rs");
+    assert!(
+        src.contains("self.session_max_scale = layout::MAX_FISHEYE_SCALE;"),
+        "reload reset must restore the uncapped session maximum"
+    );
+    assert!(
+        !src.contains("self.session_max_scale = 1.0;"),
+        "1.0 is a hard cap for .min() consumers, not an uncapped reset"
+    );
 }
 
 #[test]

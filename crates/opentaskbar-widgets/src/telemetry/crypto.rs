@@ -32,6 +32,7 @@ pub struct CryptoAssetSnapshot {
     pub status: CryptoAssetStatus,
     pub close_price: Option<f64>,
     pub change_percent: Option<f64>,
+    pub day_change_percent: Option<f64>,
     pub history: Vec<f64>,
     pub last_closed_at_unix: Option<u64>,
 }
@@ -98,6 +99,7 @@ pub fn refresh_crypto(
     refresh_minutes: u32,
     period_hours: u32,
     force: bool,
+    include_day_change: bool,
 ) {
     refresh_crypto_with(
         cache,
@@ -108,7 +110,9 @@ pub fn refresh_crypto(
             period_hours,
             force,
         },
-        fetch_kraken_crypto_snapshot,
+        move |list, quote, hours| {
+            fetch_kraken_crypto_snapshot(list, quote, hours, include_day_change)
+        },
         |name, work| {
             std::thread::Builder::new()
                 .name(name)
@@ -319,6 +323,7 @@ fn valid_crypto_snapshot(
                         CryptoAssetStatus::Unavailable => {
                             asset.close_price.is_none()
                                 && asset.change_percent.is_none()
+                                && asset.day_change_percent.is_none()
                                 && asset.history.is_empty()
                                 && asset.last_closed_at_unix.is_none()
                         }
@@ -347,6 +352,7 @@ fn fetch_kraken_crypto_snapshot(
     watchlist: &[String],
     quote: &str,
     period_hours: u32,
+    include_day_change: bool,
 ) -> Result<CryptoFetchOutcome, String> {
     let (interval_minutes, point_count) = crypto_period_config(period_hours)
         .ok_or_else(|| "crypto period is unsupported".to_owned())?;
@@ -355,27 +361,16 @@ fn fetch_kraken_crypto_snapshot(
         if index > 0 {
             std::thread::sleep(REQUEST_SPACING);
         }
-        let pair = format!("{symbol}/{quote}");
-        let path = format!(
-            "/0/public/OHLC?pair={symbol}%2F{quote}&interval={interval_minutes}&assetVersion=1"
-        );
-        let (status, body) = winhttp_get(KRAKEN_HOST, &path, &[("Accept", "application/json")])
-            .ok_or_else(|| "Kraken request failed".to_owned())?;
-        if status != 200 {
-            return Err(format!("Kraken returned HTTP {status}"));
+        let mut asset = fetch_kraken_asset(symbol, quote, interval_minutes, point_count)?;
+        // The one-minute response covers at most twelve hours. Keep the configured
+        // minute history and read the rolling day from five-minute closes.
+        if include_day_change && period_hours == 1 && asset.status == CryptoAssetStatus::Available {
+            std::thread::sleep(REQUEST_SPACING);
+            asset.day_change_percent = fetch_kraken_asset(symbol, quote, 5, 288)
+                .ok()
+                .and_then(|day| day.day_change_percent);
         }
-        assets.push(parse_kraken_ohlc(
-            &body,
-            symbol,
-            quote,
-            interval_minutes,
-            point_count,
-        )?);
-        if let Some(asset) = assets.last_mut()
-            && asset.status == CryptoAssetStatus::Unavailable
-        {
-            asset.pair = pair;
-        }
+        assets.push(asset);
     }
     Ok(CryptoFetchOutcome::Available(CryptoMarketSnapshot {
         watchlist: watchlist.to_vec(),
@@ -384,6 +379,23 @@ fn fetch_kraken_crypto_snapshot(
         retrieved_at_unix_ms: current_unix_millis(),
         assets,
     }))
+}
+
+fn fetch_kraken_asset(
+    symbol: &str,
+    quote: &str,
+    interval_minutes: u32,
+    point_count: usize,
+) -> Result<CryptoAssetSnapshot, String> {
+    let path = format!(
+        "/0/public/OHLC?pair={symbol}%2F{quote}&interval={interval_minutes}&assetVersion=1"
+    );
+    let (status, body) = winhttp_get(KRAKEN_HOST, &path, &[("Accept", "application/json")])
+        .ok_or_else(|| "Kraken request failed".to_owned())?;
+    if status != 200 {
+        return Err(format!("Kraken returned HTTP {status}"));
+    }
+    parse_kraken_ohlc(&body, symbol, quote, interval_minutes, point_count)
 }
 
 pub(super) fn parse_kraken_ohlc(
@@ -400,6 +412,7 @@ pub(super) fn parse_kraken_ohlc(
         status: CryptoAssetStatus::Unavailable,
         close_price: None,
         change_percent: None,
+        day_change_percent: None,
         history: Vec::new(),
         last_closed_at_unix: None,
     };
@@ -478,12 +491,20 @@ pub(super) fn parse_kraken_ohlc(
             (close_price / previous - 1.0) * 100.0
         })
         .filter(|change| change.is_finite());
+    let day_change_percent = last_opened_at.checked_sub(86_400).and_then(|start| {
+        let index = candles
+            .binary_search_by_key(&start, |candle| candle.0)
+            .ok()?;
+        let change = (close_price / candles[index].1 - 1.0) * 100.0;
+        change.is_finite().then_some(change)
+    });
     Ok(CryptoAssetSnapshot {
         symbol: symbol.to_owned(),
         pair,
         status: CryptoAssetStatus::Available,
         close_price: Some(close_price),
         change_percent,
+        day_change_percent,
         history,
         last_closed_at_unix: Some(last_opened_at.saturating_add(u64::from(interval_minutes) * 60)),
     })

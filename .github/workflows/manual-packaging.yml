@@ -75,6 +75,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # Cargo builds into artifacts/cargo (see .cargo/config.toml), not
+          # rust-cache's default ./target; without this the cache is restored
+          # to a directory cargo never reads.
+          workspaces: . -> artifacts/cargo
           key: i686-embedded-watchdog
 
       # Cargo runs crates/opentaskbar-shell/build.rs, which builds the watchdog
@@ -107,6 +111,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          workspaces: . -> artifacts/cargo
           key: msi-installer-${{ matrix.runtime }}
 
       # Reuses the portable EXE built in this job, then checks the MSI itself:
@@ -121,7 +126,7 @@ jobs:
           tag=$(cargo xtask release tag)
           cargo xtask release build --arch "$arch"
           cargo xtask release msi --arch "$arch" --tag "$tag" --install-tool
-          cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$tag-win-$arch.msi" --architecture "$arch" --smoke-install --transform ":1055"
+          cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$arch.msi" --architecture "$arch" --smoke-install --transform ":1055"
 
 
   msi-gate:
@@ -148,6 +153,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          workspaces: . -> artifacts/cargo
           key: release-${{ matrix.target }}
       - shell: bash
         run: cargo build --locked -p opentaskbar-app --release --target ${{ matrix.target }}
@@ -165,6 +171,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          workspaces: . -> artifacts/cargo
           key: msix-${{ matrix.runtime }}
       - shell: bash
         run: |
@@ -195,6 +202,7 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          workspaces: . -> artifacts/cargo
           key: native-release-full
       - name: Build and verify complete release
         shell: bash
@@ -203,7 +211,7 @@ jobs:
           cargo xtask release all --tag "$tag" --install-tool --commit "$GITHUB_SHA"
           for arch in x64 x86; do
             cargo xtask gate portable --output-dir artifacts/release --executable-name "OpenTaskbar-$arch.exe" --architecture "$arch"
-            cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$tag-win-$arch.msi" --architecture "$arch" --smoke-install --transform ":1055"
+            cargo xtask gate msi --msi-path "artifacts/msi-rust/OpenTaskbar-$arch.msi" --architecture "$arch" --smoke-install --transform ":1055"
           done
           cargo xtask release verify --complete --tag "$tag" --commit "$GITHUB_SHA"
           if command -v winget >/dev/null 2>&1; then

@@ -1558,6 +1558,89 @@ impl FlyoutState<'_> {
 
                         y += brightness_slider_height_px(*supported, dpi);
                     }
+                    FlyoutBlock::AppTileGrid(tiles) => {
+                        let (cols, tile_w, tile_h, gap, total_h) =
+                            app_tile_grid_metrics_px(tiles.len(), content_w, dpi);
+                        let tile_wf = tile_w as f32;
+                        let tile_hf = tile_h as f32;
+                        for (i, tile) in tiles.iter().enumerate() {
+                            let col = (i % cols) as i32;
+                            let row = (i / cols) as i32;
+                            let left = (pad + col * (tile_w + gap)) as f32;
+                            let top = (y + row * (tile_h + gap)) as f32;
+                            let drag_target = row_drag
+                                .is_some_and(|drag| drag.to == Some(i) || drag.id == tile.id);
+                            let hovered = hovered_id == Some(tile.id)
+                                || focused_id == Some(tile.id)
+                                || drag_target;
+                            // No mandatory tile surface: only a hover/focus
+                            // fill (theme hover color + radius), never a card.
+                            if hovered {
+                                d2d.fill_rrect(
+                                    left,
+                                    top,
+                                    left + tile_wf,
+                                    top + tile_hf,
+                                    card_r,
+                                    hover_bg,
+                                );
+                            }
+                            let cx = left + tile_wf * 0.5;
+                            let icon_size = sf(36.0);
+                            let icon_x = cx - icon_size * 0.5;
+                            let icon_y = top + sf(8.0);
+                            if let Some(icon) = &tile.icon {
+                                icon_bitmaps.draw_revision_icon(
+                                    d2d,
+                                    icon.width,
+                                    icon.height,
+                                    &icon.bgra,
+                                    d2d_rect(
+                                        icon_x,
+                                        icon_y,
+                                        icon_x + icon_size,
+                                        icon_y + icon_size,
+                                    ),
+                                );
+                            } else {
+                                d2d.draw_glyph(
+                                    '\u{E81E}',
+                                    d2d_rect(
+                                        icon_x,
+                                        icon_y,
+                                        icon_x + icon_size,
+                                        icon_y + icon_size,
+                                    ),
+                                    sf(20.0),
+                                    muted_fg,
+                                );
+                            }
+                            let label_y = icon_y + icon_size + sf(3.0);
+                            d2d.draw_text(
+                                &tile.title,
+                                d2d_rect(
+                                    left + sf(4.0),
+                                    label_y,
+                                    left + tile_wf - sf(4.0),
+                                    label_y + sf(15.0),
+                                ),
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Center,
+                                if hovered { text_fg } else { muted_fg },
+                                false,
+                            );
+                            if tile.running {
+                                d2d.fill_circle(
+                                    cx,
+                                    top + tile_hf - sf(5.0),
+                                    sf(2.0),
+                                    d2d_rgba(pal.widget_blue, 1.0),
+                                );
+                            }
+                        }
+                        y += total_h;
+                    }
                     FlyoutBlock::MetricTiles(tiles) => {
                         let cols = metric_tile_columns(tiles.len(), dpi, content_w);
                         let tile_h = s(48.0);
@@ -3691,16 +3774,16 @@ impl FlyoutState<'_> {
                                 bd,
                                 border_w,
                             );
-                            // A button with a glyph draws it as a small icon before the text.
+                            // A button with a glyph draws it as a small icon before the text,
+                            // the pair centred together.
                             if let Some(glyph) =
                                 button.glyph.and_then(|g| char::from_u32(u32::from(g)))
                             {
-                                let text = label.as_str();
                                 let icon_w = sf(14.0);
                                 let gap_w = sf(6.0);
                                 let text_w = d2d
                                     .measure_text_width(
-                                        text,
+                                        label,
                                         sf(12.0),
                                         DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                         false,
@@ -3715,7 +3798,7 @@ impl FlyoutState<'_> {
                                     fg,
                                 );
                                 d2d.draw_text(
-                                    text,
+                                    label,
                                     d2d_rect(
                                         start + icon_w + gap_w,
                                         yf,
@@ -4622,8 +4705,10 @@ impl FlyoutState<'_> {
                     FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
                 }
             }
-            // Where a dragged row would land.
+            // Where a dragged row would land (list groups only; grids show
+            // the drop cell's own hover fill instead).
             if let Some(drag) = row_drag
+                && !group_is_grid(targets, drag.group)
                 && let Some(to) = drag.to
                 && let Some(line_y) =
                     reorder_line_y(&group_rows(targets, drag.group), drag.from, to, s(4.0))

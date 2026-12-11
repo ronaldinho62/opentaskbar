@@ -1,7 +1,7 @@
 use super::parse_hex_rgb;
 
 #[test]
-fn focus_accent_does_not_override_danger() {
+fn unrelated_accent_override_does_not_override_danger() {
     use super::theme::{apply_pack_tokens_to_palette, apply_token_overrides, theme_test_guard};
     use super::tokens::{Rgba, TokenMap, TokenValue};
 
@@ -11,7 +11,7 @@ fn focus_accent_does_not_override_danger() {
     let default_danger = super::active_palette(true).danger;
     let mut overrides = TokenMap::new();
     overrides.insert(
-        "WidgetFocusAccent".to_owned(),
+        "WidgetAccent".to_owned(),
         TokenValue::Solid(Rgba::from_rgb(0, 255, 0)),
     );
     apply_token_overrides(overrides.clone());

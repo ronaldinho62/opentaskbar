@@ -2,15 +2,8 @@
   "name": "Nord Widgets",
   "tokens": {
     "WidgetAccent": "#FF88C0D0",
-    "WidgetAccentFill": { "stops": ["#FF88C0D0", "#FF81A1C1"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FF88C0D0",
     "IndicatorForegroundBrush": { "stops": ["#FF88C0D0", "#FFA3BE8C"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FF88C0D0", "#FF81A1C1"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3A88C0D0",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#2688C0D0",
-    "StartTilePressed": "#3A88C0D0",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFECEFF4",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2A88C0D0",
     "WidgetCardPressed": "#4288C0D0",
     "WidgetCardStroke": "#2888C0D0",
-    "WidgetTrack": "#3288C0D0",
     "WidgetIsland": "#1288C0D0",
     "WidgetIslandStroke": "#1E88C0D0",
     "DockWidgetSurface": "#66242933",

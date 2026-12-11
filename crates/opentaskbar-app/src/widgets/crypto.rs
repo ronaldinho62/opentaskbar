@@ -12,6 +12,7 @@ pub(crate) struct CryptoAssetDisplay {
     pub pair: String,
     pub price: Option<String>,
     pub change: Option<String>,
+    pub day_change: Option<String>,
     pub status_key: &'static str,
 }
 
@@ -157,6 +158,7 @@ fn asset_display(asset: &CryptoAssetSnapshot, quote: &str) -> CryptoAssetDisplay
             .close_price
             .map(|price| format_quote_price(price, quote)),
         change: asset.change_percent.map(format_percent),
+        day_change: asset.day_change_percent.map(format_percent),
         status_key,
     }
 }

@@ -49,7 +49,7 @@ fn opacity_helpers_share_one_non_finite_rule() {
 
 #[test]
 fn editor_token_registry_covers_the_reference_editor_and_pack_keys() {
-    assert!(editor_token_count() >= 45);
+    assert_eq!(editor_token_count(), 48);
     assert_eq!(
         editor_token_kind("DockBackgroundMode"),
         Some(TokenKind::Mode)
@@ -58,17 +58,25 @@ fn editor_token_registry_covers_the_reference_editor_and_pack_keys() {
         editor_token_kind("Dockradius"),
         Some(TokenKind::CornerRadius)
     );
-    assert_eq!(
-        editor_token_kind("SettingsPageInset"),
-        Some(TokenKind::Thickness)
-    );
-    assert_eq!(editor_token_kind("TextSizeBody"), Some(TokenKind::Double));
-    assert_eq!(
-        editor_token_kind("InterfaceFont"),
-        Some(TokenKind::FontFamily)
-    );
     assert_eq!(editor_token_kind("WidgetAccent"), Some(TokenKind::Brush));
     assert_eq!(editor_token_kind("NoSuchToken"), None);
+    // Keys without a live consumer were removed from the registry. The
+    // per-surface opacity keys are owned by the typed settings fields, so a
+    // token override must never shadow them.
+    for removed in [
+        "InterfaceFont",
+        "SettingsPageInset",
+        "TextSizeBody",
+        "MenuOpacity",
+        "WidgetOpacity",
+        "SettingsOpacity",
+    ] {
+        assert_eq!(
+            editor_token_kind(removed),
+            None,
+            "{removed} must stay unregistered"
+        );
+    }
 }
 
 #[test]
@@ -113,6 +121,9 @@ fn typography_roles_match_the_figma_foundation_metrics() {
         (TypeRole::ChipPrimary, 13.0, 18.0, 600),
         (TypeRole::ChipSecondary, 11.0, 16.0, 400),
         (TypeRole::ChipNumeric, 14.0, 18.0, 600),
+        (TypeRole::SectionHeader, 13.0, 18.0, 600),
+        (TypeRole::RowTitle, 13.0, 18.0, 600),
+        (TypeRole::StatusText, 12.0, 16.0, 500),
     ];
 
     for (role, size, line, weight) in metrics {

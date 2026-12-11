@@ -19,8 +19,8 @@ fn gated_refresh_skips_unneeded_inputs_and_releases_readings() {
     let now = Instant::now();
     let mut snap = WidgetPollSnapshot::with_samples(Vec::new(), "EN".to_owned(), now);
     snap.refresh_for(false, false);
-    assert!(snap.drives.is_empty());
-    assert!(snap.fixed_drives().is_empty());
+    assert_eq!(snap.drives.len(), 0);
+    assert_eq!(snap.fixed_drives().len(), 0);
     assert_eq!(snap.keyboard_code, "");
     assert!(
         snap.is_fresh(Instant::now()),

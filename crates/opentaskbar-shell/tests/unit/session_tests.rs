@@ -103,6 +103,54 @@ fn shell_hook_install_failure_keeps_the_flag_false_and_retryable() {
 }
 
 #[test]
+fn shell_hook_install_retry_is_bounded_with_backoff() {
+    // Pure budget: two backoff delays, then exhausted — never an open loop.
+    assert_eq!(SHELL_HOOK_INSTALL_MAX_ATTEMPTS, 3);
+    assert_eq!(shell_hook_install_retry_delay_ms(1), Some(50));
+    assert_eq!(shell_hook_install_retry_delay_ms(2), Some(150));
+    assert_eq!(shell_hook_install_retry_delay_ms(3), None);
+    assert_eq!(shell_hook_install_retry_delay_ms(4), None);
+    assert_eq!(shell_hook_install_retry_delay_ms(u32::MAX), None);
+}
+
+#[test]
+fn ensure_shell_hooks_installed_retries_boundedly_and_stays_retryable_on_failure() {
+    let _serial = serial();
+    // Native-Tray / runtime state is not touched by a failed install.
+    FORCE_HOOK_FAILURE.store(true, Ordering::SeqCst);
+    assert!(!ensure_shell_hooks_installed());
+    assert!(
+        !are_shell_hooks_installed(),
+        "a failed install must not be reported as installed"
+    );
+    assert!(
+        !HOOK_INSTALL_PENDING.load(Ordering::SeqCst),
+        "a spent retry budget must leave the next begin_replacement free to retry"
+    );
+    FORCE_HOOK_FAILURE.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn end_replacement_session_preserves_hook_registration_for_next_begin() {
+    let _serial = serial();
+    CALLBACK_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    set_shell_change_callback(Some(counting_callback));
+
+    configure_replacement(0x1234, false, 64);
+    end_replacement_session();
+
+    assert!(!replacement_active());
+    assert!(
+        registered_shell_change_callback().is_some(),
+        "the app callback must survive an intermediate teardown so the next \
+         begin_replacement reinstalls the same watcher"
+    );
+    invoke_shell_change_callback();
+    assert_eq!(CALLBACK_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    set_shell_change_callback(None);
+}
+
+#[test]
 fn shell_hook_callback_runs_and_its_panic_is_contained() {
     let _serial = serial();
     CALLBACK_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -133,6 +181,26 @@ fn restore_verification_needs_two_consecutive_clean_passes() {
     assert_eq!(restore_observation(false, 1), (0, false));
     assert_eq!(restore_observation(true, 0), (1, false));
     assert_eq!(RESTORE_REQUIRED_CLEAN_PASSES, 2);
+}
+
+#[test]
+fn restore_verification_refuses_a_dead_or_recycled_lease_without_acting() {
+    // Regression: verification used to take a bare HWND, so a tray destroyed
+    // (and handle recycled to a visible window) mid-restore verified against
+    // the wrong window and the caller deleted the recovery journal. With a
+    // lease, an identity that no longer validates fails before any restore
+    // action runs.
+    let dead = native_tray::TaskbarLease {
+        hwnd: 0xDEAD_BEEF,
+        pid: 999_999,
+    };
+    let acted = std::cell::Cell::new(false);
+    assert!(!verify_restored_with(dead, 3, || acted.set(true)));
+    assert!(
+        !acted.get(),
+        "restore actions must not run for a dead lease"
+    );
+    assert!(!verify_restored(dead, 3));
 }
 
 #[test]
@@ -195,6 +263,100 @@ fn end_replacement_session_disarms_all_hide_and_reconcile_paths() {
     // Repeated teardown is idempotent.
     end_replacement_session();
     assert!(!replacement_active());
+}
+
+#[test]
+fn session_token_is_current_only_for_the_live_generation() {
+    // Pure currency rule behind the stale-pass gate: a token survives only
+    // while its session is active and the generation has not advanced.
+    assert!(session_token_is_current(7, 7, true));
+    assert!(
+        !session_token_is_current(7, 8, true),
+        "teardown/configure bumped the generation: the captured pass is stale"
+    );
+    assert!(
+        !session_token_is_current(7, 7, false),
+        "a torn-down session is never current, even at its own generation"
+    );
+    assert!(
+        !session_token_is_current(0, 0, true),
+        "generation 0 means no session was ever configured"
+    );
+    assert!(!session_token_is_current(0, 1, true));
+}
+
+#[test]
+fn stale_reconcile_pass_cannot_commit_after_teardown_and_new_session() {
+    // Regression (F-5): the hook pump thread runs reconcile synchronously,
+    // and teardown does not wait for it. A pass resumed after
+    // teardown/restore (journal cleared, watchdog clean-exit sent) must not
+    // re-apply ABS_AUTOHIDE or re-reserve the AppBar strip — and must stay
+    // stale even after a fresh session begins, not just while inactive.
+    let _serial = serial();
+    configure_replacement(0x1234, false, 64);
+    let stale = replacement_generation();
+    assert!(session_token_still_current(stale));
+
+    end_replacement_session();
+    assert!(
+        !session_token_still_current(stale),
+        "teardown must invalidate the in-flight pass token"
+    );
+
+    configure_replacement(0x1234, false, 64);
+    let fresh = replacement_generation();
+    assert_ne!(fresh, stale);
+    assert!(
+        !session_token_still_current(stale),
+        "the old pass stays stale inside the new session"
+    );
+    assert!(session_token_still_current(fresh));
+
+    // The resumed stale pass refuses at the entry gate, before any state or
+    // AppBar commit (and before the desired<=0 abort path).
+    assert!(!reconcile_once_with_generation(
+        stale,
+        0x1234,
+        false,
+        64,
+        "StalePass"
+    ));
+    assert!(!reconcile_once_with_generation(
+        stale,
+        0x1234,
+        false,
+        0,
+        "StalePass"
+    ));
+
+    // Structural guard for the mid-pass gates the behavioural check above
+    // cannot reach without a live Explorer: every commit in the pass is
+    // preceded by a still-current check.
+    let source = include_str!("../../src/session.rs");
+    let body = &source[source
+        .find("fn reconcile_once_with_generation(")
+        .expect("reconcile_once_with_generation")..];
+    let body = &body[..body
+        .find("\n}\n")
+        .expect("end of reconcile_once_with_generation")];
+    let gate = "session_token_still_current(token)";
+    let first_state = body
+        .find("appbar::set_and_verify_state(desired")
+        .expect("state commit");
+    assert!(
+        body[..first_state].contains(gate),
+        "a still-current gate must precede the ABS_AUTOHIDE state commit"
+    );
+    let register = body
+        .find("register_bottom_appbar(")
+        .expect("appbar registration");
+    assert!(
+        body[..register].contains(gate),
+        "a still-current gate must precede the AppBar registration commit"
+    );
+
+    end_replacement_session();
+    assert!(!session_token_still_current(fresh));
 }
 
 #[test]
@@ -308,9 +470,11 @@ fn a_reconciled_degraded_attempt_stops_the_worker() {
 fn a_failed_reconcile_retries_instead_of_giving_the_taskbar_back() {
     let source = include_str!("../../src/session.rs");
     let body = &source[source
-        .find("pub fn reconcile_once(")
-        .expect("reconcile_once")..];
-    let body = &body[..body.find("\n}\n").expect("end of reconcile_once")];
+        .find("fn reconcile_once_with_generation(")
+        .expect("reconcile_once_with_generation")..];
+    let body = &body[..body
+        .find("\n}\n")
+        .expect("end of reconcile_once_with_generation")];
     assert_eq!(body.matches("abort_replacement").count(), 1);
     assert_eq!(body.matches("retry_reconcile_later").count(), 2);
 }

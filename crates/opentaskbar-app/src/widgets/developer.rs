@@ -4,7 +4,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{
-    DockSettings, FlyoutBlock, FlyoutSpec, Rgb, WidgetChipSpec, WidgetIcon, design, format, loc,
+    DockSettings, FlyoutBlock, FlyoutSpec, IslandDevBadgeTone, IslandDevBody, IslandDevDetail,
+    IslandDevIcon, IslandDevListItem, IslandDevStatCell, Rgb, WidgetChipSpec, WidgetIcon, design,
+    format, loc,
     telemetry::{
         self, DeveloperData as Data, DeveloperError as Error, DeveloperWidget as Widget,
         HEATMAP_DOCK_DAYS,
@@ -157,6 +159,11 @@ pub(crate) fn poll(settings: &DockSettings, reloaded: bool) {
             feed.credential_stamp = credential_stamp;
             feed.generation = feed.generation.wrapping_add(1);
             feed.next_poll = None;
+            if credentials_changed {
+                // A rotated credential gets a clean slate: the previous
+                // token's rate-limit cooldown must not park the new one.
+                feed.cooldown = None;
+            }
             if identity_changed || repository_changed || credentials_changed {
                 feed.cached.clear();
             } else {
@@ -1310,8 +1317,465 @@ pub(crate) fn handle_flyout_click(
     }
 }
 
+pub(super) fn island_chip(widget: Widget, settings: &DockSettings) -> WidgetChipSpec {
+    let (data, error) = snapshot(widget, settings);
+    island_chip_from_data(widget, data.as_deref(), error)
+}
+
+pub(crate) fn island_chip_from_data(
+    widget: Widget,
+    data: Option<&Data>,
+    error: Option<Error>,
+) -> WidgetChipSpec {
+    let placeholder = || {
+        if error.is_none() {
+            "…".to_owned()
+        } else {
+            "—".to_owned()
+        }
+    };
+    match widget {
+        Widget::GitHubNotifications => {
+            let primary = match data {
+                Some(Data::GitHubNotifications { open_prs, .. }) => {
+                    format::compact_count(*open_prs)
+                }
+                _ => placeholder(),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                primary,
+                secondary: None,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            }
+        }
+        Widget::GitHubActivity => {
+            let (strip, primary) = match data {
+                Some(Data::GitHubActivity {
+                    dock_cells, streak, ..
+                }) => {
+                    let mut strip = [0u8; 14];
+                    let start = dock_cells.len().saturating_sub(14);
+                    strip.copy_from_slice(&dock_cells[start..]);
+                    (strip, loc::t_fmt("DeveloperDays", &[&streak.to_string()]))
+                }
+                _ => ([0u8; 14], placeholder()),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::GitHub,
+                primary,
+                secondary: None,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: Some(strip),
+            }
+        }
+        Widget::GitHubOverview => {
+            let (primary, secondary, secondary_positive) = match data {
+                Some(Data::GitHubOverview {
+                    stars,
+                    week_growth,
+                    month_growth,
+                    ..
+                }) => {
+                    let growth = if *week_growth > 0 {
+                        *week_growth
+                    } else {
+                        *month_growth
+                    };
+                    (
+                        format::compact_count(*stars),
+                        (growth > 0).then(|| format_delta(growth)),
+                        growth > 0,
+                    )
+                }
+                _ => (placeholder(), None, false),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Star,
+                primary,
+                secondary,
+                secondary_positive,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            }
+        }
+        Widget::Linear => {
+            let (progress, secondary) = match data {
+                Some(Data::Linear {
+                    assigned, started, ..
+                }) => {
+                    if *assigned > 0 {
+                        let ratio = (*started as f32 / *assigned as f32).clamp(0.0, 1.0);
+                        let pct = ((*started as f64 / *assigned as f64) * 100.0).round() as u32;
+                        (Some(ratio), Some(super::format_percent(pct)))
+                    } else {
+                        (Some(0.0), Some("0".to_owned()))
+                    }
+                }
+                _ => (None, Some(placeholder())),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Linear,
+                primary: "Linear".to_owned(),
+                secondary,
+                secondary_positive: false,
+                primary_mono: false,
+                progress,
+                heatmap_strip: None,
+            }
+        }
+        Widget::Supabase => {
+            let (secondary, secondary_positive) = match data {
+                Some(Data::Supabase {
+                    requests, status, ..
+                }) => {
+                    if let Some(req) = requests {
+                        (Some(format::compact_count(*req)), false)
+                    } else {
+                        (Some(project_status(status)), status == "ACTIVE_HEALTHY")
+                    }
+                }
+                _ => (Some(placeholder()), false),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Supabase,
+                primary: "Supabase".to_owned(),
+                secondary,
+                secondary_positive,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            }
+        }
+        Widget::Resend => {
+            let secondary = match data {
+                Some(Data::Resend {
+                    sent, delivered, ..
+                }) => Some(if *sent > 0 {
+                    delivery_rate(*sent, *delivered)
+                } else {
+                    format::compact_count(*sent)
+                }),
+                _ => Some(placeholder()),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Resend,
+                primary: "Resend".to_owned(),
+                secondary,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            }
+        }
+        Widget::LeetCode => {
+            let secondary = match data {
+                Some(Data::LeetCode { solved, .. }) => Some(format::compact_count(*solved)),
+                _ => Some(placeholder()),
+            };
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::LeetCode,
+                primary: "LeetCode".to_owned(),
+                secondary,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            }
+        }
+    }
+}
+
+pub(crate) fn island_dev_detail_from_data(
+    widget: Widget,
+    data: Option<&Data>,
+    error: Option<Error>,
+) -> IslandDevDetail {
+    let cell = |value: String, label: String, accent_positive: bool| IslandDevStatCell {
+        value,
+        label,
+        accent_positive,
+    };
+    let Some(data) = data else {
+        let icon = match widget {
+            Widget::GitHubNotifications | Widget::GitHubActivity => IslandDevIcon::GitHub,
+            Widget::GitHubOverview => IslandDevIcon::Star,
+            Widget::Linear => IslandDevIcon::Linear,
+            Widget::Supabase => IslandDevIcon::Supabase,
+            Widget::Resend => IslandDevIcon::Resend,
+            Widget::LeetCode => IslandDevIcon::LeetCode,
+        };
+        return IslandDevDetail {
+            icon,
+            title: widget_name(widget.id()),
+            meta: String::new(),
+            meta_positive: false,
+            body: IslandDevBody::StatGrid {
+                columns: 1,
+                boxed: false,
+                cells: vec![cell(
+                    status(error, false),
+                    loc::t("WidgetDetailStatus"),
+                    false,
+                )],
+                progress: None,
+                sparkline: None,
+            },
+        };
+    };
+    match data {
+        Data::GitHubNotifications {
+            login,
+            open_prs,
+            open_issues,
+            prs,
+            issues,
+        } => {
+            let title = prs
+                .first()
+                .or_else(|| issues.first())
+                .map(|item| item.repo.clone())
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| format!("@{login}"));
+            let mut items = Vec::with_capacity(4);
+            let pr_take = if issues.is_empty() { 4 } else { 2 };
+            for item in prs.iter().take(pr_take) {
+                items.push(IslandDevListItem {
+                    is_pr: true,
+                    title: item.title.clone(),
+                    number: format!("#{}", item.number),
+                    badge: short_date(&item.updated_at).unwrap_or_default(),
+                    tone: IslandDevBadgeTone::Open,
+                });
+            }
+            let remaining = 4usize.saturating_sub(items.len());
+            for item in issues.iter().take(remaining) {
+                items.push(IslandDevListItem {
+                    is_pr: false,
+                    title: item.title.clone(),
+                    number: format!("#{}", item.number),
+                    badge: short_date(&item.updated_at).unwrap_or_default(),
+                    tone: IslandDevBadgeTone::Open,
+                });
+            }
+            let empty_message = items.is_empty().then(|| loc::t("DeveloperNoOpenPrs"));
+            IslandDevDetail {
+                icon: IslandDevIcon::GitHub,
+                title,
+                meta: format!(
+                    "{} / {}",
+                    format::compact_count(*open_prs),
+                    format::compact_count(*open_issues)
+                ),
+                meta_positive: false,
+                body: IslandDevBody::GitHubList {
+                    items,
+                    empty_message,
+                },
+            }
+        }
+        Data::GitHubActivity {
+            year,
+            streak,
+            flyout_cells,
+            ..
+        } => IslandDevDetail {
+            icon: IslandDevIcon::GitHub,
+            title: widget_name(Widget::GitHubActivity.id()),
+            meta: format!(
+                "{} · {}",
+                format::compact_count(*year),
+                loc::t_fmt("DeveloperDays", &[&streak.to_string()])
+            ),
+            meta_positive: false,
+            body: IslandDevBody::Heatmap {
+                cells: flyout_cells.clone(),
+                less_label: loc::t("DeveloperHeatmapLess"),
+                more_label: loc::t("DeveloperHeatmapMore"),
+            },
+        },
+        Data::GitHubOverview {
+            stars,
+            week_growth,
+            month_growth,
+            week_series,
+            month_series,
+            ..
+        } => {
+            let (growth, period_key) = if *week_growth > 0 {
+                (*week_growth, "DeveloperWeekShort")
+            } else {
+                (*month_growth, "DeveloperMonthShort")
+            };
+            let raw_series = if !month_series.is_empty() {
+                month_series.as_slice()
+            } else {
+                week_series.as_slice()
+            };
+            IslandDevDetail {
+                icon: IslandDevIcon::Star,
+                title: widget_name(Widget::GitHubOverview.id()),
+                meta: loc::t(period_key),
+                meta_positive: false,
+                body: IslandDevBody::StarsChart {
+                    total_stars: format::compact_count(*stars),
+                    delta_text: (growth > 0).then(|| format_delta(growth)),
+                    delta_positive: growth > 0,
+                    points: normalize_sparkline(raw_series),
+                },
+            }
+        }
+        Data::Linear {
+            name,
+            assigned,
+            started,
+            high_priority,
+            ..
+        } => {
+            let not_started = assigned.saturating_sub(*started);
+            IslandDevDetail {
+                icon: IslandDevIcon::Linear,
+                title: "Linear".to_owned(),
+                meta: name.clone(),
+                meta_positive: false,
+                body: IslandDevBody::StatGrid {
+                    columns: 4,
+                    boxed: false,
+                    cells: vec![
+                        cell(assigned.to_string(), loc::t("DeveloperAssigned"), false),
+                        cell(started.to_string(), loc::t("DeveloperInProgress"), false),
+                        cell(
+                            high_priority.to_string(),
+                            loc::t("DeveloperHighPriority"),
+                            false,
+                        ),
+                        cell(
+                            not_started.to_string(),
+                            loc::t("DeveloperNotStarted"),
+                            false,
+                        ),
+                    ],
+                    progress: None,
+                    sparkline: None,
+                },
+            }
+        }
+        Data::Supabase {
+            name,
+            status: project_state,
+            project_ref,
+            requests,
+            region,
+        } => {
+            let healthy = project_state == "ACTIVE_HEALTHY";
+            IslandDevDetail {
+                icon: IslandDevIcon::Supabase,
+                title: "Supabase".to_owned(),
+                meta: region.clone().unwrap_or_else(|| name.clone()),
+                meta_positive: false,
+                body: IslandDevBody::StatGrid {
+                    columns: 3,
+                    boxed: false,
+                    cells: vec![
+                        cell(
+                            requests.map_or_else(|| "—".to_owned(), format::compact_count),
+                            loc::t("DeveloperRequests"),
+                            false,
+                        ),
+                        cell(
+                            project_status(project_state),
+                            loc::t("WidgetDetailStatus"),
+                            healthy,
+                        ),
+                        cell(project_ref.clone(), loc::t("DeveloperProjectRef"), false),
+                    ],
+                    progress: None,
+                    sparkline: None,
+                },
+            }
+        }
+        Data::Resend {
+            sent,
+            delivered,
+            statuses,
+            domains,
+        } => {
+            let bounced = statuses.get("bounced").copied().unwrap_or(0);
+            let progress = (*sent > 0).then(|| {
+                (
+                    (*delivered as f32 / *sent as f32).clamp(0.0, 1.0),
+                    format!(
+                        "{} / {}",
+                        format::compact_count(*delivered),
+                        format::compact_count(*sent)
+                    ),
+                )
+            });
+            IslandDevDetail {
+                icon: IslandDevIcon::Resend,
+                title: "Resend".to_owned(),
+                meta: domains
+                    .map(|count| format!("{count} {}", loc::t("DeveloperDomains")))
+                    .unwrap_or_default(),
+                meta_positive: false,
+                body: IslandDevBody::StatGrid {
+                    columns: 3,
+                    boxed: false,
+                    cells: vec![
+                        cell(
+                            format::compact_count(*sent),
+                            loc::t("DeveloperSentWeek"),
+                            false,
+                        ),
+                        cell(
+                            delivery_rate(*sent, *delivered),
+                            loc::t("DeveloperDeliveryRate"),
+                            *sent > 0 && *delivered > 0,
+                        ),
+                        cell(bounced.to_string(), loc::t("DeveloperBounced"), false),
+                    ],
+                    progress,
+                    sparkline: None,
+                },
+            }
+        }
+        Data::LeetCode {
+            solved,
+            easy,
+            medium,
+            hard,
+            streak,
+            ..
+        } => IslandDevDetail {
+            icon: IslandDevIcon::LeetCode,
+            title: "LeetCode".to_owned(),
+            meta: loc::t_fmt("DeveloperDays", &[&streak.to_string()]),
+            meta_positive: false,
+            body: IslandDevBody::StatGrid {
+                columns: 4,
+                boxed: true,
+                cells: vec![
+                    cell(easy.to_string(), loc::t("DeveloperEasy"), false),
+                    cell(medium.to_string(), loc::t("DeveloperMedium"), false),
+                    cell(hard.to_string(), loc::t("DeveloperHard"), false),
+                    cell(solved.to_string(), loc::t("DeveloperSolved"), false),
+                ],
+                progress: None,
+                sparkline: None,
+            },
+        },
+    }
+}
+
 pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDetailSpec {
     let (data, error) = snapshot(widget, settings);
+    let dev = island_dev_detail_from_data(widget, data.as_deref(), error);
     let mut rows: Vec<_> = data
         .as_deref()
         .map_or_else(Vec::new, |data| match data {
@@ -1363,6 +1827,9 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
             data.as_deref().and_then(subtitle).unwrap_or_default()
         },
         stats: None,
+        live: None,
+        productivity: None,
+        dev: Some(dev),
         rows,
         actions: Vec::new(),
         has_full_flyout: true,
@@ -1385,6 +1852,56 @@ mod tests {
             dock_cells: [1; HEATMAP_DOCK_DAYS],
             flyout_cells: vec![u8::from(today > 0); HEATMAP_FLYOUT_DAYS],
         }
+    }
+
+    #[test]
+    fn credential_rotation_clears_the_rate_limit_cooldown() {
+        // Regression (W-05): a rotated credential must not inherit the
+        // previous token's rate-limit cooldown. `busy` is seeded so the poll
+        // exercises the credential-change branch and returns before any
+        // network spawn; the stale stamp is derived from the real secret
+        // file stamp so the test is independent of the host's secrets.
+        let group = Widget::Resend;
+        let actual_stamp = group
+            .secret_key()
+            .and_then(telemetry::secret_file_path)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok());
+        let stale_stamp = Some(actual_stamp.map_or(SystemTime::UNIX_EPOCH, |stamp| {
+            stamp + Duration::from_hours(24)
+        }));
+        {
+            let mut feeds = FEEDS.lock().unwrap();
+            feeds.insert(
+                group,
+                Feed {
+                    widgets: vec![group],
+                    credential_stamp: stale_stamp,
+                    generation: 7,
+                    busy: true,
+                    cooldown: Some(Instant::now() + Duration::from_hours(1)),
+                    ..Default::default()
+                },
+            );
+            drop(feeds);
+        }
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled(group.id(), true);
+        poll(&settings, true);
+        let (cooldown, generation) = {
+            let feeds = FEEDS.lock().unwrap();
+            let feed = &feeds[&group];
+            let values = (feed.cooldown, feed.generation);
+            drop(feeds);
+            values
+        };
+        {
+            let mut feeds = FEEDS.lock().unwrap();
+            feeds.remove(&group);
+            drop(feeds);
+        }
+        assert_eq!(cooldown, None, "rotated credential starts un-cooled-down");
+        assert_eq!(generation, 8);
     }
 
     #[test]
@@ -1720,5 +2237,189 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn developer_island_compact_pills_and_expanded_cards_match_pack56_contract() {
+        // GitHub PR & Issues
+        let gh_pr = Data::GitHubNotifications {
+            login: "octocat".to_owned(),
+            open_prs: 7,
+            open_issues: 3,
+            prs: vec![GitHubItem {
+                number: 453,
+                title: "Dock resize fix".to_owned(),
+                repo: "opentaskbar/opentaskbar".to_owned(),
+                url: "https://github.com/opentaskbar/opentaskbar/pull/453".to_owned(),
+                updated_at: "2026-04-10T10:00:00Z".to_owned(),
+            }],
+            issues: vec![GitHubItem {
+                number: 447,
+                title: "Multi-monitor offset".to_owned(),
+                repo: "opentaskbar/opentaskbar".to_owned(),
+                url: "https://github.com/opentaskbar/opentaskbar/issues/447".to_owned(),
+                updated_at: "2026-04-09T10:00:00Z".to_owned(),
+            }],
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::GitHubNotifications, Some(&gh_pr), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                ref primary,
+                secondary: None,
+                ..
+            } if primary == "7"
+        ));
+        let pr_detail =
+            island_dev_detail_from_data(Widget::GitHubNotifications, Some(&gh_pr), None);
+        assert_eq!(pr_detail.icon, IslandDevIcon::GitHub);
+        assert!(matches!(
+            pr_detail.body,
+            IslandDevBody::GitHubList { ref items, .. } if items.len() == 2 && items[0].number == "#453" && items[1].number == "#447"
+        ));
+
+        // GitHub Contributions (heatmap strip + expanded heatmap with legend)
+        let gh_act = activity(4);
+        assert!(matches!(
+            island_chip_from_data(Widget::GitHubActivity, Some(&gh_act), None),
+            WidgetChipSpec::IslandDevPill {
+                heatmap_strip: Some(strip),
+                ..
+            } if strip.len() == 14 && strip[0] == 1
+        ));
+        let act_detail = island_dev_detail_from_data(Widget::GitHubActivity, Some(&gh_act), None);
+        assert!(matches!(
+            act_detail.body,
+            IslandDevBody::Heatmap { ref cells, ref less_label, ref more_label }
+                if cells.len() == HEATMAP_FLYOUT_DAYS && !less_label.is_empty() && !more_label.is_empty()
+        ));
+
+        // GitHub Stars (count + positive delta + full area/line chart)
+        let gh_stars = Data::GitHubOverview {
+            login: "octocat".to_owned(),
+            stars: 1428,
+            day_growth: 5,
+            week_growth: 34,
+            month_growth: 120,
+            year_growth: 900,
+            day_series: vec![1, 2, 5],
+            week_series: vec![10, 18, 26, 34],
+            month_series: vec![100, 110, 115, 120],
+            year_series: vec![500, 700, 900],
+            top_repos: Vec::new(),
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::GitHubOverview, Some(&gh_stars), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Star,
+                secondary: Some(ref delta),
+                secondary_positive: true,
+                ..
+            } if delta == "+34"
+        ));
+        let stars_detail =
+            island_dev_detail_from_data(Widget::GitHubOverview, Some(&gh_stars), None);
+        assert!(matches!(
+            stars_detail.body,
+            IslandDevBody::StarsChart { delta_positive: true, ref points, .. } if points.len() == 4
+        ));
+
+        // Linear (thin progress bar + 4-column stat grid)
+        let linear = Data::Linear {
+            name: "Cycle 42".to_owned(),
+            assigned: 25,
+            started: 18,
+            high_priority: 3,
+            issues: Vec::new(),
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::Linear, Some(&linear), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Linear,
+                ref primary,
+                progress: Some(p),
+                ..
+            } if primary == "Linear" && (p - 0.72).abs() < 0.01
+        ));
+        let linear_detail = island_dev_detail_from_data(Widget::Linear, Some(&linear), None);
+        assert!(matches!(
+            linear_detail.body,
+            IslandDevBody::StatGrid { columns: 4, boxed: false, ref cells, .. } if cells.len() == 4
+        ));
+
+        // Supabase
+        let supabase = Data::Supabase {
+            name: "prod".to_owned(),
+            status: "ACTIVE_HEALTHY".to_owned(),
+            project_ref: "abcdefghijklmnopqrst".to_owned(),
+            requests: Some(18_400),
+            region: Some("eu-central-1".to_owned()),
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::Supabase, Some(&supabase), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Supabase,
+                ref primary,
+                secondary: Some(_),
+                ..
+            } if primary == "Supabase"
+        ));
+        let supa_detail = island_dev_detail_from_data(Widget::Supabase, Some(&supabase), None);
+        assert!(matches!(
+            supa_detail.body,
+            IslandDevBody::StatGrid { columns: 3, ref cells, .. } if cells[1].accent_positive
+        ));
+
+        // Resend
+        let mut statuses = std::collections::BTreeMap::new();
+        statuses.insert("bounced".to_owned(), 2);
+        let resend = Data::Resend {
+            sent: 1000,
+            delivered: 993,
+            statuses,
+            domains: Some(2),
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::Resend, Some(&resend), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Resend,
+                ref primary,
+                secondary: Some(_),
+                ..
+            } if primary == "Resend"
+        ));
+        let resend_detail = island_dev_detail_from_data(Widget::Resend, Some(&resend), None);
+        assert!(matches!(
+            resend_detail.body,
+            IslandDevBody::StatGrid { columns: 3, progress: Some((r, _)), .. } if (r - 0.993).abs() < 0.01
+        ));
+
+        // LeetCode (4-cell boxed grid)
+        let leetcode = Data::LeetCode {
+            username: "coder".to_owned(),
+            solved: 126,
+            easy: 60,
+            medium: 54,
+            hard: 12,
+            streak: 47,
+            active: 100,
+            ranking: Some(10_000),
+            dock_cells: [1; HEATMAP_DOCK_DAYS],
+            flyout_cells: vec![1; HEATMAP_FLYOUT_DAYS],
+        };
+        assert!(matches!(
+            island_chip_from_data(Widget::LeetCode, Some(&leetcode), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::LeetCode,
+                ref primary,
+                secondary: Some(ref solved),
+                ..
+            } if primary == "LeetCode" && solved == "126"
+        ));
+        let lc_detail = island_dev_detail_from_data(Widget::LeetCode, Some(&leetcode), None);
+        assert!(matches!(
+            lc_detail.body,
+            IslandDevBody::StatGrid { columns: 4, boxed: true, ref cells, .. } if cells.len() == 4
+        ));
     }
 }

@@ -28,7 +28,6 @@
     "StartupRestoreError": "也無法恢復啟動設定。請檢查 Windows 啟動設定。",
     "SectionBehavior": "行為",
     "SectionDisplays": "顯示器",
-    "SectionDockLayout": "佈局",
     "SectionHotkeys": "鍵盤快捷方式",
     "SectionInteractions": "“開始”按鈕和滑鼠",
     "SectionSurfaces": "表面",

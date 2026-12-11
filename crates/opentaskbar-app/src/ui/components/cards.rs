@@ -28,7 +28,9 @@ pub fn section_card(theme: &UiTheme, title: impl Into<SharedString>, rows: Vec<A
         .child(
             div()
                 .px(px(spacing::SM))
-                .text_size(px(fonts::scaled_size(13.0)))
+                .text_size(px(fonts::scaled_role_size(
+                    crate::design::tokens::TypeRole::SectionHeader,
+                )))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgba(theme.text_secondary))
                 .child(title.into()),
@@ -36,76 +38,174 @@ pub fn section_card(theme: &UiTheme, title: impl Into<SharedString>, rows: Vec<A
         .child(card)
 }
 
-/// Concise two-column setting row with strict `min_w_0` + `shrink_0` anti-overflow protection.
+/// Where a setting row's control sits: beside the title ([`Inline`]) or in its own
+/// full-width sub-row below it ([`Stack`], for wide action bars).
 ///
-/// Thin wrapper for the ~100 rows that are not search targets: no element id, no highlight,
-/// no scroll anchor. Searchable rows use [`setting_row_with_id`] instead.
-pub fn setting_row(
-    theme: &UiTheme,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    setting_row_inner(theme, false, icon, title, None, control)
+/// [`Inline`]: SettingRowLayout::Inline
+/// [`Stack`]: SettingRowLayout::Stack
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingRowLayout {
+    #[default]
+    Inline,
+    Stack,
 }
 
-/// Setting row with an inline subtitle description kept inside the same card cell so section
-/// hairline dividers never split a control from its explanation.
-pub fn setting_row_desc(
-    theme: &UiTheme,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    setting_row_inner(theme, false, icon, title, Some(description.into()), control)
-}
-
-/// Searchable variant of [`setting_row`].
-///
-/// `id` is the stable id shared with the Settings search catalog. When `highlighted` is true
-/// the row gets a tinted background plus a left accent bar so the jumped-to control is
-/// obvious. `anchor` is a [`ScrollAnchor`] tied to the Settings scroll handle; attaching it
-/// lets GPUI scroll to this row even though it is nested several levels inside a section card.
-pub fn setting_row_with_id(
-    id: impl Into<SharedString>,
-    theme: &UiTheme,
-    anchor: Option<ScrollAnchor>,
-    highlighted: bool,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> gpui::Stateful<Div> {
-    let id: SharedString = id.into();
-    // `anchor_scroll` lives on `StatefulInteractiveElement`, so the element id comes first.
-    setting_row_inner(theme, highlighted, icon, title, None, control)
-        .id(id)
-        .anchor_scroll(anchor)
-}
-
-/// Searchable setting row with an inline subtitle description.
-#[allow(clippy::too_many_arguments)]
-pub fn setting_row_with_id_desc(
-    id: impl Into<SharedString>,
-    theme: &UiTheme,
-    anchor: Option<ScrollAnchor>,
-    highlighted: bool,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> gpui::Stateful<Div> {
-    let id: SharedString = id.into();
-    setting_row_inner(
-        theme,
-        highlighted,
-        icon,
-        title,
-        Some(description.into()),
-        control,
+/// Accent icon well at the left of a setting row header (`None` renders no slot at all).
+fn setting_icon_slot(theme: &UiTheme, icon: Option<&'static str>, shrink: bool) -> Option<Div> {
+    let glyph = icon?;
+    let mut slot = div()
+        .size(px(SETTING_ICON_SLOT))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(rgba(theme.accent_soft));
+    if shrink {
+        slot = slot.flex_shrink_0();
+    }
+    Some(
+        slot.flex()
+            .items_center()
+            .justify_center()
+            .child(icon_glyph(glyph, SETTING_ICON_GLYPH, theme.accent)),
     )
-    .id(id)
-    .anchor_scroll(anchor)
+}
+
+/// Title + optional subtitle block shared by both row layouts. The description stays inside
+/// the same card cell so section hairline dividers never split a control from its explanation.
+fn setting_row_labels(
+    theme: &UiTheme,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+) -> Div {
+    let mut labels = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(spacing::XS))
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(fonts::scaled_role_size(
+                    crate::design::tokens::TypeRole::RowTitle,
+                )))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgba(theme.text_primary))
+                .overflow_hidden()
+                .child(title.into()),
+        );
+    if let Some(desc) = description {
+        labels = labels.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .max_w(px(SETTING_DESCRIPTION_MAX_WIDTH))
+                .text_size(px(fonts::scaled_role_size(
+                    crate::design::tokens::TypeRole::Metadata,
+                )))
+                .text_color(rgba(theme.text_secondary))
+                .child(desc),
+        );
+    }
+    labels
+}
+
+/// Builds the one setting row used by every Settings page (see
+/// `SettingsView::setting_row`, the page-facing entry point; this builder stays internal
+/// to the components layer).
+///
+/// `id` is the stable id shared with the Settings search catalog: with `Some(id)` the row
+/// carries the element id plus the scroll `anchor`, and when `highlighted` is true the
+/// inline layout gets a tinted background plus a left accent bar. The stacked layout
+/// historically has no highlight treatment and keeps its exact previous visuals.
+#[allow(clippy::too_many_arguments)]
+pub fn build_setting_row(
+    theme: &UiTheme,
+    id: Option<SharedString>,
+    anchor: Option<ScrollAnchor>,
+    highlighted: bool,
+    icon: Option<&'static str>,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+    layout: SettingRowLayout,
+) -> AnyElement {
+    let row: Div = match layout {
+        SettingRowLayout::Inline => {
+            let mut left = div()
+                .flex_1()
+                .min_w(px(150.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .overflow_hidden();
+            if let Some(slot) = setting_icon_slot(theme, icon, false) {
+                left = left.child(slot);
+            }
+            left = left.child(setting_row_labels(theme, title, description));
+
+            let mut row = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(spacing::XL))
+                .px(px(ROW_INSET))
+                .py(px(13.0));
+
+            if highlighted {
+                row = row.bg(rgba(theme.accent_soft)).child(
+                    div()
+                        .w(px(3.0))
+                        .h(px(18.0))
+                        .rounded(px(2.0))
+                        .bg(rgba(theme.accent))
+                        .flex_shrink_0(),
+                );
+            }
+
+            row.child(left).child(
+                div()
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(control),
+            )
+        }
+        SettingRowLayout::Stack => {
+            // Wide action bars (two or more buttons, a masked secret field plus
+            // Save/Clear) exceed the inline second column; stacking gives the control
+            // the whole card width so wrapping breaks inside it instead of spilling
+            // over the row title and onto the next row.
+            let mut header = div().w_full().min_w_0().flex().items_center().gap(px(10.0));
+            if let Some(slot) = setting_icon_slot(theme, icon, true) {
+                header = header.child(slot);
+            }
+            header = header.child(setting_row_labels(theme, title, description));
+
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(spacing::LG))
+                .px(px(ROW_INSET))
+                .py(px(13.0))
+                .child(header)
+                .child(div().w_full().min_w_0().child(control))
+        }
+    };
+
+    match id {
+        // `anchor_scroll` lives on `StatefulInteractiveElement`, so the element id comes first.
+        Some(id) => row.id(id).anchor_scroll(anchor).into_any_element(),
+        None => row.into_any_element(),
+    }
 }
 
 /// Makes a disabled control inert: capture-phase handlers swallow mouse and
@@ -119,17 +219,6 @@ fn inert(element: impl IntoElement) -> Div {
         .capture_key_down(|_, _, cx| cx.stop_propagation())
         .capture_key_up(|_, _, cx| cx.stop_propagation())
         .child(element)
-}
-
-/// Wraps a dependent control row to visually dim it and make it inert when
-/// its parent toggle is turned off.
-pub fn dim_when(disabled: bool, element: impl IntoElement) -> Div {
-    let wrap = div().w_full();
-    if disabled {
-        wrap.opacity(0.46).child(inert(element))
-    } else {
-        wrap.child(element)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -181,7 +270,11 @@ pub fn disabled_hint(
         return div().w_full().child(element);
     }
     let reasons = reasons.into();
-    let dimmed = div().flex_1().min_w_0().opacity(0.46).child(inert(element));
+    let dimmed = div()
+        .flex_1()
+        .min_w_0()
+        .opacity(DISABLED_OPACITY)
+        .child(inert(element));
     if reasons.0.is_empty() {
         return div().w_full().min_w_0().child(dimmed);
     }
@@ -205,7 +298,9 @@ pub fn disabled_hint(
             .border_1()
             .border_color(rgba(theme.border))
             .bg(rgba(theme.surface_muted))
-            .text_size(px(fonts::scaled_size(11.0)))
+            .text_size(px(fonts::scaled_role_size(
+                crate::design::tokens::TypeRole::Metadata,
+            )))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgba(theme.text_secondary))
             .cursor_pointer()
@@ -277,99 +372,6 @@ pub fn disabled_hint(
         .child(div().flex_shrink_0().pr(px(ROW_INSET)).child(badge))
 }
 
-pub fn setting_row_inner(
-    theme: &UiTheme,
-    highlighted: bool,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    let mut left = div()
-        .flex_1()
-        .min_w(px(150.0))
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .overflow_hidden();
-
-    if let Some(g) = icon {
-        left = left.child(
-            div()
-                .size(px(SETTING_ICON_SLOT))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(rgba(theme.accent_soft))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_glyph(g, SETTING_ICON_GLYPH, theme.accent)),
-        );
-    }
-
-    let mut labels = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::XS))
-        .overflow_hidden()
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .text_size(px(fonts::scaled_size(13.0)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(theme.text_primary))
-                .overflow_hidden()
-                .child(title.into()),
-        );
-    if let Some(desc) = description {
-        labels = labels.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .max_w(px(SETTING_DESCRIPTION_MAX_WIDTH))
-                .text_size(px(fonts::scaled_size(11.0)))
-                .text_color(rgba(theme.text_secondary))
-                .child(desc),
-        );
-    }
-    left = left.child(labels);
-
-    let mut row = div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(spacing::XL))
-        .px(px(ROW_INSET))
-        .py(px(13.0));
-
-    if highlighted {
-        row = row.bg(rgba(theme.accent_soft)).child(
-            div()
-                .w(px(3.0))
-                .h(px(18.0))
-                .rounded(px(2.0))
-                .bg(rgba(theme.accent))
-                .flex_shrink_0(),
-        );
-    }
-
-    row.child(left).child(
-        div()
-            .flex_shrink_0()
-            .min_w_0()
-            .max_w_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .child(control),
-    )
-}
-
 struct DisabledHintTooltip {
     reasons: DisabledReasons,
     theme: UiTheme,
@@ -400,88 +402,6 @@ impl Render for DisabledHintTooltip {
     }
 }
 
-/// Setting row whose control sits in its own full-width sub-row **below** the title and
-/// description instead of beside them.
-///
-/// Action bars (two or more buttons, a masked secret field plus Save/Clear) are wider than the
-/// row's second column, and squeezing them into it pushed them over the row title and onto the
-/// next row. Stacking gives the control the whole card width, so `.flex_wrap()` inside it
-/// breaks onto new lines instead of spilling over its neighbours.
-pub fn setting_row_stack(
-    theme: &UiTheme,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    setting_row_stack_inner(theme, icon, title, Some(description.into()), control)
-}
-
-pub fn setting_row_stack_inner(
-    theme: &UiTheme,
-    icon: Option<&'static str>,
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    control: impl IntoElement,
-) -> Div {
-    let mut header = div().w_full().min_w_0().flex().items_center().gap(px(10.0));
-
-    if let Some(g) = icon {
-        header = header.child(
-            div()
-                .size(px(SETTING_ICON_SLOT))
-                .rounded(px(CONTROL_RADIUS))
-                .bg(rgba(theme.accent_soft))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_glyph(g, SETTING_ICON_GLYPH, theme.accent)),
-        );
-    }
-
-    let mut labels = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::XS))
-        .overflow_hidden()
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .text_size(px(fonts::scaled_size(13.0)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(theme.text_primary))
-                .overflow_hidden()
-                .child(title.into()),
-        );
-    if let Some(desc) = description {
-        labels = labels.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .max_w(px(SETTING_DESCRIPTION_MAX_WIDTH))
-                .text_size(px(fonts::scaled_size(11.0)))
-                .text_color(rgba(theme.text_secondary))
-                .child(desc),
-        );
-    }
-    header = header.child(labels);
-
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::LG))
-        .px(px(ROW_INSET))
-        .py(px(13.0))
-        .child(header)
-        .child(div().w_full().min_w_0().child(control))
-}
-
 /// Compact badge pill.
 pub fn badge(theme: &UiTheme, text: impl Into<SharedString>, accent: bool) -> Div {
     let (bg, fg) = if accent {
@@ -506,11 +426,151 @@ fn badge_pill(bg: u32, fg: u32, text: impl Into<SharedString>) -> Div {
         .py(px(2.0))
         .rounded(px(999.0))
         .bg(rgba(bg))
-        .text_size(px(fonts::scaled_size(11.0)))
+        .text_size(px(fonts::scaled_role_size(
+            crate::design::tokens::TypeRole::Metadata,
+        )))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgba(fg))
         .flex_shrink_0()
         .child(text.into())
+}
+
+/// Semantic kind of a [`status_banner`]; the colours come from the theme tokens,
+/// never from the caller, so every status surface reads the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusBannerKind {
+    Error,
+    Warn,
+    Info,
+    Success,
+}
+
+impl StatusBannerKind {
+    fn colors(self, theme: &UiTheme) -> (u32, u32) {
+        match self {
+            Self::Error => (theme.destructive_soft, theme.destructive),
+            Self::Warn => (theme.warning_soft, theme.warning_fg),
+            Self::Info => (theme.surface_muted, theme.text_secondary),
+            Self::Success => (theme.accent_soft, theme.accent),
+        }
+    }
+}
+
+/// The one status surface for Settings: save errors, unreadable-file notices,
+/// card-local test results and plain status lines all render through here.
+/// `action` is an optional trailing control (for example "Start clean").
+pub fn status_banner(
+    theme: &UiTheme,
+    kind: StatusBannerKind,
+    message: impl Into<SharedString>,
+    action: Option<AnyElement>,
+) -> Div {
+    let (bg, fg) = kind.colors(theme);
+    let mut banner = div()
+        .w_full()
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(7.0))
+        .bg(rgba(bg))
+        .text_size(px(fonts::scaled_role_size(
+            crate::design::tokens::TypeRole::StatusText,
+        )))
+        .text_color(rgba(fg))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(spacing::LG))
+        .child(message.into());
+    if let Some(action) = action {
+        banner = banner.child(action);
+    }
+    banner
+}
+
+/// The one colour-picker trigger across Settings rows: a swatch chip showing the
+/// current colour (or the border colour when unset), its label, an optional
+/// right-aligned value, and — for custom colours — the same `×` clear button
+/// everywhere. `fill` stretches the trigger to its container (grid cells).
+#[allow(clippy::too_many_arguments)]
+pub fn color_field<F, G>(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    current: Option<u32>,
+    label: impl Into<SharedString>,
+    value: Option<SharedString>,
+    fill: bool,
+    on_open: F,
+    on_clear: Option<G>,
+) -> Div
+where
+    F: Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    G: Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+{
+    let id: SharedString = id.into();
+    let swatch_rgba = current.unwrap_or(theme.border);
+    let hover = theme.surface_hover;
+    let mut trigger = div()
+        .id(id.clone())
+        .h(px(30.0))
+        .px(px(9.0))
+        .rounded(px(spacing::LG))
+        .bg(rgba(theme.surface_muted))
+        .border_1()
+        .border_color(rgba(theme.border))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgba(hover)))
+        .active(|s| s.opacity(0.86))
+        .on_click(on_open)
+        .child(
+            div()
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded(px(spacing::SM))
+                .border_1()
+                .border_color(rgba(theme.border))
+                .bg(rgba(swatch_rgba)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(fonts::scaled_size(11.5)))
+                .text_color(rgba(theme.text_primary))
+                .child(label.into()),
+        );
+    if fill {
+        trigger = trigger.w_full();
+    }
+    if let Some(value) = value {
+        trigger = trigger.child(
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .text_size(px(fonts::scaled_role_size(
+                    crate::design::tokens::TypeRole::Caption,
+                )))
+                .text_color(rgba(theme.text_secondary))
+                .child(value),
+        );
+    }
+    let mut field = div().flex().items_center().gap(px(6.0));
+    if fill {
+        field = field.w_full();
+    }
+    field = field.child(trigger);
+    if let (Some(_), Some(on_clear)) = (current, on_clear) {
+        field = field.child(compact_card_button(
+            SharedString::from(format!("{id}-clear")),
+            theme,
+            "\u{00D7}",
+            ButtonVariant::DangerSubtle,
+            on_clear,
+        ));
+    }
+    field
 }
 
 #[cfg(test)]

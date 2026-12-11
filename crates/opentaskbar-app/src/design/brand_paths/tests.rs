@@ -1,5 +1,6 @@
 use super::{
-    GITHUB_ISSUE_PATH, GITHUB_PR_PATH, GITHUB_STAR_PATH, brand_path_data, parse_stream_geometry,
+    GIT_BRANCH_PATH, GITHUB_ISSUE_PATH, GITHUB_PR_PATH, GITHUB_STAR_PATH, brand_path_data,
+    parse_stream_geometry,
 };
 
 #[test]
@@ -23,6 +24,8 @@ fn all_reference_brand_logos_parse_cleanly() {
         "dev_supabase",
         "dev_github_notifications",
         "dev_leetcode",
+        "gitstatus",
+        "githubactivity",
         "kick",
         "obs",
         "releases",
@@ -46,6 +49,7 @@ fn all_reference_brand_logos_parse_cleanly() {
         ("GITHUB_PR_PATH", GITHUB_PR_PATH),
         ("GITHUB_ISSUE_PATH", GITHUB_ISSUE_PATH),
         ("GITHUB_STAR_PATH", GITHUB_STAR_PATH),
+        ("GIT_BRANCH_PATH", GIT_BRANCH_PATH),
     ] {
         let (_, ops, consumed) = parse_stream_geometry(raw);
         assert_eq!(

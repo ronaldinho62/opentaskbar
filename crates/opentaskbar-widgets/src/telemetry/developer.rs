@@ -326,8 +326,10 @@ fn checked_reply(reply: Option<(u32, String, Option<u32>)>) -> Result<Value> {
         401 => Err(Error::Unauthorized),
         403 if retry_after.is_none() => Err(Error::Forbidden),
         404 => Err(Error::NotFound),
+        // Clamp the server-provided delay: an absurd `Retry-After` (faulty
+        // proxy, hostile mirror) must never park the widget for years.
         403 | 429 => Err(Error::RateLimited(Duration::from_secs(u64::from(
-            retry_after.unwrap_or(300),
+            retry_after.unwrap_or(300).min(3600),
         )))),
         _ => Err(Error::Unavailable),
     }

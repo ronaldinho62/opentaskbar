@@ -28,7 +28,6 @@
     "StartupRestoreError": "スタートアップ設定も元に戻せませんでした。Windows のスタートアップ設定を確認してください。",
     "SectionBehavior": "動作",
     "SectionDisplays": "ディスプレイ",
-    "SectionDockLayout": "レイアウト",
     "SectionHotkeys": "キーボード ショートカット",
     "SectionInteractions": "スタート ボタンとマウス",
     "SectionSurfaces": "サーフェス",

@@ -5,11 +5,17 @@ OpenTaskbar ships three ways to run the dock. All of them work on Windows 10
 
 | Asset | What it is | When to use it |
 | :--- | :--- | :--- |
-| `OpenTaskbar-vX.Y.Z-stable-win-x64.msi` | Per-user installer (x64) | Most people; choose any install folder |
-| `OpenTaskbar-vX.Y.Z-stable-win-x86.msi` | Per-user installer (32-bit Windows) | 32-bit systems |
-| `OpenTaskbar-vX.Y.Z-stable-win-x64.exe` | Portable executable | No install at all; run from any folder |
-| `OpenTaskbar-vX.Y.Z-stable-win-x64.zip` | Portable EXE + README + LICENSE | Archiving, Scoop, manual deployment |
+| `OpenTaskbar-x64.msi` | Per-user installer (x64) | Most people; choose any install folder |
+| `OpenTaskbar-x86.msi` | Per-user installer (32-bit Windows) | 32-bit systems |
+| `OpenTaskbar-x64.exe` | Portable executable | No install at all; run from any folder |
+| `OpenTaskbar-x64-portable.zip` | Portable EXE + README + LICENSE | Archiving, Scoop, manual deployment |
 | `OpenTaskbar_X.Y.Z.0_{x64,x86}.msix` | Store-ready package | Store / sideloading workflows |
+
+The version is part of the download URL (`.../releases/download/<tag>/<asset>`),
+not the file name: `OpenTaskbar-x64.msi` under any release tag is that release's
+build, and the latest stable build is always at
+`https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi`.
+Older releases keep their historical (versioned) file names; they are not renamed.
 
 Downloads are on the [releases page](https://github.com/alztrk/opentaskbar/releases).
 
@@ -36,54 +42,44 @@ OpenTaskbar is per-user only. The installer rejects `ALLUSERS=1` or `ALLUSERS=2`
 with a localized message; install it while signed in as the user who will run
 the dock.
 
-## Choosing another language for the installer
+## Installer language
 
-The base MSI uses English dialogs. Each release also contains small language
-transforms (`.mst`), one for every other app locale: `de-DE`, `es-ES`, `fr-FR`,
-`it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `tr-TR`, `uk-UA`,
-`zh-CN` and `zh-TW`. A transform is only a few tens of kilobytes; it changes the wizard
-text without duplicating the 24 MB executable.
-
-Apply one at install time, next to the MSI:
-
-```powershell
-msiexec /i OpenTaskbar-v0.3.5-stable-win-x64.msi TRANSFORMS=OpenTaskbar-v0.3.5-stable-win-x64-tr-TR.mst
-```
-
-Keep the same `TRANSFORMS=` argument when you repair or uninstall that copy:
-
-```powershell
-msiexec /x OpenTaskbar-v0.3.5-stable-win-x64.msi TRANSFORMS=OpenTaskbar-v0.3.5-stable-win-x64-tr-TR.mst
-```
+The MSI carries all supported installer languages (including `de-DE`, `es-ES`,
+`fr-FR`, `it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `tr-TR`,
+`uk-UA`, `zh-CN` and `zh-TW`) as transforms embedded in the package itself.
+Windows Installer selects the language matching the system automatically — no
+separate `.mst` file is downloaded or applied. (Releases before the embedded
+transforms shipped separate `.mst` assets next to the MSI; those historical
+files are unchanged.)
 
 ## Silent installation (IT / scripts)
 
 ```powershell
-$msi = 'OpenTaskbar-v0.3.5-stable-win-x64.msi'
+$msi = 'OpenTaskbar-x64.msi'
 msiexec /i $msi /qn /norestart INSTALLFOLDER='D:\Apps\OpenTaskbar'
 ```
 
 Use the same `INSTALLFOLDER` value when uninstalling; the installer records the
-chosen folder in the registry so cleanup removes the right files. Add
-`TRANSFORMS=...` if you installed with a language transform. The MSI is
+chosen folder in the registry so cleanup removes the right files. The MSI is
 per-user, so it must be run as the user who will use the dock.
 
 ## Package managers
 
-Stable releases include three generated winget manifests (`*-winget-installer.yaml`,
-`*-winget-default.yaml`, `*-winget-version.yaml`) and a
-`*-scoop.json`, all with hashes taken from `checksums.txt`. The winget files
-match the `installer` / `defaultLocale` / `version` layout expected by
-[winget-pkgs](https://github.com/microsoft/winget-pkgs); rename them to
-`OpenTaskbar.OpenTaskbar.installer.yaml`, `OpenTaskbar.OpenTaskbar.locale.en-US.yaml` and
-`OpenTaskbar.OpenTaskbar.yaml`, respectively when submitting. Submission to
-winget-pkgs and a Scoop bucket is manual; until it is accepted, the commands
-below are not yet available:
+OpenTaskbar is not yet published to winget-pkgs or a Scoop bucket, so there are
+no `winget install` / `scoop install` commands to give yet; they will be
+documented here once the listings are accepted.
 
-```powershell
-winget install --id OpenTaskbar.OpenTaskbar
-scoop install opentaskbar
-```
+The three winget manifests (`OpenTaskbar.OpenTaskbar.yaml`,
+`OpenTaskbar.OpenTaskbar.installer.yaml`,
+`OpenTaskbar.OpenTaskbar.locale.en-US.yaml`) and the Scoop manifest
+(`opentaskbar.json`) are generated during packaging with hashes taken from
+`checksums.txt`. They are kept in a CI technical artifact (90-day retention)
+rather than published as release assets. After that artifact expires they
+remain deterministically regenerable from the published `checksums.txt` and
+the release tag: place `checksums.txt` in `artifacts/release/` and run
+`cargo xtask release manifests --tag <tag>`. Submission to
+[winget-pkgs](https://github.com/microsoft/winget-pkgs) and a Scoop bucket is
+manual.
 
 ## Troubleshooting
 

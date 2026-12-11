@@ -19,16 +19,6 @@
 // terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-#[cfg(test)]
-macro_rules! resource {
-    ($path:literal) => {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/", $path)
-    };
-}
-
-#[cfg(test)]
-pub(crate) use resource;
-
 pub mod app_identity;
 pub mod brightness;
 pub mod clipboard;
@@ -40,7 +30,6 @@ pub mod explorer_tray;
 pub mod http;
 pub mod hud_monitor;
 pub mod icon_cache;
-pub mod icon_pack;
 pub use opentaskbar_core::json as json_ext;
 pub mod jumplist;
 pub mod keep_awake;

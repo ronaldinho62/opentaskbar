@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use std::time::Instant;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 static GATE_SERIAL: Mutex<()> = Mutex::new(());
@@ -192,6 +193,30 @@ fn heartbeat_thread_pulses_until_stopped() {
     assert!(!is_signalled(&heartbeat), "no pulse after stop");
 }
 
+/// A briefly-lived real child (`ping -n 5` ≈ 4 s) used where a test needs a
+/// genuinely running watchdog process; output is discarded.
+fn live_child() -> Child {
+    Command::new("ping")
+        .args(["-n", "5", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("ping must spawn as a stand-in watchdog child")
+}
+
+/// A real child that exits almost immediately (`ping -n 1`), for dead-child
+/// liveness checks.
+fn exited_child() -> Child {
+    Command::new("ping")
+        .args(["-n", "1", "127.0.0.1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("ping must spawn as a short-lived stand-in watchdog child")
+}
+
 #[test]
 fn clean_exit_stops_heartbeat_before_signalling() {
     let heartbeat = test_event("clean-hb", false);
@@ -207,6 +232,7 @@ fn clean_exit_stops_heartbeat_before_signalling() {
         heartbeat,
         stop: Arc::clone(&stop),
         pulse_thread: thread,
+        child: None,
     };
 
     assert!(!is_signalled(&clean_exit));
@@ -223,13 +249,20 @@ fn clean_exit_signal_waits_for_verified_restore() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let clean_exit = test_event("gate-clean", true);
     let heartbeat = test_event("gate-heartbeat", false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let pulse_thread = spawn_heartbeat(
+        heartbeat.clone(),
+        Arc::clone(&stop),
+        Duration::from_millis(20),
+    );
     *WATCHDOG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WatchdogState {
         clean_exit: clean_exit.clone(),
         heartbeat,
-        stop: Arc::new(AtomicBool::new(false)),
-        pulse_thread: None,
+        stop,
+        pulse_thread,
+        child: Some(live_child()),
     });
 
     // The legacy call in main.rs runs before restoration: it must not
@@ -253,6 +286,108 @@ fn clean_exit_signal_waits_for_verified_restore() {
     // A later failed restore must not leave a stale authorization behind.
     set_restore_verified(false);
     assert!(!is_restore_verified());
+}
+
+#[test]
+fn dead_child_or_dead_pulse_is_not_armed() {
+    // Regression: `is_armed()` used to be a bare `slot.is_some()`, so a slot
+    // whose C watchdog process had died (or whose pulse thread never ran —
+    // including the `pulse_thread: None` spawn-failure path) still passed the
+    // fail-closed gate in `begin_replacement`, and the occupied slot stopped
+    // `arm()` from ever respawning a watchdog.
+    let _serial = GATE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    // Running child + running pulse: live.
+    let heartbeat = test_event("live-hb", false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut live = WatchdogState {
+        clean_exit: test_event("live-clean", true),
+        heartbeat: heartbeat.clone(),
+        stop: Arc::clone(&stop),
+        pulse_thread: spawn_heartbeat(heartbeat, Arc::clone(&stop), Duration::from_millis(20)),
+        child: Some(live_child()),
+    };
+    assert!(watchdog_state_is_live(&mut live), "both halves running");
+    discard_watchdog_state(&mut live);
+
+    // Running child + finished pulse thread: not live.
+    let mut dead_pulse = WatchdogState {
+        clean_exit: test_event("deadpulse-clean", true),
+        heartbeat: test_event("deadpulse-hb", false),
+        stop: Arc::new(AtomicBool::new(false)),
+        pulse_thread: Some(thread::spawn(|| {})),
+        child: Some(live_child()),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while watchdog_state_is_live(&mut dead_pulse) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !watchdog_state_is_live(&mut dead_pulse),
+        "a finished pulse thread must not count as armed"
+    );
+    discard_watchdog_state(&mut dead_pulse);
+
+    // Exited child + running pulse, installed in the real slot: not armed,
+    // and discarding the stale slot leaves nothing armed behind.
+    let heartbeat = test_event("deadchild-hb", false);
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = WATCHDOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(WatchdogState {
+            clean_exit: test_event("deadchild-clean", true),
+            heartbeat: heartbeat.clone(),
+            stop: Arc::clone(&stop),
+            pulse_thread: spawn_heartbeat(heartbeat, Arc::clone(&stop), Duration::from_millis(20)),
+            child: Some(exited_child()),
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while is_armed() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !is_armed(),
+        "an exited watchdog child must not count as armed"
+    );
+    // Take the stale state out and drop the lock *before* discarding it:
+    // holding the guard across the final `is_armed()` below would deadlock
+    // this thread on the non-reentrant mutex.
+    let stale = {
+        let mut slot = WATCHDOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.take()
+    };
+    if let Some(mut stale) = stale {
+        discard_watchdog_state(&mut stale);
+    }
+    assert!(
+        !is_armed(),
+        "discarding the stale slot enables a fresh arm()"
+    );
+}
+
+#[test]
+fn heartbeat_loop_gives_up_on_a_broken_event_handle() {
+    // A null handle makes `SetEvent` fail every time; the loop must stop
+    // (ending the pulse thread, which liveness then reports as not armed)
+    // instead of silently signalling nothing forever.
+    let broken = EventHandle {
+        raw: std::ptr::null_mut(),
+        _owner: Arc::new(EventOwner::new(std::ptr::null_mut())),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = thread::spawn(move || {
+        heartbeat_loop(broken, stop, Duration::from_millis(1));
+    });
+    thread
+        .join()
+        .expect("heartbeat loop must give up after repeated signal failures");
 }
 
 #[test]

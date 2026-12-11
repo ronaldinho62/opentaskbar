@@ -149,6 +149,39 @@ pub fn position_overlay_window(
     (x, y)
 }
 
+/// Where a hover preview anchors: centered above a horizontal dock icon,
+/// or beside a vertical (Left/Right) dock icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewAnchor {
+    /// Popup centered horizontally on the icon, bottom edge at the anchor.
+    AboveCenter { center_x_px: i32, bottom_y_px: i32 },
+    /// Popup beside the icon: centered vertically on it (the main axis),
+    /// with its nearest vertical edge at `near_x_px` on the dock-facing side.
+    BesideIcon {
+        center_y_px: i32,
+        near_x_px: i32,
+        /// `true` for a Left-edge dock (popup to the right of the pill).
+        to_right: bool,
+    },
+}
+
+/// Clamps a side-anchored preview inside the work area: vertically centered
+/// on the icon, horizontally starting (or ending) at the pill edge.
+pub fn side_preview_origin(
+    width: i32,
+    height: i32,
+    center_y: i32,
+    near_x: i32,
+    screen: (i32, i32),
+    margin: i32,
+    to_right: bool,
+) -> (i32, i32) {
+    let unclamped_x = if to_right { near_x } else { near_x - width };
+    let x = unclamped_x.clamp(margin, (screen.0 - width - margin).max(margin));
+    let y = (center_y - height / 2).clamp(margin, (screen.1 - height - margin).max(margin));
+    (x, y)
+}
+
 /// Physical card size bounded by the work area when margins and gaps fit.
 fn fit_card_size(
     desired: (i32, i32),
@@ -507,6 +540,37 @@ impl PreviewPopup {
         anchor_bottom_y_px: i32,
         is_dark: bool,
     ) {
+        self.show_anchored(
+            owner_key,
+            items,
+            PreviewAnchor::AboveCenter {
+                center_x_px: anchor_center_x_px,
+                bottom_y_px: anchor_bottom_y_px,
+            },
+            is_dark,
+        );
+    }
+
+    /// Shows live DWM thumbnails for `items` at an axis-aware `anchor`
+    /// (above a horizontal-dock icon, beside a vertical-dock icon).
+    pub fn show_anchored(
+        &mut self,
+        owner_key: &str,
+        items: &[PreviewItem],
+        anchor: PreviewAnchor,
+        is_dark: bool,
+    ) {
+        let (anchor_center_x_px, anchor_bottom_y_px) = match anchor {
+            PreviewAnchor::AboveCenter {
+                center_x_px,
+                bottom_y_px,
+            } => (center_x_px, bottom_y_px),
+            PreviewAnchor::BesideIcon {
+                center_y_px,
+                near_x_px,
+                ..
+            } => (near_x_px, center_y_px),
+        };
         if items.is_empty() {
             self.hide();
             return;
@@ -558,14 +622,29 @@ impl PreviewPopup {
         let total_w = pad * 2 + card_w * (count as i32) + gap * ((count as i32) - 1);
         let total_h = pad * 2 + card_h;
 
-        let (rel_x, rel_y) = position_overlay_window(
-            total_w,
-            total_h,
-            anchor_center_x_px - work.left,
-            anchor_bottom_y_px - work.top,
-            (work_w, work_h),
-            margin,
-        );
+        let (rel_x, rel_y) = match anchor {
+            PreviewAnchor::AboveCenter { .. } => position_overlay_window(
+                total_w,
+                total_h,
+                anchor_center_x_px - work.left,
+                anchor_bottom_y_px - work.top,
+                (work_w, work_h),
+                margin,
+            ),
+            PreviewAnchor::BesideIcon {
+                center_y_px,
+                near_x_px,
+                to_right,
+            } => side_preview_origin(
+                total_w,
+                total_h,
+                center_y_px - work.top,
+                near_x_px - work.left,
+                (work_w, work_h),
+                margin,
+                to_right,
+            ),
+        };
         let x = work.left + rel_x;
         let y = work.top + rel_y;
 

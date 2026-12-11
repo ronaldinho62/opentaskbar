@@ -527,14 +527,6 @@ pub fn group_live_count(members: &[String], running_executables: &[String]) -> u
         .count()
 }
 
-pub fn group_flyout_title(name: &str, live_count: usize, total: usize) -> String {
-    if live_count == 0 {
-        name.to_owned()
-    } else {
-        format!("{name} ({live_count}/{total})")
-    }
-}
-
 pub fn group_reorder(order: &[String], from: usize, to: usize) -> Vec<String> {
     let mut order = order.to_vec();
     if from >= order.len() || to >= order.len() {
@@ -593,7 +585,7 @@ pub fn revealed_guard_should_hide(
     match mode {
         AutoHideMode::Always => true,
         AutoHideMode::Smart => overlap,
-        AutoHideMode::Disabled => false,
+        AutoHideMode::Disabled | AutoHideMode::Unknown => false,
     }
 }
 
@@ -682,6 +674,6 @@ pub fn hover_panel_stays_open(
 }
 
 pub fn themed_full_width_active(settings: &DockSettings) -> bool {
-    settings.full_width
+    settings.dock_width_mode == opentaskbar_core::settings::DockWidthMode::Fill
         || settings.dock_shell_style == opentaskbar_core::settings::DockShellStyle::FullWidthBar
 }

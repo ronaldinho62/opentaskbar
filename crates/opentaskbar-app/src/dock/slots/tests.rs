@@ -29,8 +29,8 @@ fn background_pin_stores_a_single_canonical_spec() {
     update_background_pin(&mut settings, r"c:\apps\tray.exe", true);
     assert_eq!(settings.user_pinned_background_apps.len(), 1);
 
-    // Legacy `path:` keys and raw paths identify the same stored spec.
-    update_background_pin(&mut settings, r"path:c:\apps\tray.exe|7", false);
+    // A wildcard legacy path can still be unpinned using its path form.
+    update_background_pin(&mut settings, r"path:c:\apps\tray.exe", false);
     assert_eq!(
         settings.user_pinned_background_apps,
         [] as [std::string::String; 0]
@@ -38,19 +38,17 @@ fn background_pin_stores_a_single_canonical_spec() {
 }
 
 #[test]
-fn background_pin_removes_stale_ordinary_pin_with_same_identity() {
+fn background_pin_preserves_an_ordinary_pin_with_the_same_executable() {
     let mut settings = DockSettings::default();
     settings
         .user_pinned_apps
         .push(r"c:\apps\tray.exe".to_owned());
     settings.pin_order = Some(vec![r"c:\apps\tray.exe".to_owned()]);
     update_background_pin(&mut settings, r"C:\Apps\Tray.exe", true);
-    assert_eq!(settings.user_pinned_apps, [] as [std::string::String; 0]);
-    assert!(
-        settings
-            .pin_order
-            .as_ref()
-            .is_some_and(|order| order.is_empty())
+    assert_eq!(settings.user_pinned_apps, [r"c:\apps\tray.exe"]);
+    assert_eq!(
+        settings.pin_order,
+        Some(vec![r"c:\apps\tray.exe".to_owned()])
     );
 }
 
@@ -106,4 +104,16 @@ fn chromium_browser_and_pwa_stay_separate_even_when_aggregating_by_exe() {
         None,
         "vivaldi._crx_abcdef123456"
     ));
+}
+
+#[test]
+fn different_notification_ids_have_independent_pins() {
+    let mut settings = DockSettings::default();
+    let first = r"path:c:\apps\tray.exe|7";
+    let second = r"path:c:\apps\tray.exe|8";
+    update_background_pin(&mut settings, first, true);
+    update_background_pin(&mut settings, second, true);
+    assert_eq!(settings.user_pinned_background_apps, [first, second]);
+    update_background_pin(&mut settings, first, false);
+    assert_eq!(settings.user_pinned_background_apps, [second]);
 }

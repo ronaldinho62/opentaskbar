@@ -68,6 +68,48 @@ fn asset(path: &Path, arch: &str, kind: &str) -> Result<Value, String> {
     }))
 }
 
+fn download_table(tag: &str, version: &str) -> String {
+    use std::fmt::Write as _;
+    let base = format!("https://github.com/alztrk/opentaskbar/releases/download/{tag}");
+    let link = |name: String| format!("[{name}]({base}/{name})");
+    let mut table = String::from(
+        "### Download\n\n\
+         | Package | Windows 10/11 (64-bit) | Windows 10/11 (32-bit) |\n\
+         | :--- | :--- | :--- |\n",
+    );
+    type NameFn = fn(&str) -> String;
+    let rows: [(&str, NameFn); 3] = [
+        ("Installer (MSI, recommended)", super::msi_name),
+        ("Portable (EXE)", super::exe_name),
+        ("Portable ZIP", super::zip_name),
+    ];
+    for (label, make) in rows {
+        let _ = writeln!(
+            table,
+            "| {label} | {} | {} |",
+            link(make("x64")),
+            link(make("x86"))
+        );
+    }
+    let _ = writeln!(
+        table,
+        "| Store package (MSIX) | {} | {} |",
+        link(super::msix_name(version, "x64")),
+        link(super::msix_name(version, "x86"))
+    );
+    table.push_str(
+        "\nMost PCs use the 64-bit MSI installer. No administrator rights are \
+         needed; you can pick any install folder.\n\n\
+         Verify a download against [checksums.txt](https://github.com/alztrk/opentaskbar/releases/download/",
+    );
+    table.push_str(tag);
+    table.push_str(
+        "/checksums.txt) (SHA-256), e.g. `Get-FileHash .\\OpenTaskbar-x64.msi`. \
+         Release artifacts carry SLSA provenance attestation.\n",
+    );
+    table
+}
+
 fn notes(text: &str, tag: &str, version: &str) -> String {
     for heading in [tag.trim_start_matches('v'), version, "Unreleased"] {
         let section = text
@@ -82,11 +124,16 @@ fn notes(text: &str, tag: &str, version: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         if !section.trim().is_empty() {
-            return format!("## OpenTaskbar {tag}\n\n{}\n", section.trim());
+            return format!(
+                "## OpenTaskbar {tag}\n\n{}\n### Changes\n\n{}\n",
+                download_table(tag, version),
+                section.trim()
+            );
         }
     }
     format!(
-        "## OpenTaskbar {tag}\n\nNo changelog entry found for this version; see the commit history.\n"
+        "## OpenTaskbar {tag}\n\n{}\n### Changes\n\nNo changelog entry found for this version; see the commit history.\n",
+        download_table(tag, version)
     )
 }
 
@@ -129,31 +176,29 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
     }
     let mut assets = Vec::new();
     for arch in ["x64", "x86"] {
-        let source = output.join(format!("OpenTaskbar-{arch}.exe"));
-        let base = format!("OpenTaskbar-{tag}-win-{arch}");
-        let exe = output.join(format!("{base}.exe"));
-        let zip = output.join(format!("{base}.zip"));
-        fs::copy(&source, &exe).map_err(|e| e.to_string())?;
+        // The staging EXE already carries its fixed public name.
+        let exe = output.join(super::exe_name(arch));
+        let zip = output.join(super::zip_name(arch));
         archive(
             &zip,
             &[
-                ("OpenTaskBar.exe", &source),
+                ("OpenTaskBar.exe", &exe),
                 ("README.md", &root.join("README.md")),
                 ("LICENSE", &root.join("LICENSE")),
             ],
         )?;
         assets.push(asset(&exe, arch, "rust-executable")?);
         assets.push(asset(&zip, arch, "rust-archive")?);
-        let msi = root.join("artifacts/msi-rust").join(format!("{base}.msi"));
+        let msi = root.join("artifacts/msi-rust").join(super::msi_name(arch));
         if msi.is_file() {
-            let destination = output.join(format!("{base}.msi"));
+            let destination = output.join(super::msi_name(arch));
             fs::copy(&msi, &destination).map_err(|e| e.to_string())?;
             assets.push(asset(&destination, arch, "rust-installer")?);
         }
     }
     // Include Store packages when produced by the same local pipeline.
     for arch in ["x64", "x86"] {
-        let name = format!("OpenTaskbar_{version}.0_{arch}.msix");
+        let name = super::msix_name(version, arch);
         let source = root.join("artifacts/msix-rust").join(&name);
         if source.is_file() {
             let destination = output.join(name);
@@ -197,10 +242,12 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
     write(&output.join("checksums.txt"), &lines)?;
     let has_msi = assets.iter().any(|asset| asset["kind"] == "rust-installer");
     let mut manifest = json!({
-        "schemaVersion": 3, "tag": tag, "version": version,
+        "schemaVersion": 4, "tag": tag, "version": version,
         "channel": if crate::version::is_commit_suffix(channel) { "dev" } else { channel },
         "prerelease": channel != "stable" || crate::flag(args, "prerelease"), "commit": commit,
         "checksumsFile": "checksums.txt", "assets": assets,
+        "technicalArtifacts": super::TECHNICAL_FILES,
+        "technicalArtifactsNote": "Retained as a CI artifact (90-day retention), not published as release assets. The package-manager descriptors are deterministically regenerable from checksums.txt and the tag via `cargo xtask release manifests --tag <tag>`.",
         "rustPort": {
             "manifest": "Cargo.toml", "crateVersion": env!("CARGO_PKG_VERSION"),
             "locales": 15, "keyParity": true,
@@ -246,8 +293,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
     stage.promote(&live)
 }
 
-pub(super) fn verify(output: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(output.join("checksums.txt")).map_err(|e| e.to_string())?;
+fn parse_checksums(text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut seen = BTreeMap::new();
     for line in text.lines() {
         let (digest, name) = line.split_once(" *").ok_or("malformed checksum row")?;
@@ -256,16 +302,34 @@ pub(super) fn verify(output: &Path) -> Result<(), String> {
             || name.is_empty()
             || name.contains(['/', '\\', ':'])
             || matches!(name, "." | "..")
-            || seen.insert(name, digest).is_some()
+            || seen.insert(name.to_owned(), digest.to_owned()).is_some()
         {
             return Err(format!("invalid or duplicate checksum entry: {name}"));
-        }
-        if file_hash(&output.join(name))? != digest {
-            return Err(format!("checksum mismatch: {name}"));
         }
     }
     if seen.is_empty() {
         return Err("no checksums found".to_owned());
+    }
+    Ok(seen)
+}
+
+/// Validates `checksums.txt` on its own, without the asset files or
+/// `release-manifest.json`. This is the regeneration path for the
+/// package-manager descriptors after the CI technical artifact expires:
+/// a published `checksums.txt` plus the tag fully determines them.
+pub(super) fn verify_checksums_only(output: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(output.join("checksums.txt")).map_err(|e| e.to_string())?;
+    parse_checksums(&text)?;
+    Ok(())
+}
+
+pub(super) fn verify(output: &Path) -> Result<(), String> {
+    let text = fs::read_to_string(output.join("checksums.txt")).map_err(|e| e.to_string())?;
+    let seen = parse_checksums(&text)?;
+    for (name, digest) in &seen {
+        if file_hash(&output.join(name))? != *digest {
+            return Err(format!("checksum mismatch: {name}"));
+        }
     }
     let manifest_text = fs::read_to_string(output.join("release-manifest.json"))
         .map_err(|error| error.to_string())?;
@@ -278,7 +342,11 @@ pub(super) fn verify(output: &Path) -> Result<(), String> {
     for entry in entries {
         let name = entry["name"].as_str().ok_or("missing asset name")?;
         let digest = entry["sha256"].as_str().ok_or("missing asset hash")?;
-        if seen.get(name).copied() != Some(digest) || inventory.insert(name, digest).is_some() {
+        if seen.get(name).map(String::as_str) != Some(digest)
+            || inventory
+                .insert(name.to_owned(), digest.to_owned())
+                .is_some()
+        {
             return Err(format!("manifest/checksum mismatch: {name}"));
         }
         if entry["size"].as_u64()
@@ -319,13 +387,15 @@ pub(super) fn verify_command(args: &[String]) -> Result<(), String> {
     if crate::flag(args, "complete") {
         let tag = manifest["tag"].as_str().ok_or("missing manifest tag")?;
         let (version, _) = crate::version::parse_tag(tag).ok_or("invalid manifest tag")?;
+        // Internal (CI) inventory: the 8 public packages plus, below, the
+        // technical files. The public release upload is the same 8 packages
+        // plus checksums.txt (9 assets); see release.yml.
         let mut expected = std::collections::BTreeSet::new();
         for arch in ["x64", "x86"] {
-            let base = format!("OpenTaskbar-{tag}-win-{arch}");
-            for ext in ["exe", "zip", "msi"] {
-                expected.insert(format!("{base}.{ext}"));
-            }
-            expected.insert(format!("OpenTaskbar_{version}.0_{arch}.msix"));
+            expected.insert(super::exe_name(arch));
+            expected.insert(super::zip_name(arch));
+            expected.insert(super::msi_name(arch));
+            expected.insert(super::msix_name(version, arch));
         }
         let entries = manifest["assets"]
             .as_array()
@@ -351,23 +421,15 @@ pub(super) fn verify_command(args: &[String]) -> Result<(), String> {
         if actual_notes != notes(&changelog, tag, version) {
             return Err("release notes differ from the source changelog".to_owned());
         }
-        for suffix in [
-            "winget-version.yaml",
-            "winget-installer.yaml",
-            "winget-default.yaml",
-            "scoop.json",
-        ] {
-            expected.insert(format!("OpenTaskbar-{tag}-{suffix}"));
+        for name in super::TECHNICAL_FILES {
+            expected.insert(name.to_owned());
         }
-        for name in ["checksums.txt", "release-manifest.json", "release-notes.md"] {
+        for name in ["checksums.txt", "release-notes.md"] {
             expected.insert(name.to_owned());
         }
         for entry in fs::read_dir(&output).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(name.as_str(), "OpenTaskbar-x64.exe" | "OpenTaskbar-x86.exe") {
-                continue;
-            }
             if !entry
                 .file_type()
                 .map_err(|error| error.to_string())?
@@ -394,6 +456,32 @@ mod tests {
             hash(&b"abc"[..]).as_deref(),
             Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+    }
+
+    #[test]
+    fn notes_include_download_table_with_full_urls() {
+        let rendered = notes("## 1.0.0\n\nFix\n", "v1.0.0-stable", "1.0.0");
+        let base = "https://github.com/alztrk/opentaskbar/releases/download/v1.0.0-stable";
+        for name in [
+            "OpenTaskbar-x64.msi",
+            "OpenTaskbar-x86.msi",
+            "OpenTaskbar-x64.exe",
+            "OpenTaskbar-x86-portable.zip",
+            "OpenTaskbar_1.0.0.0_x64.msix",
+            "checksums.txt",
+        ] {
+            assert!(
+                rendered.contains(&format!("{base}/{name}")),
+                "missing {name}"
+            );
+        }
+        assert!(rendered.contains("recommended"));
+        assert!(rendered.contains("### Changes\n\nFix"));
+        // No package-manager or Store-listing links while those channels are
+        // not yet reachable.
+        assert!(!rendered.contains("winget install"));
+        assert!(!rendered.contains("scoop install"));
+        assert!(!rendered.contains("apps.microsoft.com"));
     }
 
     #[test]

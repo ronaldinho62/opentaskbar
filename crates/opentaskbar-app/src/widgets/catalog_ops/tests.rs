@@ -28,6 +28,44 @@ fn settings_helper_reads_typed_and_extra_keys() {
 }
 
 #[test]
+fn typed_authority_keys_win_over_stale_extra_copies() {
+    use opentaskbar_core::settings::{AiUsageRing, TemperatureUnit};
+
+    let mut s = DockSettings {
+        weather_unit: TemperatureUnit::Fahrenheit,
+        wireless_battery_listen_only: true,
+        ignored_wireless_devices: vec!["mouse".to_owned()],
+        ai_usage_ring: AiUsageRing::Weekly,
+        ..Default::default()
+    };
+    // Stale legacy `extra` copies of the same keys must never shadow the
+    // typed fields (core load retires them; the bridge is the second line).
+    s.extra
+        .insert("WeatherUnit".into(), serde_json::json!("Celsius"));
+    s.extra
+        .insert("WirelessBatteryListenOnly".into(), serde_json::json!(false));
+    s.extra.insert(
+        "IgnoredWirelessDevices".into(),
+        serde_json::json!(["stale"]),
+    );
+    s.extra
+        .insert("AiUsageRing".into(), serde_json::json!("Session"));
+
+    assert_eq!(
+        setting_str(&s, "WeatherUnit").as_deref(),
+        Some("Fahrenheit")
+    );
+    assert!(setting_bool(&s, "WirelessBatteryListenOnly", false));
+    assert_eq!(setting_string_list(&s, "IgnoredWirelessDevices"), ["mouse"]);
+    assert_eq!(setting_str(&s, "AiUsageRing").as_deref(), Some("Weekly"));
+    // The effective weather unit follows the typed field, not the stale copy.
+    assert_eq!(
+        super::super::island::weather_unit(&s),
+        TemperatureUnit::Fahrenheit
+    );
+}
+
+#[test]
 fn installing_a_widget_updates_both_catalog_and_installed_views() {
     let mut s = DockSettings::default();
     s.set_widget_enabled("aiusage_claude", true);

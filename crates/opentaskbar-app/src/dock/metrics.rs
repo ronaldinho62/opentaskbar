@@ -1,15 +1,8 @@
 // Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
-use crate::dock::dcomp::{ChipCollapse, WidgetChipSpec};
+use crate::dock::dcomp::WidgetChipSpec;
 use crate::dock::layout::ScalarSpringParams;
 use crate::dock::*;
-
-pub(crate) fn media_wave_retry_allowed(retry_after: Option<Instant>, now: Instant) -> bool {
-    match retry_after {
-        Some(retry_after) => now >= retry_after,
-        None => true,
-    }
-}
 
 pub fn guid_eq(a: windows_sys::core::GUID, b: windows_sys::core::GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
@@ -54,7 +47,7 @@ impl EffectiveMetrics {
             DockHeightMode::Pixels | DockHeightMode::Percent => {
                 positive(settings::effective_height(settings))
             }
-            DockHeightMode::Auto => None,
+            DockHeightMode::Auto | DockHeightMode::Unknown => None,
             DockHeightMode::Fill if settings.edge == DockEdge::Bottom && dpi_scale > 0.0 => {
                 opentaskbar_shell::taskbar::native_bottom_taskbar_height_dips()
                     .and_then(positive)
@@ -148,132 +141,6 @@ pub fn is_animation_only_change(current: &DockSettings, next: &DockSettings) -> 
     probe.icon_animations = next.icon_animations;
     probe.genie_effect = next.genie_effect;
     probe == *next
-}
-
-/// `DockSettings::extra` key of the "Compact AI usage" option.
-pub const AI_COMPACT_SETTING: &str = "AiUsageCompact";
-/// Width range of a collapsed AI usage chip, in chip layout DIPs.
-pub const AI_COMPACT_MIN_WIDTH_DIPS: f32 = 78.0;
-pub const AI_COMPACT_MAX_WIDTH_DIPS: f32 = 120.0;
-/// Expand / collapse motion of an AI usage chip (about 0.25 s, no overshoot).
-pub const SPRING_CHIP_EXPAND: ScalarSpringParams = ScalarSpringParams {
-    omega: 24.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.004,
-    vel_eps: 0.02,
-};
-
-/// `DockSettings::extra` key of the "Compact media" option.
-pub const MEDIA_COMPACT_SETTING: &str = "MediaCompact";
-/// Collapsed width of the media chip, in chip layout DIPs: artwork and sound wave.
-pub const MEDIA_COMPACT_WIDTH_DIPS: f32 = 72.0;
-/// Extra room of the open compact media chip for the time left, in chip layout DIPs.
-pub const MEDIA_TIME_LEFT_EXTRA_DIPS: f32 = 44.0;
-
-pub fn media_compact_enabled(settings: &DockSettings) -> bool {
-    widgets::setting_bool(settings, MEDIA_COMPACT_SETTING, false)
-}
-
-/// Where the sound wave sits in a collapsed media chip `height_dips` tall, as
-/// `(left, top, right, bottom)` in chip layout DIPs: right of the artwork.
-pub fn media_wave_rect(height_dips: f32) -> (f32, f32, f32, f32) {
-    let band = 20.0_f32.min((height_dips - 6.0).max(8.0));
-    let top = (height_dips - band) * 0.5;
-    (44.0, top, 64.0, top + band)
-}
-
-/// `(scale x, scale y, x, y)` of the four wave bars of a media chip whose top-left
-/// is `origin_px`, for bar heights `bars` (`0..=100`). The bars are an 8 x 16 pixel
-/// surface; a silent bar stays a 2 DIP dot.
-pub fn media_wave_transforms(
-    origin_px: (f32, f32),
-    fit: f32,
-    dpi: f32,
-    chip_height_dips: f32,
-    bars: [u8; 4],
-) -> [(f32, f32, f32, f32); 4] {
-    let (left, top, right, bottom) = media_wave_rect(chip_height_dips);
-    let width = right - left;
-    let bar_w = (width / 7.0).clamp(1.5, 3.5);
-    let step = bar_w + ((width - 4.0 * bar_w) / 3.0).max(1.0);
-    let scale = fit * dpi;
-    std::array::from_fn(|i| {
-        let h = (f32::from(bars[i].min(100)) * (bottom - top) / 100.0).max(2.0);
-        (
-            bar_w * scale / 8.0,
-            h * scale / 16.0,
-            origin_px.0 + (left + step * i as f32) * scale,
-            origin_px.1 + (top + bottom - h) * 0.5 * scale,
-        )
-    })
-}
-
-/// Time left of the playing track, e.g. `-2:31`.
-pub fn media_time_left_text(remaining_secs: u64) -> String {
-    format!("-{}", widgets::media_ext::format_clock(remaining_secs))
-}
-
-pub fn compact_ai_enabled(settings: &DockSettings) -> bool {
-    widgets::setting_bool(settings, AI_COMPACT_SETTING, false)
-}
-
-/// `(caption, value)` shown by a collapsed AI usage chip: how much of the 5 hour
-/// limit is left. Providers without a 5 hour window show the figure their full
-/// chip leads with. `None` for chips that are not AI usage.
-pub fn compact_ai_summary(spec: &WidgetChipSpec) -> Option<(String, String)> {
-    const FIVE_HOURS: &str = "5h";
-    let missing = || "\u{2014}".to_owned();
-    match spec {
-        WidgetChipSpec::AiDual {
-            rows, session_row, ..
-        } => {
-            // The session row is pinned by the chip builder, so a localized label
-            // is never used as an identifier.
-            let row = rows.get(*session_row).or_else(|| rows.first())?;
-            // Like the full chip, the summary shows the quota that is left.
-            let value = row.1.map_or_else(missing, |used| {
-                let remaining = design::remaining_quota_ratio(used);
-                widgets::format_percent((remaining * 100.0).round() as u32)
-            });
-            Some((row.0.clone(), value))
-        }
-        WidgetChipSpec::AiOpenCode { columns } => {
-            let column = columns
-                .iter()
-                .find(|column| column.0 == FIVE_HOURS)
-                .or_else(|| columns.iter().find(|column| column.2.is_some()))
-                .or_else(|| columns.first())?;
-            Some((column.0.clone(), column.1.clone()))
-        }
-        WidgetChipSpec::AiCopilot { value_text, .. } => Some((String::new(), value_text.clone())),
-        WidgetChipSpec::AiBalance {
-            name, value_text, ..
-        } => Some(((*name).to_owned(), value_text.clone())),
-        _ => None,
-    }
-}
-
-/// Summary of a chip that can collapse: an AI usage figure, or nothing for the
-/// media chip, whose collapsed face is its artwork and a sound wave.
-pub fn compact_chip_summary(spec: &WidgetChipSpec) -> Option<(String, String)> {
-    if matches!(spec, WidgetChipSpec::Media { .. }) {
-        return Some((String::new(), String::new()));
-    }
-    compact_ai_summary(spec)
-}
-
-/// Collapsed width that fits the provider logo and `value`.
-pub fn compact_ai_width(value: &str) -> f32 {
-    (52.0 + 8.0 * value.chars().count() as f32)
-        .clamp(AI_COMPACT_MIN_WIDTH_DIPS, AI_COMPACT_MAX_WIDTH_DIPS)
-}
-
-/// Width of a chip `expand` of the way from collapsed to full.
-pub fn collapsible_width(compact: f32, full: f32, expand: f32) -> f32 {
-    let compact = compact.min(full);
-    compact + (full - compact) * expand.clamp(0.0, 1.0)
 }
 
 /// Vertically centers app icons inside the dock pill (matching shell buttons), while reserving
@@ -465,7 +332,7 @@ fn clock_overflow_preserves_the_measured_text_width() {
 
         let compact = min_width * fit;
         let scales = widget_shrink_factors(&[("clock", compact)], 100.0, 10, fit, min_width);
-        assert!(scales.is_empty());
+        assert_eq!(scales.len(), 0);
     }
 }
 

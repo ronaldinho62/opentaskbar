@@ -56,7 +56,7 @@ jobs:
                 *) docs_only=false ;;
               esac
               case "$file" in
-                *.toml|Cargo.lock|*.rs|.github/*|.cargo/*|scripts/*|tools/*) dependencies=true ;;
+                *.toml|Cargo.lock|*.rs|.github/*|.cargo/*|tools/*) dependencies=true ;;
               esac
             done < /tmp/changed
           fi
@@ -64,9 +64,18 @@ jobs:
           echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
 
   # Clippy, tests and the linked binary build are independent, so they run as
-  # parallel jobs instead of three full compiles in one job. Each job keeps its
-  # own rust-cache entry (the job id is part of the cache key), and only master
-  # writes caches so pull requests do not churn the 10 GB cache budget.
+  # parallel jobs instead of three full compiles in one job. The three stable
+  # x64 jobs share one dependency cache entry (shared-key): they compile the
+  # same dependency tree in the same dev/test profiles, so the registry and
+  # reusable dependency artifacts are restored once instead of being kept as
+  # three near-identical entries. Cargo fingerprints still separate clippy,
+  # test and binary artifacts, so sharing cannot mix incompatible outputs.
+  # Only master writes caches so pull requests do not churn the 10 GB budget.
+  # Every cargo job points rust-cache at artifacts/cargo (workspaces below):
+  # .cargo/config.toml sets that as the target directory, while rust-cache
+  # defaults to caching ./target, which cargo never reads here. Without the
+  # explicit workspace mapping the restore hits but cargo recompiles the
+  # whole dependency tree anyway.
   rust-clippy:
     name: Rust clippy (Windows x64)
     needs: changes
@@ -86,7 +95,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: windows-x64-clippy-nosymbols-${{ inputs.compiler_cache || false }}
+          workspaces: . -> artifacts/cargo
+          shared-key: windows-x64-ci-nosymbols-${{ inputs.compiler_cache || false }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
@@ -126,7 +136,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: windows-x64-tests-nosymbols-${{ inputs.compiler_cache || false }}
+          workspaces: . -> artifacts/cargo
+          shared-key: windows-x64-ci-nosymbols-${{ inputs.compiler_cache || false }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
@@ -166,7 +177,8 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: windows-x64-build-nosymbols-${{ inputs.compiler_cache || false }}
+          workspaces: . -> artifacts/cargo
+          shared-key: windows-x64-ci-nosymbols-${{ inputs.compiler_cache || false }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
@@ -198,6 +210,45 @@ jobs:
           name: cargo-build-timings
           path: artifacts/cargo/cargo-timings/*.html
           if-no-files-found: ignore
+          retention-days: 7
+
+  # The shipped x86 release must type-check on every PR, not fail first during
+  # release packaging. cargo check runs build scripts (including the embedded
+  # watchdog) but stops before codegen/linking, so it stays far cheaper than a
+  # second release build while catching the type/target errors that broke
+  # x86 releases (packed-struct references, windows-sys type mismatches).
+  rust-x86-check:
+    name: Rust check (Windows x86)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add i686-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: . -> artifacts/cargo
+          shared-key: windows-x86-check-nosymbols
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Check workspace for i686 target
+        run: cargo check --workspace --all-targets --target i686-pc-windows-msvc
+
+      # The MSIX store build compiles opentaskbar-app with the store feature;
+      # type-check that feature set for i686 too, mirroring the release build.
+      - name: Check store feature for i686 target
+        run: cargo check --locked -p opentaskbar-app --target i686-pc-windows-msvc --features store
 
   static-analysis:
     name: MSRV, TOML and dependency hygiene
@@ -219,17 +270,21 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
+          workspaces: . -> artifacts/cargo
           key: msrv-1.95
           cache-bin: true
 
       - name: Build with the declared MSRV
         run: cargo +1.95 check --workspace --all-targets
 
+  # cargo-deny only reads Cargo.lock/package metadata and fetches the
+  # advisory database; it compiles nothing, so the cheaper/faster Linux
+  # runner gives the same result as Windows.
   dependency-policy:
     name: Dependency policy
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -257,6 +312,7 @@ jobs:
       - run: rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          workspaces: . -> artifacts/cargo
           key: linux-xtask
       - name: Native release and target CLI regression checks
         run: |
@@ -283,7 +339,7 @@ jobs:
   build-and-test:
     name: Build & Test (Windows x64)
     runs-on: ubuntu-latest
-    needs: [changes, rust-clippy, rust-tests, rust-build, static-analysis, dependency-policy, fast-checks]
+    needs: [changes, rust-clippy, rust-tests, rust-build, rust-x86-check, static-analysis, dependency-policy, fast-checks]
     if: always()
     steps:
       - name: Require all applicable checks
@@ -294,6 +350,7 @@ jobs:
           CLIPPY: ${{ needs.rust-clippy.result }}
           TESTS: ${{ needs.rust-tests.result }}
           BUILD: ${{ needs.rust-build.result }}
+          X86: ${{ needs.rust-x86-check.result }}
           STATIC: ${{ needs.static-analysis.result }}
           POLICY: ${{ needs.dependency-policy.result }}
           FAST: ${{ needs.fast-checks.result }}
@@ -304,12 +361,14 @@ jobs:
             test "$CLIPPY" = skipped
             test "$TESTS" = skipped
             test "$BUILD" = skipped
+            test "$X86" = skipped
             test "$POLICY" = skipped
             test "$FAST" = skipped
           else
             test "$CLIPPY" = success
             test "$TESTS" = success
             test "$BUILD" = success
+            test "$X86" = success
             test "$POLICY" = success
             test "$FAST" = success
           fi

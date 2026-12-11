@@ -27,6 +27,17 @@ use opentaskbar_core::settings::{
     clear_crystal_tint_alpha,
 };
 
+use super::theme::background_for_opacity;
+
+/// Single decision point for whether the glass host draws for a surface: the
+/// host is active exactly when the effective background (the same
+/// `background_for_opacity` result the theme material layer uses) is `Glass`.
+/// Full opacity therefore yields the `Solid` semantics with no host tint.
+#[must_use]
+pub fn glass_host_enabled(background: SurfaceBackground, opacity: f64) -> bool {
+    background_for_opacity(background, opacity) == SurfaceBackground::Glass
+}
+
 fn glass_radius_px(radius: f32, width: f32, height: f32) -> f32 {
     radius.round().max(0.0).min(width * 0.5).min(height * 0.5)
 }
@@ -210,7 +221,7 @@ impl SpatialGlassConfig {
     /// Default Clear Crystal configuration for call sites without `DockSettings`.
     pub fn default_glass(is_dark: bool, surface_opacity: f64) -> Self {
         Self {
-            enabled: true,
+            enabled: glass_host_enabled(SurfaceBackground::Glass, surface_opacity),
             is_dark,
             blur_sigma: 9.0,
             saturation: 1.32,
@@ -253,7 +264,7 @@ impl SpatialGlassConfig {
         is_dark: bool,
         top_flush: bool,
     ) -> Self {
-        let enabled = background == SurfaceBackground::Glass;
+        let enabled = glass_host_enabled(background, surface_opacity);
         let blur_sigma = if settings.glass_blur_sigma.is_finite() {
             settings.glass_blur_sigma.clamp(0.0, 36.0) as f32
         } else {

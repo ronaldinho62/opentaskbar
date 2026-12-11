@@ -21,7 +21,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(not(feature = "store"))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -99,6 +99,10 @@ struct WatchdogState {
     heartbeat: EventHandle,
     stop: Arc<AtomicBool>,
     pulse_thread: Option<JoinHandle<()>>,
+    /// The `OpenTaskbarWatchdog.exe` process. Kept (not dropped after spawn)
+    /// so liveness can be checked with `try_wait`: a slot that merely holds
+    /// event handles says nothing about whether the child is still alive.
+    child: Option<Child>,
 }
 
 static WATCHDOG: Mutex<Option<WatchdogState>> = Mutex::new(None);
@@ -254,11 +258,33 @@ fn ensure_watchdog_exe() -> Option<PathBuf> {
     resolved
 }
 
+/// Consecutive `SetEvent` failures after which the heartbeat gives up. The
+/// give-up ends this thread, which [`watchdog_state_is_live`] observes as a
+/// finished pulse thread — silently signalling a broken handle forever would
+/// let the C watchdog restore the taskbar under a live dock while the Rust
+/// slot still claims to be armed.
+const HEARTBEAT_MAX_SIGNAL_FAILURES: u32 = 3;
+
 /// Pulses the named heartbeat event until `stop` is set. Factored out of the
 /// process spawn so the thread can be exercised directly in tests.
 fn heartbeat_loop(heartbeat: EventHandle, stop: Arc<AtomicBool>, interval: Duration) {
+    let mut failures = 0u32;
     while !stop.load(Ordering::Relaxed) {
-        heartbeat.signal();
+        if heartbeat.signal() {
+            failures = 0;
+        } else {
+            failures += 1;
+            if failures == 1 {
+                log::warn("Watchdog heartbeat signal failed; retrying.");
+            }
+            if failures >= HEARTBEAT_MAX_SIGNAL_FAILURES {
+                log::error(
+                    "Watchdog heartbeat signal keeps failing; stopping the pulse thread \
+                     so the watchdog slot can be re-armed.",
+                );
+                break;
+            }
+        }
         thread::sleep(interval);
     }
 }
@@ -284,6 +310,40 @@ fn stop_heartbeat_and_signal(state: &mut WatchdogState) -> bool {
     state.clean_exit.signal()
 }
 
+/// True only while *both* halves of the watchdog are alive: the C child
+/// process has not exited (`try_wait` still reports it running) and the
+/// heartbeat pulse thread has not finished. A missing/exited child, a
+/// `try_wait` error, or a dead pulse thread all fail closed — before this
+/// check, `is_armed()` was a bare `slot.is_some()`, so a watchdog that had
+/// died (or whose heartbeat thread never spawned) kept the fail-closed
+/// `begin_replacement` gate open with no crash recovery behind it, and the
+/// occupied slot blocked every later `arm()` from ever respawning it.
+fn watchdog_state_is_live(state: &mut WatchdogState) -> bool {
+    let child_running = state
+        .child
+        .as_mut()
+        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+    let pulse_running = state
+        .pulse_thread
+        .as_ref()
+        .is_some_and(|thread| !thread.is_finished());
+    child_running && pulse_running
+}
+
+/// Tears down a stale slot: stops and joins the pulse thread, then kills and
+/// reaps the child if it is somehow still running (child alive but pulse
+/// dead). Event handles close when the state drops.
+fn discard_watchdog_state(state: &mut WatchdogState) {
+    state.stop.store(true, Ordering::Relaxed);
+    if let Some(thread) = state.pulse_thread.take() {
+        let _ = thread.join();
+    }
+    if let Some(mut child) = state.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Arms the watchdog and starts the heartbeat pulse. Idempotent.
 pub fn arm() {
     // A new replacement session starts unverified even when a previous session
@@ -293,7 +353,20 @@ pub fn arm() {
         return;
     };
     if slot.is_some() {
-        return;
+        let still_live = slot.as_mut().is_some_and(watchdog_state_is_live);
+        if still_live {
+            return;
+        }
+        // The previous child/pulse died without a clean exit clearing the
+        // slot. Discard it instead of treating the stale slot as armed, so
+        // this call can spawn a fresh watchdog below.
+        log::warn(
+            "Watchdog slot held a dead child or heartbeat; discarding it so a fresh watchdog can be armed.",
+        );
+        let mut stale = slot.take();
+        if let Some(state) = stale.as_mut() {
+            discard_watchdog_state(state);
+        }
     }
     let Some(exe) = ensure_watchdog_exe() else {
         #[cfg(not(feature = "store"))]
@@ -342,15 +415,29 @@ pub fn arm() {
         }
     };
     match spawned {
-        Ok(_) => {
+        Ok(child) => {
             let stop = Arc::new(AtomicBool::new(false));
-            let pulse_thread =
-                spawn_heartbeat(heartbeat.clone(), Arc::clone(&stop), HEARTBEAT_INTERVAL);
+            let Some(pulse_thread) =
+                spawn_heartbeat(heartbeat.clone(), Arc::clone(&stop), HEARTBEAT_INTERVAL)
+            else {
+                // Without the pulse thread the child would restore the
+                // taskbar under a live dock after ~12 s; leave the slot
+                // empty (not armed) so a later `arm()` can retry cleanly.
+                log::error(
+                    "Watchdog heartbeat thread could not be spawned; killing the watchdog \
+                     child and leaving recovery unarmed.",
+                );
+                let mut child = child;
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            };
             *slot = Some(WatchdogState {
                 clean_exit,
                 heartbeat,
                 stop,
-                pulse_thread,
+                pulse_thread: Some(pulse_thread),
+                child: Some(child),
             });
             log::info("Watchdog armed; heartbeat pulse active.");
         }
@@ -368,8 +455,14 @@ pub fn heartbeat() {
     }
 }
 
+/// True only while the watchdog child process and its heartbeat pulse thread
+/// are both actually alive (see [`watchdog_state_is_live`]). A stale slot
+/// left behind by a dead child reports `false` here and is discarded by the
+/// next [`arm()`] so recovery can be re-established.
 pub fn is_armed() -> bool {
-    WATCHDOG.lock().is_ok_and(|state| state.is_some())
+    WATCHDOG
+        .lock()
+        .is_ok_and(|mut state| state.as_mut().is_some_and(watchdog_state_is_live))
 }
 
 /// Stops the heartbeat first, then tells the watchdog this was a clean exit.

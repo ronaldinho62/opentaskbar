@@ -89,7 +89,7 @@ pub fn persist_theme_tokens(settings: &mut DockSettings, map: Map<String, Value>
 }
 
 /// Maps an editor token key into one of the `THEME_TOKEN_CATEGORIES` indices so the
-/// Theme Studio advanced token inspector filters all 51+ `EDITOR_TOKENS` accurately.
+/// Theme Studio advanced token inspector filters `EDITOR_TOKENS` accurately.
 pub fn token_category_index(key: &str) -> usize {
     let lower = key.to_ascii_lowercase();
     if lower.contains("text") || lower.contains("font") {

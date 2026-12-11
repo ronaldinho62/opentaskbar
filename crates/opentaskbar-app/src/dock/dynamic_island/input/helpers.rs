@@ -16,17 +16,15 @@ impl DynamicIslandWindow {
         let Some(group) = self.groups.get(self.current_page) else {
             return false;
         };
+        let mut runtime = self.runtime;
         group.iter().any(|idx| {
             let Some(id) = self.page_ids.get(*idx) else {
                 return false;
             };
-            let spec = self
-                .runtime
-                .get()
-                .chip_spec(id, &self.settings, self.is_dark);
-            (matches!(spec, WidgetChipSpec::Media { .. }) && self.runtime.get().is_media_playing())
+            let spec = self.island_chip_spec(id);
+            (matches!(spec, WidgetChipSpec::Media { .. }) && runtime.get().is_media_playing())
                 || chip_is_time_sensitive(&spec, &self.settings)
-        })
+        }) || self.copied_clip.is_some()
     }
 
     pub(crate) fn update_fast_tick(&mut self) {
@@ -275,10 +273,14 @@ impl DynamicIslandWindow {
             self.expanded_focus_id = self.current_widget_id().map(str::to_owned);
             self.detail_scroll_offset = 0.0;
         } else {
+            self.close_clock_notes_drawer();
             self.restore_expanded_focus();
         }
         self.hovered_action = None;
         self.pressed_action = None;
+        if let Some(tooltip) = self.chip_tooltip.as_mut() {
+            tooltip.hide();
+        }
         self.detail_key.clear();
         self.chrome_key.clear();
         self.apply_glass_config();

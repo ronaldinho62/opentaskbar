@@ -198,6 +198,57 @@ pub fn reorder_drop_index(rows: &[(i32, i32)], from: usize, y: i32) -> usize {
         .count()
 }
 
+/// Whether a drag group's targets form a grid (several targets share a
+/// `top`) rather than a vertical list.
+#[must_use]
+pub fn group_is_grid(targets: &[HitTarget], group: u32) -> bool {
+    let mut tops: Vec<i32> = targets
+        .iter()
+        .filter(|target| target.drag_group == Some(group))
+        .map(|target| target.rect.top)
+        .collect();
+    let count = tops.len();
+    tops.sort_unstable();
+    tops.windows(2).any(|pair| pair[0] == pair[1]) && count > 1
+}
+
+/// Drop index for a drag at content point `(x, y)`: for grids, the index of
+/// the cell under the pointer (nearest cell center when between cells);
+/// for lists, the existing y-based [`reorder_drop_index`].
+#[must_use]
+pub fn reorder_drop_target(
+    targets: &[HitTarget],
+    group: u32,
+    from: usize,
+    x: i32,
+    y: i32,
+) -> usize {
+    let cells: Vec<&HitTarget> = targets
+        .iter()
+        .filter(|target| target.drag_group == Some(group))
+        .collect();
+    if !group_is_grid(targets, group) {
+        let rows: Vec<(i32, i32)> = cells.iter().map(|t| (t.rect.top, t.rect.bottom)).collect();
+        return reorder_drop_index(&rows, from, y);
+    }
+    let mut best = 0usize;
+    let mut best_dist = i32::MAX;
+    for (index, cell) in cells.iter().enumerate() {
+        let r = &cell.rect;
+        if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            return index;
+        }
+        let dx = (r.left + r.right) / 2 - x;
+        let dy = (r.top + r.bottom) / 2 - y;
+        let dist = dx * dx + dy * dy;
+        if dist < best_dist {
+            best_dist = dist;
+            best = index;
+        }
+    }
+    best
+}
+
 /// Content y of the line that shows where row `from` would land at index `to`;
 /// `None` when it would not move.
 pub fn reorder_line_y(rows: &[(i32, i32)], from: usize, to: usize, gap: i32) -> Option<i32> {
@@ -593,6 +644,40 @@ pub fn toggle_grid_layout(content_w: i32, gap: i32, min_tile_w: i32) -> (usize, 
     }
 }
 
+/// Nominal tile width (DIP) for `AppTileGrid`; the grid drops columns on
+/// narrow flyouts instead of squeezing tiles below this.
+pub const APP_TILE_W_DIPS: f32 = 88.0;
+/// `AppTileGrid` tile height (DIP): top pad + icon + name + running dot + pad.
+pub const APP_TILE_H_DIPS: f32 = 72.0;
+
+/// Shared pixel geometry for `FlyoutBlock::AppTileGrid`: `(cols, tile_w,
+/// tile_h, gap, total_h)`. Columns fit `content_w` at the nominal tile
+/// width (capped at 4 and at the tile count); tiles then stretch to fill,
+/// except a lone column which keeps a sane cap.
+#[must_use]
+pub fn app_tile_grid_metrics_px(
+    tile_count: usize,
+    content_w: i32,
+    dpi: f32,
+) -> (usize, i32, i32, i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let gap = s(8.0);
+    let tile_h = s(APP_TILE_H_DIPS);
+    if tile_count == 0 {
+        return (1, content_w.max(1), tile_h, gap, s(6.0));
+    }
+    let fit = ((content_w + gap) / (s(APP_TILE_W_DIPS) + gap)).max(1) as usize;
+    let cols = fit.min(4).min(tile_count);
+    let mut tile_w = (content_w - (cols as i32 - 1) * gap) / cols as i32;
+    if cols == 1 {
+        tile_w = tile_w.min(s(96.0));
+    }
+    tile_w = tile_w.max(s(48.0));
+    let rows = tile_count.div_ceil(cols) as i32;
+    let total_h = rows * tile_h + (rows - 1).max(0) * gap + s(6.0);
+    (cols, tile_w, tile_h, gap, total_h)
+}
+
 /// Computes the right-hand badge column width (in physical pixels) for
 /// `FlyoutBlock::ActionRow`, clamped to `[52 DIP, content_wf * 0.44]` so
 /// localized count labels (e.g. `"2 uygulama"`, `"2 applications"`,
@@ -705,6 +790,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::BrightnessSlider { supported, .. } => {
             brightness_slider_height_px(*supported, dpi)
         }
+        FlyoutBlock::AppTileGrid(tiles) => app_tile_grid_metrics_px(tiles.len(), content_w, dpi).4,
         FlyoutBlock::MetricTiles(tiles) => {
             let cols = metric_tile_columns(tiles.len(), dpi, content_w);
             let rows = tiles.len().div_ceil(cols) as i32;
@@ -1050,6 +1136,20 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     ));
                 }
                 y += brightness_slider_height_px(*supported, dpi);
+            }
+            FlyoutBlock::AppTileGrid(tiles) => {
+                let (cols, tile_w, tile_h, gap, total_h) =
+                    app_tile_grid_metrics_px(tiles.len(), content_w, dpi);
+                for (i, tile) in tiles.iter().enumerate() {
+                    let left = pad + (i % cols) as i32 * (tile_w + gap);
+                    let top = y + (i / cols) as i32 * (tile_h + gap);
+                    targets.push(HitTarget::reorderable(
+                        tile.id,
+                        APP_TILE_GRID_GROUP,
+                        rect_i32(left, top, left + tile_w, top + tile_h),
+                    ));
+                }
+                y += total_h;
             }
             FlyoutBlock::MetricTiles(_) => {
                 y += block_height_px_for_width(block, dpi, content_w);
@@ -1629,5 +1729,93 @@ mod height_parity_tests {
             Some(badge) => assert_eq!(badge.rect.top, expected_top),
             None => panic!("badge hit target missing"),
         }
+    }
+
+    #[test]
+    fn app_tile_grid_columns_drop_on_narrow_widths_and_tile_targets_align() {
+        let dpi = 1.0_f32;
+        let s = |v: f32| (v * dpi).round() as i32;
+        // Wide: four 88-wide tiles fit; narrow: columns drop instead of squeezing.
+        let (cols, _w, _h, _g, _t) = app_tile_grid_metrics_px(9, s(400.0), dpi);
+        assert_eq!(cols, 4);
+        let (cols, _w, _h, _g, _t) = app_tile_grid_metrics_px(9, s(200.0), dpi);
+        assert_eq!(cols, 2);
+        let (cols, _w, _h, _g, _t) = app_tile_grid_metrics_px(9, s(120.0), dpi);
+        assert_eq!(cols, 1);
+        let (cols, _w, _h, _g, _t) = app_tile_grid_metrics_px(2, s(400.0), dpi);
+        assert_eq!(cols, 2, "never more columns than tiles");
+
+        let tiles: Vec<AppTile> = (0..5)
+            .map(|i| AppTile {
+                id: 100 + i as u32,
+                title: format!("App {i}"),
+                icon: None,
+                running: i % 2 == 0,
+            })
+            .collect();
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 400.0,
+            blocks: vec![FlyoutBlock::AppTileGrid(tiles)],
+        };
+        let width_px = s(400.0);
+        let (content_top, content_h, targets) = layout_flyout(&spec, width_px, dpi);
+        let pad = s(FLYOUT_PAD_DIPS);
+        let content_w = width_px - pad - pad;
+        assert_eq!(
+            content_h,
+            block_height_px_for_width(&spec.blocks[0], dpi, content_w)
+        );
+        assert_eq!(targets.len(), 5);
+        let first = targets.iter().find(|t| t.id == 100).expect("first tile");
+        assert_eq!((first.rect.left, first.rect.top), (pad, content_top));
+        // Tiles past the first row wrap under earlier columns.
+        let (cols, tile_w, tile_h, gap, _) = app_tile_grid_metrics_px(5, content_w, dpi);
+        let fifth = targets.iter().find(|t| t.id == 104).expect("fifth tile");
+        let fifth_col = 4 % cols;
+        let fifth_row = 4 / cols;
+        assert_eq!(fifth.rect.left, pad + fifth_col as i32 * (tile_w + gap));
+        assert_eq!(
+            fifth.rect.top,
+            content_top + fifth_row as i32 * (tile_h + gap)
+        );
+        assert!(targets.iter().all(|t| t.rect.right <= pad + content_w));
+    }
+
+    #[test]
+    fn grid_drop_target_resolves_the_cell_under_the_pointer() {
+        // 2x2 grid of 80x70 cells at pitch (88, 78), group 7.
+        let targets: Vec<HitTarget> = (0..4u32)
+            .map(|i| {
+                let col = (i % 2) as i32;
+                let row = (i / 2) as i32;
+                HitTarget::reorderable(
+                    100 + i,
+                    7,
+                    rect_i32(col * 88, row * 78, col * 88 + 80, row * 78 + 70),
+                )
+            })
+            .collect();
+        assert!(group_is_grid(&targets, 7));
+        // Pointer over cell 2 (bottom-left) while dragging cell 0.
+        assert_eq!(reorder_drop_target(&targets, 7, 0, 10, 100), 2);
+        // Pointer over cell 3.
+        assert_eq!(reorder_drop_target(&targets, 7, 0, 120, 100), 3);
+        // Pointer in the gap snaps to the nearest cell center.
+        assert_eq!(reorder_drop_target(&targets, 7, 0, 86, 10), 1);
+        // List groups keep the y-based semantics.
+        let list: Vec<HitTarget> = (0..3u32)
+            .map(|i| {
+                HitTarget::reorderable(
+                    200 + i,
+                    9,
+                    rect_i32(0, (i * 40) as i32, 200, (i * 40 + 36) as i32),
+                )
+            })
+            .collect();
+        assert!(!group_is_grid(&list, 9));
+        assert_eq!(reorder_drop_target(&list, 9, 0, 500, 100), 2);
     }
 }

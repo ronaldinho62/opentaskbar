@@ -293,7 +293,7 @@ pub fn weekday_short(culture: &str, day_of_week: u32) -> String {
 
 /// Sorted catalog keys for `culture`; empty when the tag is unsupported.
 ///
-/// Exposed so the integration key-parity tests can assert that all 14 embedded
+/// Exposed so the integration key-parity tests can assert that all 15 embedded
 /// catalogs share one identical key set (§C3 / DoD #3).
 pub fn keys(culture: &str) -> Vec<String> {
     catalog_for(culture)

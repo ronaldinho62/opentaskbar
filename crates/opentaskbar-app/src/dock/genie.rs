@@ -425,7 +425,7 @@ impl Geometry {
         // Leave room around an icon outside the source bounds for the shader's neck.
         const MOUTH_MARGIN: i32 = 20;
         let (x_margin, y_margin) = match self.edge {
-            DockEdge::Bottom => (MOUTH_MARGIN, 0),
+            DockEdge::Bottom | DockEdge::Unknown => (MOUTH_MARGIN, 0),
             DockEdge::Left | DockEdge::Right => (0, MOUTH_MARGIN),
         };
         RECT {

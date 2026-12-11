@@ -12,9 +12,10 @@ use windows::Devices::WiFi::{
 };
 use windows::Networking::Connectivity::{NetworkAuthenticationType, NetworkInformation};
 use windows::Security::Credentials::PasswordCredential;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::RuntimeType;
 use windows_future::{AsyncStatus, IAsyncAction, IAsyncOperation};
+
+use crate::com::ComApartment;
 
 const WIFI_TIMEOUT: Duration = Duration::from_secs(6);
 const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(4);
@@ -55,11 +56,12 @@ pub struct WifiScan {
     pub networks: Vec<WifiNetwork>,
 }
 
-fn com_ready() -> bool {
-    // RPC_E_CHANGED_MODE means another thread already initialized COM differently;
-    // the WinRT calls below still work, so treat it as ready.
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    hr.is_ok() || hr.0 == 0x8001_0106u32 as i32
+/// Balanced MTA apartment for one public call. The guard is held for the whole
+/// function body so every early return drops it exactly once; when the thread
+/// was already in an apartment (`RPC_E_CHANGED_MODE`) the guard owns nothing
+/// and dropping it is a no-op, leaving the caller's apartment untouched.
+fn com_apartment() -> Option<ComApartment> {
+    ComApartment::mta()
 }
 
 fn wait_operation<T: RuntimeType + 'static>(
@@ -152,12 +154,12 @@ fn wait_for_available_networks(adapter: &WiFiAdapter) -> Vec<WiFiAvailableNetwor
 /// collapse into one entry.
 #[must_use]
 pub fn scan_wifi() -> WifiScan {
-    if !com_ready() {
+    let Some(_com) = com_apartment() else {
         return WifiScan {
             access: WifiAccess::Unavailable,
             networks: Vec::new(),
         };
-    }
+    };
     let adapters = match wifi_adapters() {
         Ok(adapters) => adapters,
         Err(access) => {
@@ -251,9 +253,9 @@ pub fn connect_wifi(ssid: &str) -> bool {
 /// `ConnectWithPasswordCredentialAsync` for secured networks.
 #[must_use]
 pub fn connect_wifi_with_password(ssid: &str, password: Option<&str>) -> bool {
-    if !com_ready() {
+    let Some(_com) = com_apartment() else {
         return false;
-    }
+    };
     let credential = match password {
         Some(password) if !password.is_empty() => {
             let ssid_h = windows::core::HSTRING::from(ssid);
@@ -306,9 +308,12 @@ pub fn connect_wifi_with_password(ssid: &str, password: Option<&str>) -> bool {
 /// first empty-SSID scan entry as the connection target.
 #[must_use]
 pub fn connect_wifi_hidden(ssid: &str, password: &str) -> bool {
-    if ssid.is_empty() || password.is_empty() || !com_ready() {
+    if ssid.is_empty() || password.is_empty() {
         return false;
     }
+    let Some(_com) = com_apartment() else {
+        return false;
+    };
     let ssid_h = windows::core::HSTRING::from(ssid);
     let empty = windows::core::HSTRING::from("");
     let password_h = windows::core::HSTRING::from(password);

@@ -72,10 +72,10 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
         |value| repo_path(&value),
     );
 
-    let installer_path = directory.join(format!("OpenTaskbar-{tag}-winget-installer.yaml"));
-    let default_path = directory.join(format!("OpenTaskbar-{tag}-winget-default.yaml"));
-    let version_path = directory.join(format!("OpenTaskbar-{tag}-winget-version.yaml"));
-    let scoop_path = directory.join(format!("OpenTaskbar-{tag}-scoop.json"));
+    let installer_path = directory.join(crate::release::WINGET_INSTALLER_FILE);
+    let default_path = directory.join(crate::release::WINGET_DEFAULT_FILE);
+    let version_path = directory.join(crate::release::WINGET_VERSION_FILE);
+    let scoop_path = directory.join(crate::release::SCOOP_FILE);
     for path in [&installer_path, &default_path, &version_path, &scoop_path] {
         if !path.is_file() {
             return Err(vec![format!("Manifest is missing: {}", path.display())]);
@@ -187,7 +187,8 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
         let asset = asset_name(url);
         if url
             != &format!(
-                "https://github.com/alztrk/opentaskbar/releases/download/{tag}/OpenTaskbar-{tag}-win-{arch}.msi"
+                "https://github.com/alztrk/opentaskbar/releases/download/{tag}/{}",
+                crate::release::msi_name(arch)
             )
         {
             failures.push(format!(
@@ -229,7 +230,8 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
         let asset = asset_name(url);
         if url
             != format!(
-                "https://github.com/alztrk/opentaskbar/releases/download/{tag}/OpenTaskbar-{tag}-win-{arch}.zip"
+                "https://github.com/alztrk/opentaskbar/releases/download/{tag}/{}",
+                crate::release::zip_name(arch)
             )
         {
             failures.push(format!(

@@ -197,6 +197,40 @@ pub struct TopProcess {
     pub name: String,
     pub exe_path: Option<String>,
     pub bytes: u64,
+    /// Total kernel + user CPU time of every merged process, in 100 ns units.
+    pub cpu_time: u64,
+}
+
+/// Processes ranked by CPU share between two [`sample_processes`] snapshots:
+/// `(index into current, percent of total machine CPU)`, busiest first.
+///
+/// Times are cumulative per name, so a name absent from `previous` (newly
+/// started) and a name whose total fell (a helper exited) are skipped instead
+/// of reporting a bogus spike. `elapsed` is wall time in 100 ns units.
+pub fn rank_processes_by_cpu<S: std::hash::BuildHasher>(
+    previous: &HashMap<String, u64, S>,
+    current: &[TopProcess],
+    elapsed: u64,
+    logical_cpus: u32,
+    limit: usize,
+) -> Vec<(usize, f32)> {
+    let capacity = elapsed as f64 * f64::from(logical_cpus.max(1));
+    if capacity <= 0.0 {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(usize, f32)> = current
+        .iter()
+        .enumerate()
+        .filter_map(|(index, process)| {
+            let before = *previous.get(&process.name)?;
+            let used = process.cpu_time.checked_sub(before)?;
+            let percent = (used as f64 / capacity * 100.0).clamp(0.0, 100.0) as f32;
+            (percent > 0.0).then_some((index, percent))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(limit);
+    ranked
 }
 
 /// Display name of a process image: its file name without the `.exe` extension.
@@ -243,6 +277,15 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
 
 /// Top real processes ordered by Working Set memory (matches `SystemStats.SampleTopProcesses`).
 pub fn sample_top_processes(limit: usize) -> Vec<TopProcess> {
+    let mut list = sample_processes();
+    list.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+    list.truncate(limit);
+    list
+}
+
+/// Every queryable real process, merged by executable name, with its memory and
+/// cumulative CPU time.
+pub fn sample_processes() -> Vec<TopProcess> {
     let mut pids = vec![0u32; 1024];
     let mut needed = 0u32;
     if unsafe {
@@ -256,8 +299,9 @@ pub fn sample_top_processes(limit: usize) -> Vec<TopProcess> {
         return Vec::new();
     }
     let count = (needed as usize / size_of::<u32>()).min(pids.len());
-    let mut entries: Vec<(String, String, u64)> = Vec::with_capacity(64);
+    let mut entries: Vec<(String, String, u64, u64)> = Vec::with_capacity(64);
     let mut path_buf = [0u16; 260];
+    let filetime = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     for &pid in &pids[..count] {
         if pid <= 4 {
             continue;
@@ -273,38 +317,47 @@ pub fn sample_top_processes(limit: usize) -> Vec<TopProcess> {
             let mut len = path_buf.len() as u32;
             let got_name =
                 QueryFullProcessImageNameW(h, 0, path_buf.as_mut_ptr(), &mut len) != 0 && len > 0;
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+            let cpu_time =
+                if GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                    filetime(kernel).saturating_add(filetime(user))
+                } else {
+                    0
+                };
             let _ = CloseHandle(h);
             if got_mem && got_name {
                 let full = String::from_utf16_lossy(&path_buf[..len as usize]);
                 let name = process_name_from_path(&full);
                 if !name.is_empty() {
-                    entries.push((name, full, pmc.WorkingSetSize as u64));
+                    entries.push((name, full, pmc.WorkingSetSize as u64, cpu_time));
                 }
             }
         }
     }
     // Aggregate multiple helper processes with the same executable name (e.g. Chrome/Edge/Code),
     // keeping the first resolved full path so the flyout can extract its real icon.
-    let mut merged: std::collections::HashMap<String, (Option<String>, u64)> =
-        std::collections::HashMap::new();
-    for (name, full, bytes) in entries {
-        let entry = merged.entry(name).or_insert((None, 0));
+    let mut merged: HashMap<String, (Option<String>, u64, u64)> = HashMap::new();
+    for (name, full, bytes, cpu_time) in entries {
+        let entry = merged.entry(name).or_insert((None, 0, 0));
         if entry.0.is_none() && !full.is_empty() {
             entry.0 = Some(full);
         }
         entry.1 += bytes;
+        entry.2 = entry.2.saturating_add(cpu_time);
     }
-    let mut list: Vec<TopProcess> = merged
+    merged
         .into_iter()
-        .map(|(name, (exe_path, bytes))| TopProcess {
+        .map(|(name, (exe_path, bytes, cpu_time))| TopProcess {
             name,
             exe_path,
             bytes,
+            cpu_time,
         })
-        .collect();
-    list.sort_by_key(|p| std::cmp::Reverse(p.bytes));
-    list.truncate(limit);
-    list
+        .collect()
 }
 
 // --- GPU Usage & Temperature (PDH + optional NVIDIA NVML) ---
@@ -556,7 +609,7 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
     let date = match settings.date_style {
         ClockDateStyle::Hidden => String::new(),
         ClockDateStyle::ShortDateOnly => info.short_date.clone(),
-        ClockDateStyle::DayAndShortDate => {
+        ClockDateStyle::DayAndShortDate | ClockDateStyle::Unknown => {
             format_short_date_with_weekday(loc::language(), &info.short_date, &info.weekday_short)
         }
         ClockDateStyle::NumericDate => {
@@ -576,7 +629,7 @@ pub fn format_date_parts(year: i32, month: u32, day: u32, format: ClockDateForma
         ClockDateFormat::MmDdYyyy => format!("{month:02}/{day:02}/{year:04}"),
         ClockDateFormat::YyyyMmDd => format!("{year:04}-{month:02}-{day:02}"),
         ClockDateFormat::DdMmYyyyDots => format!("{day:02}.{month:02}.{year:04}"),
-        ClockDateFormat::System => {
+        ClockDateFormat::System | ClockDateFormat::Unknown => {
             let lang = loc::language().to_ascii_lowercase();
             if lang.starts_with("en-us") {
                 format!("{month:02}/{day:02}/{year:04}")

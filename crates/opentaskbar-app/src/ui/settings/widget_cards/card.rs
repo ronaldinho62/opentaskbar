@@ -208,7 +208,8 @@ impl SettingsView {
                     "ClockFormat12Hour"
                 })),
                 match self.settings.clock_date_layout {
-                    ClockDateLayout::Beside => loc::t("ClockDateLayoutBeside"),
+                    ClockDateLayout::Beside | ClockDateLayout::Unknown =>
+                        loc::t("ClockDateLayoutBeside"),
                     ClockDateLayout::DateFirst => loc::t("ClockDateLayoutDateFirst"),
                     ClockDateLayout::Below => loc::t("ClockDateLayoutBelow"),
                 }
@@ -224,7 +225,7 @@ impl SettingsView {
                     return Some(loc::t("WeatherCityHint"));
                 };
                 let unit = match self.settings.weather_unit {
-                    TemperatureUnit::Celsius => "°C",
+                    TemperatureUnit::Celsius | TemperatureUnit::Unknown => "°C",
                     TemperatureUnit::Fahrenheit => "°F",
                 };
                 Some(loc::t_fmt("WeatherCityWithUnit", &[city, unit]))
@@ -308,6 +309,21 @@ impl SettingsView {
                     channel.to_owned()
                 } else {
                     loc::t("SocialStatusConfigure")
+                })
+            }
+            "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
+                let raw = match id {
+                    "social_twitch" => self.settings.social_twitch_handle.as_str(),
+                    "social_kick" => self.settings.social_kick_handle.as_str(),
+                    "social_instagram" => self.settings.social_instagram_handle.as_str(),
+                    "social_x" => self.settings.social_x_handle.as_str(),
+                    _ => "",
+                };
+                let handle = widgets::telemetry::format_social_handle(raw);
+                Some(if handle.is_empty() {
+                    loc::t("SocialStatusConfigure")
+                } else {
+                    handle
                 })
             }
             _ => None,
@@ -479,26 +495,37 @@ impl SettingsView {
             None
         };
 
-        let enable_switch = ios_switch(
+        let enable_switch = self.bool_switch(
             SharedString::from(format!("wsw-{wid}")),
             t,
-            enabled,
-            cx.listener(move |this, _, _, cx| {
-                let next = !this.settings.is_widget_enabled(wid);
-                if next && !widgets::registry::hardware_install_allowed(wid) {
-                    return;
-                }
-                if next && this.settings.focus_mode && wid != "clock" && wid != "focus" {
-                    this.settings.focus_mode = false;
-                }
-                this.settings.set_widget_enabled(wid, next);
-                if wid == "media" {
-                    this.settings.show_media = next;
-                } else if wid == "clipboard" {
-                    this.settings.set_clipboard_history_enabled(next);
-                }
-                this.auto_save(cx);
-            }),
+            BoolSwitchBinding::Custom {
+                checked: enabled,
+                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                    let next = !this.settings.is_widget_enabled(wid);
+                    if next && !widgets::registry::hardware_install_allowed(wid) {
+                        return;
+                    }
+                    if !next {
+                        this.settings.set_widget_enabled(wid, false);
+                        this.auto_save(cx);
+                        return;
+                    }
+                    // AI providers with a local CLI sign-in ask for consent
+                    // first; declining leaves the widget off and asks again on
+                    // the next activation attempt.
+                    this.with_ai_local_consent(wid, cx, move |this, cx| {
+                        if this.settings.focus_mode && wid != "clock" && wid != "focus" {
+                            this.settings.focus_mode = false;
+                        }
+                        this.settings.set_widget_enabled(wid, true);
+                        this.auto_save(cx);
+                        if widget_has_card_drawer(wid) && this.expanded_widget != Some(wid) {
+                            this.toggle_widget_card(wid, cx);
+                        }
+                    });
+                }),
+            },
+            cx,
         );
 
         // Only render a live sample while its settings are open. The widget list stays compact.
@@ -1022,6 +1049,55 @@ mod custom_widget_action_tests {
                 Some(action.error_message().as_str())
             );
         }
+    }
+
+    /// Source-order contract for the AI local-credential consent gate:
+    /// enabling an AI widget from its card switch or its placement dropdown
+    /// must ask for consent before the widget is enabled, and declining
+    /// (the helper's `if accepted` branch) must not enable anything.
+    #[test]
+    fn ai_widget_activation_asks_for_consent_before_enabling() {
+        let card = include_str!("card.rs");
+        let enable_gate = card
+            .find("with_ai_local_consent(wid, cx")
+            .expect("card switch must route activation through the consent gate");
+        let enable = card
+            .find("set_widget_enabled(wid, true)")
+            .expect("card switch must enable the widget after consent");
+        assert!(
+            enable_gate < enable,
+            "consent must be requested before the widget is enabled"
+        );
+        let disable = card
+            .find("set_widget_enabled(wid, false)")
+            .expect("disabling must stay ungated");
+        assert!(
+            disable < enable_gate,
+            "the disable path must not go through the consent dialog"
+        );
+
+        let drawer = include_str!("drawer.rs");
+        let placement_gate = drawer
+            .find("with_ai_local_consent(wid, cx")
+            .expect("placement dropdown must route activation through the consent gate");
+        assert!(
+            drawer[placement_gate..].contains("apply_widget_island_placement("),
+            "the placement must be applied only inside the consent-approved callback"
+        );
+
+        let helpers = include_str!("../model/helpers.rs");
+        let accepted = helpers
+            .find("if accepted {")
+            .expect("the consent helper must branch on the dialog answer");
+        let record = helpers[accepted..]
+            .find("record_ai_local_consent(&mut this.settings, wid)")
+            .map(|offset| accepted + offset)
+            .expect("accepting must record the consent");
+        let then = helpers[accepted..]
+            .find("then(this, cx);")
+            .map(|offset| accepted + offset)
+            .expect("the gated action must run after acceptance");
+        assert!(record < then, "consent is recorded before the action runs");
     }
 
     #[test]

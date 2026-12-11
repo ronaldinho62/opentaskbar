@@ -86,6 +86,174 @@ pub fn ai_provider_meta(id: &str) -> Option<&'static AiProviderMeta> {
     AI_PROVIDERS.iter().find(|p| p.id.eq_ignore_ascii_case(id))
 }
 
+/// Providers that read an existing local CLI/OAuth sign-in — local credential
+/// files, the GitHub CLI (`gh auth token` / hosts file), Cursor session
+/// storage, or the related environment variables — instead of only a key
+/// saved inside OpenTaskbar. Reading those local credentials requires the
+/// user's explicit consent (see [`ai_local_consent_granted`]); a manually
+/// pasted DPAPI key never does. API-key-only providers (DeepSeek, Kimi,
+/// Ollama, OpenRouter) read no local credential files and are not listed.
+pub const AI_LOCAL_CREDENTIAL_PROVIDERS: &[&str] = &[
+    "aiusage_claude",
+    "aiusage_codex",
+    "aiusage_opencode",
+    "aiusage_copilot",
+    "aiusage_cursor",
+];
+
+/// Settings `extra` key holding the per-provider local-credential consent
+/// record, e.g. `{"aiusage_claude": true}`.
+pub const AI_LOCAL_CONSENT_SETTING: &str = "AiLocalCredentialConsent";
+
+/// True when `provider_id` reads a local CLI/OAuth sign-in and therefore
+/// needs the user's consent recorded before any local source is touched.
+pub fn ai_requires_local_consent(provider_id: &str) -> bool {
+    canonical_ai_provider_id(provider_id)
+        .is_some_and(|canonical| AI_LOCAL_CREDENTIAL_PROVIDERS.contains(&canonical))
+}
+
+fn consent_value_grants(value: Option<&serde_json::Value>, canonical: &str) -> bool {
+    value
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|map| {
+            map.iter().any(|(key, granted)| {
+                canonical_ai_provider_id(key) == Some(canonical)
+                    && (granted.as_bool() == Some(true)
+                        || granted
+                            .as_str()
+                            .is_some_and(|text| text.eq_ignore_ascii_case("true")))
+            })
+        })
+}
+
+/// Whether reading `provider_id`'s local CLI sign-in is allowed by the
+/// consent recorded in `settings`. Providers without a local credential
+/// source never need consent and always return `true`; unknown providers
+/// return `false`.
+pub fn ai_local_consent_granted(settings: &DockSettings, provider_id: &str) -> bool {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return false;
+    };
+    if !AI_LOCAL_CREDENTIAL_PROVIDERS.contains(&canonical) {
+        return true;
+    }
+    consent_value_grants(settings.extra.get(AI_LOCAL_CONSENT_SETTING), canonical)
+}
+
+/// Records the user's consent to read `provider_id`'s local CLI sign-in in
+/// `settings`. Returns `false` for unknown providers (nothing recorded).
+pub fn record_ai_local_consent(settings: &mut DockSettings, provider_id: &str) -> bool {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return false;
+    };
+    let mut map = settings
+        .extra
+        .get(AI_LOCAL_CONSENT_SETTING)
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    map.insert(canonical.to_owned(), serde_json::Value::Bool(true));
+    settings.extra.insert(
+        AI_LOCAL_CONSENT_SETTING.to_owned(),
+        serde_json::Value::Object(map),
+    );
+    true
+}
+
+/// Technical (unlocalized) description of the local sources the consent
+/// dialog tells the user will be read for `provider_id`; empty when the
+/// provider has no local credential source.
+pub fn ai_local_credential_source_hint(provider_id: &str) -> &'static str {
+    match canonical_ai_provider_id(provider_id) {
+        Some("aiusage_claude") => {
+            "~/.claude/.credentials.json and the ANTHROPIC_API_KEY environment variable"
+        }
+        Some("aiusage_codex") => "~/.codex/auth.json and the CODEX_API_KEY environment variable",
+        Some("aiusage_opencode") => {
+            "~/.opencode/auth.json and the OPENCODE_GO_API_KEY / OPENCODE_API_KEY environment variables"
+        }
+        Some("aiusage_copilot") => {
+            "the GitHub Copilot app data, the GitHub CLI hosts file and `gh auth token`, and the GITHUB_TOKEN / GH_TOKEN environment variables"
+        }
+        Some("aiusage_cursor") => {
+            "the Cursor session storage on this device and the CURSOR_API_KEY environment variable"
+        }
+        _ => "",
+    }
+}
+
+/// (settings file mtime, settings file length, consented canonical provider ids).
+type PersistedConsentSnapshot = (SystemTime, u64, std::collections::HashSet<String>);
+
+fn persisted_ai_local_consent_cache() -> &'static Mutex<Option<PersistedConsentSnapshot>> {
+    static CACHE: OnceLock<Mutex<Option<PersistedConsentSnapshot>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Canonical provider ids with consent recorded in the persisted settings
+/// file. The runtime token readers have no settings handle (the dock's
+/// pollers call them from worker threads), so they consult this snapshot;
+/// it refreshes whenever the settings file's mtime/size changes, which is
+/// exactly when a consent accepted in Settings has been saved. The file is
+/// parsed minimally (no full settings load, no side effects) and oversized
+/// files are treated as "no consent recorded".
+fn persisted_ai_local_consent_providers() -> std::collections::HashSet<String> {
+    let path = opentaskbar_core::paths::settings_path();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return std::collections::HashSet::new();
+    };
+    if meta.len() > 4 * 1024 * 1024 {
+        return std::collections::HashSet::new();
+    }
+    let stamp = (meta.modified().unwrap_or(UNIX_EPOCH), meta.len());
+    {
+        let guard = persisted_ai_local_consent_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, len, providers)) = guard.as_ref()
+            && (*at, *len) == stamp
+        {
+            return providers.clone();
+        }
+    }
+    let providers: std::collections::HashSet<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|root| root.get(AI_LOCAL_CONSENT_SETTING).cloned())
+        .and_then(|value| value.as_object().cloned())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, granted)| {
+                    let granted = granted.as_bool() == Some(true)
+                        || granted
+                            .as_str()
+                            .is_some_and(|text| text.eq_ignore_ascii_case("true"));
+                    granted
+                        .then(|| canonical_ai_provider_id(key))
+                        .flatten()
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Ok(mut guard) = persisted_ai_local_consent_cache().lock() {
+        *guard = Some((stamp.0, stamp.1, providers.clone()));
+    }
+    providers
+}
+
+fn persisted_ai_local_consent(provider_id: &str) -> bool {
+    canonical_ai_provider_id(provider_id)
+        .is_some_and(|canonical| persisted_ai_local_consent_providers().contains(canonical))
+}
+
+/// Whether local (non-DPAPI) credential sources may be read for
+/// `provider_id` right now: always for providers without a local credential
+/// source, otherwise only with persisted consent.
+fn ai_local_reading_allowed(provider_id: &str) -> bool {
+    !ai_requires_local_consent(provider_id) || persisted_ai_local_consent(provider_id)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AiWindowData {
     pub label: String,
@@ -330,6 +498,11 @@ pub struct AiUsageSnapshot {
     pub data_at: Option<Instant>,
     pub loading: bool,
     pub has_cred: bool,
+    /// Stable fingerprint of the credential this snapshot was fetched with
+    /// (empty for providers without a token). Stale readings are only merged
+    /// forward when the credential identity is unchanged, so rotating an
+    /// account never displays the previous account's usage.
+    pub credential_id: String,
 }
 
 impl AiUsageSnapshot {
@@ -341,6 +514,27 @@ impl AiUsageSnapshot {
 /// How long the last successful readings stay on screen while later fetches fail (rate limit,
 /// network), so one rejected request does not blank the chip.
 const AI_STALE_READINGS_TTL: Duration = Duration::from_mins(30);
+
+/// Current stable fingerprint of the credential stored for `provider_id`, or
+/// empty when the provider has no readable credential. Full-detail completion
+/// handlers compare a fetched payload's `credential_id` against this so a
+/// rotation mid-flight drops the old account's result. Call from a worker
+/// thread: resolving some providers reads local CLI session files.
+pub fn ai_provider_credential_id(provider_id: &str) -> String {
+    read_provider_token(provider_id)
+        .map_or_else(String::new, |(token, _)| credential_fingerprint(&token))
+}
+
+/// Stable non-secret fingerprint of a credential (FNV-1a over the token bytes),
+/// used only for equality comparisons between snapshots of one provider.
+fn credential_fingerprint(token: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in token.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a:{hash:016x}")
+}
 
 /// Result of a fetch that may have failed: a fetch without readings keeps the previous recent
 /// readings, minus windows that have reset since (their usage is no longer current).
@@ -355,6 +549,7 @@ pub(crate) fn merge_ai_snapshot(
     }
     let Some(previous) = previous.filter(|previous| {
         next.has_cred
+            && previous.credential_id == next.credential_id
             && previous
                 .data_at
                 .is_some_and(|at| at.elapsed() < AI_STALE_READINGS_TTL)
@@ -706,11 +901,11 @@ pub fn json_has_non_empty_str(val: &serde_json::Value, keys: &[&str]) -> bool {
     })
 }
 
-pub fn claude_cli_file_has_token(home: Option<&PathBuf>) -> bool {
+pub fn claude_cli_file_has_token(home: Option<&Path>) -> bool {
     home.is_some_and(|path| read_active_claude_token(path, unix_now_ms()).is_some())
 }
 
-pub fn codex_cli_file_has_token(home: Option<&PathBuf>) -> bool {
+pub fn codex_cli_file_has_token(home: Option<&Path>) -> bool {
     let paths = [
         home.map(|h| h.join(".codex").join("auth.json")),
         home.map(|h| {
@@ -732,7 +927,7 @@ pub fn codex_cli_file_has_token(home: Option<&PathBuf>) -> bool {
     })
 }
 
-pub fn opencode_cli_file_token(home: Option<&PathBuf>, local: Option<&PathBuf>) -> Option<String> {
+pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
     let paths = [
         home.map(|h| h.join(".opencode").join("auth.json")),
         home.map(|h| {
@@ -755,7 +950,7 @@ pub fn opencode_cli_file_token(home: Option<&PathBuf>, local: Option<&PathBuf>) 
     })
 }
 
-pub fn copilot_cli_file_token(home: Option<&PathBuf>, local: Option<&PathBuf>) -> Option<String> {
+pub fn copilot_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
     let paths = [
         home.map(|h| h.join(".config").join("github-copilot").join("apps.json")),
         local.map(|l| l.join("github-copilot").join("apps.json")),
@@ -788,7 +983,13 @@ pub fn gh_hosts_has_auth(home: Option<&PathBuf>, appdata: Option<&PathBuf>) -> b
 }
 
 /// Fast, non-blocking probe of credential sources and CLI availability for `provider_id`.
+/// Local CLI/env/`gh` sources are only probed when the user has consented to
+/// reading them; the DPAPI key path is always probed.
 pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
+    ai_auth_probe_inner(provider_id, ai_local_reading_allowed(provider_id))
+}
+
+fn ai_auth_probe_inner(provider_id: &str, local_allowed: bool) -> AiAuthProbe {
     let Some(canonical) = canonical_ai_provider_id(provider_id) else {
         return AiAuthProbe {
             source: AiAuthSource::None,
@@ -807,9 +1008,9 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
 
     match canonical {
         "aiusage_claude" => {
-            let env_override = env_token(&["ANTHROPIC_API_KEY"]).is_some();
+            let env_override = local_allowed && env_token(&["ANTHROPIC_API_KEY"]).is_some();
             let cli_installed = find_executable_on_path("claude").is_some();
-            let cli_file = claude_cli_file_has_token(home.as_ref());
+            let cli_file = local_allowed && claude_cli_file_has_token(home.as_deref());
             let source = if env_override {
                 AiAuthSource::Env
             } else if cli_file {
@@ -829,9 +1030,9 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
             }
         }
         "aiusage_codex" => {
-            let env_override = env_token(&["CODEX_API_KEY"]).is_some();
+            let env_override = local_allowed && env_token(&["CODEX_API_KEY"]).is_some();
             let cli_installed = find_executable_on_path("codex").is_some();
-            let cli_file = codex_cli_file_has_token(home.as_ref());
+            let cli_file = local_allowed && codex_cli_file_has_token(home.as_deref());
             let source = if env_override {
                 AiAuthSource::Env
             } else if cli_file {
@@ -851,14 +1052,16 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
             }
         }
         "aiusage_opencode" => {
-            let env_override = env_token(&[
-                "OPENCODE_GO_API_KEY",
-                "OPENCODE_API_KEY",
-                "OPENCODE_ZEN_API_KEY",
-            ])
-            .is_some();
+            let env_override = local_allowed
+                && env_token(&[
+                    "OPENCODE_GO_API_KEY",
+                    "OPENCODE_API_KEY",
+                    "OPENCODE_ZEN_API_KEY",
+                ])
+                .is_some();
             let cli_installed = find_executable_on_path("opencode").is_some();
-            let cli_file = opencode_cli_file_token(home.as_ref(), local.as_ref()).is_some();
+            let cli_file = local_allowed
+                && opencode_cli_file_token(home.as_deref(), local.as_deref()).is_some();
             let source = if env_override {
                 AiAuthSource::Env
             } else if has_dpapi {
@@ -878,10 +1081,13 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
             }
         }
         "aiusage_copilot" => {
-            let env_override = env_token(&["GITHUB_TOKEN", "GH_TOKEN"]).is_some();
+            let env_override = local_allowed && env_token(&["GITHUB_TOKEN", "GH_TOKEN"]).is_some();
             let cli_installed = find_executable_on_path("gh").is_some();
-            let cli_file = copilot_cli_file_token(home.as_ref(), local.as_ref()).is_some();
-            let gh_keyring = cli_installed && gh_hosts_has_auth(home.as_ref(), appdata.as_ref());
+            let cli_file = local_allowed
+                && copilot_cli_file_token(home.as_deref(), local.as_deref()).is_some();
+            let gh_keyring = local_allowed
+                && cli_installed
+                && gh_hosts_has_auth(home.as_ref(), appdata.as_ref());
             let source = if env_override {
                 AiAuthSource::Env
             } else if cli_file {
@@ -940,8 +1146,8 @@ pub fn ai_auth_probe(provider_id: &str) -> AiAuthProbe {
             }
         }
         "aiusage_cursor" => {
-            let env_override = env_token(&["CURSOR_API_KEY"]).is_some();
-            let pkce = opentaskbar_platform::cursor_auth::has_session();
+            let env_override = local_allowed && env_token(&["CURSOR_API_KEY"]).is_some();
+            let pkce = local_allowed && opentaskbar_platform::cursor_auth::has_session();
             let source = if env_override {
                 AiAuthSource::Env
             } else if pkce {
@@ -1075,7 +1281,7 @@ fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
     }
     let chars = (len as usize / 2).min(buf.len());
     let text = String::from_utf16_lossy(&buf[..chars]);
-    let text = text.trim_end_matches(' ').trim();
+    let text = text.trim_end_matches('\u{0}').trim();
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
@@ -1557,10 +1763,30 @@ pub fn renew_claude_session() -> bool {
     read_claude_token_in(&dir, unix_now_ms()).is_some()
 }
 
+/// Reads a provider token. For providers in [`AI_LOCAL_CREDENTIAL_PROVIDERS`]
+/// the local CLI file / environment / `gh` sources are only read when the
+/// user has consented (see [`ai_local_consent_granted`]); without consent
+/// those sources are not touched at all (not even probed for existence) and
+/// only the DPAPI key saved in OpenTaskbar itself is used. The DPAPI path
+/// works regardless of consent for every provider.
 pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)> {
     let canonical = canonical_ai_provider_id(provider_id)?;
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    read_provider_token_inner(
+        canonical,
+        home.as_deref(),
+        local.as_deref(),
+        ai_local_reading_allowed(canonical),
+    )
+}
+
+fn read_provider_token_inner(
+    canonical: &str,
+    home: Option<&Path>,
+    local: Option<&Path>,
+    local_allowed: bool,
+) -> Option<(String, Option<String>)> {
     match canonical {
         "aiusage_deepseek" => env_token(&["DEEPSEEK_API_KEY"])
             .or_else(|| read_dpapi_secret("api-key:deepseek"))
@@ -1574,75 +1800,109 @@ pub fn read_provider_token(provider_id: &str) -> Option<(String, Option<String>)
         "aiusage_openrouter" => env_token(&["OPENROUTER_API_KEY"])
             .or_else(|| read_dpapi_secret("api-key:openrouter"))
             .map(|t| (t, None)),
-        "aiusage_opencode" => env_token(&[
-            "OPENCODE_GO_API_KEY",
-            "OPENCODE_API_KEY",
-            "OPENCODE_ZEN_API_KEY",
-        ])
-        .or_else(|| read_dpapi_secret("api-key:opencode"))
-        .or_else(|| opencode_cli_file_token(home.as_ref(), local.as_ref()))
-        .map(|t| (t, None)),
-        "aiusage_claude" if claude_account_pick().is_some() => {
-            read_claude_token_in(&claude_account_pick()?, unix_now_ms())
-        }
-        "aiusage_claude" => env_token(&["ANTHROPIC_API_KEY"])
-            .map(|key| (key, None))
-            .or_else(|| read_active_claude_token(home.as_deref()?, unix_now_ms()))
-            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
-        "aiusage_codex" => {
-            if let Some(key) = env_token(&["CODEX_API_KEY"]) {
+        "aiusage_opencode" => {
+            if local_allowed
+                && let Some(key) = env_token(&[
+                    "OPENCODE_GO_API_KEY",
+                    "OPENCODE_API_KEY",
+                    "OPENCODE_ZEN_API_KEY",
+                ])
+            {
                 return Some((key, None));
             }
-            let paths = [
-                home.as_ref().map(|h| h.join(".codex").join("auth.json")),
-                home.as_ref().map(|h| {
-                    h.join(".local")
-                        .join("share")
-                        .join("codex")
-                        .join("auth.json")
-                }),
-            ];
-            for path in paths.into_iter().flatten() {
-                let Ok(raw) = std::fs::read_to_string(path) else {
-                    continue;
-                };
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                    continue;
-                };
-                let tokens = v.get("tokens").unwrap_or(&v);
-                let Some(tok) = tokens
-                    .get("access_token")
-                    .or_else(|| tokens.get("api_key"))
-                    .and_then(|t| t.as_str())
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                else {
-                    continue;
-                };
-                let acct = tokens
-                    .get("account_id")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned);
-                return Some((tok.to_owned(), acct));
+            if let Some(key) = read_dpapi_secret("api-key:opencode") {
+                return Some((key, None));
+            }
+            if local_allowed {
+                opencode_cli_file_token(home, local).map(|t| (t, None))
+            } else {
+                None
+            }
+        }
+        // Fork: an account the user scrolled to on the chip reads that folder's sign-in.
+        "aiusage_claude" if local_allowed && claude_account_pick().is_some() => {
+            read_claude_token_in(&claude_account_pick()?, unix_now_ms())
+        }
+        "aiusage_claude" => {
+            if local_allowed {
+                if let Some(key) = env_token(&["ANTHROPIC_API_KEY"]) {
+                    return Some((key, None));
+                }
+                if let Some(home) = home
+                    && let Some(token) = read_active_claude_token(home, unix_now_ms())
+                {
+                    return Some(token);
+                }
+            }
+            read_dpapi_secret("api-key:claude").map(|key| (key, None))
+        }
+        "aiusage_codex" => {
+            if local_allowed {
+                if let Some(key) = env_token(&["CODEX_API_KEY"]) {
+                    return Some((key, None));
+                }
+                let paths = [
+                    home.map(|h| h.join(".codex").join("auth.json")),
+                    home.map(|h| {
+                        h.join(".local")
+                            .join("share")
+                            .join("codex")
+                            .join("auth.json")
+                    }),
+                ];
+                for path in paths.into_iter().flatten() {
+                    let Ok(raw) = std::fs::read_to_string(path) else {
+                        continue;
+                    };
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                        continue;
+                    };
+                    let tokens = v.get("tokens").unwrap_or(&v);
+                    let Some(tok) = tokens
+                        .get("access_token")
+                        .or_else(|| tokens.get("api_key"))
+                        .and_then(|t| t.as_str())
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                    else {
+                        continue;
+                    };
+                    let acct = tokens
+                        .get("account_id")
+                        .and_then(|s| s.as_str())
+                        .map(str::to_owned);
+                    return Some((tok.to_owned(), acct));
+                }
             }
             read_dpapi_secret("api-key:codex").map(|t| (t, None))
         }
         "aiusage_copilot" => {
-            if let Some(key) = env_token(&["GITHUB_TOKEN", "GH_TOKEN"]) {
-                return Some((key, None));
-            }
-            if let Some(tok) = copilot_cli_file_token(home.as_ref(), local.as_ref()) {
-                return Some((tok, None));
+            if local_allowed {
+                if let Some(key) = env_token(&["GITHUB_TOKEN", "GH_TOKEN"]) {
+                    return Some((key, None));
+                }
+                if let Some(tok) = copilot_cli_file_token(home, local) {
+                    return Some((tok, None));
+                }
             }
             if let Some(tok) = read_dpapi_secret("api-key:copilot") {
                 return Some((tok, None));
             }
-            gh_cli_token().map(|tok| (tok, None))
+            if local_allowed {
+                gh_cli_token().map(|tok| (tok, None))
+            } else {
+                None
+            }
         }
-        "aiusage_cursor" => env_token(&["CURSOR_API_KEY"])
-            .or_else(opentaskbar_platform::cursor_auth::token)
-            .or_else(|| read_dpapi_secret("api-key:cursor"))
-            .map(|tok| (tok, None)),
+        "aiusage_cursor" => {
+            if local_allowed && let Some(key) = env_token(&["CURSOR_API_KEY"]) {
+                return Some((key, None));
+            }
+            if local_allowed && let Some(tok) = opentaskbar_platform::cursor_auth::token() {
+                return Some((tok, None));
+            }
+            read_dpapi_secret("api-key:cursor").map(|tok| (tok, None))
+        }
         _ => None,
     }
 }
@@ -1837,15 +2097,32 @@ fn cursor_identity() -> AiAccountIdentity {
 /// contain a reliable account label. No network request is made and nothing is stored
 /// outside the provider's own local files.
 pub fn ai_account_identity(provider_id: &str) -> AiAccountIdentity {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    ai_account_identity_inner(
+        provider_id,
+        home.as_deref(),
+        local.as_deref(),
+        ai_local_reading_allowed(provider_id),
+    )
+}
+
+fn ai_account_identity_inner(
+    provider_id: &str,
+    home: Option<&Path>,
+    local: Option<&Path>,
+    local_allowed: bool,
+) -> AiAccountIdentity {
     let Some(canonical) = canonical_ai_provider_id(provider_id) else {
         return AiAccountIdentity::default();
     };
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if !local_allowed {
+        return AiAccountIdentity::default();
+    }
     match canonical {
-        "aiusage_claude" => claude_identity(home.as_deref()),
-        "aiusage_codex" => codex_identity(home.as_deref()),
-        "aiusage_copilot" => copilot_identity(home.as_deref(), local.as_deref()),
+        "aiusage_claude" => claude_identity(home),
+        "aiusage_codex" => codex_identity(home),
+        "aiusage_copilot" => copilot_identity(home, local),
         "aiusage_cursor" => cursor_identity(),
         _ => AiAccountIdentity::default(),
     }
@@ -1940,6 +2217,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             plan: detail.plan,
             credit_ratio: detail.credit_ratio,
             windows: detail.windows,
+            credential_id: detail.credential_id.clone(),
             last_fetch: Some(Instant::now()),
             ..Default::default()
         };
@@ -1960,6 +2238,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
     let auth_hdr = format!("Bearer {token}");
     let mut snap = AiUsageSnapshot {
         has_cred: true,
+        credential_id: credential_fingerprint(&token),
         last_fetch: Some(Instant::now()),
         ..Default::default()
     };
@@ -2210,19 +2489,20 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
 ) where
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
 {
-    let should = if let Ok(mut g) = cache.lock() {
+    let should = {
+        let mut g = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = g.providers.entry(provider_id.to_owned()).or_default();
         let stale = entry
             .last_fetch
             .is_none_or(|t| t.elapsed().as_secs() >= 300);
-        if !entry.loading && (force || stale) {
+        let take = !entry.loading && (force || stale);
+        if take {
             entry.loading = true;
-            true
-        } else {
-            false
         }
-    } else {
-        false
+        drop(g);
+        take
     };
     if !should {
         return;
@@ -2252,15 +2532,18 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         }),
     )
     .is_ok();
-    if !spawned
-        && let Ok(mut g) = cache.lock()
-        && let Some(entry) = g.providers.get_mut(provider_id)
-    {
-        // Clear `loading` so future refreshes are not permanently wedged, and stamp
-        // `last_fetch` so 1 Hz polling respects the 300 s cooldown while `force = true`
-        // can still retry immediately.
-        entry.loading = false;
-        entry.last_fetch = Some(Instant::now());
+    if !spawned {
+        let mut g = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = g.providers.get_mut(provider_id) {
+            // Clear `loading` so future refreshes are not permanently wedged, and stamp
+            // `last_fetch` so 1 Hz polling respects the 300 s cooldown while `force = true`
+            // can still retry immediately.
+            entry.loading = false;
+            entry.last_fetch = Some(Instant::now());
+        }
+        drop(g);
     }
 }
 
@@ -2372,6 +2655,8 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
             out.error = Some("sign_in".to_owned());
             return out;
         };
+        out.credential_id
+            .clone_from(&credential_fingerprint(&token));
         let auth = format!("Bearer {token}");
         let headers = [
             ("Authorization", auth.as_str()),
@@ -2423,11 +2708,13 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
         } else {
             body
         };
-        return parse_full_detail(&merged, "aiusage_cursor").unwrap_or(AiFullDetail {
+        let mut detail = parse_full_detail(&merged, "aiusage_cursor").unwrap_or(AiFullDetail {
             provider_id: id.to_owned(),
             error: Some("load".to_owned()),
-            ..out
+            ..out.clone()
         });
+        detail.credential_id.clone_from(&out.credential_id);
+        return detail;
     }
 
     let (host, path, extra_headers): (&str, &str, Vec<(&str, String)>) = match provider.as_str() {
@@ -2456,6 +2743,8 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
         out.error = Some("sign_in".to_owned());
         return out;
     };
+    out.credential_id
+        .clone_from(&credential_fingerprint(&token));
     let auth = format!("Bearer {token}");
     let account = account.filter(|a| !a.is_empty());
     let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
@@ -2491,8 +2780,9 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
     let mut detail = parse_full_detail(&body, &provider).unwrap_or(AiFullDetail {
         provider_id: id.to_owned(),
         error: Some("load".to_owned()),
-        ..out
+        ..out.clone()
     });
+    detail.credential_id.clone_from(&out.credential_id);
     if include_usage
         && host == "ollama.com"
         && detail.error.is_none()

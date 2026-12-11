@@ -10,7 +10,7 @@
 use crate::ui::settings::*;
 
 impl SettingsView {
-    pub(crate) fn render_shortcuts(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn shortcuts_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
         let warn_fg = t.warning_fg;
         let warn_bg = t.warning_soft;
         let warn_bd = (t.warning & 0xFFFF_FF00) | 0x66;
@@ -256,47 +256,53 @@ impl SettingsView {
                 .into_any_element(),
             wrap_hotkey_row(
                 HotkeySlot::Launcher,
-                self.target_row(
-                    "LauncherHotkey",
+                self.setting_row(
+                    Some("LauncherHotkey"),
                     t,
                     Some("\u{E721}"),
                     loc::t("LauncherHotkey"),
+                    None,
                     hotkey_control(
                         HotkeySlot::Launcher,
                         "btn-hotkey-launcher",
                         "btn-hotkey-launcher-clear",
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ),
             wrap_hotkey_row(
                 HotkeySlot::Dock,
-                self.target_row(
-                    "DockHotkey",
+                self.setting_row(
+                    Some("DockHotkey"),
                     t,
                     Some("\u{E765}"),
                     loc::t("DockHotkey"),
+                    None,
                     hotkey_control(
                         HotkeySlot::Dock,
                         "btn-hotkey-dock",
                         "btn-hotkey-dock-clear",
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ),
             wrap_hotkey_row(
                 HotkeySlot::IslandToggle,
-                self.target_row(
-                    "HotkeyIslandToggle",
+                self.setting_row(
+                    Some("HotkeyIslandToggle"),
                     t,
                     Some("\u{E8A1}"),
                     loc::t("HotkeyIslandToggle"),
+                    None,
                     hotkey_control(
                         HotkeySlot::IslandToggle,
                         "btn-hotkey-island-toggle",
                         "btn-hotkey-island-toggle-clear",
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ),
         ];
@@ -349,7 +355,7 @@ impl SettingsView {
             );
         }
 
-        vec![section_card(t, loc::t("SectionHotkeys"), hotkey_rows).into_any_element()]
+        section_card(t, loc::t("SectionHotkeys"), hotkey_rows).into_any_element()
     }
 
     pub(crate) fn render_preferences(
@@ -381,49 +387,19 @@ impl SettingsView {
             })
             .collect();
 
-        let mut out = vec![
-            section_card(
-                t,
-                loc::t("Language"),
-                vec![self.target_row_desc(
-                    "Language",
-                    t,
-                    Some("\u{E774}"),
-                    loc::t("Language"),
-                    loc::t("LanguageDescription"),
-                    self.make_dropdown("prefs-language", t, lang_opts, cx),
-                )],
-            )
-            .into_any_element(),
-            section_card(
-                t,
-                loc::t("ReplaceWindowsTaskbar"),
-                vec![self.target_row_desc(
-                    "ReplaceWindowsTaskbar",
-                    t,
-                    Some("\u{E8FB}"),
-                    loc::t("ReplaceWindowsTaskbar"),
-                    loc::t("SettingDescReplaceWindowsTaskbar"),
-                    self.bool_switch(
-                        "sw-replace-windows-taskbar",
-                        t,
-                        self.settings.replace_windows_taskbar,
-                        |s| &mut s.replace_windows_taskbar,
-                        cx,
-                    ),
-                )],
-            )
-            .into_any_element(),
+        let out = vec![
+            self.shortcuts_card(t, cx),
             if opentaskbar_platform::app_identity::is_packaged() {
                 section_card(
                     t,
                     loc::t("CheckForUpdates"),
                     vec![
-                        self.target_row(
-                            "StoreUpdates",
+                        self.setting_row(
+                            Some("StoreUpdates"),
                             t,
                             Some("\u{E895}"),
                             loc::t("StoreUpdates"),
+                            None,
                             button(
                                 "btn-store-updates",
                                 t,
@@ -431,6 +407,7 @@ impl SettingsView {
                                 ButtonVariant::Secondary,
                                 cx.listener(|this, _, window, cx| this.check_updates(window, cx)),
                             ),
+                            SettingRowLayout::Inline,
                         )
                         .into_any_element(),
                     ],
@@ -440,32 +417,39 @@ impl SettingsView {
                     t,
                     loc::t("CheckForUpdates"),
                     vec![
-                        self.target_row(
-                            "CheckUpdatesSetting",
+                        self.setting_row(
+                            Some("CheckUpdatesSetting"),
                             t,
                             Some("\u{E895}"),
                             loc::t("CheckUpdatesSetting"),
+                            None,
                             self.bool_switch(
                                 "sw-check-updates",
                                 t,
-                                self.settings.check_updates,
-                                |s| &mut s.check_updates,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.check_updates,
+                                    field: |s| &mut s.check_updates,
+                                },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
-                        self.target_row_desc(
-                            "AutoUpdateSetting",
+                        self.setting_row(
+                            Some("AutoUpdateSetting"),
                             t,
                             Some("\u{E896}"),
                             loc::t("AutoUpdateSetting"),
-                            loc::t("AutoUpdateSettingDescription"),
+                            Some(loc::t("AutoUpdateSettingDescription").into()),
                             self.bool_switch(
                                 "sw-auto-update",
                                 t,
-                                self.settings.auto_update,
-                                |s| &mut s.auto_update,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.auto_update,
+                                    field: |s| &mut s.auto_update,
+                                },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         {
                             let mut controls = div()
@@ -514,29 +498,60 @@ impl SettingsView {
             section_card(t, loc::t("SectionSystem"), {
                 #[cfg_attr(feature = "store", allow(unused_mut))]
                 let mut rows: Vec<AnyElement> = vec![
-                    self.target_row(
-                        "Startup",
+                    self.setting_row(
+                        Some("Language"),
+                        t,
+                        Some("\u{E774}"),
+                        loc::t("Language"),
+                        Some(loc::t("LanguageDescription").into()),
+                        self.make_dropdown("prefs-language", t, lang_opts, cx),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("ReplaceWindowsTaskbar"),
+                        t,
+                        Some("\u{E8FB}"),
+                        loc::t("ReplaceWindowsTaskbar"),
+                        Some(loc::t("SettingDescReplaceWindowsTaskbar").into()),
+                        self.bool_switch(
+                            "sw-replace-windows-taskbar",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.replace_windows_taskbar,
+                                field: |s| &mut s.replace_windows_taskbar,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("Startup"),
                         t,
                         Some("\u{E7E8}"),
                         loc::t("Startup"),
-                        ios_switch(
+                        None,
+                        self.bool_switch(
                             "sw-startup",
                             t,
-                            self.startup_enabled,
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.startup_enabled;
-                                // set_enabled writes either the portable Run key (honouring
-                                // StartupApproved) or the MSIX StartupTask. sync_all only repairs
-                                // an existing registration and must stay on the startup path.
-                                let write_error = startup_registration::set_enabled(next);
-                                let observed = startup_registration::read();
-                                let (enabled, error) =
-                                    resolve_startup_toggle(next, write_error, observed);
-                                this.startup_enabled = enabled;
-                                this.startup_status = error.map(loc::t).unwrap_or_default();
-                                cx.notify();
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.startup_enabled,
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.startup_enabled;
+                                    // set_enabled writes either the portable Run key (honouring
+                                    // StartupApproved) or the MSIX StartupTask. sync_all only repairs
+                                    // an existing registration and must stay on the startup path.
+                                    let write_error = startup_registration::set_enabled(next);
+                                    let observed = startup_registration::read();
+                                    let (enabled, error) =
+                                        resolve_startup_toggle(next, write_error, observed);
+                                    this.startup_enabled = enabled;
+                                    this.startup_status = error.map(loc::t).unwrap_or_default();
+                                    cx.notify();
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                     div()
@@ -545,65 +560,62 @@ impl SettingsView {
                         .text_color(rgba(t.text_secondary))
                         .child(self.startup_status.clone())
                         .into_any_element(),
-                    self.target_row_desc(
-                        "CommandPaletteCompat",
+                    self.setting_row(
+                        Some("CommandPaletteCompat"),
                         t,
                         Some("\u{E756}"),
                         loc::t("CommandPaletteCompat"),
-                        loc::t("SettingDescCommandPaletteCompat"),
+                        Some(loc::t("SettingDescCommandPaletteCompat").into()),
                         self.bool_switch(
                             "sw-command-palette-compat",
                             t,
-                            self.settings.command_palette_compat_enabled,
-                            |s| &mut s.command_palette_compat_enabled,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.command_palette_compat_enabled,
+                                field: |s| &mut s.command_palette_compat_enabled,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
                 ];
                 if crate::platform::uri_protocol::is_supported()
                     || opentaskbar_platform::app_identity::is_packaged()
                 {
-                    rows.push(self.target_row_desc(
-                        "UriProtocolRegistration",
+                    rows.push(self.setting_row(
+                        Some("UriProtocolRegistration"),
                         t,
                         Some("\u{E71B}"),
                         loc::t("UriProtocolRegistration"),
-                        loc::t("SettingDescUriProtocolRegistration"),
-                        ios_switch(
+                        Some(loc::t("SettingDescUriProtocolRegistration").into()),
+                        self.bool_switch(
                             "sw-uri-protocol",
                             t,
-                            self.uri_protocol_registered,
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.uri_protocol_registered;
-                                // One user-visible enablement switch in every
-                                // channel. The shared `UriProtocolEnabled`
-                                // preference gates honouring opentaskbar://
-                                // activations everywhere (including packaged
-                                // installs, whose manifest registration cannot
-                                // be withdrawn at runtime). Unpackaged builds
-                                // additionally register/unregister the HKCU
-                                // handler, exactly as before.
-                                this.settings.set_uri_protocol_enabled(next);
-                                let result = if opentaskbar_platform::app_identity::is_packaged() {
-                                    Ok(())
-                                } else if next {
-                                    crate::platform::uri_protocol::register()
-                                } else {
-                                    crate::platform::uri_protocol::unregister()
-                                };
-                                this.uri_protocol_registered =
-                                    crate::platform::uri_protocol::is_registered();
-                                this.uri_protocol_status = match result {
-                                    Ok(()) => loc::t(if next {
-                                        "UriProtocolRegistered"
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.uri_protocol_enabled(),
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    // One pending preference in every channel, like
+                                    // every other setting: the switch reflects the
+                                    // in-memory `UriProtocolEnabled` value, Cancel
+                                    // reverts it, and Save persists it. The HKCU
+                                    // registration (unpackaged) is synced to the
+                                    // saved value in `finish_save`; packaged builds
+                                    // are gated by the preference itself because the
+                                    // manifest registration cannot be withdrawn.
+                                    // Never drive the switch from `is_registered()`:
+                                    // packaged, that is permanently true.
+                                    let next = !this.settings.uri_protocol_enabled();
+                                    this.settings.set_uri_protocol_enabled(next);
+                                    this.uri_protocol_status = loc::t(if next {
+                                        "UriProtocolEnablePendingSave"
                                     } else {
-                                        "UriProtocolUnregistered"
-                                    }),
-                                    Err(err_key) => loc::t(err_key),
-                                };
-                                cx.notify();
-                            }),
+                                        "UriProtocolDisablePendingSave"
+                                    });
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ));
                     if !self.uri_protocol_status.is_empty() {
                         rows.push(
@@ -621,15 +633,14 @@ impl SettingsView {
                 rows
             })
             .into_any_element(),
-            section_card(
-                t,
-                loc::t("Backup"),
-                vec![
-                    self.target_row(
-                        "SettingsBackup",
+            section_card(t, loc::t("Backup"), {
+                let mut backup_rows: Vec<AnyElement> = vec![
+                    self.setting_row(
+                        Some("SettingsBackup"),
                         t,
                         Some("\u{EDE1}"),
                         loc::t("SettingsBackup"),
+                        None,
                         div()
                             .flex()
                             .items_center()
@@ -695,17 +706,47 @@ impl SettingsView {
                                             };
                                             match settings::try_load_from(&path) {
                                                 Ok(imported) => {
-                                                    if this.replace_settings(imported, cx) {
-                                                        this.backup_status = loc::t_fmt(
-                                                            "BackupImported",
-                                                            &[path.to_string_lossy().as_ref()],
-                                                        );
-                                                    } else if let Some(err) = &this.save_error {
-                                                        this.backup_status = loc::t_fmt(
-                                                            "BackupImportFailed",
-                                                            &[err],
-                                                        );
-                                                    }
+                                                    // Confirm before the replace:
+                                                    // importing overwrites every
+                                                    // setting (and any pending
+                                                    // edits) and saves at once.
+                                                    let has_pending =
+                                                        this.settings != this.saved_settings;
+                                                    let title = loc::t("SettingImportConfirmTitle");
+                                                    let message = loc::t(if has_pending {
+                                                        "SettingImportConfirmPendingMessage"
+                                                    } else {
+                                                        "SettingImportConfirmMessage"
+                                                    });
+                                                    run_modal_then(
+                                                        cx,
+                                                        move || {
+                                                            prompt::confirm_replace(
+                                                                &title, &message,
+                                                            )
+                                                        },
+                                                        move |this, confirmed, cx| {
+                                                            if !confirmed {
+                                                                return;
+                                                            }
+                                                            if this.replace_settings(imported, cx) {
+                                                                this.backup_status = loc::t_fmt(
+                                                                    "BackupImported",
+                                                                    &[path
+                                                                        .to_string_lossy()
+                                                                        .as_ref()],
+                                                                );
+                                                            } else if let Some(err) =
+                                                                &this.save_error
+                                                            {
+                                                                this.backup_status = loc::t_fmt(
+                                                                    "BackupImportFailed",
+                                                                    &[err],
+                                                                );
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    );
                                                 }
                                                 Err(err) => {
                                                     this.backup_status = loc::t_fmt(
@@ -719,36 +760,67 @@ impl SettingsView {
                                     );
                                 }),
                             )),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    self.target_row(
-                        "ResetDefaults",
+                    self.setting_row(
+                        Some("ResetDefaults"),
                         t,
                         Some("\u{E777}"),
                         loc::t("ResetDefaults"),
+                        None,
                         button(
                             "btn-reset-all",
                             t,
                             loc::t("Reset"),
                             ButtonVariant::Danger,
-                            cx.listener(|this, _, _, cx| {
-                                if this.replace_settings(DockSettings::default(), cx) {
-                                    this.custom_theme_name.clear();
-                                    this.custom_theme_name_selection = 0..0;
-                                    this.theme_status.clear();
-                                    this.token_apply_status.clear();
-                                }
+                            cx.listener(|_this, _, _, cx| {
+                                let title = loc::t("SettingResetDefaultsConfirmTitle");
+                                let message = loc::t("SettingResetDefaultsConfirmMessage");
+                                run_modal_then(
+                                    cx,
+                                    move || prompt::confirm_replace(&title, &message),
+                                    move |this, confirmed, cx| {
+                                        if confirmed
+                                            && this.replace_settings(DockSettings::default(), cx)
+                                        {
+                                            this.custom_theme_name.clear();
+                                            this.custom_theme_name_selection = 0..0;
+                                            this.theme_status.clear();
+                                            this.token_apply_status.clear();
+                                        }
+                                    },
+                                );
                             }),
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                ],
-            )
+                ];
+                backup_rows.extend(self.render_backup_ui(t, cx));
+                // One shared status line for both backup mechanisms and reset,
+                // so a JSON export result never appears under the archive card.
+                backup_rows.push(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .pb(px(8.0))
+                        .child(status_banner(
+                            t,
+                            StatusBannerKind::Info,
+                            if self.backup_status.is_empty() {
+                                loc::t("BackupNoOperation")
+                            } else {
+                                self.backup_status.clone()
+                            },
+                            None,
+                        ))
+                        .into_any_element(),
+                );
+                backup_rows
+            })
             .into_any_element(),
         ];
-        out.push(
-            section_card(t, loc::t("FullBackup"), self.render_backup_ui(t, cx)).into_any_element(),
-        );
         out
     }
 }

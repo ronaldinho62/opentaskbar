@@ -264,7 +264,7 @@ pub fn should_show(
         return false;
     }
     match visibility {
-        DynamicIslandVisibilityMode::Always => true,
+        DynamicIslandVisibilityMode::Always | DynamicIslandVisibilityMode::Unknown => true,
         DynamicIslandVisibilityMode::DesktopOnly => desktop_visible,
     }
 }

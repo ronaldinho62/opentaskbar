@@ -444,35 +444,6 @@ impl SettingsView {
         } else {
             &self.weather_cities
         };
-        let mut label = self
-            .weather_cities
-            .get(self.weather_city_index)
-            .map_or_else(
-                || loc::t("WeatherCityHint"),
-                |city| {
-                    if self.weather_country.is_empty() {
-                        city.clone()
-                    } else {
-                        format!("{city}, {}", self.weather_country)
-                    }
-                },
-            );
-        if let Some(place) = &self.settings.weather_place
-            && self
-                .weather_cities
-                .get(self.weather_city_index)
-                .is_some_and(|city| !place.name.eq_ignore_ascii_case(city))
-        {
-            label = format!("{} · {label}", place.name);
-        }
-        match self.weather_location_detection {
-            WeatherLocationDetection::Applied => {
-                label.push_str(" · ");
-                label.push_str(&loc::t("WeatherLocationUsed"));
-            }
-            WeatherLocationDetection::Failed => label = loc::t("ErrorWeatherLocation"),
-            WeatherLocationDetection::Idle | WeatherLocationDetection::Pending => {}
-        }
 
         let country_opts: Vec<DropdownOption> = countries
             .into_iter()
@@ -561,11 +532,12 @@ impl SettingsView {
         .collect();
 
         vec![
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E774}"),
                 loc::t("WeatherCountry"),
-                loc::t("SettingDescWeatherCountry"),
+                Some(loc::t("SettingDescWeatherCountry").into()),
                 self.make_searchable_dropdown(
                     "weather-country",
                     t,
@@ -573,13 +545,15 @@ impl SettingsView {
                     &country_opts,
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E707}"),
                 loc::t("WeatherCityProvince"),
-                loc::t("SettingDescWeatherCity"),
+                Some(loc::t("SettingDescWeatherCity").into()),
                 self.make_searchable_dropdown(
                     "weather-city",
                     t,
@@ -587,13 +561,15 @@ impl SettingsView {
                     &city_opts,
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E819}"),
                 loc::t("WeatherPlace"),
-                loc::t("SettingDescWeatherPlace"),
+                Some(loc::t("SettingDescWeatherPlace").into()),
                 self.make_searchable_dropdown(
                     "weather-place",
                     t,
@@ -601,13 +577,15 @@ impl SettingsView {
                     &place_opts,
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E896}"),
                 loc::t("WeatherRefreshCities"),
-                loc::t("SettingDescWeatherRefreshCities"),
+                Some(loc::t("SettingDescWeatherRefreshCities").into()),
                 button(
                     "btn-weather-fetch-cities",
                     t,
@@ -618,13 +596,15 @@ impl SettingsView {
                         this.refresh_weather_cities(cx);
                     }),
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E81D}"),
                 loc::t("WeatherDetectLocation"),
-                loc::t("SettingDescWeatherDetectLocation"),
+                Some(loc::t("SettingDescWeatherDetectLocation").into()),
                 button_with_state(
                     "btn-weather-detect-location",
                     t,
@@ -637,31 +617,18 @@ impl SettingsView {
                     self.weather_location_detection != WeatherLocationDetection::Pending,
                     cx.listener(|this, _, _, cx| this.detect_weather_location(cx)),
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            self.target_row(
-                "WeatherUnit",
+            self.setting_row(
+                Some("WeatherUnit"),
                 t,
                 Some("\u{E9CA}"),
                 loc::t("WeatherUnit"),
+                None,
                 self.make_dropdown("weather-unit", t, unit_opts, cx),
+                SettingRowLayout::Inline,
             ),
-            setting_row_desc(
-                t,
-                Some("\u{E81D}"),
-                loc::t("WeatherLocation"),
-                label,
-                button(
-                    "btn-weather-apply",
-                    t,
-                    loc::t("Apply"),
-                    ButtonVariant::Primary,
-                    cx.listener(|this, _, _, cx| {
-                        this.apply_weather_location(cx);
-                    }),
-                ),
-            )
-            .into_any_element(),
         ]
     }
 }

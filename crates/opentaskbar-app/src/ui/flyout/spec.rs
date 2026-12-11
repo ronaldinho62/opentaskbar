@@ -178,6 +178,64 @@ pub fn show_flyout(
     )
 }
 
+/// Border style for flyouts hosted by the Settings window: follows the
+/// `settings_border_*` / `settings_background` / `settings_opacity` fields
+/// instead of the fixed default opacity.
+#[must_use]
+pub fn settings_border_style(
+    is_dark: bool,
+    settings: &opentaskbar_core::settings::DockSettings,
+) -> BorderStyle {
+    use opentaskbar_core::settings::{SurfaceBackground, clear_crystal_tint_alpha};
+
+    let rgb = settings
+        .settings_border_color
+        .as_deref()
+        .and_then(crate::design::parse_hex_rgb)
+        .unwrap_or_else(|| crate::design::active_palette(is_dark).border_rgb);
+    let width_dips = if settings.settings_border_thickness.is_finite() {
+        settings.settings_border_thickness.clamp(0.0, 8.0) as f32
+    } else {
+        1.0
+    };
+    BorderStyle {
+        rgb,
+        width_dips,
+        glass_mode: crate::design::theme::background_for_opacity(
+            settings.settings_background,
+            settings.settings_opacity,
+        ) == SurfaceBackground::Glass,
+        glass_tint_alpha: clear_crystal_tint_alpha(settings.settings_opacity, is_dark),
+        glass_config: crate::design::spatial_glass::SpatialGlassConfig::from_settings(
+            settings,
+            settings.settings_background,
+            settings.settings_opacity,
+            is_dark,
+            false,
+        ),
+    }
+}
+
+/// [`show_flyout`] with the Settings-surface border style (see
+/// [`settings_border_style`]).
+pub fn show_settings_flyout(
+    owner_hwnd: usize,
+    is_dark: bool,
+    anchor_center_x_px: i32,
+    anchor_bottom_y_px: i32,
+    spec: FlyoutSpec,
+    border: BorderStyle,
+) -> Option<u32> {
+    show_flyout_with_border(
+        owner_hwnd,
+        is_dark,
+        anchor_center_x_px,
+        anchor_bottom_y_px,
+        spec,
+        border,
+    )
+}
+
 /// Same as [`show_flyout`] with an explicit border stroke color/width.
 pub fn show_flyout_with_border(
     owner_hwnd: usize,
@@ -436,7 +494,7 @@ impl LiveUpdateHandle {
     /// then restore the topmost layer without taking focus from the app.
     pub(crate) fn with_native_tray_layer(&self, forward: impl FnOnce() -> bool) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, SWP_NOMOVE};
-        let _forwarding = self
+        let forwarding = self
             .inner
             .native_tray_layer
             .lock()
@@ -464,12 +522,11 @@ impl LiveUpdateHandle {
             return false;
         }
         let forwarded = forward();
-        if !self.is_closed()
-            && self.inner.hwnd.load(Ordering::Acquire) == hwnd
-            && !set_layer(HWND_TOPMOST)
-        {
-            opentaskbar_core::log::warn("Failed to restore notification flyout layer");
-        }
+        // Restore on the flyout's owning thread after releasing the forwarding
+        // gate. This also lets the modal loop handle queued Dock activation
+        // messages before it reasserts the flyout's layer.
+        drop(forwarding);
+        self.notify();
         forwarded
     }
 

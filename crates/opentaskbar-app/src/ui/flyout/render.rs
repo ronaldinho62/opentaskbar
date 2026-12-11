@@ -10,6 +10,7 @@ pub(crate) struct RowDrag {
     pub(crate) group: u32,
     pub(crate) id: u32,
     pub(crate) from: usize,
+    pub(crate) press_x: i32,
     pub(crate) press_y: i32,
     /// Where the row would land; `None` until the pointer has moved.
     pub(crate) to: Option<usize>,

@@ -79,17 +79,11 @@ fn preview_width_for_spec(
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
-        WidgetChipSpec::Media { time_left, .. } => {
-            return default_width
-                + if time_left.is_some() {
-                    crate::dock::MEDIA_TIME_LEFT_EXTRA_DIPS
-                } else {
-                    0.0
-                };
-        }
+        WidgetChipSpec::Media { .. } => return default_width,
         WidgetChipSpec::WorldClock { .. }
         | WidgetChipSpec::Analytics { .. }
-        | WidgetChipSpec::Social { .. } => default_width,
+        | WidgetChipSpec::Social { .. }
+        | WidgetChipSpec::SocialFollowers { .. } => default_width,
         _ => return default_width,
     };
     let semantic_compact = match spec {
@@ -146,10 +140,12 @@ impl SettingsView {
             SurfaceBackground::TrueBlack => 0x000000ff,
             SurfaceBackground::Solid if is_dark => crate::design::gpui_rgba((24, 24, 27), opacity),
             SurfaceBackground::Solid => crate::design::gpui_rgba((255, 255, 255), opacity),
-            SurfaceBackground::Glass if is_dark => {
+            SurfaceBackground::Glass | SurfaceBackground::Unknown if is_dark => {
                 crate::design::gpui_rgba((255, 255, 255), glass_alpha)
             }
-            SurfaceBackground::Glass => crate::design::gpui_rgba((0, 0, 0), glass_alpha / 2),
+            SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+                crate::design::gpui_rgba((0, 0, 0), glass_alpha / 2)
+            }
         };
         let chip_bd = if is_dark { 0xffffff1c } else { 0x00000016 };
         let track_bg = if is_dark { 0xffffff1f } else { 0x00000018 };
@@ -336,7 +332,8 @@ impl SettingsView {
                             let unit = widgets::weather_unit(&self.settings);
                             columns.push(SystemStatColumn {
                                 label: loc::t(match unit {
-                                    opentaskbar_core::settings::TemperatureUnit::Celsius => {
+                                    opentaskbar_core::settings::TemperatureUnit::Celsius
+                                    | opentaskbar_core::settings::TemperatureUnit::Unknown => {
                                         "GpuCelsius"
                                     }
                                     opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
@@ -445,6 +442,66 @@ impl SettingsView {
             {
                 sample = true;
                 "12.4K".clone_into(value_text);
+            }
+            WidgetChipSpec::SocialFollowers {
+                platform,
+                handle,
+                primary_count,
+                secondary_count,
+                configured,
+                ..
+            } if !*configured || primary_count == "—" => {
+                sample = true;
+                let lang = loc::language();
+                match platform {
+                    crate::widgets::telemetry::SocialFollowerPlatform::Twitch => {
+                        if handle.is_empty() {
+                            "@denizplays".clone_into(handle);
+                        }
+                        *primary_count =
+                            crate::widgets::telemetry::format_social_compact_count_for_locale(
+                                48_240, lang,
+                            );
+                    }
+                    crate::widgets::telemetry::SocialFollowerPlatform::Kick => {
+                        if handle.is_empty() {
+                            "@eceatolye".clone_into(handle);
+                        }
+                        *primary_count =
+                            crate::widgets::telemetry::format_social_compact_count_for_locale(
+                                12_680, lang,
+                            );
+                    }
+                    crate::widgets::telemetry::SocialFollowerPlatform::YouTube => {
+                        if handle.is_empty() {
+                            "@kentarsivi".clone_into(handle);
+                        }
+                        *primary_count =
+                            crate::widgets::telemetry::format_social_compact_count_for_locale(
+                                134_500, lang,
+                            );
+                    }
+                    crate::widgets::telemetry::SocialFollowerPlatform::Instagram => {
+                        if handle.is_empty() {
+                            "@arda.dev".clone_into(handle);
+                        }
+                        *secondary_count = Some("312".to_owned());
+                        *primary_count =
+                            crate::widgets::telemetry::format_social_compact_count_for_locale(
+                                18_940, lang,
+                            );
+                    }
+                    crate::widgets::telemetry::SocialFollowerPlatform::X => {
+                        if handle.is_empty() {
+                            "@kspinf".clone_into(handle);
+                        }
+                        *secondary_count = Some("248".to_owned());
+                        *primary_count =
+                            crate::widgets::telemetry::format_social_compact_count_for_locale(
+                                6_890, lang,
+                            );
+                    }
+                }
             }
             WidgetChipSpec::Custom { value, .. }
                 if value.is_empty() || value == "-" || value == "—" =>
@@ -579,19 +636,9 @@ impl SettingsView {
         }
         // Keep real compact/full widths and dock height fit scaling even for sample
         // previews so Settings matches the actual dock chip geometry.
-        let compact_ai_summary = crate::dock::compact_ai_enabled(&self.settings)
-            .then(|| crate::dock::compact_ai_summary(&spec))
-            .flatten();
-        let media_compact = matches!(spec, WidgetChipSpec::Media { .. })
-            && crate::dock::media_compact_enabled(&self.settings);
-        let chip_width = if let Some((_, ref compact_val)) = compact_ai_summary {
-            (crate::dock::compact_ai_width(compact_val) * fit_scale).round()
-        } else if media_compact {
-            (crate::dock::MEDIA_COMPACT_WIDTH_DIPS * fit_scale).round()
-        } else {
-            (preview_width_for_spec(&spec, default_width, &self.settings, density) * fit_scale)
-                .round()
-        };
+        let chip_width = (preview_width_for_spec(&spec, default_width, &self.settings, density)
+            * fit_scale)
+            .round();
         let dark_sky = is_dark || widget_surface.background == SurfaceBackground::TrueBlack;
         let system_colors = matches!(
             spec,
@@ -762,56 +809,6 @@ impl SettingsView {
                 .justify_center()
                 .child(icon_node)
         };
-        if let Some((_, compact_val)) = compact_ai_summary {
-            let provider_id = widgets::canonical_widget_id(id);
-            let brand_col = widgets::ai_provider_color_for_theme(provider_id, is_dark);
-            return chip(
-                hrow(6.0)
-                    .w_full()
-                    .child(ai_brand_badge(provider_id, brand_col, is_dark))
-                    .child(vdiv())
-                    .child(txt_w(11.0, gpui::FontWeight::BOLD, fg, compact_val).flex_1()),
-            );
-        }
-        if media_compact {
-            let bar_col = crate::design::gpui_rgba(pal.accent, 0xff);
-            let wave = hrow(2.0)
-                .items_end()
-                .child(
-                    div()
-                        .w(px(2.5))
-                        .h(px(6.0))
-                        .rounded(px(1.0))
-                        .bg(rgba(bar_col)),
-                )
-                .child(
-                    div()
-                        .w(px(2.5))
-                        .h(px(12.0))
-                        .rounded(px(1.0))
-                        .bg(rgba(bar_col)),
-                )
-                .child(
-                    div()
-                        .w(px(2.5))
-                        .h(px(9.0))
-                        .rounded(px(1.0))
-                        .bg(rgba(bar_col)),
-                )
-                .child(
-                    div()
-                        .w(px(2.5))
-                        .h(px(14.0))
-                        .rounded(px(1.0))
-                        .bg(rgba(bar_col)),
-                );
-            let art = icon_well(
-                icon_glyph("\u{E93C}", 12.0, crate::design::gpui_rgba(pal.accent, 0xff))
-                    .into_any_element(),
-                pal.accent,
-            );
-            return chip(hrow(7.0).w_full().justify_center().child(art).child(wave));
-        }
         match spec {
             WidgetChipSpec::WorldClock {
                 code,
@@ -1757,7 +1754,6 @@ impl SettingsView {
                 position_text,
                 duration_text,
                 progress,
-                time_left,
                 ..
             } => {
                 // Use live cover palette when playing, or extract from the deterministic sample
@@ -1888,13 +1884,6 @@ impl SettingsView {
                                 )
                             }),
                     )
-                    .when(time_left.is_some(), |row| {
-                        row.child(
-                            txt(9.0, sub, time_left.clone().unwrap_or_default())
-                                .whitespace_nowrap()
-                                .flex_shrink_0(),
-                        )
-                    })
                     .child(
                         hrow(4.0)
                             .flex_shrink_0()
@@ -2126,6 +2115,20 @@ impl SettingsView {
                     .justify_center()
                     .child(txt_w(12.0, gpui::FontWeight::BOLD, fg, code)),
             ),
+            WidgetChipSpec::IslandProductivity(island_chip) => chip(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(txt_w(
+                        12.0,
+                        gpui::FontWeight::BOLD,
+                        fg,
+                        island_chip.summary().0,
+                    )),
+            ),
             WidgetChipSpec::AiDual {
                 provider_id,
                 brand_color,
@@ -2343,12 +2346,75 @@ impl SettingsView {
                         }),
                 )
             }
+            WidgetChipSpec::SocialFollowers {
+                widget_id,
+                brand_color,
+                handle,
+                primary_count,
+                primary_label,
+                secondary_count,
+                secondary_label,
+                ..
+            } => {
+                let display_handle = if handle.is_empty() {
+                    loc::t("SocialStatusConfigure")
+                } else {
+                    handle
+                };
+                let has_pair = secondary_count.is_some() && secondary_label.is_some();
+                chip(
+                    hrow(8.0)
+                        .w_full()
+                        .min_w_0()
+                        .child(ai_brand_badge(widget_id, brand_color, is_dark))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(txt(11.0, sub, display_handle).whitespace_nowrap()),
+                        )
+                        .when_some(secondary_count.zip(secondary_label), |row, (sc, sl)| {
+                            row.child(
+                                hrow(3.0)
+                                    .child(
+                                        txt_w(11.5, gpui::FontWeight::SEMIBOLD, fg, sc)
+                                            .whitespace_nowrap(),
+                                    )
+                                    .child(txt(10.0, sub, sl).whitespace_nowrap()),
+                            )
+                            .child(vdiv())
+                            .child(
+                                hrow(3.0)
+                                    .child(
+                                        txt_w(
+                                            11.5,
+                                            gpui::FontWeight::SEMIBOLD,
+                                            fg,
+                                            primary_count.clone(),
+                                        )
+                                        .whitespace_nowrap(),
+                                    )
+                                    .child(
+                                        txt(10.0, sub, primary_label.clone()).whitespace_nowrap(),
+                                    ),
+                            )
+                        })
+                        .when(!has_pair, |row| {
+                            row.child(
+                                txt_w(11.5, gpui::FontWeight::SEMIBOLD, fg, primary_count)
+                                    .whitespace_nowrap(),
+                            )
+                        }),
+                )
+            }
             WidgetChipSpec::Kick {
                 live_count,
                 configured,
                 channel_count,
                 primary_viewers,
                 primary_followers,
+                ..
             } => {
                 let count = widgets::kick_chip_label(
                     configured,
@@ -2383,6 +2449,7 @@ impl SettingsView {
                 live_count,
                 configured,
                 label,
+                ..
             } => {
                 let icon_col = if configured && live_count > 0 {
                     crate::design::gpui_rgba((0xc0, 0x84, 0xfc), 0xff)
@@ -2750,6 +2817,15 @@ impl SettingsView {
                             }))
                     }));
                 chip(div().flex().items_center().justify_center().child(grid))
+            }
+            WidgetChipSpec::IslandDevPill {
+                primary, secondary, ..
+            } => {
+                let mut row = hrow(6.0).child(txt_w(12.0, gpui::FontWeight::SEMIBOLD, fg, primary));
+                if let Some(sec) = secondary.filter(|s| !s.is_empty()) {
+                    row = row.child(txt_w(11.0, gpui::FontWeight::NORMAL, sub, sec));
+                }
+                chip(row)
             }
         }
     }

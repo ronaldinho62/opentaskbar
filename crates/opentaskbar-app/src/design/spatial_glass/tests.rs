@@ -27,6 +27,20 @@ fn spatial_glass_is_enabled_only_in_glass_mode() {
         !SpatialGlassConfig::from_settings(&s, SurfaceBackground::TrueBlack, 0.9, true, false)
             .enabled
     );
+    // The host decision follows the effective background: Glass at full (or
+    // zero / non-finite) opacity is Solid / None, so the host must stay off.
+    assert!(glass_host_enabled(SurfaceBackground::Glass, 0.5));
+    assert!(!glass_host_enabled(SurfaceBackground::Glass, 1.0));
+    assert!(!glass_host_enabled(SurfaceBackground::Glass, 2.0));
+    assert!(!glass_host_enabled(SurfaceBackground::Glass, 0.0));
+    assert!(!glass_host_enabled(SurfaceBackground::Glass, f64::NAN));
+    assert!(
+        !SpatialGlassConfig::from_settings(&s, SurfaceBackground::Glass, 1.0, true, false).enabled
+    );
+    assert!(
+        !SpatialGlassConfig::default_glass(true, 1.0).enabled,
+        "default glass must follow the same effective-background decision"
+    );
 }
 
 #[test]
@@ -80,6 +94,13 @@ fn with_theme_tint_applies_only_in_glass_mode() {
     assert!(glass.enabled);
     assert_eq!(glass.tint_rgb, tint);
     assert_eq!(glass.rim_rgb, rim);
+
+    // Glass at full opacity is effectively Solid: no host, no theme tint.
+    let full = SpatialGlassConfig::from_settings(&s, SurfaceBackground::Glass, 1.0, true, false)
+        .with_theme_tint(tint, rim);
+    assert!(!full.enabled);
+    assert_eq!(full.tint_rgb, None);
+    assert_eq!(full.rim_rgb, None);
 
     for mode in [
         SurfaceBackground::TrueBlack,

@@ -2,15 +2,8 @@
   "name": "Kanagawa Widgets",
   "tokens": {
     "WidgetAccent": "#FF7E9CD8",
-    "WidgetAccentFill": { "stops": ["#FF7E9CD8", "#FF957FB8"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FF7E9CD8",
     "IndicatorForegroundBrush": { "stops": ["#FF7E9CD8", "#FFD27E99"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FF7E9CD8", "#FF957FB8"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3A7E9CD8",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#267E9CD8",
-    "StartTilePressed": "#3A7E9CD8",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFDCD7BA",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2A7E9CD8",
     "WidgetCardPressed": "#427E9CD8",
     "WidgetCardStroke": "#267E9CD8",
-    "WidgetTrack": "#327E9CD8",
     "WidgetIsland": "#127E9CD8",
     "WidgetIslandStroke": "#1E7E9CD8",
     "DockWidgetSurface": "#661A1A22",

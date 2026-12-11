@@ -200,8 +200,8 @@ pub fn dedupe_written_aliases(map: &mut Map<String, Value>) {
     }
 }
 
-/// Parses a `[Flags]` enum string such as `"Claude, Codex"`. Shared by serde and by the raw
-/// legacy-JSON migration so both paths recognize the same comma-separated spellings.
+/// Parses a `[Flags]` enum string such as `"Claude, Codex"` for the raw legacy-JSON
+/// and struct migrations, which recognize the same comma-separated spellings.
 pub fn parse_flag_names_text(text: &str, names: &[(u32, &str)], all: u32) -> Option<u32> {
     let mut bits = 0u32;
     for token in text.split(',').map(str::trim) {
@@ -220,66 +220,8 @@ pub fn parse_flag_names_text(text: &str, names: &[(u32, &str)], all: u32) -> Opt
     Some(bits)
 }
 
-pub fn parse_flag_names<'de, D>(
-    deserializer: D,
-    names: &[(u32, &str)],
-    all: u32,
-) -> Result<u32, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    match Value::deserialize(deserializer)? {
-        // Saturate instead of truncating: `1 + (1 << 32)` must not become a valid Claude bit.
-        Value::Number(number) => {
-            Ok(u32::try_from(number.as_u64().unwrap_or(0)).unwrap_or(u32::MAX))
-        }
-        Value::Null => Ok(0),
-        Value::String(text) => parse_flag_names_text(&text, names, all)
-            .ok_or_else(|| D::Error::custom("unknown flag name in settings")),
-        _ => Err(D::Error::custom("flags must be a number or enum string")),
-    }
-}
-
-pub fn write_flag_names<S>(
-    value: &u32,
-    serializer: S,
-    names: &[(u32, &str)],
-    all: u32,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let text = if *value == 0 {
-        "None".to_owned()
-    } else if *value == all {
-        "All".to_owned()
-    } else {
-        names
-            .iter()
-            .filter(|(bit, _)| value & *bit != 0)
-            .map(|(_, name)| *name)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    serializer.serialize_str(&text)
-}
-
-pub fn deserialize_ai_providers<'de, D>(deserializer: D) -> Result<u32, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    parse_flag_names(deserializer, &AI_PROVIDER_NAMES, ai_providers::ALL)
-}
-
-pub fn serialize_ai_providers<S>(value: &u32, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    write_flag_names(value, serializer, &AI_PROVIDER_NAMES, ai_providers::ALL)
-}
-
-/// Drops flag tokens and bit slots that no longer belong to any provider so an old
-/// `AiUsageProviders` value cannot fail deserialization or `validate()`.
+/// Drops flag tokens and bit slots that no longer belong to any provider so the legacy
+/// `AiUsageProviders` migration reads only providers that still exist.
 pub fn sanitize_ai_provider_flags(map: &mut Map<String, Value>) {
     let Some(value) = map.get_mut("AiUsageProviders") else {
         return;

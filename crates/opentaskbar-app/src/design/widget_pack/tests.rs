@@ -53,7 +53,7 @@ fn gradient_stops_positions_and_angle() {
 #[test]
 fn bounds_and_problems_are_reported() {
     let manifest = WidgetPackManifest::from_str(
-            r#"{"tokens":{"WidgetRadius":3000,"UnknownToken":5,"DockBackgroundMode":"Glass","InterfaceFont":"Inter"}}"#,
+            r#"{"tokens":{"WidgetRadius":3000,"UnknownToken":5,"DockBackgroundMode":"Glass","CustomFont":"Inter"}}"#,
         )
         .unwrap();
     let result = resolve_widget_tokens(&manifest, AppTheme::Dark, |key| {
@@ -69,7 +69,7 @@ fn bounds_and_problems_are_reported() {
         Some(&TokenValue::Mode("Glass".into()))
     );
     assert_eq!(
-        result.tokens.get("InterfaceFont"),
+        result.tokens.get("CustomFont"),
         Some(&TokenValue::FontFamily("Inter".into()))
     );
     assert!(convert(&Value::from(4096.0), TokenKind::Double).is_none());

@@ -2,15 +2,8 @@
   "name": "Everforest Widgets",
   "tokens": {
     "WidgetAccent": "#FFA7C080",
-    "WidgetAccentFill": { "stops": ["#FFA7C080", "#FF83C092"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FFA7C080",
     "IndicatorForegroundBrush": { "stops": ["#FFA7C080", "#FF7FBBB3"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FFA7C080", "#FF83C092"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3AA7C080",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#26A7C080",
-    "StartTilePressed": "#3AA7C080",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFD3C6AA",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2AA7C080",
     "WidgetCardPressed": "#42A7C080",
     "WidgetCardStroke": "#26A7C080",
-    "WidgetTrack": "#32A7C080",
     "WidgetIsland": "#12A7C080",
     "WidgetIslandStroke": "#1EA7C080",
     "DockWidgetSurface": "#66272E33",

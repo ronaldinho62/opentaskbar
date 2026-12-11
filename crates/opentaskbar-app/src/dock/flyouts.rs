@@ -13,6 +13,16 @@ use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
 
+/// Resolved binding for one mosaic member icon: `(cache key, glyph surface,
+/// halo backdrop surface, has real icon, surface generation)`.
+type MemberIconBinding = (
+    String,
+    Option<IDCompositionSurface>,
+    Option<IDCompositionSurface>,
+    bool,
+    u64,
+);
+
 fn position_shell_bubble(
     node: &VisualNode,
     surface: &IDCompositionSurface,
@@ -520,6 +530,11 @@ impl DockState {
                 if let Some(sec) = &self.slot_visuals[idx].secondary_icon {
                     sec.hide();
                 }
+                for cell_vis in &self.slot_visuals[idx].mosaic_cells {
+                    if let Some(node) = &cell_vis.icon {
+                        node.hide();
+                    }
+                }
                 self.slot_visuals[idx].icon.hide();
                 for node in [
                     &self.slot_visuals[idx].bg,
@@ -547,7 +562,14 @@ impl DockState {
                 } else {
                     (shift, lift_away)
                 };
-                let has_secondary = self.slots[idx].secondary_icon_source.is_some();
+                // Adaptive group mosaic: the slot rect is unchanged, only the
+                // artwork inside it subdivides (see `group_mosaic_cells`).
+                let mosaic_count = if self.slots[idx].group_index.is_some() {
+                    self.slots[idx].group_members.len().min(4)
+                } else {
+                    0
+                };
+                let in_mosaic = mosaic_count >= 2;
                 let icon_main_center =
                     slot_center + slide_x + if vertical { bounce_dy } else { bounce_dx };
                 let icon_cross_center = if vertical {
@@ -557,98 +579,178 @@ impl DockState {
                     icon_base_bottom - lift * layout_frac + bounce_dy + press_dip_dips + sink
                         - height * 0.5
                 };
-                let (pri_w, pri_h, pri_dx, pri_dy) = if has_secondary {
-                    (width * 0.96, height * 0.96, -width * 0.06, height * 0.03)
+                let (pri_w, pri_h) = (width, height);
+                let (base_cx, base_cy) = if vertical {
+                    axis.point(icon_main_center, icon_cross_center)
                 } else {
-                    (width, height, 0.0, 0.0)
+                    (slot_center + slide_x + bounce_dx, icon_cross_center)
                 };
-                let (ix, iy) = if vertical {
-                    axis.point(
-                        icon_main_center - pri_w * 0.5 + pri_dx,
-                        icon_cross_center - pri_h * 0.5 + pri_dy,
-                    )
-                } else {
-                    (
-                        slot_center + slide_x + bounce_dx - pri_w * 0.5 + pri_dx,
-                        icon_base_bottom - lift * layout_frac + bounce_dy + press_dip_dips + sink
-                            - pri_h
-                            + pri_dy,
-                    )
-                };
+                let pri_cx = base_cx;
+                let pri_cy = base_cy;
+                let (ix, iy) = (pri_cx - pri_w * 0.5, pri_cy - pri_h * 0.5);
                 let icon_px = icon_cache::ICON_PX as f32;
 
-                if let Some(sec_src) = self.slots[idx].secondary_icon_source.clone() {
-                    let sec_loaded = self.icon_surfaces.get(&sec_src);
-                    let sec_has_real = sec_loaded.is_some();
-                    let sec_gen = sec_loaded.map_or(0, |e| e.generation);
-                    if self.slot_visuals[idx].bound_secondary_source != sec_src
-                        || self.slot_visuals[idx].bound_secondary_has_icon != sec_has_real
-                        || self.slot_visuals[idx].bound_secondary_surface_gen != sec_gen
-                    {
-                        let sec_label = self.slots[idx]
-                            .secondary_label
-                            .clone()
-                            .unwrap_or_else(|| self.slots[idx].label.clone());
-                        let (mut surf, backdrop) = match self.icon_surfaces.get(&sec_src) {
+                // Mosaic cells (fractions of the slot icon rect) plus, for
+                // members 2-4, their bound surfaces resolved up front so the
+                // visual mutation below needs no `&mut self` interleaving.
+                let mosaic_cells = if in_mosaic {
+                    group_mosaic_cells(mosaic_count)
+                } else {
+                    Vec::new()
+                };
+                let mut member_bindings: Vec<MemberIconBinding> = Vec::new();
+                if in_mosaic {
+                    let members: Vec<(String, String)> = self.slots[idx]
+                        .group_members
+                        .iter()
+                        .skip(1)
+                        .take(3)
+                        .map(|member| {
+                            (
+                                group_member_icon_key(member)
+                                    .map(Cow::into_owned)
+                                    .unwrap_or_default(),
+                                member.label.clone(),
+                            )
+                        })
+                        .collect();
+                    for (key, label) in members {
+                        let loaded = self.icon_surfaces.get(&key);
+                        let has_icon = loaded.is_some();
+                        let generation = loaded.map_or(0, |entry| entry.generation);
+                        let (mut surf, backdrop) = match loaded {
                             Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
                             None => (None, None),
                         };
                         if surf.is_none() {
-                            surf = self.fallback_surface_for(&sec_label);
+                            surf = self.fallback_surface_for(&label);
                         }
-                        if let (Some(glyph), Some(backdrop_node)) = (
-                            &self.slot_visuals[idx].secondary_glyph,
-                            &self.slot_visuals[idx].secondary_backdrop,
-                        ) {
-                            Self::bind_icon_group(
-                                glyph,
-                                backdrop_node,
-                                surf.as_ref(),
-                                backdrop.as_ref(),
-                            );
-                        }
-                        self.slot_visuals[idx].bound_secondary_source = sec_src;
-                        self.slot_visuals[idx].bound_secondary_has_icon = sec_has_real;
-                        self.slot_visuals[idx].bound_secondary_surface_gen = sec_gen;
+                        member_bindings.push((key, surf, backdrop, has_icon, generation));
                     }
-                    if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
-                        let sec_w = width * 0.86 * glyph_scale;
-                        let sec_h = height * 0.86 * glyph_scale;
-                        let (sec_x, sec_y, sec_center) = if vertical {
-                            let center = axis.point(
-                                icon_main_center + width * 0.13,
-                                icon_cross_center + bounce_direction(edge) * height * 0.03,
-                            );
-                            (center.0 - sec_w * 0.5, center.1 - sec_h * 0.5, center)
-                        } else {
-                            let sec_x =
-                                slot_center + slide_x + bounce_dx + width * 0.13 - sec_w * 0.5;
-                            let sec_y = iy + pri_h - pri_dy - height * 0.55 - sec_h * 0.5;
-                            (
-                                sec_x,
-                                sec_y,
-                                ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi),
-                            )
+                }
+                let cell_rect = |cell: MosaicCell| {
+                    let cw = pri_w * cell.size;
+                    let ch = pri_h * cell.size;
+                    (
+                        ix + pri_w * cell.center_x - cw * 0.5,
+                        iy + pri_h * cell.center_y - ch * 0.5,
+                        cw,
+                        ch,
+                    )
+                };
+                let place_cell = |node: &VisualNode, rect: (f32, f32, f32, f32)| {
+                    let (cx0, cy0, cw, ch) = rect;
+                    let w = cw * glyph_scale;
+                    let h = ch * glyph_scale;
+                    let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
+                    let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
+                    node.set_opacity(desired_opacity);
+                    node.set_rotated_transform(
+                        w * dpi / icon_px,
+                        h * dpi / icon_px,
+                        x * dpi,
+                        y * dpi,
+                        pose.angle_degrees,
+                        ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
+                    );
+                };
+
+                if in_mosaic {
+                    // Member 2 rides the existing secondary group.
+                    if let Some(binding) = member_bindings.first() {
+                        let sv = &mut self.slot_visuals[idx];
+                        if sv.bound_secondary_source != binding.0
+                            || sv.bound_secondary_has_icon != binding.3
+                            || sv.bound_secondary_surface_gen != binding.4
+                        {
+                            if let (Some(glyph), Some(backdrop_node)) =
+                                (&sv.secondary_glyph, &sv.secondary_backdrop)
+                            {
+                                Self::bind_icon_group(
+                                    glyph,
+                                    backdrop_node,
+                                    binding.1.as_ref(),
+                                    binding.2.as_ref(),
+                                );
+                            }
+                            sv.bound_secondary_source.clone_from(&binding.0);
+                            sv.bound_secondary_has_icon = binding.3;
+                            sv.bound_secondary_surface_gen = binding.4;
+                        }
+                    }
+                    if let (Some(cell), Some(sec_node)) = (
+                        mosaic_cells.get(1),
+                        self.slot_visuals[idx].secondary_icon.as_ref(),
+                    ) {
+                        let rect = cell_rect(*cell);
+                        place_cell(sec_node, rect);
+                    }
+                    // Members 3 and 4 ride the dedicated mosaic cells.
+                    for (cell_i, binding) in member_bindings.iter().enumerate().skip(1) {
+                        let Some(cell_vis) =
+                            self.slot_visuals[idx].mosaic_cells.get_mut(cell_i - 1)
+                        else {
+                            continue;
                         };
-                        sec_node.set_opacity(0.94 * desired_opacity);
-                        sec_node.set_rotated_transform(
-                            sec_w * dpi / icon_px,
-                            sec_h * dpi / icon_px,
-                            sec_x * dpi,
-                            sec_y * dpi,
-                            pose.angle_degrees,
-                            (sec_center.0 * dpi, sec_center.1 * dpi),
-                        );
+                        if cell_vis.bound_source != binding.0
+                            || cell_vis.bound_has_icon != binding.3
+                            || cell_vis.bound_surface_gen != binding.4
+                        {
+                            if let (Some(glyph), Some(backdrop_node)) =
+                                (&cell_vis.glyph, &cell_vis.backdrop)
+                            {
+                                Self::bind_icon_group(
+                                    glyph,
+                                    backdrop_node,
+                                    binding.1.as_ref(),
+                                    binding.2.as_ref(),
+                                );
+                            }
+                            cell_vis.bound_source.clone_from(&binding.0);
+                            cell_vis.bound_has_icon = binding.3;
+                            cell_vis.bound_surface_gen = binding.4;
+                        }
                     }
-                } else if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
-                    sec_node.hide();
+                    for (cell_i, cell_vis) in self.slot_visuals[idx].mosaic_cells.iter().enumerate()
+                    {
+                        match mosaic_cells.get(cell_i + 2).zip(cell_vis.icon.as_ref()) {
+                            Some((cell, node)) => {
+                                let rect = cell_rect(*cell);
+                                place_cell(node, rect);
+                            }
+                            None => {
+                                if let Some(node) = &cell_vis.icon {
+                                    node.hide();
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
+                        sec_node.hide();
+                    }
+                    for cell_vis in &self.slot_visuals[idx].mosaic_cells {
+                        if let Some(node) = &cell_vis.icon {
+                            node.hide();
+                        }
+                    }
                 }
 
-                let icon_width_px = pri_w * glyph_scale * dpi;
-                let icon_height_px = pri_h * glyph_scale * dpi;
-                let icon_x_px = (ix + pri_w * (1.0 - glyph_scale) * 0.5) * dpi;
-                let icon_y_px = (iy + pri_h * (1.0 - glyph_scale) * 0.5) * dpi;
-                let icon_center_px = ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi);
+                // In a mosaic the primary icon shrinks into the first cell;
+                // otherwise it keeps the full slot rect as before.
+                let (icon_x0, icon_y0, icon_w0, icon_h0) = if in_mosaic {
+                    cell_rect(mosaic_cells[0])
+                } else {
+                    (ix, iy, pri_w, pri_h)
+                };
+                let icon_width_px = icon_w0 * glyph_scale * dpi;
+                let icon_height_px = icon_h0 * glyph_scale * dpi;
+                let icon_x_px = (icon_x0 + icon_w0 * (1.0 - glyph_scale) * 0.5) * dpi;
+                let icon_y_px = (icon_y0 + icon_h0 * (1.0 - glyph_scale) * 0.5) * dpi;
+                let icon_center_px = (
+                    (icon_x0 + icon_w0 * 0.5) * dpi,
+                    (icon_y0 + icon_h0 * 0.5) * dpi,
+                );
                 self.slot_visuals[idx].icon.set_rotated_transform(
                     icon_width_px / icon_px,
                     icon_height_px / icon_px,
@@ -974,15 +1076,6 @@ impl DockState {
             let (wx, widget_top, right, bottom) = rect;
             let widget_width = right - wx;
             let widget_height = bottom - widget_top;
-            if let Some(clip) = &wv.full_clip {
-                dcomp::DcompEngine::update_clip_rect(
-                    clip,
-                    0.0,
-                    0.0,
-                    (widget_width * dpi).round(),
-                    (widget_height * dpi).round(),
-                );
-            }
             if let Some(wdrag) = active_widget_drag
                 && orig_idx == wdrag.from_index
             {
@@ -1007,18 +1100,9 @@ impl DockState {
                         media_chip_radius_px,
                     );
                 }
-                wv.wave_origin_px = None;
                 wv.set_chip_opacity(0.92);
                 wv.node
                     .set_transform(1.0, 1.0, (drag_x * dpi).round(), (drag_y * dpi).round());
-                if let Some(summary_node) = &wv.summary_node {
-                    summary_node.set_transform(
-                        1.0,
-                        1.0,
-                        (drag_x * dpi).round(),
-                        (drag_y * dpi).round(),
-                    );
-                }
             } else {
                 if glass_chips {
                     let hovered = self.hovered_widget == Some(wv.id);
@@ -1062,35 +1146,15 @@ impl DockState {
                     wv.pulsing = pulse;
                     if pulse {
                         self.dcomp.pulse_node_opacity(&wv.node, 0.25, 1.2);
-                        // A collapsed chip draws its summary node, so pulse the
-                        // visible surface too instead of the clipped full chip.
-                        if let Some(summary) = &wv.summary_node {
-                            self.dcomp.pulse_node_opacity(summary, 0.25, 1.2);
-                        }
                     } else {
                         wv.node.set_opacity(1.0);
-                        if let Some(summary) = &wv.summary_node {
-                            summary.set_opacity(1.0);
-                        }
                     }
                 }
                 wv.set_chip_opacity(1.0);
-                wv.wave_origin_px = Some(((wx * dpi).round(), (widget_top * dpi).round()));
                 wv.node
                     .set_transform(1.0, 1.0, (wx * dpi).round(), (widget_top * dpi).round());
-                if let Some(summary_node) = &wv.summary_node {
-                    summary_node.set_transform(
-                        1.0,
-                        1.0,
-                        (wx * dpi).round(),
-                        (widget_top * dpi).round(),
-                    );
-                }
             }
         }
-
-        self.position_media_wave();
-        self.update_media_wave_timer();
 
         // 4a. Trailing shell group pinned to the right edge (`[Divider] [PinnedTray...] [Tray] [Bin]`).
         // The background-apps group (`[PinnedTray...] [Tray]`) is a movable
@@ -1416,11 +1480,7 @@ impl DockState {
             let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
-            && self
-                .settings
-                .user_pinned_background_apps
-                .get(index)
-                .is_some()
+            && self.active_tray_pins.get(index).is_some()
             && let Some(tray) = self.tray_button_rect_in(&content, pill_top, pill_h)
         {
             let (left, _, right, _) = tray_pin_rect(
@@ -1436,8 +1496,7 @@ impl DockState {
                 .map_or("", |pin| pin.label.as_str());
             // Zero synchronous filesystem I/O in `update_visuals`: read only cached count if any.
             let cached_count = self
-                .settings
-                .user_pinned_background_apps
+                .active_tray_pins
                 .get(index)
                 .and_then(|path| self.folder_snapshots.get(path))
                 .and_then(|snap| snap.total_count);
@@ -1690,7 +1749,7 @@ impl DockState {
         let (win_x, win_y, _, _) = self
             .last_window_rect
             .unwrap_or_else(|| self.window_rect_for_layout());
-        let (_, pill_top, _, _) = self.live_pill_geometry();
+        let (pill_left, pill_top, pill_w, _) = self.live_pill_geometry();
         let profile = self.size_profile();
         let effective_max =
             if fisheye_enabled(&self.settings) && !magnification_expands_dock(&self.settings) {
@@ -1699,14 +1758,36 @@ impl DockState {
             } else {
                 1.0
             };
-        // `ComputePreviewClearance`: keep the thumbnail above the tallest
+        // `ComputePreviewClearance`: keep the thumbnail clear of the tallest
         // possible magnified icon, including the 1 DIP lift.
         let clearance = compute_preview_clearance(profile.icon, effective_max);
-        let top_edge = (pill_top - clearance).min(pill_top);
-        // Resting center: with fixed-point anchoring the hovered icon stays at its
-        // rest position, so the preview arrow stays centered while the arch decays.
-        let anchor_x = win_x + (self.rest_slot_center_x(idx) * self.dpi).round() as i32;
-        let anchor_bottom_y = win_y + ((top_edge - 10.0) * self.dpi).round() as i32;
+        // Resting center on the main axis: with fixed-point anchoring the
+        // hovered icon stays at its rest position, so the preview stays
+        // centered on it while the arch decays. On a vertical dock the
+        // resting center is the Y coordinate, and the popup sits beside
+        // the pill (right of a Left dock, left of a Right dock) instead
+        // of above it.
+        let rest_center_px = (self.rest_slot_center_x(idx) * self.dpi).round() as i32;
+        let edge = effective_edge(&self.settings);
+        let anchor = if layout::is_vertical(edge) {
+            let to_right = edge == DockEdge::Left;
+            let near_dips = if to_right {
+                pill_left + pill_w + clearance
+            } else {
+                pill_left - clearance
+            };
+            preview::PreviewAnchor::BesideIcon {
+                center_y_px: win_y + rest_center_px,
+                near_x_px: win_x + (near_dips * self.dpi).round() as i32,
+                to_right,
+            }
+        } else {
+            let top_edge = (pill_top - clearance).min(pill_top);
+            preview::PreviewAnchor::AboveCenter {
+                center_x_px: win_x + rest_center_px,
+                bottom_y_px: win_y + ((top_edge - 10.0) * self.dpi).round() as i32,
+            }
+        };
 
         if let Some(mut preview) = self
             .preview
@@ -1725,7 +1806,7 @@ impl DockState {
                     false,
                 ),
             );
-            preview.show(&key, &items, anchor_x, anchor_bottom_y, self.is_dark);
+            preview.show_anchored(&key, &items, anchor, self.is_dark);
             // DWM Aero Peek is user-controlled: HKCU\...\DWM\EnableAeroPeek = 0
             // means no live preview even though the thumbnails still render.
             // Resolved once per show; only resting on a thumbnail card peeks,
@@ -1855,8 +1936,91 @@ impl DockState {
             .map(flyout_icon_from_tuple)
     }
 
-    /// WS-10: a group flyout row with several live windows opens the picker
-    /// keyed by the dock's own monitor; a single window launches directly.
+    /// Partner picker behind the context menu's "Create group": lists the
+    /// other dock apps; choosing one merges the two slots through
+    /// `merge_slots_into_app_group` (which creates or joins a group and
+    /// saves). A group formed this way always has two members, so the
+    /// stack is visible immediately — unlike a one-member group, which
+    /// collapses to a plain slot and looks like nothing happened.
+    pub(crate) fn open_group_picker(&mut self, source_idx: usize) {
+        if self.hover_flyout_open {
+            return;
+        }
+        let candidates: Vec<usize> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(i, slot)| {
+                *i != source_idx && !slot.launch_path.trim().is_empty() && !slot.is_exiting()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.is_empty() {
+            tray::show_action_error(self.hwnd, &loc::t("ErrorAppGroupNoPartner"));
+            return;
+        }
+        let mut blocks = Vec::new();
+        for (offset, &cand_idx) in candidates.iter().enumerate() {
+            let slot = &self.slots[cand_idx];
+            blocks.push(FlyoutBlock::ActionRow {
+                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
+                title: slot.label.clone(),
+                subtitle: Some(format!(
+                    "{} · {}",
+                    slot.windows.len(),
+                    loc::t("WidgetInstalled")
+                )),
+                badge: None,
+                icon: self.resolve_group_member_flyout_icon(&slot.launch_path.clone()),
+                destructive: false,
+            });
+        }
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: loc::t("NewGroup"),
+            subtitle: None,
+            width_dips: 316.0,
+            blocks,
+        };
+        let (anchor_x, anchor_y) = {
+            let cx = self.rest_slot_center_x(source_idx);
+            let cell = self.size_profile().cell;
+            let (_, pill_top, _, pill_h) = self.live_pill_geometry();
+            self.flyout_anchor_px((
+                cx - cell * 0.5,
+                pill_top,
+                cx + cell * 0.5,
+                pill_top + pill_h,
+            ))
+        };
+        self.hide_tooltip_for_flyout();
+        self.hover_flyout_open = true;
+        let action = {
+            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
+            crate::ui::flyout::show_primary_with_options(
+                self.hwnd,
+                self.is_dark,
+                anchor_x,
+                anchor_y,
+                spec,
+                BorderStyle::from_menu_settings(self.is_dark, &self.settings),
+                FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
+            )
+        };
+        self.hover_flyout_open = false;
+        if let Some(id) = action
+            && id >= GROUP_FLYOUT_ROW_ID_BASE
+            && let Some(&cand_idx) = candidates.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
+            && !self.merge_slots_into_app_group(source_idx, cand_idx)
+        {
+            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+        }
+    }
+
+    /// Group flyout: a compact adaptive grid of the group's real app icons
+    /// with short names underneath. No header/count chrome — the shared
+    /// flyout surface (theme, radius, material) carries it, and the engine
+    /// clamps/scrolls it inside the work area on small screens.
     pub(crate) fn open_group_flyout(&mut self, group_index: usize, slot_path: &str) {
         if self.hover_flyout_open {
             return;
@@ -1864,45 +2028,52 @@ impl DockState {
         let Some(group) = self.settings.app_groups.get(group_index).cloned() else {
             return;
         };
-        let mut blocks = Vec::new();
-        let mut live_total = 0usize;
-        for (offset, path) in group.executable_paths.iter().enumerate() {
-            let live: Vec<PreviewItem> = self
-                .running_windows
-                .iter()
-                .filter(|window| group_member_matches_window(path, window))
-                .map(|window| PreviewItem {
-                    hwnd: window.hwnd,
-                    pid: window.pid,
-                    title: window.title.clone(),
-                })
-                .collect();
-            live_total += live.len();
-            let icon = self.resolve_group_member_flyout_icon(path);
-            blocks.push(FlyoutBlock::ActionRow {
-                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                title: group_member_title(path, &self.slots),
-                subtitle: Some(format!("{} · {}", live.len(), loc::t("WidgetInstalled"))),
-                badge: None,
-                icon,
-                destructive: false,
-            });
+        if group.executable_paths.is_empty() {
+            return;
         }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-            1,
-            loc::t("WidgetRemove").to_owned(),
-            false,
-        )]));
-        let title =
-            layout::group_flyout_title(&group.name, live_total, group.executable_paths.len());
-        let spec = FlyoutSpec {
+        // Per-member presentation data is resolved once up front; the live
+        // closure only reshuffles path order (drag reorder), so a reorder
+        // never re-resolves icons or touches settings mid-modal-loop.
+        let mut icons: std::collections::HashMap<String, Option<crate::ui::flyout::FlyoutIcon>> =
+            std::collections::HashMap::new();
+        let mut titles: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let mut running: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+        for path in &group.executable_paths {
+            icons.insert(path.clone(), self.resolve_group_member_flyout_icon(path));
+            titles.insert(path.clone(), group_member_title(path, &self.slots));
+            running.insert(
+                path.clone(),
+                self.running_windows
+                    .iter()
+                    .any(|window| group_member_matches_window(path, window)),
+            );
+        }
+        let cols = group_flyout_columns(group.executable_paths.len());
+        let width_dips = 2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
+            + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
+            + (cols.saturating_sub(1)) as f32 * 8.0;
+        let build_spec = |order: &[String]| FlyoutSpec {
             atmosphere: None,
-            title,
+            title: String::new(),
             subtitle: None,
-            width_dips: 316.0,
-            blocks,
+            width_dips,
+            blocks: vec![FlyoutBlock::AppTileGrid(
+                order
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, path)| crate::ui::flyout::AppTile {
+                        id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
+                        title: titles.get(path).cloned().unwrap_or_default(),
+                        icon: icons.get(path).cloned().flatten(),
+                        running: running.get(path).copied().unwrap_or(false),
+                    })
+                    .collect(),
+            )],
         };
+        let mut order = group.executable_paths.clone();
+        let spec = build_spec(&order);
+        let group_tag = group.id.clone();
         let (anchor_x, anchor_y) = self
             .slots
             .iter()
@@ -1926,55 +2097,67 @@ impl DockState {
             .unwrap_or_else(|| self.flyout_anchor_center_px());
         self.hide_tooltip_for_flyout();
         self.hover_flyout_open = true;
-        let action = {
+        let mut chosen: Option<String> = None;
+        {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            crate::ui::flyout::show_primary_with_options(
+            let mut on_live = |event: crate::ui::flyout::LiveEvent| {
+                use crate::ui::flyout::{LiveEvent, LiveOutcome};
+                match event {
+                    LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
+                        chosen = order.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize).cloned();
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Reorder { from, to, .. } => {
+                        order = layout::group_reorder(&order, from, to);
+                        LiveOutcome::Update(build_spec(&order))
+                    }
+                    _ => LiveOutcome::Update(build_spec(&order)),
+                }
+            };
+            let _ = crate::ui::flyout::show_flyout_interactive_live_with_options(
+                &group_tag,
                 self.hwnd,
                 self.is_dark,
                 anchor_x,
                 anchor_y,
                 spec,
+                None,
                 BorderStyle::from_menu_settings(self.is_dark, &self.settings),
                 FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
-            )
-        };
-        self.hover_flyout_open = false;
-        match action {
-            Some(1) => {
-                let matching_slot = self
-                    .slots
-                    .iter()
-                    .find(|s| s.launch_path.eq_ignore_ascii_case(slot_path))
-                    .cloned();
-                if let Some(member) = self.settings.app_groups.get_mut(group_index) {
-                    member.executable_paths.retain(|path| {
-                        !path.eq_ignore_ascii_case(slot_path)
-                            && matching_slot.as_ref().is_none_or(|slot| {
-                                !group_member_matches_slot(
-                                    path,
-                                    slot,
-                                    &self.pins,
-                                    &self.running_windows,
-                                )
-                            })
-                    });
-                    if member.executable_paths.is_empty() {
-                        self.settings.app_groups.remove(group_index);
-                    }
-                }
-                if let Err(error) = self.save_settings_change(&settings::settings_path()) {
-                    opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
-                }
-                self.reload_settings_live();
-            }
-            Some(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
-                let index = (id - GROUP_FLYOUT_ROW_ID_BASE) as usize;
-                if let Some(path) = group.executable_paths.get(index).cloned() {
-                    pins::launch_app(path, None, false);
-                }
-            }
-            _ => {}
+                &mut on_live,
+            );
         }
+        self.hover_flyout_open = false;
+        if order != group.executable_paths {
+            if let Some(member) = self.settings.app_groups.get_mut(group_index) {
+                member.executable_paths.clone_from(&order);
+            }
+            if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
+            }
+            self.reload_settings_live();
+        }
+        if let Some(path) = chosen {
+            self.activate_group_member(&path);
+        }
+    }
+
+    /// Tile activation: switch to the member's live window when it has one
+    /// (verified like a dock click), otherwise launch the app.
+    pub(crate) fn activate_group_member(&mut self, path: &str) {
+        let live: Vec<(usize, u32)> = self
+            .running_windows
+            .iter()
+            .filter(|window| group_member_matches_window(path, window))
+            .map(|window| (window.hwnd, window.pid))
+            .collect();
+        if !live.is_empty()
+            && tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd)
+        {
+            self.note_external_foreground();
+            return;
+        }
+        pins::launch_app(path.to_owned(), live.first().map(|w| w.0), false);
     }
 
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from
@@ -2090,7 +2273,16 @@ impl DockState {
         }
     }
 
-    /// Left-click on a folder stack: opens a live-hydrating flyout immediately (< 10 ms)
+    /// Primary activation (left click / Enter) on a folder stack: open the
+    /// folder in File Explorer. The contents flyout stays reachable from the
+    /// stack's right-click menu.
+    pub(crate) fn open_stack_in_explorer(&mut self, index: usize) {
+        if let Some(path) = self.stack_visuals.get(index).map(|v| v.path.clone()) {
+            open_folder_in_explorer(&path);
+        }
+    }
+
+    /// Opens a live-hydrating contents flyout immediately (< 10 ms)
     /// without running `read_dir` or shell icon extraction on the dock UI thread.
     pub(crate) fn open_stack_flyout(&mut self, index: usize) {
         if self.hover_flyout_open {
@@ -2336,6 +2528,7 @@ impl DockState {
         self.hover_flyout_open = false;
         match action {
             win32::FolderStackAction::OpenInExplorer => open_folder_in_explorer(&path),
+            win32::FolderStackAction::ShowContents => self.open_stack_flyout(index),
             win32::FolderStackAction::AddFolder => self.add_custom_folder_stack(),
             win32::FolderStackAction::ManageInSettings => settings_ui::spawn_settings_window(),
             win32::FolderStackAction::RemoveFromDock => {
@@ -2645,7 +2838,7 @@ impl DockState {
     }
 
     /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
-    fn chip_paint(&self) -> ChipPaint {
+    pub(crate) fn chip_paint(&self) -> ChipPaint {
         ChipPaint {
             widget_h: self.size_profile().cell,
             fit: self.widget_fit_scale(),
@@ -2663,7 +2856,7 @@ impl DockState {
 }
 
 /// What repainting one dock chip needs besides its spec and interaction state.
-struct ChipPaint {
+pub(crate) struct ChipPaint {
     widget_h: f32,
     fit: f32,
     dpi: f32,
@@ -2675,7 +2868,7 @@ struct ChipPaint {
 
 impl ChipPaint {
     /// Repaints `wv` from `spec` when its surface key changed; true when it did.
-    fn repaint(
+    pub(crate) fn repaint(
         &self,
         engine: &DcompEngine,
         wv: &mut WidgetVisual,

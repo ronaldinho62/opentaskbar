@@ -709,7 +709,7 @@ impl ReminderPanel {
                 });
                 blocks.push(FlyoutBlock::ButtonBar(vec![
                     FlyoutButton::new(SAVE_ID, loc::t("ReminderSave"), true),
-                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false),
+                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
                 ]));
             }
             Mode::Creating { text, minute } => {

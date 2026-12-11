@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::local_widget_data::{
     ClipboardEntryContent, ClipboardHistoryEntry, LocalWidgetData, QuickNote, QuickNoteDraft,
-    TodoTask, load_from, save_to,
+    TodoTask, load_from, update_from,
 };
 
 use crate::ui::flyout::FlyoutButton;
@@ -111,17 +111,32 @@ impl LocalWidgetStore {
         &mut self,
         update: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.ensure_loaded();
-        let StoreState::Ready(current) = &self.state else {
+        if matches!(self.state, StoreState::Failed) {
             return Err(io::Error::other("local widget data is unavailable"));
-        };
-        let mut next = current.clone();
-        let result = update(&mut next)?;
-        if let Err(error) = save_to(&self.path, &next) {
-            log_store_failure("save", &error);
-            return Err(error);
         }
-        self.state = StoreState::Ready(next);
+        // Load-modify-save under the core cross-process write lock
+        // (`update_from`): a snapshot held in memory must never overwrite a
+        // record another window persisted after it was loaded. The closure
+        // hands back the persisted copy so the in-memory state is published
+        // only after the write succeeds.
+        let edit_failed = std::cell::Cell::new(false);
+        let outcome = update_from(&self.path, |data| match update(data) {
+            Ok(result) => Ok((result, data.clone())),
+            Err(error) => {
+                edit_failed.set(true);
+                Err(error)
+            }
+        });
+        let (result, persisted) = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if !edit_failed.get() {
+                    log_store_failure("save", &error);
+                }
+                return Err(error);
+            }
+        };
+        self.state = StoreState::Ready(persisted);
         Ok(result)
     }
 }

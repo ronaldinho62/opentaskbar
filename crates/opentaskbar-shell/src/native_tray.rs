@@ -55,6 +55,13 @@ pub const fn is_shell_owned(pid: u32, shell_pid: u32) -> bool {
     pid != 0 && pid == shell_pid
 }
 
+/// True when `class` is a real Explorer tray class (primary or secondary),
+/// compared case-insensitively the way window-class registration works.
+fn is_tray_class(class: &str) -> bool {
+    class.eq_ignore_ascii_case(TRAY_WINDOW_CLASS)
+        || class.eq_ignore_ascii_case(SECONDARY_TRAY_WINDOW_CLASS)
+}
+
 /// A validated handle to a tray window owned by the shell (never by us).
 #[derive(Clone, Copy, Debug)]
 pub struct TaskbarLease {
@@ -63,8 +70,10 @@ pub struct TaskbarLease {
 }
 
 impl TaskbarLease {
-    /// Re-validates liveness and ownership. False means the HWND was recycled or
-    /// destroyed, so callers must discard it and re-discover the taskbar.
+    /// Re-validates liveness, ownership **and window class**. False means the
+    /// HWND was recycled (possibly reused by another window of the same shell
+    /// process, which a PID check alone cannot tell apart) or destroyed, so
+    /// callers must discard it and re-discover the taskbar.
     pub fn is_valid(&self) -> bool {
         if self.hwnd == 0 || self.pid == 0 || self.pid == std::process::id() {
             return false;
@@ -72,7 +81,15 @@ impl TaskbarLease {
         let hwnd = self.hwnd as HWND;
         // SAFETY: HWND came from an earlier validated enumeration.
         let alive = unsafe { IsWindow(hwnd) != 0 && process_id(hwnd) == self.pid };
-        alive && is_shell_owned(self.pid, shell_process_id())
+        alive && is_shell_owned(self.pid, shell_process_id()) && is_tray_class(&class_name(hwnd))
+    }
+
+    /// Like [`Self::is_valid`], but additionally requires the *primary* tray
+    /// class. Restore verification acts on this lease over several rounds, so
+    /// a recycled HWND that now hosts any other window must fail here even
+    /// when the new window belongs to the same Explorer process.
+    pub fn is_valid_primary(&self) -> bool {
+        self.is_valid() && class_name(self.hwnd as HWND).eq_ignore_ascii_case(TRAY_WINDOW_CLASS)
     }
 
     pub fn capture(hwnd: HWND) -> Option<Self> {

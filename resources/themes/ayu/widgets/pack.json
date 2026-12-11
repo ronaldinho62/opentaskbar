@@ -2,15 +2,8 @@
   "name": "Ayu Mirage Widgets",
   "tokens": {
     "WidgetAccent": "#FFFFCC66",
-    "WidgetAccentFill": { "stops": ["#FFFFCC66", "#FF73D0FF"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FFFFCC66",
     "IndicatorForegroundBrush": { "stops": ["#FFFFCC66", "#FF73D0FF"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FFFFCC66", "#FF73D0FF"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3AFFCC66",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#26FFCC66",
-    "StartTilePressed": "#3AFFCC66",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFCCCAC2",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2AFFCC66",
     "WidgetCardPressed": "#42FFCC66",
     "WidgetCardStroke": "#26FFCC66",
-    "WidgetTrack": "#32FFCC66",
     "WidgetIsland": "#12FFCC66",
     "WidgetIslandStroke": "#1EFFCC66",
     "DockWidgetSurface": "#661A1E29",

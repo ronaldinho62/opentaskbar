@@ -4,15 +4,15 @@
 //! and are never written to `settings.json` or diagnostic logs. No outbound request is sent
 //! until the corresponding widget is enabled AND configured.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 use serde_json::Value;
 
-use super::{has_dpapi_secret, read_dpapi_secret, winhttp_json};
+use super::{has_dpapi_secret, read_dpapi_secret, secret_file_path, winhttp_json};
 
 /// Automatic background poll cadence for configured analytics widgets (5 minutes).
 pub const ANALYTICS_POLL_INTERVAL: Duration = Duration::from_mins(5);
@@ -193,13 +193,26 @@ pub struct AnalyticsSnapshot {
     pub last_fetched: Option<Instant>,
     pub next_retry_at: Option<Instant>,
     pub config_fingerprint: String,
+    /// Generation captured when the fetch that fills this entry started.
+    /// Bumped on every release/config change, so a slow worker from an older
+    /// generation can neither write its result nor clear the newer entry's
+    /// `loading` flag (the ABA case a plain fingerprint string cannot tell
+    /// apart after a disable->enable cycle).
+    pub generation: u64,
 }
 
 /// Shared cache across all 3 analytics widgets, guarded by a single mutex.
 #[derive(Default)]
 pub struct AnalyticsCache {
     pub providers: HashMap<&'static str, AnalyticsSnapshot>,
-    pub in_flight: HashSet<&'static str>,
+    /// Provider -> generation of the fetch holding the single-flight slot.
+    /// Keyed by generation so a stale worker's completion only ever releases
+    /// its own claim, never a newer worker's.
+    pub in_flight: HashMap<&'static str, u64>,
+    /// Current generation per provider. Kept across `release()` (which bumps
+    /// every known generation) so a disable->enable cycle can never reuse the
+    /// generation an already-finished-but-not-yet-landed worker captured.
+    pub generations: HashMap<&'static str, u64>,
 }
 
 impl AnalyticsCache {
@@ -209,11 +222,38 @@ impl AnalyticsCache {
             .unwrap_or_default()
     }
 
+    /// Current generation for a provider (0 before its first fetch/release).
+    pub fn generation(&self, id: &'static str) -> u64 {
+        self.generations.get(id).copied().unwrap_or(0)
+    }
+
+    fn bump_generation(&mut self, id: &'static str) {
+        let next = self.generation(id).wrapping_add(1);
+        self.generations.insert(id, next);
+    }
+
+    /// Drops every cached snapshot and invalidates in-flight fetches by
+    /// bumping their generations. `in_flight` claims are deliberately kept:
+    /// the running worker owns releasing its own claim on completion, so a
+    /// re-enable can never spawn a second concurrent fetch whose `loading`
+    /// the stale worker would then clear (the finance invalidate pattern).
     pub fn release(&mut self) {
+        let mut ids: Vec<&'static str> = self.generations.keys().copied().collect();
+        for id in self
+            .providers
+            .keys()
+            .copied()
+            .chain(self.in_flight.keys().copied())
+        {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for id in ids {
+            self.bump_generation(id);
+        }
         self.providers.clear();
         self.providers.shrink_to_fit();
-        self.in_flight.clear();
-        self.in_flight.shrink_to_fit();
     }
 }
 
@@ -642,13 +682,54 @@ pub fn analytics_endpoint(provider_id: &str, site_id: &str) -> Option<AnalyticsE
     }
 }
 
-fn config_fingerprint(id: &'static str, settings: &DockSettings) -> String {
-    let has_key = analytics_has_api_key(id);
-    if id == "dev_plausible" {
-        format!("{}|{}", has_key, plausible_site_id(settings))
-    } else {
-        format!("{has_key}")
+/// Cheap, decrypt-free identity stamp of the stored DPAPI secret file:
+/// modification time (second + sub-second) and byte length. Saving a rotated
+/// token rewrites the file, so its stamp changes even though `has_key` stays
+/// `true` — exactly the rotation a boolean fingerprint cannot see. Resetting
+/// the file mtime would need deliberate tampering with a user-owned secret
+/// file, which is outside the threat model here.
+fn analytics_secret_stamp(secret_key: &str) -> String {
+    let Some(metadata) = secret_file_path(secret_key).and_then(|path| std::fs::metadata(path).ok())
+    else {
+        return "none".to_owned();
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    match modified {
+        Some(at) => format!("{}:{}:{}", at.as_secs(), at.subsec_nanos(), metadata.len()),
+        None => format!("len:{}", metadata.len()),
     }
+}
+
+fn analytics_config_fingerprint(
+    has_key: bool,
+    secret_stamp: &str,
+    site_id: &str,
+    requires_site: bool,
+) -> String {
+    if requires_site {
+        format!("{has_key}|{secret_stamp}|{site_id}")
+    } else {
+        format!("{has_key}|{secret_stamp}")
+    }
+}
+
+fn config_fingerprint(id: &'static str, settings: &DockSettings) -> String {
+    let meta = analytics_provider_meta(id);
+    let has_key = analytics_has_api_key(id);
+    let secret_stamp = meta.map_or_else(
+        || "none".to_owned(),
+        |meta| analytics_secret_stamp(meta.secret_key),
+    );
+    let requires_site = meta.is_some_and(|meta| meta.requires_site_id);
+    analytics_config_fingerprint(
+        has_key,
+        &secret_stamp,
+        &plausible_site_id(settings),
+        requires_site,
+    )
 }
 
 /// Synchronous HTTPS fetch for one analytics provider using its DPAPI-stored Bearer token.
@@ -698,6 +779,52 @@ pub fn test_analytics_connection(provider_id: &str, settings: &DockSettings) -> 
     }
 }
 
+/// Whether a finished fetch is still the current generation for `id` under
+/// the same fingerprint it started with. Fingerprint equality alone is not
+/// enough: after a disable->enable cycle the same fingerprint string is
+/// reused, and only the generation tells the stale worker apart from the
+/// new one.
+fn analytics_completion_is_current(
+    cache: &AnalyticsCache,
+    id: &'static str,
+    generation: u64,
+    fingerprint: &str,
+) -> bool {
+    cache.generation(id) == generation
+        && cache.providers.get(id).is_some_and(|entry| {
+            entry.generation == generation && entry.config_fingerprint == fingerprint
+        })
+}
+
+/// Releases the analytics single-flight claim on worker exit — including
+/// panic unwind — but only when the claim still belongs to this fetch's
+/// generation, so a stale worker can never clear a newer worker's claim or
+/// its `loading` flag.
+struct AnalyticsFlightGuard {
+    cache: Arc<Mutex<AnalyticsCache>>,
+    id: &'static str,
+    generation: u64,
+    published: bool,
+}
+
+impl Drop for AnalyticsFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.in_flight.get(self.id) == Some(&self.generation) {
+            guard.in_flight.remove(self.id);
+        }
+        if !self.published
+            && let Some(entry) = guard.providers.get_mut(self.id)
+            && entry.generation == self.generation
+        {
+            entry.loading = false;
+        }
+    }
+}
+
 /// Schedules a non-blocking background refresh for one analytics provider.
 ///
 /// Enforces opt-in gating: if the provider is not configured (missing API key or Plausible
@@ -720,12 +847,15 @@ where
     let fingerprint = config_fingerprint(id, settings);
     let now = Instant::now();
 
-    {
-        let Ok(mut guard) = cache.lock() else {
-            return false;
-        };
+    let generation = {
+        // Recover from a poisoned mutex instead of wedging the provider forever.
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !configured {
-            guard.providers.remove(id);
+            if guard.providers.remove(id).is_some() {
+                guard.bump_generation(id);
+            }
             return false;
         }
         let config_changed = guard
@@ -733,9 +863,15 @@ where
             .get(id)
             .is_some_and(|snap| snap.config_fingerprint != fingerprint);
         if config_changed {
+            // Token rotation / site change: invalidate the old entry and bump
+            // the generation so a fetch started under the old configuration
+            // drops its result on completion instead of writing it under the
+            // new credential. The in-flight claim itself is preserved below —
+            // the running worker owns releasing it.
             guard.providers.remove(id);
+            guard.bump_generation(id);
         }
-        if guard.in_flight.contains(id) {
+        if guard.in_flight.contains_key(&id) {
             return false;
         }
         if let Some(snap) = guard.providers.get(id) {
@@ -757,50 +893,181 @@ where
                 return false;
             }
         }
-        guard.in_flight.insert(id);
+        let generation = guard.generation(id);
+        guard.in_flight.insert(id, generation);
         let entry = guard.providers.entry(id).or_default();
         entry.loading = true;
+        entry.generation = generation;
         entry.config_fingerprint.clone_from(&fingerprint);
-    }
+        drop(guard);
+        generation
+    };
 
     let cache_clone = Arc::clone(cache);
     let settings_clone = settings.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("otb-analytics-{id}"))
         .spawn(move || {
+            let mut flight = AnalyticsFlightGuard {
+                cache: Arc::clone(&cache_clone),
+                id,
+                generation,
+                published: false,
+            };
             let result = fetch_analytics_provider(id, &settings_clone);
             let finished = Instant::now();
-            if let Ok(mut guard) = cache_clone.lock() {
-                guard.in_flight.remove(id);
-                let entry = guard.providers.entry(id).or_default();
-                entry.loading = false;
-                entry.config_fingerprint = fingerprint;
-                match result {
-                    Ok(parsed) => {
-                        entry.primary_count = Some(parsed.primary_count);
-                        entry.secondary_count = parsed.secondary_count;
-                        entry.trend_pct = parsed.trend_pct;
-                        entry.secondary_trend_pct = parsed.secondary_trend_pct;
-                        entry.daily = parsed.daily;
-                        entry.error = None;
-                        entry.last_fetched = Some(finished);
-                        entry.next_retry_at = None;
-                    }
-                    Err(err) => {
-                        entry.error = Some(err);
-                        entry.next_retry_at = Some(finished + analytics_retry_delay(err));
+            {
+                let mut guard = cache_clone
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.in_flight.get(id) == Some(&generation) {
+                    guard.in_flight.remove(id);
+                }
+                // Drop the result unless this fetch is still the current
+                // generation under the fingerprint it started with: a release,
+                // config change or token rotation mid-flight bumps the
+                // generation, and writing then would resurrect stale data
+                // (or another credential's) and clear the new worker's
+                // `loading`. The flight guard above releases only this
+                // fetch's own claim on exit (including panic).
+                let still_current =
+                    analytics_completion_is_current(&guard, id, generation, &fingerprint);
+                flight.published = still_current;
+                if still_current && let Some(entry) = guard.providers.get_mut(id) {
+                    entry.loading = false;
+                    match result {
+                        Ok(parsed) => {
+                            entry.primary_count = Some(parsed.primary_count);
+                            entry.secondary_count = parsed.secondary_count;
+                            entry.trend_pct = parsed.trend_pct;
+                            entry.secondary_trend_pct = parsed.secondary_trend_pct;
+                            entry.daily = parsed.daily;
+                            entry.error = None;
+                            entry.last_fetched = Some(finished);
+                            entry.next_retry_at = None;
+                        }
+                        Err(err) => {
+                            entry.error = Some(err);
+                            entry.next_retry_at = Some(finished + analytics_retry_delay(err));
+                        }
                     }
                 }
+                drop(guard);
             }
             on_complete();
         })
         .is_ok();
 
-    if !spawned && let Ok(mut guard) = cache.lock() {
-        guard.in_flight.remove(id);
-        if let Some(entry) = guard.providers.get_mut(id) {
+    if !spawned {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.in_flight.get(id) == Some(&generation) {
+            guard.in_flight.remove(id);
+        }
+        if let Some(entry) = guard.providers.get_mut(id)
+            && entry.generation == generation
+        {
             entry.loading = false;
         }
+        drop(guard);
     }
     spawned
+}
+
+#[cfg(test)]
+mod generation_guard_tests {
+    use super::*;
+
+    fn cache_with_entry(generation: u64, fingerprint: &str) -> AnalyticsCache {
+        let mut cache = AnalyticsCache::default();
+        cache.generations.insert("dev_dub", generation);
+        cache.in_flight.insert("dev_dub", generation);
+        cache.providers.insert(
+            "dev_dub",
+            AnalyticsSnapshot {
+                loading: true,
+                generation,
+                config_fingerprint: fingerprint.to_owned(),
+                ..Default::default()
+            },
+        );
+        cache
+    }
+
+    #[test]
+    fn secret_stamp_change_rotates_the_fingerprint_even_with_a_key_present() {
+        // Token rotation A->B: `has_key` stays true, so only the secret
+        // stamp (mtime/len of the rewritten DPAPI file) tells them apart.
+        let before = analytics_config_fingerprint(true, "100:5:64", "example.com", true);
+        let after = analytics_config_fingerprint(true, "200:5:72", "example.com", true);
+        assert_ne!(before, after);
+        // Unchanged inputs keep a stable fingerprint (no spurious refetch).
+        assert_eq!(
+            before,
+            analytics_config_fingerprint(true, "100:5:64", "example.com", true)
+        );
+        // Providers without a site id ignore it in the fingerprint.
+        assert_eq!(
+            analytics_config_fingerprint(true, "s", "a.example", false),
+            analytics_config_fingerprint(true, "s", "b.example", false)
+        );
+    }
+
+    #[test]
+    fn release_bumps_generation_and_keeps_the_flight_claim() {
+        let mut cache = cache_with_entry(1, "same-fingerprint");
+        cache.release();
+        assert!(cache.providers.is_empty());
+        assert_eq!(cache.generation("dev_dub"), 2);
+        // The running worker still owns its claim; a re-enable must not be
+        // able to spawn a competing fetch until it lands.
+        assert_eq!(cache.in_flight.get("dev_dub"), Some(&1));
+    }
+
+    #[test]
+    fn aba_cycle_cannot_reuse_a_stale_completion() {
+        // Disable->enable with the identical fingerprint string: only the
+        // generation separates the stale worker (gen 1) from the new entry
+        // (gen 2). The stale completion must be dropped and must not clear
+        // the new entry's loading flag or flight claim.
+        let mut cache = cache_with_entry(1, "same-fingerprint");
+        cache.release();
+        cache.in_flight.insert("dev_dub", 2);
+        cache.providers.insert(
+            "dev_dub",
+            AnalyticsSnapshot {
+                loading: true,
+                generation: 2,
+                config_fingerprint: "same-fingerprint".to_owned(),
+                ..Default::default()
+            },
+        );
+
+        assert!(!analytics_completion_is_current(
+            &cache,
+            "dev_dub",
+            1,
+            "same-fingerprint"
+        ));
+        assert!(analytics_completion_is_current(
+            &cache,
+            "dev_dub",
+            2,
+            "same-fingerprint"
+        ));
+
+        let shared = Arc::new(Mutex::new(cache));
+        let guard = AnalyticsFlightGuard {
+            cache: Arc::clone(&shared),
+            id: "dev_dub",
+            generation: 1,
+            published: false,
+        };
+        drop(guard);
+        let cache = shared.lock().unwrap();
+        assert!(cache.providers["dev_dub"].loading);
+        assert_eq!(cache.in_flight.get("dev_dub"), Some(&2));
+        drop(cache);
+    }
 }

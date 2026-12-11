@@ -4,6 +4,27 @@ All notable changes to the Rust workspace are recorded here. Versions follow the
 `version` in the root `Cargo.toml`; the release tag and the MSIX identity are
 gated against it by `cargo xtask gate version`.
 
+## Unreleased
+
+### Packaging and distribution
+
+- Release assets switched to fixed short names: `OpenTaskbar-{x64,x86}.exe`,
+  `OpenTaskbar-{x64,x86}.msi` and `OpenTaskbar-{x64,x86}-portable.zip` (the MSIX
+  packages keep their versioned `OpenTaskbar_<version>.0_<arch>.msix` names and
+  Store identity). The tag remains in the download URL path, so older releases
+  keep working under their historical names and the latest stable build is at
+  `releases/latest/download/<asset>`. The in-app updater selects assets by
+  architecture suffix and GitHub digest, so it accepts both namings.
+- The public release now uploads exactly 9 assets (8 packages plus
+  `checksums.txt`). `release-manifest.json` (schemaVersion 4) and the generated
+  WinGet/Scoop descriptors are retained in a 90-day CI technical artifact
+  instead of the release asset list; descriptors remain deterministically
+  regenerable from `checksums.txt` and the tag after that artifact expires.
+- Release notes now start with a download table (full GitHub URLs) and a
+  verification section.
+- Installer language transforms are embedded in the MSI
+  (`_Storages`); the earlier standalone `.mst` assets are no longer produced.
+
 ## 0.3.5-stable
 
 ### New widgets and integrations
@@ -24,7 +45,7 @@ gated against it by `cargo xtask gate version`.
 - Added an optional Genie window transition for eligible single-window dock actions. The effect uses a short-lived window capture and respects the Windows animation preference.
 - Refined the Genie transition so the edge nearest the dock forms a curved neck before the rest of the window follows into the icon.
 - Fresh installs and existing settings without a saved consent answer now ask before hiding the Windows taskbar. Declining keeps the native taskbar and runs the dock next to it.
-- Packaged (MSIX / Store) builds no longer reposition the Windows Start, Search and Quick Settings flyouts unless `native_flyout_reposition` is set to `true`.
+- Flyout repositioning now follows the taskbar-replacement consent: it only moves the Windows Start, Search and Quick Settings flyouts while taskbar replacement itself is on (fresh installs record the choice explicitly), and declined users keep fully native flyout positions in every channel.
 - The low-level keyboard hooks are now scoped: the Escape hook runs only during a dock item drag, and the Win-key hook only while Win-key reveal, the Dynamic Island volume OSD or the `Win+1..9` dock shortcuts (taskbar replacement only) need it.
 - The crash watchdog restores a hidden Windows taskbar with default settings even when its recovery journal is missing, and no longer resets the user's own auto-hide preference when the taskbar is already visible.
 - Uninstalling the MSI now closes a running OpenTaskbar, restores the Windows taskbar and removes the per-user Run entry and logon task (`OpenTaskbar.exe --uninstall-cleanup`). The shortcut description is now trademark-neutral.

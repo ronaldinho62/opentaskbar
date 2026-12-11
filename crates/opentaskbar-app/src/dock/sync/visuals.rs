@@ -59,7 +59,6 @@ impl DockState {
                 widget.slide_x = 0.0;
                 widget.slide_vel_x = 0.0;
             }
-            self.step_chip_expansion(None);
             self.hover_effects.clear();
             self.shell_scales = [1.0; 3];
             self.shell_velocities = [0.0; 3];
@@ -101,8 +100,7 @@ impl DockState {
                 };
                 pin.hover_vel = 0.0;
                 let pressed = self
-                    .settings
-                    .user_pinned_background_apps
+                    .active_tray_pins
                     .get(idx)
                     .is_some_and(|p| self.pressed_tray_pin.as_deref() == Some(p.as_str()));
                 pin.press_scale = if pressed { 0.86 } else { 1.0 };
@@ -505,8 +503,7 @@ impl DockState {
                 SPRING_TRAILING_HOVER,
             );
             let pressed = self
-                .settings
-                .user_pinned_background_apps
+                .active_tray_pins
                 .get(idx)
                 .is_some_and(|p| self.pressed_tray_pin.as_deref() == Some(p.as_str()));
             let pt = if pressed { 0.86 } else { 1.0 };
@@ -541,7 +538,6 @@ impl DockState {
                 SPRING_SLIDE,
             );
         }
-        moving |= self.step_chip_expansion(Some(dt));
         moving |= self.has_pending_hover_effect(now);
 
         // Keep resting geometry until both apps and folders have settled.
@@ -755,19 +751,11 @@ impl DockState {
             self.hovered_shell = None;
             self.hovered_stack = None;
             self.stack_hover_x = None;
-            // `MainWindow.DragDrop`: only an external file drag hovering a
-            // running app for 450 ms brings that app forward.
-            if layout::drag_hover_allowed(external_file_drag_active()) {
-                self.drag_hover_started = Some(Instant::now());
-                unsafe {
-                    SetTimer(
-                        self.hwnd as HWND,
-                        TIMER_DRAG_HOVER,
-                        layout::DRAG_HOVER_MS as u32,
-                        None,
-                    );
-                }
-            }
+            // No 450 ms bring-to-front gesture here: this path only runs for
+            // internal icon drags (the dock has no OLE drop target for real
+            // external file drags), and clipboard CF_HDROP presence is sticky
+            // state from earlier copies — it must never activate an app
+            // mid-reorder. (H2)
         }
         self.drag = Some(drag);
         if drag.active && !self.slots.is_empty() {
@@ -782,14 +770,9 @@ impl DockState {
                     );
                 }
             }
-            let pinned_flags: Vec<bool> = self
-                .slots
-                .iter()
-                .map(|slot| slot.pinned && !slot.is_exiting())
-                .collect();
-            // Center 40% of another pinned slot enters the merge-to-group hold zone;
+            // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(&spans, &pinned_flags, drag.idx, center_x) {
+            if let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
                     drag.merge_target = None;
@@ -817,8 +800,8 @@ impl DockState {
     }
 
     /// Creates a new `DockAppGroup` (or appends to an existing group containing
-    /// the target app) when a pinned icon is dropped onto the center 40% merge
-    /// zone of another pinned icon.
+    /// the target app) when an icon is dropped onto the center 40% merge zone
+    /// of another app icon (pinned or merely running).
     pub(crate) fn merge_slots_into_app_group(
         &mut self,
         dragged_idx: usize,
@@ -833,7 +816,11 @@ impl DockState {
         ) else {
             return false;
         };
-        if !dragged.pinned || !target.pinned {
+        if dragged.launch_path.trim().is_empty()
+            || target.launch_path.trim().is_empty()
+            || dragged.is_exiting()
+            || target.is_exiting()
+        {
             return false;
         }
         let dragged_path = dragged.launch_path.clone();
@@ -987,10 +974,8 @@ impl DockState {
             return false;
         };
         unsafe {
-            let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
             let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
         }
-        self.drag_hover_started = None;
         if drag.active {
             if let Some(target_idx) = drag.merge_target {
                 self.drag = None;

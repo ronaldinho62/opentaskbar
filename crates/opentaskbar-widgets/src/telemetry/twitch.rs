@@ -16,7 +16,7 @@ pub const TWITCH_MAX_CHANNELS: usize = 12;
 
 /// Single-operation GraphQL query fetching live stream state and follower counts for all
 /// configured channel logins in one request.
-const TWITCH_GQL_QUERY: &str = "query($logins:[String!]!){users(logins:$logins){login displayName followers{totalCount} stream{id title viewersCount game{name}}}}";
+const TWITCH_GQL_QUERY: &str = "query($logins:[String!]!){users(logins:$logins){login displayName followers{totalCount} stream{id title viewersCount createdAt game{name}}}}";
 
 /// Parsed live state for one configured Twitch channel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,6 +28,9 @@ pub struct TwitchChannelStatus {
     pub game_name: String,
     pub viewers: u64,
     pub followers: Option<u64>,
+    /// UTC Unix seconds the current broadcast started (`stream.createdAt`); `None` while
+    /// offline or when the field is missing or malformed.
+    pub started_at_unix: Option<i64>,
 }
 
 /// Validates a bare lowercase Twitch channel login against `[a-z0-9_]{1,25}`.
@@ -198,6 +201,10 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             ),
             None => (false, String::new(), String::new(), 0),
         };
+        let started_at_unix = stream
+            .and_then(|stream| stream.get("createdAt"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_iso8601_unix_secs);
         out.push(TwitchChannelStatus {
             login,
             display_name,
@@ -206,6 +213,7 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             game_name,
             viewers,
             followers,
+            started_at_unix,
         });
     }
     sort_twitch_live_first(&mut out);
@@ -524,6 +532,7 @@ mod tests {
                             "id": "1",
                             "title": "Ranked grind",
                             "viewersCount": 12450,
+                            "createdAt": "2024-05-01T18:30:00Z",
                             "game": { "name": "Valorant" }
                         }
                     }
@@ -539,6 +548,8 @@ mod tests {
         assert_eq!(parsed[0].game_name, "Valorant");
         assert_eq!(parsed[0].viewers, 12450);
         assert_eq!(parsed[0].followers, Some(1_250_000));
+        assert_eq!(parsed[0].started_at_unix, Some(1_714_588_200));
+        assert_eq!(parsed[1].started_at_unix, None);
         assert_eq!(parsed[1].login, "offlinech");
         assert!(!parsed[1].is_live);
         assert_eq!(parsed[1].followers, Some(4_812_345));

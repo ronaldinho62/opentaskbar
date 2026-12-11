@@ -811,16 +811,21 @@ mod split_island_tests {
             DockState, compute_scroll_metrics_with_edge_pad, pill_viewport, pill_width_for_content,
             scroll_chevron_insets,
         };
-        use opentaskbar_core::settings::ClockDateStyle;
+        use opentaskbar_core::settings::{
+            ClockDateStyle, DockCornerStyle, DockShellStyle, SurfaceBackground,
+        };
 
-        let mut settings = DockSettings {
+        // The SplitIslands capsule look formerly supplied by a shell preset.
+        let settings = DockSettings {
             clock_24_hour: true,
             clock_show_seconds: false,
             date_style: ClockDateStyle::DayAndShortDate,
+            dock_shell_style: DockShellStyle::SplitIslands,
+            dock_corner_style: DockCornerStyle::Capsule,
+            island_gap_dips: 22,
+            dock_background: SurfaceBackground::Glass,
             ..DockSettings::default()
         };
-        let preset = crate::design::shell_style::find_shell_preset("liquid_glass_2").unwrap();
-        crate::design::shell_style::apply_shell_preset(&mut settings, preset);
         assert!(split_island_capsule(&settings));
 
         let pad = content_edge_pad(&settings);

@@ -132,8 +132,9 @@ impl SettingsView {
                         cx.notify();
                         return;
                     }
+                    let pre_action = this.settings.clone();
                     this.settings.mark_github_activity_credentials_changed();
-                    this.save_immediately(cx);
+                    this.save_immediately_scoped(&pre_action, cx);
                     if this.save_error.is_some() {
                         match previous_key.as_deref() {
                             Some(previous) => {
@@ -177,8 +178,9 @@ impl SettingsView {
                             cx.notify();
                             return;
                         }
+                        let pre_action = this.settings.clone();
                         this.settings.mark_github_activity_credentials_changed();
-                        this.save_immediately(cx);
+                        this.save_immediately_scoped(&pre_action, cx);
                         if this.save_error.is_some() {
                             widgets::telemetry::save_dpapi_secret(secret_key, &previous_key);
                             this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
@@ -199,12 +201,14 @@ impl SettingsView {
             .github_activity_key_status
             .clone()
             .unwrap_or_else(|| loc::t("GitHubActivityTokenDescription"));
-        setting_row_desc(
+        self.setting_row(
+            None,
             t,
             Some("\u{E8D7}"),
             loc::t("GitHubActivityAccount"),
-            description,
+            Some(description.into()),
             key_controls,
+            SettingRowLayout::Inline,
         )
         .into_any_element()
     }
@@ -268,20 +272,23 @@ impl SettingsView {
             .collect();
 
         vec![
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E8B7}"),
                 loc::t("GitHubActivityRepository"),
-                repository_description,
+                Some(repository_description.into()),
                 repository_button,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
             self.render_github_activity_token_row(t, window, cx),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E895}"),
                 loc::t("GitHubActivityRefresh"),
-                loc::t("GitHubActivityRefreshDescription"),
+                Some(loc::t("GitHubActivityRefreshDescription").into()),
                 self.enum_dropdown(
                     "github-activity-refresh",
                     t,
@@ -293,24 +300,29 @@ impl SettingsView {
                     },
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            self.target_row_desc(
-                "GitHubActivityReviewAlerts",
+            self.setting_row(
+                Some("GitHubActivityReviewAlerts"),
                 t,
                 Some("\u{E7F4}"),
                 loc::t("GitHubActivityReviewAlerts"),
-                loc::t("GitHubActivityReviewAlertsDescription"),
-                ios_switch(
+                Some(loc::t("GitHubActivityReviewAlertsDescription").into()),
+                self.bool_switch(
                     "github-activity-review-alerts",
                     t,
-                    self.settings.github_activity_review_alerts(),
-                    cx.listener(|this, _, _, cx| {
-                        let enabled = !this.settings.github_activity_review_alerts();
-                        this.settings.set_github_activity_review_alerts(enabled);
-                        this.auto_save(cx);
-                    }),
+                    BoolSwitchBinding::Custom {
+                        checked: self.settings.github_activity_review_alerts(),
+                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                            let enabled = !this.settings.github_activity_review_alerts();
+                            this.settings.set_github_activity_review_alerts(enabled);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
                 ),
+                SettingRowLayout::Inline,
             ),
         ]
     }

@@ -2,15 +2,8 @@
   "name": "One Dark Widgets",
   "tokens": {
     "WidgetAccent": "#FF61AFEF",
-    "WidgetAccentFill": { "stops": ["#FF61AFEF", "#FFC678DD"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FF61AFEF",
     "IndicatorForegroundBrush": { "stops": ["#FF61AFEF", "#FF56B6C2"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FF61AFEF", "#FFC678DD"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3A61AFEF",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#2661AFEF",
-    "StartTilePressed": "#3A61AFEF",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFABB2BF",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2A61AFEF",
     "WidgetCardPressed": "#4261AFEF",
     "WidgetCardStroke": "#2661AFEF",
-    "WidgetTrack": "#3261AFEF",
     "WidgetIsland": "#1261AFEF",
     "WidgetIslandStroke": "#1E61AFEF",
     "DockWidgetSurface": "#6621252B",

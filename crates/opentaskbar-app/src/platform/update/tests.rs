@@ -22,6 +22,41 @@ fn parses_newer_release_and_selects_arch_asset() {
 }
 
 #[test]
+fn selects_both_legacy_versioned_and_fixed_short_asset_names() {
+    // Releases published before the fixed short names still use
+    // `OpenTaskbar-<tag>-win-<arch>.exe`; updater must keep selecting from those.
+    let legacy = r#"{
+          "tag_name":"v0.4.2-stable",
+          "assets":[
+            {"name":"OpenTaskbar-v0.4.2-stable-win-x86.exe","browser_download_url":"https://x/legacy86.exe","size":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            {"name":"OpenTaskbar-v0.4.2-stable-win-x64.exe","browser_download_url":"https://x/legacy64.exe","size":1,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+          ]
+        }"#;
+    let fixed = r#"{
+          "tag_name":"v0.4.3-stable",
+          "assets":[
+            {"name":"OpenTaskbar-x86.exe","browser_download_url":"https://x/fixed86.exe","size":1,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            {"name":"OpenTaskbar-x64.exe","browser_download_url":"https://x/fixed64.exe","size":1,"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+          ]
+        }"#;
+    for (json, x64_url, x86_url) in [
+        (legacy, "https://x/legacy64.exe", "https://x/legacy86.exe"),
+        (fixed, "https://x/fixed64.exe", "https://x/fixed86.exe"),
+    ] {
+        let root: Value = serde_json::from_str(json).unwrap();
+        let assets = root["assets"].as_array().unwrap();
+        assert_eq!(
+            select_asset(assets, "x64").unwrap()["browser_download_url"],
+            x64_url
+        );
+        assert_eq!(
+            select_asset(assets, "x86").unwrap()["browser_download_url"],
+            x86_url
+        );
+    }
+}
+
+#[test]
 fn channel_upgrade_rules_and_legacy_compatibility() {
     let dev = Version::parse("v0.3.5-dev").unwrap();
     let dev2 = Version::parse("v0.3.5-dev.2").unwrap();

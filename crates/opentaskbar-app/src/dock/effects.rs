@@ -80,7 +80,7 @@ pub fn effect_pose(anim: &EventAnimation, jump: f32, t: f32) -> IconPose {
     // Fades the oscillating effects out towards the end of a play.
     let decay = 1.0 - t;
     match anim.effect {
-        IconEffect::None => IconPose::REST,
+        IconEffect::None | IconEffect::Unknown => IconPose::REST,
         IconEffect::Hop => IconPose {
             lift: restore_hop_dips(t) / 3.0 * jump * strength,
             ..IconPose::REST
@@ -170,7 +170,7 @@ pub fn appear_pose(anim: &AppearAnimation, p: f32) -> IconPose {
     let grown = (1.0 - 0.55 * strength * (1.0 - eased)).max(0.0);
     match anim.effect {
         AppearEffect::None => IconPose::REST,
-        AppearEffect::GrowRise => IconPose {
+        AppearEffect::GrowRise | AppearEffect::Unknown => IconPose {
             lift: -8.0 * strength * (1.0 - eased),
             opacity: fade_in,
             ..IconPose::scaled(grown)
@@ -208,7 +208,7 @@ pub fn vanish_pose(anim: &VanishAnimation, c: f32) -> IconPose {
             opacity: 0.0,
             ..IconPose::REST
         },
-        VanishEffect::ShrinkFade => IconPose {
+        VanishEffect::ShrinkFade | VanishEffect::Unknown => IconPose {
             sink: 0.22 * strength * c,
             opacity: fade_out,
             ..IconPose::scaled(remaining)

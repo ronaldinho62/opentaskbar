@@ -3,15 +3,8 @@
   "name": "Prism Widgets",
   "tokens": {
     "WidgetAccent": "#FF8B7CF6",
-    "WidgetAccentFill": { "stops": ["#FFA78BFA", "#FF38BDF8"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FF8B7CF6",
     "IndicatorForegroundBrush": { "stops": ["#FFA78BFA", "#FF38BDF8"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FFA78BFA", "#FF38BDF8"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3A8B7CF6",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#268B7CF6",
-    "StartTilePressed": "#3A8B7CF6",
     // Sizes and fonts apply after a restart.
     "WidgetRadius": 14,
     "DockWidgetRadius": 12,
@@ -21,7 +14,6 @@
     "DockRadius": 20,
     "DockInnerRadius": 19,
     "DockSheenRadius": "19,19,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFF5F3FF",
@@ -35,7 +27,6 @@
     "WidgetCardHover": "#288B7CF6",
     "WidgetCardPressed": "#408B7CF6",
     "WidgetCardStroke": "#268B7CF6",
-    "WidgetTrack": "#348B7CF6",
     "WidgetIsland": "#108B7CF6",
     "WidgetIslandStroke": "#1C8B7CF6",
     "DockWidgetSurface": "#661E1B30",

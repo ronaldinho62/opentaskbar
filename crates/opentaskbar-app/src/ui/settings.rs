@@ -1,6 +1,7 @@
 //! On-demand GPUI Settings window (`OpenTaskBar.exe --settings`).
 //!
-//! Grouped settings with a responsive navigation pane and immediate dock updates.
+//! Grouped settings with a responsive navigation pane and explicit Save/Cancel
+//! (the dock only picks up edits after Save writes them).
 //! Includes the full `.otbackup` archive UI, theme editor/gallery, hotkey capture,
 //! dynamic search catalogue and widget panel host (`SettingsWindow` parity).
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
@@ -29,8 +30,8 @@ use opentaskbar_core::settings::{
     self, AiUsageRing, AppTheme, AutoHideMode, ClockDateFormat, ClockDateLayout, ClockDateStyle,
     DockContentAlignment, DockGapUnit, DockHeightMode, DockPosition, DockSettings, DockSize,
     DockWidthMode, DynamicIslandClosedDisplay, DynamicIslandIdleMode, DynamicIslandLayout,
-    DynamicIslandStyle, DynamicIslandVisibilityMode, FisheyeIntensity, MiddleClickAction,
-    SecondaryAppScope, StartButtonPlacement, SurfaceBackground, TemperatureUnit, WidgetDensityMode,
+    DynamicIslandStyle, DynamicIslandVisibilityMode, MiddleClickAction, SecondaryAppScope,
+    StartButtonPlacement, SurfaceBackground, TemperatureUnit, WidgetDensityMode,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Map, Value, json};
@@ -56,15 +57,14 @@ use crate::platform::cursor_auth;
 use crate::platform::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
 use crate::platform::{country_city, pins, startup_registration, toast, update, win32};
 use crate::ui::components::{
-    ButtonVariant, CONTROL_HEIGHT, DISABLED_OPACITY, DropdownOption, DropdownSelectHandler,
-    FocusModalityObserver, FocusPolicy, INPUT_HEIGHT, InputModality, SearchableDropdownHandlers,
-    SearchableDropdownState, UiTheme, apply_focus_ring, badge, button, button_with_focus,
-    button_with_state, card_button, compact_card_button, current_focus_modality, dialog_button,
-    disabled_hint, dropdown, hold_stepper, icon_action_menu, icon_glyph, icon_glyph_owned,
-    ios_switch, live_slider, remove_window_focus_modality, searchable_dropdown, section_card,
-    segmented_item, segmented_track, set_window_focus_modality, setting_row_desc,
-    setting_row_stack, setting_row_with_id, setting_row_with_id_desc, sidebar_nav_item, spacing,
-    widget_card, window_id_u64,
+    ButtonVariant, DISABLED_OPACITY, DropdownOption, DropdownSelectHandler, FocusModalityObserver,
+    FocusPolicy, INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
+    SettingRowLayout, StatusBannerKind, UiTheme, apply_focus_ring, badge, button,
+    button_with_focus, button_with_state, card_button, color_field, compact_card_button,
+    current_focus_modality, dialog_button, disabled_hint, dropdown, icon_action_menu, icon_glyph,
+    icon_glyph_owned, ios_switch, remove_window_focus_modality, searchable_dropdown, section_card,
+    segmented_item, segmented_track, set_window_focus_modality, sidebar_nav_item, spacing,
+    status_banner, widget_card, window_id_u64,
 };
 use crate::ui::hotkey_capture::{self, CaptureEvent};
 use crate::ui::prompt;
@@ -78,6 +78,8 @@ use crate::widgets::telemetry::AiAuthSource;
 use opentaskbar_core::civil_from_days;
 
 mod backup;
+mod fork_compat;
+use fork_compat::{setting_row, setting_row_desc};
 mod model;
 mod pages;
 mod render;
@@ -181,10 +183,15 @@ pub fn run_settings_window() {
                     )
                 });
                 let weak_view = view.downgrade();
-                // Native close requests bypass the Settings caption button.
-                window.on_window_should_close(cx, move |_, cx| {
-                    let _ = weak_view.update(cx, SettingsView::flush_pending_save);
-                    true
+                // Native close requests (Alt+F4 / WM_CLOSE) bypass the Settings
+                // caption button, so they share its guarded path: with unsaved
+                // edits the close is confirmed first and never writes them.
+                window.on_window_should_close(cx, move |window, cx| {
+                    let handle = gpui::Window::window_handle(window);
+                    let hwnd = SettingsView::window_hwnd(window) as isize;
+                    weak_view
+                        .update(cx, |view, cx| view.request_window_close(handle, hwnd, cx))
+                        .unwrap_or(true)
                 });
                 view
             });
@@ -212,12 +219,26 @@ mod tests;
 #[cfg(test)]
 mod close_tests {
     #[test]
-    fn native_close_flushes_pending_settings() {
-        // Check the close wiring without creating a native Settings window.
+    fn native_close_confirms_before_discarding_pending_settings() {
+        // Check the close wiring without creating a native Settings window:
+        // a dirty close must ask first (and never write), a clean close must
+        // not prompt, and the footer Cancel revert stays confirmation-free.
         let source = include_str!("settings.rs");
         let (_, handler) = source.split_once("window.on_window_should_close(").unwrap();
         let (handler, _) = handler.split_once("});").unwrap();
-        assert!(handler.contains("weak_view.update(cx, SettingsView::flush_pending_save)"));
-        assert!(handler.trim_end().ends_with("true"));
+        assert!(handler.contains("view.request_window_close(handle, hwnd, cx)"));
+        assert!(handler.contains(".unwrap_or(true)"));
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("flush_pending_save"));
+        // The in-window caption close button takes the same guarded path.
+        let render = include_str!("settings/render.rs");
+        assert!(!render.contains("flush_pending_save"));
+        assert!(render.contains("this.request_window_close(handle, hwnd, cx)"));
+        // The shared close guard lives in the model and must consult the
+        // safe-default native confirmation before discarding.
+        let state = include_str!("settings/model/state.rs");
+        assert!(state.contains("prompt::confirm_replace(&title, &message)"));
+        assert!(state.contains("if self.settings == self.saved_settings"));
+        assert!(state.contains("view.discard_pending_changes(cx)"));
     }
 }

@@ -43,6 +43,13 @@ const HELPER_FILE_NAME: &str = "OpenTaskbar-NetMonitor.exe";
 /// only when its path strictly stops existing. Lives next to the helper
 /// copy; read back with a size cap.
 const OWNER_FILE_NAME: &str = "owner.txt";
+/// Backup copies of the previous install's files, taken before this install
+/// overwrites them so a failed install can restore the previous working
+/// installation exactly instead of deleting it. Removed on success and on
+/// rollback; [`remove_own_files`] knows them so a crashed install's backups
+/// are still cleaned up by a later uninstall.
+const HELPER_BACKUP_FILE_NAME: &str = ".OpenTaskbar-NetMonitor.exe.bak";
+const OWNER_BACKUP_FILE_NAME: &str = ".owner.txt.bak";
 /// Upper bound on recorded owner paths (bounded file, bounded memory).
 const MAX_OWNER_ENTRIES: usize = 8;
 /// Package family prefix (manifest `Identity Name` + `_` + publisher hash).
@@ -87,14 +94,25 @@ fn task_name() -> String {
     user_task_name(TASK_BASE_NAME)
 }
 
-/// On-demand task (no trigger) running `executable` elevated in the user's
-/// interactive session, without a time limit and regardless of battery state.
+/// Task running `executable` elevated in the user's interactive session,
+/// without a time limit and regardless of battery state. The logon trigger
+/// exists for one reason: if the dock was uninstalled while the helper was
+/// not running, the next logon still starts the helper once so its owner
+/// check can delete the task and the installed copy instead of leaving
+/// them behind forever. With an owner present it exits immediately when
+/// the dock starts it on demand as usual.
 fn task_xml(executable: &str, user_id: &str) -> String {
     let executable = escape_xml(executable);
     let user_id = escape_xml(user_id);
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user_id}</UserId>
+    </LogonTrigger>
+  </Triggers>
   <Principals>
     <Principal id="Author">
       <UserId>{user_id}</UserId>
@@ -161,39 +179,136 @@ fn stop_and_wait() {
     }
 }
 
+/// Records `me` among the previous owners, evicting the *oldest* entries
+/// when the cap binds. Truncating the tail (the previous behaviour) dropped
+/// the entry just pushed, so the 9th install never recorded itself and the
+/// helper could later self-clean while that install was still alive.
+fn record_owner(mut owners: Vec<String>, me: &str) -> Vec<String> {
+    if !owners.iter().any(|entry| entry.eq_ignore_ascii_case(me)) {
+        owners.push(me.to_owned());
+    }
+    let excess = owners.len().saturating_sub(MAX_OWNER_ENTRIES);
+    if excess > 0 {
+        owners.drain(..excess);
+    }
+    owners
+}
+
+/// Pre-install state needed to undo exactly this install's writes.
+///
+/// Before overwriting anything, the previous helper copy and owner file are
+/// copied to backup names (a failed backup aborts the install before the
+/// previous files are touched). On failure the backups are restored —
+/// keeping a previously working installation working — or, on a fresh
+/// install, the files this install created are removed. Backups are
+/// discarded on success.
+struct InstallRollback {
+    dir: PathBuf,
+    target: PathBuf,
+    owner_path: PathBuf,
+    backup_target: PathBuf,
+    backup_owner: PathBuf,
+    target_existed: bool,
+    owner_existed: bool,
+    dir_existed: bool,
+}
+
+impl InstallRollback {
+    fn capture(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            target: dir.join(HELPER_FILE_NAME),
+            owner_path: dir.join(OWNER_FILE_NAME),
+            backup_target: dir.join(HELPER_BACKUP_FILE_NAME),
+            backup_owner: dir.join(OWNER_BACKUP_FILE_NAME),
+            target_existed: std::fs::symlink_metadata(dir.join(HELPER_FILE_NAME)).is_ok(),
+            owner_existed: std::fs::symlink_metadata(dir.join(OWNER_FILE_NAME)).is_ok(),
+            dir_existed: std::fs::symlink_metadata(dir).is_ok(),
+        }
+    }
+
+    /// Snapshots the previous files. Fails before anything was overwritten
+    /// when a previous file exists but its backup copy cannot be made.
+    fn backup_previous(&self) -> Result<(), String> {
+        if self.target_existed {
+            std::fs::copy(&self.target, &self.backup_target).map_err(|error| error.to_string())?;
+        }
+        if self.owner_existed {
+            std::fs::copy(&self.owner_path, &self.backup_owner)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn discard_backups(&self) {
+        let _ = std::fs::remove_file(&self.backup_target);
+        let _ = std::fs::remove_file(&self.backup_owner);
+    }
+
+    /// Restores the previous installation, or removes this install's files
+    /// on a fresh install. Only files this install wrote are touched.
+    fn rollback(&self) {
+        restore_or_remove(&self.target, &self.backup_target, self.target_existed);
+        restore_or_remove(&self.owner_path, &self.backup_owner, self.owner_existed);
+        self.discard_backups();
+        if !self.dir_existed {
+            let _ = std::fs::remove_dir(&self.dir);
+        }
+    }
+}
+
+fn restore_or_remove(dest: &Path, backup: &Path, existed: bool) {
+    if !existed {
+        let _ = std::fs::remove_file(dest);
+        return;
+    }
+    let _ = std::fs::remove_file(dest);
+    if std::fs::rename(backup, dest).is_err() {
+        // Rename across a locked destination can fail; fall back to a copy
+        // and keep the backup in place for the next attempt if that fails.
+        let _ = std::fs::copy(backup, dest);
+    }
+}
+
 fn install(dir: &Path) -> Result<(), String> {
     let source = std::env::current_exe().map_err(|error| error.to_string())?;
-    let target = dir.join(HELPER_FILE_NAME);
+    let rollback = InstallRollback::capture(dir);
     stop_and_wait();
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+    // Snapshot the previous working install before overwriting it; a backup
+    // failure leaves the previous files untouched and aborts here.
+    if let Err(error) = rollback.backup_previous() {
+        rollback.discard_backups();
+        return Err(error);
+    }
+    if let Err(error) = std::fs::copy(&source, &rollback.target) {
+        rollback.rollback();
+        return Err(error.to_string());
+    }
     // Record this install's executable for the helper's self-cleanup owner
     // check, preserving any other install's line (portable + Store may
     // coexist). Bounded, plain path text; read back with a size cap.
-    let owner_path = dir.join(OWNER_FILE_NAME);
-    let mut owners = read_owner_entries(&owner_path);
-    let me = source.to_string_lossy().into_owned();
-    if !owners.iter().any(|entry| entry.eq_ignore_ascii_case(&me)) {
-        owners.push(me);
-    }
-    owners.truncate(MAX_OWNER_ENTRIES);
-    let _ = std::fs::write(&owner_path, owners.join("\n").as_bytes());
+    let owners = record_owner(
+        read_owner_entries(&rollback.owner_path),
+        &source.to_string_lossy(),
+    );
+    let _ = std::fs::write(&rollback.owner_path, owners.join("\n").as_bytes());
     let register_result = (|| -> Result<(), String> {
         let user_id = current_user_id().ok_or("the current user name is unavailable")?;
-        let xml = task_xml(&target.to_string_lossy(), &user_id);
+        let xml = task_xml(&rollback.target.to_string_lossy(), &user_id);
         let _com = ComApartment::mta().ok_or("COM initialization failed")?;
         root_folder()
             .and_then(|folder| register_task_xml(&folder, &task_name(), &xml))
             .map_err(|error| error.to_string())
     })();
     if let Err(error) = register_result {
-        // Half-install cleanup: never leave an orphaned elevated copy behind
-        // when the task could not be registered.
-        let _ = std::fs::remove_file(&target);
-        let _ = std::fs::remove_file(&owner_path);
-        let _ = std::fs::remove_dir(dir);
+        // Half-install rollback: restore the previous working installation
+        // (or remove this install's files on a fresh install) instead of
+        // deleting files the still-registered task may be running from.
+        rollback.rollback();
         return Err(error);
     }
+    rollback.discard_backups();
     Ok(())
 }
 
@@ -201,7 +316,7 @@ fn install(dir: &Path) -> Result<(), String> {
 ///
 /// Safety contract: `dir` must be the canonical `OpenTaskbar NetMonitor`
 /// directory directly under a Program Files root, must not itself be a
-/// reparse point, and only the two known file names are ever removed.
+/// reparse point, and only the known file names are ever removed.
 /// Symbolic links are refused. The directory itself is removed only when
 /// empty afterwards (`remove_dir` fails otherwise), so foreign files placed
 /// there are never deleted recursively.
@@ -223,7 +338,12 @@ fn remove_own_files(dir: &Path) -> Result<(), String> {
     if canonical_dir.parent() != Some(canonical_parent.as_path()) {
         return Err("install directory escaped its parent".to_owned());
     }
-    for name in [HELPER_FILE_NAME, OWNER_FILE_NAME] {
+    for name in [
+        HELPER_FILE_NAME,
+        OWNER_FILE_NAME,
+        HELPER_BACKUP_FILE_NAME,
+        OWNER_BACKUP_FILE_NAME,
+    ] {
         let path = dir.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -267,6 +387,61 @@ fn read_owner_entries(owner_file: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Current user's SID as an `S-1-5-...` string, resolved from the process
+/// token. `FindPackagesByUserSecurityId` takes a SID string; passing an
+/// account name (`DOMAIN\user`, as [`current_user_id`] returns for task
+/// principals) makes it fail, and the fail-safe "present" fallback below
+/// then permanently disables the helper self-cleanup.
+fn current_user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: every call below is paired with its documented ownership rule —
+    // the token is closed once, the SID string is LocalFree'd exactly once,
+    // and the token buffer outlives the SID read.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
+            return None;
+        }
+        let result = (|| {
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
+            if needed == 0 {
+                return None;
+            }
+            let mut buffer = vec![0u8; needed as usize];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &raw mut needed,
+            ) == 0
+            {
+                return None;
+            }
+            let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+            let mut sid_string: windows_sys::core::PWSTR = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &raw mut sid_string) == 0 {
+                return None;
+            }
+            let mut len = 0usize;
+            while *sid_string.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len));
+            let _ = LocalFree(sid_string.cast());
+            Some(text)
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
+
 /// Whether a Store/sparse package registration is *actually present* for
 /// this user, via the real package-manager API (`PackageManager::
 /// FindPackagesByUserSecurityId` filtered by our family-name prefix).
@@ -275,7 +450,7 @@ fn read_owner_entries(owner_file: &Path) -> Vec<String> {
 /// cleanup never removes a copy another install still needs.
 fn package_registration_present() -> bool {
     use windows::Management::Deployment::PackageManager;
-    let Some(user_sid) = current_user_id() else {
+    let Some(user_sid) = current_user_sid() else {
         return true;
     };
     let Ok(manager) = PackageManager::new() else {

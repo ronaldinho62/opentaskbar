@@ -72,11 +72,22 @@ struct ProcessEntry32W {
     sz_exe_file: [u16; 260],
 }
 
+/// `PROCESS_QUERY_LIMITED_INFORMATION`: enough for `QueryFullProcessImageNameW`
+/// on processes owned by other users/integrity levels in most cases.
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HANDLE;
     fn Process32FirstW(snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
     fn Process32NextW(snapshot: HANDLE, entry: *mut ProcessEntry32W) -> i32;
+    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> HANDLE;
+    fn QueryFullProcessImageNameW(
+        process: HANDLE,
+        flags: u32,
+        exe_file_name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
 }
 
 #[repr(C)]
@@ -184,17 +195,58 @@ pub(super) fn normalize_desired(icons: &[String]) -> Vec<String> {
     out
 }
 
+/// Processes observed in one snapshot, keyed for liveness checks.
+///
+/// `exact_paths` holds lowercased full executable paths resolved via
+/// `QueryFullProcessImageNameW`; `unresolved_names` holds lowercased file
+/// names of wanted processes whose full path could not be read (access
+/// denied, process exited mid-query). A file-name-only match against an
+/// updated/moved app would keep a stale pin alive, so a resolved process
+/// with the same file name in a different directory is definitive proof
+/// that the pinned path is not the running one (see [`path_is_running`]).
+#[derive(Default)]
+pub(super) struct RunningProcesses {
+    exact_paths: HashSet<String>,
+    unresolved_names: HashSet<String>,
+}
+
+/// Lowercased full path with `/` normalized to `\`, for exact-path matching.
+pub(super) fn executable_path_lower(path: &str) -> String {
+    path.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Whether a process running from exactly `path` was observed, falling back
+/// to the file-name-only evidence only when no same-named process resolved
+/// to a different directory.
+pub(super) fn path_is_running(path: &str, running: &RunningProcesses) -> bool {
+    if running.exact_paths.contains(&executable_path_lower(path)) {
+        return true;
+    }
+    let file = executable_file_lower(path);
+    if file.is_empty() {
+        return false;
+    }
+    if running
+        .exact_paths
+        .iter()
+        .any(|exact| executable_file_lower(exact) == file)
+    {
+        return false;
+    }
+    running.unresolved_names.contains(&file)
+}
+
 /// Pure reconciliation decision: `(remove, add, update)` executable paths.
 /// Only pinned executables with a live process are hosted; an exited process
 /// therefore produces a `remove` entry on the next reconcile tick.
 pub(super) fn reconcile_plan(
     desired: &[String],
     hosted: &[String],
-    running: &HashSet<String>,
+    running: &RunningProcesses,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let live: Vec<String> = normalize_desired(desired)
         .into_iter()
-        .filter(|path| running.contains(&executable_file_lower(path)))
+        .filter(|path| path_is_running(path, running))
         .collect();
     let current = normalize_desired(hosted);
     let remove: Vec<String> = current
@@ -215,36 +267,77 @@ pub(super) fn reconcile_plan(
     (remove, add, update)
 }
 
-/// Lowercased executable names of every process currently running.
-fn running_process_names() -> HashSet<String> {
-    let mut names = HashSet::new();
+/// Full executable path of one process, read with limited query rights.
+/// Returns `None` when the handle or the query fails (access denied,
+/// process already exited); callers keep the snapshot file name as a
+/// fallback for that case only.
+fn full_process_path(process_id: u32) -> Option<String> {
+    unsafe {
+        // SAFETY: limited-information query handle; closed before returning.
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
+        if process.is_null() || (process as usize) == usize::MAX {
+            return None;
+        }
+        let mut buffer = vec![0u16; 1024];
+        let mut size = buffer.len() as u32;
+        // SAFETY: buffer outlives the call and `size` bounds the write.
+        let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut size);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        let end = (size as usize).min(buffer.len());
+        let text = String::from_utf16_lossy(&buffer[..end]);
+        (!text.trim().is_empty()).then_some(text)
+    }
+}
+
+/// Snapshot of the wanted processes, resolved to full paths where possible.
+///
+/// Returns `None` when the snapshot itself fails (`CreateToolhelp32Snapshot`
+/// / `Process32FirstW`): that is "unknown", not "nothing is running", and
+/// the caller must keep the current hosted set untouched for this tick
+/// instead of mass-deleting every icon. Only processes whose snapshot file
+/// name is in `wanted_names` are opened for their full path, so the common
+/// case costs a handful of `OpenProcess` calls, not one per process.
+fn running_processes(wanted_names: &HashSet<String>) -> Option<RunningProcesses> {
+    let mut running = RunningProcesses::default();
     unsafe {
         // SAFETY: TH32CS_SNAPPROCESS takes no process id and returns a snapshot handle.
         let snapshot = CreateToolhelp32Snapshot(0x0000_0002, 0);
-        if (snapshot as usize) == usize::MAX {
-            return names;
+        if snapshot.is_null() || (snapshot as usize) == usize::MAX {
+            return None;
         }
         let mut entry: ProcessEntry32W = std::mem::zeroed();
         entry.dw_size = size_of::<ProcessEntry32W>() as u32;
-        if Process32FirstW(snapshot, &mut entry) != 0 {
-            loop {
-                let end = entry
-                    .sz_exe_file
-                    .iter()
-                    .position(|&unit| unit == 0)
-                    .unwrap_or(entry.sz_exe_file.len());
-                let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]).to_ascii_lowercase();
-                if !name.is_empty() {
-                    names.insert(name);
+        if Process32FirstW(snapshot, &mut entry) == 0 {
+            CloseHandle(snapshot);
+            return None;
+        }
+        loop {
+            let end = entry
+                .sz_exe_file
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(entry.sz_exe_file.len());
+            let name = String::from_utf16_lossy(&entry.sz_exe_file[..end]).to_ascii_lowercase();
+            if !name.is_empty() && wanted_names.contains(&name) {
+                match full_process_path(entry.th32_process_id) {
+                    Some(full) => {
+                        running.exact_paths.insert(executable_path_lower(&full));
+                    }
+                    None => {
+                        running.unresolved_names.insert(name);
+                    }
                 }
-                if Process32NextW(snapshot, &mut entry) == 0 {
-                    break;
-                }
+            }
+            if Process32NextW(snapshot, &mut entry) == 0 {
+                break;
             }
         }
         CloseHandle(snapshot);
     }
-    names
+    Some(running)
 }
 
 fn fill_tip(data: &mut NotifyIconDataW, path: &str) {
@@ -348,7 +441,6 @@ fn resolve_tray_icon(path_wide: &[u16]) -> (HANDLE, bool) {
 /// Applies the desired icon set on the host thread (never called from the UI thread).
 fn reconcile_on_host_thread(hwnd: HWND) {
     let desired = desired_paths();
-    let running = running_process_names();
     let hosted: Vec<String> = ICONS.with(|icons| {
         icons
             .borrow()
@@ -356,6 +448,17 @@ fn reconcile_on_host_thread(hwnd: HWND) {
             .map(|icon| icon.executable_path.clone())
             .collect()
     });
+    // A failed snapshot means "unknown", never "nothing is running": keep
+    // the hosted set untouched this tick rather than deleting every icon.
+    let wanted_names: HashSet<String> = desired
+        .iter()
+        .chain(hosted.iter())
+        .map(|path| executable_file_lower(path))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let Some(running) = running_processes(&wanted_names) else {
+        return;
+    };
     let (remove, add, update) = reconcile_plan(&desired, &hosted, &running);
 
     ICONS.with(|icons| {

@@ -6,14 +6,12 @@ pub struct ThemeCardSpec {
     title: String,
     is_built_in: bool,
     swatches: ThemePreviewSwatches,
-    preserve_original_icons: bool,
 }
 
 // Modularized facade: implementation lives in the sibling `mod` files below.
 mod accent;
 mod brush_picker;
 mod cards;
-mod gallery;
 mod page;
 mod presets;
 mod studio;
@@ -21,7 +19,6 @@ mod studio;
 pub use self::accent::*;
 pub use self::brush_picker::*;
 pub use self::cards::*;
-pub use self::gallery::*;
 pub use self::page::*;
 pub use self::presets::*;
 pub use self::studio::*;

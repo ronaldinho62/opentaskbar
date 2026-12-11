@@ -28,7 +28,6 @@ pub const LLKHF_ALTDOWN: u32 = 0x20;
 /// Win32 class name of the shell's per-monitor XAML/CoreWindow island host.
 pub const CORE_WINDOW_CLASS: &str = "windows.ui.core.corewindow";
 pub const HOVER_INTENT_MS: u64 = 350;
-pub const DRAG_HOVER_MS: u64 = 450;
 /// First-hover debounce before the thumbnail preview is shown.
 ///
 /// 100 ms keeps a short grace so a fast sweep across the dock does not flicker
@@ -103,7 +102,7 @@ pub fn profile_index(size: DockSize) -> usize {
     match size {
         DockSize::ExtraSmall => 0,
         DockSize::Small => 1,
-        DockSize::Compact => 2,
+        DockSize::Compact | DockSize::Unknown => 2,
         DockSize::Medium => 3,
         DockSize::Large => 4,
         DockSize::ExtraLarge => 5,
@@ -139,15 +138,6 @@ pub fn divider_height_dips(shelf_dips: f32) -> f32 {
 /// into the typed field, so no lookup in `extra` is needed here).
 pub fn magnification_expands_dock(settings: &DockSettings) -> bool {
     settings.magnification_expands_dock
-}
-
-/// Migration-only view of the legacy `extra` key. Returns `None` when the key is
-/// absent; loaders can write the result into the typed field and drop the key.
-pub fn legacy_magnification_expands_dock(settings: &DockSettings) -> Option<bool> {
-    settings
-        .extra
-        .get("MagnificationExpandsDock")
-        .and_then(serde_json::Value::as_bool)
 }
 
 /// `RunningAppProjection.AggregateByExecutablePath`: merge all windows of a
@@ -335,16 +325,12 @@ pub fn content_alignment_offset(
     let slack = (available - used).max(0.0);
     match alignment {
         DockContentAlignment::Left => (0.0, 0.0),
-        DockContentAlignment::Center => ((slack * 0.5).round(), 0.0),
+        DockContentAlignment::Center | DockContentAlignment::Unknown => {
+            ((slack * 0.5).round(), 0.0)
+        }
         DockContentAlignment::Right => (slack.round(), 0.0),
         DockContentAlignment::Split => (0.0, slack.round()),
     }
-}
-
-/// The 450 ms bring-to-front gesture is for *external* shell file drags only.
-/// Reordering a dock icon must never activate an unrelated application.
-pub fn drag_hover_allowed(external_file_drag: bool) -> bool {
-    external_file_drag
 }
 
 /// Plain wheel step for an overflowing dock (two cells per notch, C parity).
@@ -416,15 +402,6 @@ pub fn vertical_dock_enabled(settings: &DockSettings) -> bool {
         Some(serde_json::Value::Bool(v)) => *v,
         _ => true,
     }
-}
-
-/// Risk-register flag: the real `Shell_TrayWnd` / `Shell_NotifyIcon` host is opt-in.
-/// WS-B owns the implementation; this helper only reads the flag.
-pub fn live_tray_host_enabled(settings: &DockSettings) -> bool {
-    matches!(
-        settings.extra.get("enable_live_tray_host"),
-        Some(serde_json::Value::Bool(true))
-    )
 }
 
 /// `DockSettings.NotificationBadgesEnabled` (default on). The value is a
@@ -522,7 +499,7 @@ impl DockAxis {
 
 pub fn axis_for_edge(edge: DockEdge) -> DockAxis {
     match edge {
-        DockEdge::Bottom => DockAxis::Horizontal,
+        DockEdge::Bottom | DockEdge::Unknown => DockAxis::Horizontal,
         DockEdge::Left | DockEdge::Right => DockAxis::Vertical,
     }
 }
@@ -545,7 +522,7 @@ pub fn icon_scale_origin(edge: DockEdge) -> (f32, f32) {
 /// `-X` on a right dock.
 pub fn bounce_direction(edge: DockEdge) -> f32 {
     match edge {
-        DockEdge::Bottom => -1.0,
+        DockEdge::Bottom | DockEdge::Unknown => -1.0,
         DockEdge::Left => 1.0,
         DockEdge::Right => -1.0,
     }
@@ -617,7 +594,9 @@ pub fn window_rect_for_edge(
         let h = cross_px;
         let x = match position {
             DockPosition::Left => monitor.left + margin_px,
-            DockPosition::Center => monitor.left + (monitor.width() - w) / 2,
+            DockPosition::Center | DockPosition::Unknown => {
+                monitor.left + (monitor.width() - w) / 2
+            }
             DockPosition::Right => monitor.right - w - margin_px,
         };
         (x, monitor.bottom - h, w, h)
@@ -644,7 +623,7 @@ pub fn cross_extent(edge: DockEdge, rect: (i32, i32, i32, i32)) -> (i32, i32) {
 pub fn wheel_to_axis_delta(delta: i16, horizontal: bool, edge: DockEdge, step: f32) -> f32 {
     let dist = f32::from(delta) / 120.0 * step;
     match edge {
-        DockEdge::Bottom => {
+        DockEdge::Bottom | DockEdge::Unknown => {
             if horizontal {
                 dist
             } else {
@@ -667,7 +646,7 @@ pub fn show_desktop_strip_rect(
     let t = (thick_dips.max(1.0) * dpi).round() as i32;
     let l = (length_dips.max(1.0) * dpi).round() as i32;
     match edge {
-        DockEdge::Bottom => (monitor.right - t, monitor.bottom - l, t, l),
+        DockEdge::Bottom | DockEdge::Unknown => (monitor.right - t, monitor.bottom - l, t, l),
         DockEdge::Left => (monitor.left, monitor.bottom - t, l, t),
         DockEdge::Right => (monitor.right - l, monitor.bottom - t, l, t),
     }
@@ -684,7 +663,7 @@ pub fn is_at_edge_trigger(edge: DockEdge, monitor: MonitorInfo, x: i32, y: i32, 
     match edge {
         DockEdge::Left => x <= monitor.left + band,
         DockEdge::Right => x >= monitor.right - band,
-        DockEdge::Bottom => y >= monitor.bottom - band,
+        DockEdge::Bottom | DockEdge::Unknown => y >= monitor.bottom - band,
     }
 }
 
@@ -751,6 +730,107 @@ pub fn win_key_modifier_pressed(flags: u32, ctrl_down: i16, shift_down: i16) -> 
 /// the feature gate so `WIN_KEY_ALONE` is cleared on every rejected event.
 pub fn win_key_reveal_allowed(gate: bool, injected: bool, modifier: bool) -> bool {
     gate && !injected && !modifier
+}
+
+/// A Win key-down the low-level hook swallowed instead of letting the system
+/// see it, so a later alone-tap keyup can be swallowed too without leaving
+/// other consumers believing Win is still held (the buffered-key pattern:
+/// PowerToys/AutoHotkey style). While one is buffered, the first other-key
+/// keydown replays a synthetic Win down so real chords keep working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferedWinKey {
+    /// `VK_LWIN`/`VK_RWIN` code of the swallowed press.
+    pub vk_code: u32,
+    /// Monitor snapshotted at keydown, forwarded to the reveal/toggle posts.
+    pub monitor: usize,
+    /// Set once another key was pressed while buffered (a chord, not a tap):
+    /// the synthetic Win down has been replayed and the keyup must pass.
+    pub combo_seen: bool,
+}
+
+/// Decision of [`win_tap_decide`] for one keyboard-hook event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinTapAction {
+    /// Leave the event (and any buffered press) untouched.
+    Pass,
+    /// Swallow this Win keydown (initial press or auto-repeat).
+    SwallowDown,
+    /// Replay a synthetic Win down for the buffered side, then keep
+    /// processing the current event normally.
+    InjectWinDown,
+    /// Alone tap: swallow the keyup and toggle Start through the dock.
+    SwallowUpToggle,
+    /// Chord keyup: pass it so it pairs with the replayed synthetic down.
+    PassUpAfterInject,
+    /// Alone tap the reveal debounce rejected: replay the Win down now and
+    /// pass the keyup, so the system still sees a complete native tap.
+    InjectWinDownAndPassUp,
+}
+
+/// Caller-supplied context for [`win_tap_decide`], consulted only on the
+/// branches that need it (eligibility at an unbuffered Win down, the reveal
+/// debounce at a buffered keyup, plus the monitor snapshot to store).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinTapContext {
+    pub swallow_eligible: bool,
+    pub debounce_allowed: bool,
+    pub monitor: usize,
+}
+
+/// One hook event handed to [`win_tap_decide`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinTapEvent {
+    pub vk_code: u32,
+    pub is_win: bool,
+    pub is_key_down: bool,
+    pub injected: bool,
+    pub context: WinTapContext,
+}
+
+/// Pure buffered-key decision table for `win_key_hook`. Injected events
+/// (including our own replayed Win down) always pass and never mutate state,
+/// so a replay cannot re-enter the buffering logic.
+#[must_use]
+pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) -> WinTapAction {
+    if event.injected {
+        return WinTapAction::Pass;
+    }
+    if let Some(mut buffered) = *state {
+        // The buffered side itself: repeats swallow, a keyup ends the press.
+        if event.is_win && event.vk_code == buffered.vk_code {
+            if event.is_key_down {
+                return WinTapAction::SwallowDown;
+            }
+            *state = None;
+            if buffered.combo_seen {
+                return WinTapAction::PassUpAfterInject;
+            }
+            if event.context.debounce_allowed {
+                return WinTapAction::SwallowUpToggle;
+            }
+            return WinTapAction::InjectWinDownAndPassUp;
+        }
+        // Any other keydown (including the opposite Win side) is a chord
+        // candidate: replay the buffered Win down exactly once.
+        if event.is_key_down {
+            if buffered.combo_seen {
+                return WinTapAction::Pass;
+            }
+            buffered.combo_seen = true;
+            *state = Some(buffered);
+            return WinTapAction::InjectWinDown;
+        }
+        return WinTapAction::Pass;
+    }
+    if event.is_win && event.is_key_down && event.context.swallow_eligible {
+        *state = Some(BufferedWinKey {
+            vk_code: event.vk_code,
+            monitor: event.context.monitor,
+            combo_seen: false,
+        });
+        return WinTapAction::SwallowDown;
+    }
+    WinTapAction::Pass
 }
 
 /// Single decision table for the Win-key reveal and its grace window: a Win tap
@@ -827,6 +907,6 @@ pub fn appbar_position_flags(edge: DockEdge) -> u32 {
     match edge {
         DockEdge::Left => 0x0040,
         DockEdge::Right => 0x0042,
-        DockEdge::Bottom => 3,
+        DockEdge::Bottom | DockEdge::Unknown => 3,
     }
 }

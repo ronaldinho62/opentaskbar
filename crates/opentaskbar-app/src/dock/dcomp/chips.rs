@@ -5,6 +5,7 @@ mod caffeine;
 mod geometry;
 mod helpers;
 mod paint;
+mod productivity;
 mod text;
 
 pub use self::geometry::*;

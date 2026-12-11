@@ -10,6 +10,9 @@ fn target<'a>(
         name,
         exe_path,
         pid: 0,
+        hwnd: 0,
+        uid: None,
+        guid: None,
     }
 }
 

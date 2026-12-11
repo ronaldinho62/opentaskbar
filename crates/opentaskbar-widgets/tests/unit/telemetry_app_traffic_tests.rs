@@ -142,3 +142,42 @@ fn process_names_drop_folders_and_the_exe_extension() {
     assert_eq!(process_name_from_path("C:/tools/CURL.EXE"), "CURL");
     assert_eq!(process_name_from_path("svchost"), "svchost");
 }
+
+fn process(name: &str, cpu_time: u64) -> TopProcess {
+    TopProcess {
+        name: name.to_owned(),
+        exe_path: None,
+        bytes: 0,
+        cpu_time,
+    }
+}
+
+#[test]
+fn cpu_ranking_uses_deltas_and_skips_new_or_shrunk_processes() {
+    let previous: HashMap<String, u64> = [("Chrome", 1_000), ("Code", 500), ("Exited", 900)]
+        .into_iter()
+        .map(|(name, time)| (name.to_owned(), time))
+        .collect();
+    let current = [
+        process("Chrome", 1_000 + 400),
+        process("Code", 500 + 100),
+        process("Exited", 100),
+        process("New", 5_000),
+        process("Idle", 0),
+    ];
+    // 1 000 units of wall time on 2 logical CPUs = 2 000 units of capacity.
+    let ranked = rank_processes_by_cpu(&previous, &current, 1_000, 2, 5);
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0].0, 0);
+    assert!((ranked[0].1 - 20.0).abs() < 0.01);
+    assert_eq!(ranked[1].0, 1);
+    assert!((ranked[1].1 - 5.0).abs() < 0.01);
+    assert_eq!(
+        rank_processes_by_cpu(&previous, &current, 1_000, 2, 1).len(),
+        1
+    );
+    assert_eq!(
+        rank_processes_by_cpu(&previous, &current, 0, 2, 5),
+        Vec::new()
+    );
+}

@@ -48,19 +48,22 @@ impl SettingsView {
             .collect();
 
         vec![
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E8B7}"),
                 loc::t("GitStatusRepository"),
-                repository_description,
+                Some(repository_description.into()),
                 repository_button,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E895}"),
                 loc::t("GitStatusRefresh"),
-                loc::t("GitStatusRefreshDescription"),
+                Some(loc::t("GitStatusRefreshDescription").into()),
                 self.enum_dropdown(
                     "gitstatus-refresh",
                     t,
@@ -72,41 +75,50 @@ impl SettingsView {
                     },
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            self.target_row_desc(
-                "GitStatusShowBranch",
+            self.setting_row(
+                Some("GitStatusShowBranch"),
                 t,
                 Some("\u{E8A5}"),
                 loc::t("GitStatusShowBranch"),
-                loc::t("GitStatusShowBranchDescription"),
-                ios_switch(
+                Some(loc::t("GitStatusShowBranchDescription").into()),
+                self.bool_switch(
                     "gitstatus-show-branch",
                     t,
-                    self.settings.git_status_show_branch(),
-                    cx.listener(|this, _, _, cx| {
-                        let show = !this.settings.git_status_show_branch();
-                        this.settings.set_git_status_show_branch(show);
-                        this.auto_save(cx);
-                    }),
+                    BoolSwitchBinding::Custom {
+                        checked: self.settings.git_status_show_branch(),
+                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                            let show = !this.settings.git_status_show_branch();
+                            this.settings.set_git_status_show_branch(show);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
                 ),
+                SettingRowLayout::Inline,
             ),
-            self.target_row_desc(
-                "GitStatusShowChanges",
+            self.setting_row(
+                Some("GitStatusShowChanges"),
                 t,
                 Some("\u{E8A5}"),
                 loc::t("GitStatusShowChanges"),
-                loc::t("GitStatusShowChangesDescription"),
-                ios_switch(
+                Some(loc::t("GitStatusShowChangesDescription").into()),
+                self.bool_switch(
                     "gitstatus-show-changes",
                     t,
-                    self.settings.git_status_show_changes(),
-                    cx.listener(|this, _, _, cx| {
-                        let show = !this.settings.git_status_show_changes();
-                        this.settings.set_git_status_show_changes(show);
-                        this.auto_save(cx);
-                    }),
+                    BoolSwitchBinding::Custom {
+                        checked: self.settings.git_status_show_changes(),
+                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                            let show = !this.settings.git_status_show_changes();
+                            this.settings.set_git_status_show_changes(show);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
                 ),
+                SettingRowLayout::Inline,
             ),
         ]
     }

@@ -1,5 +1,6 @@
 use super::super::wndproc::{nchit_for_dock, screen_point_from_dock};
-use super::app_slot_from_point;
+use super::{app_slot_from_point, middle_press_matches};
+use crate::dock::{MiddlePressTarget, RunningWindow, primary_group_close_windows};
 use windows_sys::Win32::UI::WindowsAndMessaging::{HTCLIENT, HTTRANSPARENT};
 
 #[test]
@@ -51,7 +52,7 @@ fn start_flyout_uses_the_clicked_button_anchor() {
     assert!(!input.contains("live_shell_button_screen_anchor"));
     assert!(input.contains("note_press_with_owner(now, self.hwnd, anchor)"));
     assert!(input.contains("publish_shell_button_anchor(self.hwnd, FlyoutKind::Start, clicked)"));
-    assert!(up.contains("ShellButton::Start => self.toggle_start_menu()"));
+    assert!(up.contains("ShellButton::Start => self.toggle_start_menu(false)"));
 
     let wndproc = include_str!("../wndproc.rs");
     // Shell-button right-clicks resolve a button-cell anchor, and the shared
@@ -110,6 +111,28 @@ fn middle_click_close_routes_single_windows_through_genie() {
     assert!(
         genie < native,
         "genie close is attempted first; native close is the fallback"
+    );
+}
+
+#[test]
+fn search_open_prepositions_the_cloaked_window_before_the_chord() {
+    let input = include_str!("../input.rs");
+    let toggle = input
+        .split("pub(crate) fn toggle_search_menu")
+        .nth(1)
+        .expect("toggle_search_menu")
+        .split("pub(crate) fn toggle_start_menu")
+        .next()
+        .unwrap_or_default();
+    let preposition = toggle
+        .find("apply_cached_search_window(")
+        .expect("search open branch must pre-position the cached Search window");
+    let chord = toggle
+        .find("open_search_with_owner(self.hwnd)")
+        .expect("search open branch must still open via the chord");
+    assert!(
+        preposition < chord,
+        "pre-position must run while the Search window is still cloaked, before the open"
     );
 }
 
@@ -199,5 +222,174 @@ fn start_press_avoids_sync_process_scan_and_capture_loss_clears_pressed_shell() 
     assert!(
         vsync.contains("Duration::from_millis(16)"),
         "dock-vsync must sleep when DwmFlush fails or returns immediately"
+    );
+}
+
+#[test]
+fn middle_click_acts_only_on_the_press_target() {
+    use MiddlePressTarget::{App, TrayPin, Widget};
+    assert!(middle_press_matches(Some(App(2)), Some(App(2))));
+    assert!(middle_press_matches(
+        Some(Widget("clock")),
+        Some(Widget("clock"))
+    ));
+    assert!(middle_press_matches(Some(TrayPin(1)), Some(TrayPin(1))));
+    // Pressed A, released over B: no action (never the stale hover target).
+    assert!(!middle_press_matches(Some(App(2)), Some(App(3))));
+    assert!(!middle_press_matches(Some(App(2)), Some(Widget("clock"))));
+    // Press began off-target or was cancelled: release over an item is inert.
+    assert!(!middle_press_matches(None, Some(App(2))));
+    assert!(!middle_press_matches(Some(App(2)), None));
+    assert!(!middle_press_matches(None, None));
+}
+
+#[test]
+fn middle_click_release_rehit_tests_the_release_point_not_hover() {
+    let input = include_str!("../input.rs");
+    let up = input
+        .split("pub(crate) fn handle_mbutton_up")
+        .nth(1)
+        .expect("mbutton up handler")
+        .split("pub(crate) fn wheel_widget_at")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        up.contains("self.middle_target_at(mx, my)"),
+        "middle release must re-hit-test at the release coordinates"
+    );
+    assert!(
+        !up.contains("hovered_idx")
+            && !up.contains("hovered_widget")
+            && !up.contains("hovered_tray_pin"),
+        "middle release must never fall back to the hover snapshot"
+    );
+    let wndproc = include_str!("../wndproc.rs");
+    let up_msg = wndproc
+        .split("WM_MBUTTONUP => {")
+        .nth(1)
+        .expect("WM_MBUTTONUP arm")
+        .split("WM_MOUSEWHEEL")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        up_msg.contains("state.handle_mbutton_up(mx, my)"),
+        "WM_MBUTTONUP must forward the release coordinates"
+    );
+}
+
+#[test]
+fn group_middle_close_only_takes_primary_member_windows() {
+    let running = vec![
+        RunningWindow {
+            hwnd: 1,
+            pid: 10,
+            title: "Doc".to_owned(),
+            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
+            aumid: String::new(),
+            is_foreground: false,
+        },
+        RunningWindow {
+            hwnd: 2,
+            pid: 20,
+            title: "Sheet".to_owned(),
+            exe_path: r"C:\Office\EXCEL.EXE".to_owned(),
+            aumid: String::new(),
+            is_foreground: false,
+        },
+        RunningWindow {
+            hwnd: 3,
+            pid: 10,
+            title: "Doc 2".to_owned(),
+            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
+            aumid: String::new(),
+            is_foreground: false,
+        },
+    ];
+    let windows = [(1, 10), (2, 20), (3, 10)];
+    let close =
+        primary_group_close_windows(&windows, Some(r"C:\Office\WINWORD.EXE"), Some(1), &running);
+    assert_eq!(
+        close,
+        vec![(1, 10), (3, 10)],
+        "group middle-close must spare every non-primary member's windows"
+    );
+    // Representative-HWND fallback when no running entry matches.
+    let rep_only =
+        primary_group_close_windows(&windows, Some(r"C:\Office\WINWORD.EXE"), Some(2), &[]);
+    assert_eq!(rep_only, vec![(2, 20)]);
+}
+
+#[test]
+fn touch_right_click_and_pan_paths_cancel_the_press_first() {
+    // F1: every touch branch that abandons the single-finger press runs the
+    // central cancel (capture release included) before its own action.
+    let input = include_str!("../input.rs");
+    let touch = input
+        .split("pub(crate) fn handle_touch")
+        .nth(1)
+        .expect("touch handler")
+        .split("fn handle_touch_pan")
+        .next()
+        .unwrap_or_default();
+    let cancel = touch
+        .find("self.cancel_touch_pointer_gesture();")
+        .expect("touch branches must cancel the armed press");
+    let rbutton = touch
+        .find("self.handle_rbutton_up(x, y);")
+        .expect("long-press still opens the right-click path");
+    assert!(cancel < rbutton, "cancel must precede the right-click menu");
+    assert!(
+        touch.contains(
+            "self.cancel_touch_pointer_gesture();\n                    self.handle_touch_flick"
+        ),
+        "PanEnded must cancel the press before flick inertia"
+    );
+    let helper = input
+        .split("fn cancel_touch_pointer_gesture")
+        .nth(1)
+        .expect("touch cancel helper")
+        .split("fn clear_pointer_press")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        helper.contains("self.cancel_active_drag()"),
+        "helper reuses the central cancel"
+    );
+    assert!(
+        helper.contains("release_capture(CAP_LEFT)"),
+        "helper releases the Down capture"
+    );
+    let clear = input
+        .split("fn clear_pointer_press")
+        .nth(1)
+        .expect("press clear")
+        .split("pub(crate) fn toggle_pin_for_slot")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        clear.contains("release_capture(CAP_LEFT)"),
+        "clearing the press must release the capture armed at Down"
+    );
+}
+
+#[test]
+fn keyboard_enter_opens_the_group_flyout_like_mouse_and_hotkey() {
+    let wndproc = include_str!("../wndproc.rs");
+    let activate = wndproc
+        .split("fn activate_keyboard_app")
+        .nth(1)
+        .expect("keyboard activation")
+        .split("fn activate_keyboard_widget")
+        .next()
+        .unwrap_or_default();
+    let flyout = activate
+        .find("self.open_group_flyout(gidx, &launch_path);")
+        .expect("grouped slot must open the group flyout on Enter");
+    let direct = activate
+        .find("self.activate_dock_windows(idx, &identities)")
+        .expect("ungrouped slots keep direct activation");
+    assert!(
+        flyout < direct,
+        "the group branch must win over direct window activation"
     );
 }

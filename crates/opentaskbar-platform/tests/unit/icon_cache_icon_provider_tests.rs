@@ -60,6 +60,86 @@ fn folder_fingerprint_ignores_children_but_tracks_desktop_ini() {
 }
 
 #[test]
+fn fingerprint_distinguishes_same_size_updates_within_the_same_second() {
+    // An installer updating an exe in place at the same size and within the
+    // same second must not collide with the previous fingerprint.
+    let before = combine_fingerprint(4096, 1_700_000_000_000_000_000, 0);
+    let after = combine_fingerprint(4096, 1_700_000_000_000_000_001, 0);
+    assert_ne!(before, after);
+}
+
+fn cache_entry(name: &str, len: u64, modified_secs: u64) -> DiskCacheEntry {
+    DiskCacheEntry {
+        path: PathBuf::from(name),
+        len,
+        modified: UNIX_EPOCH + Duration::from_secs(modified_secs),
+    }
+}
+
+#[test]
+fn prune_selection_drops_expired_entries_first() {
+    let now = UNIX_EPOCH + Duration::from_secs(100_000_000);
+    let entries = vec![
+        cache_entry("fresh.oticon", 10, 99_999_999),
+        cache_entry("stale.oticon", 10, 100),
+    ];
+    let victims = select_prune_victims(&entries, 100, 1 << 20, Duration::from_hours(90 * 24), now);
+    assert_eq!(victims, vec![PathBuf::from("stale.oticon")]);
+}
+
+#[test]
+fn prune_selection_evicts_oldest_until_count_and_bytes_fit() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let entries = vec![
+        cache_entry("newest.oticon", 100, 999_999),
+        cache_entry("oldest.oticon", 100, 999_997),
+        cache_entry("middle.oticon", 100, 999_998),
+    ];
+    // Byte cap binds first: evict oldest, then middle, keeping only newest.
+    let victims = select_prune_victims(&entries, 100, 150, Duration::from_hours(1), now);
+    assert_eq!(
+        victims,
+        vec![
+            PathBuf::from("oldest.oticon"),
+            PathBuf::from("middle.oticon")
+        ]
+    );
+    // Count cap alone evicts only the single oldest.
+    let victims = select_prune_victims(&entries, 2, u64::MAX, Duration::from_hours(1), now);
+    assert_eq!(victims, vec![PathBuf::from("oldest.oticon")]);
+}
+
+#[test]
+fn prune_disk_cache_dir_removes_victims_and_keeps_other_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-icon-prune-{}-{:x}",
+        std::process::id(),
+        hash_key(&format!("{:?}", std::time::SystemTime::now()))
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    for index in 0..5 {
+        fs::write(dir.join(format!("{index:016x}.oticon")), b"payload").unwrap();
+    }
+    fs::write(dir.join("keep.txt"), b"not a cache entry").unwrap();
+    let removed = prune_disk_cache_dir(
+        &dir,
+        2,
+        u64::MAX,
+        Duration::from_hours(1),
+        SystemTime::now(),
+    );
+    assert_eq!(removed, 3);
+    let remaining: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(remaining.len(), 3, "two .oticon entries plus keep.txt");
+    assert!(remaining.iter().any(|name| name == "keep.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn hover_variants_have_distinct_keys() {
     assert_ne!(
         hover_variant_key("app.exe", false),

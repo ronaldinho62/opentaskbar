@@ -109,7 +109,10 @@ impl DockState {
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
-        crate::widgets::finance::poll(&next, true);
+        // Not forced: a reload (including rapid slider drags) must respect the
+        // 10-minute finance TTL. A changed provider fingerprint still polls
+        // immediately, and manual refresh keeps its own forced path.
+        crate::widgets::finance::poll(&next, false);
         crate::widgets::calendar::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
@@ -157,26 +160,14 @@ impl DockState {
         crate::platform::launcher_compat::set_enabled(self.settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
+        crate::dock::run::set_tray_keyboard_gate(&self.settings);
         sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
         crate::apply_native_flyout_reposition(&self.settings);
         self.refresh_shell_button_anchors();
         // The Settings window runs in a separate process: apply its language change here too.
         loc::set_language(&self.settings.language);
         design::fonts::apply_settings(&self.settings);
-        let theme_dir = if self.settings.theme_pack.trim().is_empty() {
-            None
-        } else {
-            Some(
-                std::env::var_os("LOCALAPPDATA")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("OpenTaskbar")
-                    .join("Themes")
-                    .join(&self.settings.theme_pack),
-            )
-        };
-        crate::platform::icon_pack::set_active_pack(theme_dir.as_deref());
-        // Live theme engine: theme pack, Windows accent layer, icon pack and editor
+        // Live theme engine: theme pack, Windows accent layer and editor
         // token overrides are re-synced before any surface is rebuilt.
         crate::design::theme::sync_from_settings(&self.settings);
         // `ui_font_family` / `ui_font_size` / `InterfaceFont` apply immediately.
@@ -187,13 +178,6 @@ impl DockState {
         }
         if !self.is_secondary {
             register_global_hotkeys_if_changed(self.hwnd as HWND, &self.settings);
-        }
-        // Reconcile in place: `start_host()` would keep the existing icon set frozen and
-        // filtering pins through the registry snapshot would drop raw-path pins.
-        if self.settings.user_pinned_background_apps.is_empty() {
-            tray_host::stop_host();
-        } else {
-            tray_host::reconcile_host(&self.settings.user_pinned_background_apps);
         }
         self.hovered_tray_pin = None;
         self.pressed_tray_pin = None;
@@ -226,6 +210,8 @@ impl DockState {
         self.hovered_scroll = None;
         self.tooltip_cache = None;
         self.tooltip_node.hide();
+        self.sync_live_tray_icons();
+        self.request_tray_refresh();
         self.sync_slots(false);
         // Bring widget and folder-stack visuals in line with the new settings
         // *before* sizing the window. Sizing first measured the previous
@@ -233,7 +219,7 @@ impl DockState {
         // re-sized, so enabling widgets left the window (and the pill clamped
         // to it) at the old width with a scrolling strip.
         let widgets_rebuilt = self.sync_widget_visuals();
-        if !widgets_rebuilt && self.stack_visuals_stale() {
+        if !widgets_rebuilt && (self.stack_visuals_stale() || self.tray_pin_visuals_stale()) {
             self.rebuild_visual_tree();
         }
         self.sync_window_bounds();
@@ -280,7 +266,10 @@ impl DockState {
         self.hovered_scroll = None;
         self.hover_mouse_x = None;
         self.stack_hover_x = None;
-        self.session_max_scale = 1.0;
+        // Reset to the uncapped session maximum, NOT 1.0: several consumers
+        // apply session_max_scale as a plain `.min()` cap, so 1.0 would pin
+        // magnification at the merge-target floor and keep the spring awake.
+        self.session_max_scale = layout::MAX_FISHEYE_SCALE;
         self.hover_rest_sm = None;
         self.shell_scales = [1.0; 3];
         self.shell_velocities = [0.0; 3];
@@ -307,15 +296,17 @@ impl DockState {
         self.update_widget_shrink();
         for index in 0..self.widget_visuals.len() {
             let id = self.widget_visuals[index].id;
-            let compact_dips = self.widget_compact_dips_for(id);
             let width_dips = self.widget_width_for(id);
-            let widget_geometry_changed = self.widget_visuals[index].compact_dips != compact_dips
-                || self.widget_visuals[index].width_dips != width_dips;
-            self.widget_visuals[index].compact_dips = compact_dips;
+            let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips;
             self.widget_visuals[index].width_dips = width_dips;
             if chip_geometry_changed || widget_geometry_changed {
                 self.paint_dock_widget_chip(index);
             }
+        }
+        // A size change can move the tray-pin width budget, leaving the visuals
+        // with a stale count; rebuild (prune/grow) before sizing the window.
+        if self.tray_pin_visuals_stale() {
+            self.rebuild_visual_tree();
         }
         self.sync_window_bounds();
         let max_scroll = self.live_scroll_metrics().max_scroll;
@@ -459,7 +450,7 @@ impl DockState {
                 right: self.monitor.right,
                 bottom: self.monitor.bottom,
             },
-            DockEdge::Bottom => RECT {
+            DockEdge::Bottom | DockEdge::Unknown => RECT {
                 left: self.monitor.left,
                 top: (self.monitor.bottom - strip_px).max(self.monitor.top),
                 right: self.monitor.right,

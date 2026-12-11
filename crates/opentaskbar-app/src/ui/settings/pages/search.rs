@@ -5,6 +5,19 @@
 use crate::ui::settings::*;
 
 impl SettingsView {
+    /// Catalog built from the live settings so conditionally rendered rows
+    /// are searchable only while their row is actually rendered.
+    pub(crate) fn search_catalog(&self) -> Vec<SettingsSearchEntry> {
+        let has_selected_display =
+            crate::ui::settings::pages::displays::resolve_selected_display_index(
+                self.selected_display.as_deref(),
+                &self.display_monitors,
+                &self.settings,
+            )
+            .is_some();
+        settings_search::catalog(&self.settings, has_selected_display)
+    }
+
     pub(crate) fn open_search_result(
         &mut self,
         entry: SettingsSearchEntry,
@@ -68,7 +81,7 @@ impl SettingsView {
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let catalog = settings_search::catalog();
+        let catalog = self.search_catalog();
         let matches = settings_search::search(&catalog, query);
         if matches.is_empty() {
             return vec![

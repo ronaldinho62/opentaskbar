@@ -247,19 +247,36 @@ pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool)
     (next, next >= RESTORE_REQUIRED_CLEAN_PASSES)
 }
 
-/// Reveals the tray and asks for verification in one bounded pass. This is the
-/// shared engine for [`verify_restored`] and the restore loop in `taskbar`.
-/// `restore_once` re-applies AppBar state/geometry before each observation.
-pub fn verify_restored_with(tray: usize, attempts: u32, mut restore_once: impl FnMut()) -> bool {
-    let tray = tray as HWND;
+/// Reveals the primary tray and asks for verification in one bounded pass.
+/// This is the shared engine for [`verify_restored`] and the restore loop in
+/// `taskbar`. `restore_once` re-applies AppBar state/geometry before each
+/// observation.
+///
+/// The lease's identity (HWND + owning PID + primary-tray class) is
+/// re-validated before and after every round: if Explorer's tray was
+/// destroyed and the HWND recycled mid-restore, visibility of whatever now
+/// lives at that address proves nothing about the real taskbar, so the pass
+/// fails immediately and the caller keeps its journal/watchdog recovery.
+pub fn verify_restored_with(
+    tray: native_tray::TaskbarLease,
+    attempts: u32,
+    mut restore_once: impl FnMut(),
+) -> bool {
+    let tray_hwnd = tray.hwnd as HWND;
     let total = attempts.max(1);
     let mut consecutive = 0u32;
     for attempt in 0..total {
+        if !tray.is_valid_primary() {
+            return false;
+        }
         restore_once();
+        if !tray.is_valid_primary() {
+            return false;
+        }
         // SAFETY: querying/revealing a validated Explorer taskbar window.
         unsafe {
-            if IsWindowVisible(tray) == 0 {
-                ShowWindow(tray, SW_SHOW);
+            if IsWindowVisible(tray_hwnd) == 0 {
+                ShowWindow(tray_hwnd, SW_SHOW);
             }
         }
         let mut secondaries_ok = true;
@@ -274,7 +291,8 @@ pub fn verify_restored_with(tray: usize, attempts: u32, mut restore_once: impl F
             secondaries_ok &= unsafe { IsWindowVisible(secondary.hwnd as HWND) != 0 };
         }
         // SAFETY: checking the windows we just revealed (reference IsNativeTaskbarVisible).
-        let visible = secondaries_ok && unsafe { IsWindowVisible(tray) != 0 };
+        let visible =
+            tray.is_valid_primary() && secondaries_ok && unsafe { IsWindowVisible(tray_hwnd) != 0 };
         let (next, verified) = restore_observation(visible, consecutive);
         consecutive = next;
         if verified {
@@ -291,7 +309,7 @@ pub fn verify_restored_with(tray: usize, attempts: u32, mut restore_once: impl F
 
 /// Verifies that Explorer's taskbar really came back. Two consecutive visible
 /// observations are required before the caller may clear the journal.
-pub fn verify_restored(tray: usize, attempts: u32) -> bool {
+pub fn verify_restored(tray: native_tray::TaskbarLease, attempts: u32) -> bool {
     verify_restored_with(tray, attempts, || {})
 }
 
@@ -348,8 +366,35 @@ pub const fn may_register_appbar(
 
 /// One bounded recovery attempt: re-assert AppBar state, enforce hiding and
 /// return whether the shell answered. Pure from the caller's perspective, so the
-/// UI loop can drive it on a timer without blocking.
+/// UI loop can drive it on a timer without blocking. Captures the current
+/// session generation at entry; callers that snapshot the config earlier
+/// (the two-pass `TaskbarCreated` driver, the degraded worker) must use
+/// [`reconcile_once_with_generation`] with the token taken in the same
+/// snapshot so a pass resumed after teardown cannot commit.
 pub fn reconcile_once(
+    dock_hwnd: usize,
+    auto_hide: bool,
+    desired_total_px: i32,
+    reason: &str,
+) -> bool {
+    let token = replacement_generation();
+    reconcile_once_with_generation(token, dock_hwnd, auto_hide, desired_total_px, reason)
+}
+
+/// [`reconcile_once`] for a pass that already snapshotted its config: the
+/// pass may commit AppBar state/reservation or hide the tray only while
+/// `token` is still the live session generation. The check repeats before
+/// every commit (state publish, AppBar register/clear, final hide) because
+/// the hook pump thread runs this synchronously and Explorer-busy sends can
+/// take seconds — a teardown/restore that completes mid-pass (journal
+/// cleared, watchdog clean-exit signalled) must not be undone by the stale
+/// pass re-reserving the strip or re-applying `ABS_AUTOHIDE` afterwards,
+/// when no recovery path remains armed. A send already in flight can still
+/// land once (the checks are not held across the Win32 call, so teardown
+/// never blocks on a hung Explorer); a registration that lands stale is
+/// cleared again best-effort below.
+fn reconcile_once_with_generation(
+    token: u64,
     dock_hwnd: usize,
     auto_hide: bool,
     desired_total_px: i32,
@@ -358,7 +403,7 @@ pub fn reconcile_once(
     let start = std::time::Instant::now();
     // After teardown a late TaskbarCreated / hook pass must not re-register
     // the AppBar or hide the taskbar that shutdown just restored.
-    if !replacement_active() {
+    if !session_token_still_current(token) {
         return false;
     }
     if desired_total_px <= 0 {
@@ -379,10 +424,18 @@ pub fn reconcile_once(
     let native_h = taskbar::known_native_bottom_taskbar_height_px();
     let releases = releases_native_strip(auto_hide, desired_total_px, native_h);
     let desired = reconcile_desired_state(previous, releases);
+    // Gate before the state commit: a pass resumed after teardown/restore
+    // must not re-apply `ABS_AUTOHIDE` to the taskbar shutdown just restored.
+    if !session_token_still_current(token) {
+        return false;
+    }
     let mut state_verified = appbar::set_and_verify_state(desired, &format!("{reason}/SetState"));
     if state_verified && !auto_hide && !releases {
         taskbar::ensure_hidden();
         if taskbar::capture_native_bottom_height() > desired_total_px {
+            if !session_token_still_current(token) {
+                return false;
+            }
             state_verified = appbar::set_and_verify_state(
                 reconcile_desired_state(previous, true),
                 &format!("{reason}/ReleaseShorter"),
@@ -392,19 +445,34 @@ pub fn reconcile_once(
     if !state_verified {
         // Explorer is still busy (typically right after `TaskbarCreated`). Giving the
         // taskbar back here left it on screen for good; keep it hidden and retry.
-        retry_reconcile_later(reason, start);
+        retry_reconcile_later(reason, start, token);
+        return false;
+    }
+    // Gate before the AppBar commit (register or clear): neither may land
+    // once this session has been torn down.
+    if !session_token_still_current(token) {
         return false;
     }
     if may_register_appbar(auto_hide, state_verified, dock_hwnd, desired_total_px) {
         if !taskbar::register_bottom_appbar(dock_hwnd, desired_total_px) {
             taskbar::clear_appbar_registration();
-            retry_reconcile_later(reason, start);
+            retry_reconcile_later(reason, start, token);
+            return false;
+        }
+        if !session_token_still_current(token) {
+            // The registration landed while teardown/restore completed around
+            // it. Undo the stale reservation best-effort: after a clean-exit
+            // restore no journal/watchdog recovery remains to remove it.
+            taskbar::clear_appbar_registration();
             return false;
         }
     } else if auto_hide || desired_total_px <= 0 {
         // Heal a bottom reservation left behind by an earlier non-auto-hide pass
         // (or a stale ABM_SETPOS that survived an Explorer restart).
         taskbar::clear_appbar_registration();
+    }
+    if !session_token_still_current(token) {
+        return false;
     }
     taskbar::ensure_hidden();
     log::result(
@@ -424,7 +492,12 @@ pub fn reconcile_once(
 
 /// A failed reconcile keeps the replacement: the native taskbar stays hidden and
 /// the bounded degraded worker tries again instead of handing the taskbar back.
-fn retry_reconcile_later(reason: &str, start: std::time::Instant) {
+/// A pass whose session ended while it was failing must not arm anything for
+/// the (possibly new) live session — its own begin paths own recovery.
+fn retry_reconcile_later(reason: &str, start: std::time::Instant, token: u64) {
+    if !session_token_still_current(token) {
+        return;
+    }
     taskbar::ensure_hidden();
     let (attempt, dock_hwnd, desired_total_px, auto_hide) = {
         let state = runtime();
@@ -478,6 +551,13 @@ struct ReplacementConfig {
 #[derive(Debug)]
 struct RuntimeState {
     config: ReplacementConfig,
+    /// Monotonic session generation (mirrors the flyout generation tokens):
+    /// bumped on every `configure_replacement` and every session stop, under
+    /// the same mutex that snapshots `config`, so a (config, generation)
+    /// pair is always consistent. Reconcile passes capture it and must
+    /// re-validate before committing; a pass from a torn-down session stays
+    /// stale even after a new session begins.
+    generation: u64,
     hide_attempts: u32,
     hide_clean: u32,
     hide_stable_settle: bool,
@@ -495,6 +575,7 @@ impl RuntimeState {
                 auto_hide: false,
                 desired_total_px: 0,
             },
+            generation: 0,
             hide_attempts: 0,
             hide_clean: 0,
             hide_stable_settle: false,
@@ -523,6 +604,25 @@ pub fn replacement_active() -> bool {
     REPLACEMENT_ACTIVE.load(Ordering::SeqCst)
 }
 
+/// Current replacement-session generation. Compare a captured token with
+/// [`session_token_is_current`].
+pub(crate) fn replacement_generation() -> u64 {
+    runtime().generation
+}
+
+/// Pure currency check for a captured session token, mirroring the flyout
+/// `token_is_current(token, current)` pattern: only a live session whose
+/// generation has not advanced accepts the token, and generation 0 (never
+/// configured) is never current.
+#[must_use]
+pub const fn session_token_is_current(token: u64, current: u64, active: bool) -> bool {
+    active && token != 0 && token == current
+}
+
+fn session_token_still_current(token: u64) -> bool {
+    session_token_is_current(token, replacement_generation(), replacement_active())
+}
+
 /// Sleeps up to `ms`, returning `false` as soon as the session is torn down.
 fn sleep_while_active(ms: u64) -> bool {
     let mut remaining = ms;
@@ -538,10 +638,18 @@ fn sleep_while_active(ms: u64) -> bool {
 }
 
 /// Tears the replacement session down before Explorer's taskbar is restored:
-/// disarms every hide path, unhooks the WinEvent watcher and waits (bounded)
-/// for the hide-retry / degraded-reconcile workers to leave. Without this the
+/// disarms every hide path and waits (bounded) for the hide-retry /
+/// degraded-reconcile workers to leave. Without this the
 /// `EVENT_OBJECT_SHOW` raised by the restore itself re-armed the hide timer
 /// and hid the taskbar again right after shutdown. Idempotent.
+///
+/// The WinEvent shell hooks deliberately stay installed: they are a
+/// process-lifetime watcher, and their handler is a no-op while no session
+/// is active. Uninstalling them here lost Explorer-restart reconcile for
+/// the rest of the process lifetime whenever a session ended mid-process
+/// (height-0 transition, failed `begin_replacement` rollback) and a later
+/// `begin_replacement` resumed replacement. Only the real-shutdown path
+/// uninstalls them, via [`shutdown_shell_hooks`].
 pub fn end_replacement_session() {
     stop_replacement_session(true);
 }
@@ -554,20 +662,21 @@ fn stop_replacement_session(wait_for_workers: bool) {
     REPLACEMENT_ACTIVE.store(false, Ordering::SeqCst);
     {
         let mut state = runtime();
+        // Invalidate every in-flight reconcile pass before workers are
+        // awaited: the hook pump thread is not one of them, so its resumed
+        // pass must observe the bump instead of committing after restore.
+        state.generation = state.generation.wrapping_add(1);
         state.config = ReplacementConfig::default();
         state.hide_attempts = 0;
         state.hide_clean = 0;
         state.hide_stable_settle = false;
         state.degraded_attempts = 0;
     }
-    uninstall_shell_hooks();
     if !wait_for_workers {
         return;
     }
     let deadline = std::time::Instant::now() + Duration::from_millis(WORKER_STOP_TIMEOUT_MS);
-    while (HIDE_RETRY_ACTIVE.load(Ordering::Acquire)
-        || DEGRADED_ACTIVE.load(Ordering::Acquire)
-        || SHELL_HOOK_RUNNING.load(Ordering::Acquire))
+    while (HIDE_RETRY_ACTIVE.load(Ordering::Acquire) || DEGRADED_ACTIVE.load(Ordering::Acquire))
         && std::time::Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(WORKER_SLEEP_SLICE_MS));
@@ -584,6 +693,12 @@ fn runtime() -> std::sync::MutexGuard<'static, RuntimeState> {
 /// reconcile can re-assert it without app-crate wiring.
 pub fn configure_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
     let mut state = runtime();
+    // A new (or renewed) session supersedes passes captured under the old
+    // generation even if the previous session was never torn down first.
+    // Live `update_replacement_config` edits deliberately do not bump: an
+    // in-flight pass finishing with its snapshot config is harmless, and
+    // the next pass picks the edit up.
+    state.generation = state.generation.wrapping_add(1);
     state.config = ReplacementConfig {
         dock_hwnd,
         auto_hide,
@@ -659,25 +774,36 @@ pub fn reconcile_after_taskbar_created() -> bool {
     if !replacement_active() {
         return false;
     }
-    let config = {
+    // Config and generation are one snapshot: both passes below run under
+    // this token, so a teardown (or a new session) between or during the
+    // passes stops the stale driver instead of letting pass two commit
+    // the old session's geometry into the new one.
+    let (config, token) = {
         let mut state = runtime();
         let (degraded, hide) = reset_budgets();
         state.degraded_attempts = degraded;
         state.hide_attempts = hide;
         state.hide_clean = 0;
         state.hide_stable_settle = true;
-        state.config
+        (state.config, state.generation)
     };
+    if !session_token_still_current(token) {
+        return false;
+    }
     let _ = clear_cached_taskbar_identity();
     taskbar::clear_appbar_registration();
     let mut succeeded = false;
     for _ in 0..RECONCILE_PASS_COUNT {
-        succeeded = reconcile_once(
+        succeeded = reconcile_once_with_generation(
+            token,
             config.dock_hwnd,
             config.auto_hide,
             config.desired_total_px,
             "TaskbarCreated",
         ) || succeeded;
+        if !session_token_still_current(token) {
+            return succeeded;
+        }
     }
     if let Some(tray) = native_tray::try_acquire() {
         note_taskbar_identity(tray.hwnd, tray.pid);
@@ -774,16 +900,17 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
 /// worker stops (zero idle cost); the shell hooks remain armed and reset the
 /// budget on a new `TaskbarCreated`.
 pub fn run_degraded_reconcile_step() -> RetryDecision {
-    let (attempt, config) = {
+    let (attempt, config, token) = {
         let mut state = runtime();
         state.degraded_attempts += 1;
-        (state.degraded_attempts, state.config)
+        (state.degraded_attempts, state.config, state.generation)
     };
     let decision = evaluate_degraded_reconcile_retry(attempt);
     if !decision.should_retry {
         return decision;
     }
-    let reconciled = reconcile_once(
+    let reconciled = reconcile_once_with_generation(
+        token,
         config.dock_hwnd,
         config.auto_hide,
         config.desired_total_px,
@@ -880,6 +1007,38 @@ pub fn are_shell_hooks_installed() -> bool {
 fn set_shell_change_callback(callback: Option<fn()>) {
     if let Ok(mut slot) = SHELL_CHANGE_CALLBACK.lock() {
         *slot = callback;
+    }
+}
+
+/// The app callback registered by [`install_shell_hooks`]. Retained across
+/// hook uninstall/reinstall cycles so a later `begin_replacement` can
+/// restore the exact watcher the app asked for; only real shutdown (via
+/// [`shutdown_shell_hooks`]) or an explicit `set_shell_change_callback(None)`
+/// drops it.
+#[cfg(test)]
+fn registered_shell_change_callback() -> Option<fn()> {
+    SHELL_CHANGE_CALLBACK.lock().ok().and_then(|slot| *slot)
+}
+
+/// Bounded in-process retry budget for installing the WinEvent watcher:
+/// three attempts with short backoff between them, never an open-ended loop
+/// on the caller's thread.
+pub const SHELL_HOOK_INSTALL_MAX_ATTEMPTS: u32 = 3;
+/// How long one install attempt may take to publish `HOOKS_INSTALLED`
+/// before it counts as failed and the bounded retry spends its next attempt.
+const SHELL_HOOK_INSTALL_WAIT_MS: u64 = 250;
+const SHELL_HOOK_INSTALL_POLL_MS: u64 = 5;
+/// Upper bound real shutdown waits for the hook pump thread to unhook itself.
+const SHELL_HOOK_STOP_TIMEOUT_MS: u64 = 1500;
+
+/// Backoff after a failed install attempt, or `None` once the bounded budget
+/// is spent. Pure so the retry policy is unit-testable without real threads.
+#[must_use]
+pub const fn shell_hook_install_retry_delay_ms(failed_attempt: u32) -> Option<u64> {
+    match failed_attempt {
+        1 => Some(50),
+        2 => Some(150),
+        _ => None,
     }
 }
 
@@ -1074,10 +1233,21 @@ fn uninstall_win_event_hook() {
 /// Installs an out-of-context WinEvent watcher for `Shell_TrayWnd` creation and
 /// show events on a dedicated message-pump thread. The callback must be cheap
 /// and non-blocking: it normally just queues a bounded reconcile pass.
+/// Idempotent: a repeat call (or one racing an in-flight install) only
+/// refreshes the registered callback and never spawns a second pump thread.
 pub fn install_shell_hooks(on_shell_change: fn()) {
     set_shell_change_callback(Some(on_shell_change));
+    spawn_shell_hook_thread_once();
+}
+
+/// Spawns the hook pump thread unless the hooks are already installed or an
+/// install is in flight. Returns whether the hooks are installed or an
+/// install attempt is now running; a failed spawn leaves both flags clear
+/// so the next call can retry.
+fn spawn_shell_hook_thread_once() -> bool {
     if HOOKS_INSTALLED.load(Ordering::SeqCst) || HOOK_INSTALL_PENDING.swap(true, Ordering::SeqCst) {
-        return;
+        return HOOKS_INSTALLED.load(Ordering::SeqCst)
+            || HOOK_INSTALL_PENDING.load(Ordering::SeqCst);
     }
     HOOK_STOP_REQUESTED.store(false, Ordering::SeqCst);
     SHELL_HOOK_RUNNING.store(true, Ordering::SeqCst);
@@ -1126,23 +1296,92 @@ pub fn install_shell_hooks(on_shell_change: fn()) {
         ));
         HOOK_INSTALL_PENDING.store(false, Ordering::Release);
         SHELL_HOOK_RUNNING.store(false, Ordering::Release);
+        return false;
+    }
+    true
+}
+
+/// Bounded wait for one install attempt: succeeds as soon as the pump thread
+/// publishes `HOOKS_INSTALLED`, fails fast when the thread exits without
+/// installing (so the retry does not burn the whole wait), and gives up at
+/// the deadline either way.
+fn wait_for_shell_hook_install(wait_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        if are_shell_hooks_installed() {
+            return true;
+        }
+        let install_in_flight = HOOK_INSTALL_PENDING.load(Ordering::Acquire)
+            || SHELL_HOOK_RUNNING.load(Ordering::Acquire);
+        if !install_in_flight {
+            return false;
+        }
+        if std::time::Instant::now() >= deadline {
+            return are_shell_hooks_installed();
+        }
+        std::thread::sleep(Duration::from_millis(SHELL_HOOK_INSTALL_POLL_MS));
     }
 }
 
-/// Stops the WinEvent watcher installed by [`install_shell_hooks`]: clears the
-/// app callback and posts `WM_QUIT` to the pump thread, which unhooks itself.
+/// Guarantees the WinEvent watcher is installed, reinstalling it (with the
+/// callback registered by [`install_shell_hooks`]) when a previous teardown
+/// or a failed first install left it missing. Idempotent when already
+/// installed. Installation failures are retried in-process with bounded
+/// backoff ([`shell_hook_install_retry_delay_ms`]); if the budget is spent
+/// the hooks stay uninstalled and retryable by the next call. Returns the
+/// real installed state.
+pub(crate) fn ensure_shell_hooks_installed() -> bool {
+    if are_shell_hooks_installed() {
+        return true;
+    }
+    for attempt in 1..=SHELL_HOOK_INSTALL_MAX_ATTEMPTS {
+        spawn_shell_hook_thread_once();
+        if wait_for_shell_hook_install(SHELL_HOOK_INSTALL_WAIT_MS) {
+            return true;
+        }
+        if let Some(delay_ms) = shell_hook_install_retry_delay_ms(attempt) {
+            log::warn(format!(
+                "Shell-event hook install attempt {attempt} failed; retrying in {delay_ms} ms."
+            ));
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+    }
+    log::error(
+        "Shell-event hooks could not be installed after bounded retries; \
+         Explorer-restart reconcile is unavailable until a later begin_replacement retries.",
+    );
+    are_shell_hooks_installed()
+}
+
+/// Stops the WinEvent watcher installed by [`install_shell_hooks`] and posts
+/// `WM_QUIT` to the pump thread, which unhooks itself. The registered app
+/// callback is retained so [`ensure_shell_hooks_installed`] can restore the
+/// same watcher after an intermediate session teardown; only real shutdown
+/// drops it (see [`shutdown_shell_hooks`]).
 pub fn uninstall_shell_hooks() {
-    set_shell_change_callback(None);
     HOOK_STOP_REQUESTED.store(true, Ordering::SeqCst);
-    let was_installed = HOOKS_INSTALLED.swap(false, Ordering::SeqCst);
     let thread_id = SHELL_HOOK_THREAD.swap(0, Ordering::SeqCst);
+    HOOKS_INSTALLED.store(false, Ordering::SeqCst);
     if thread_id != 0 {
         // SAFETY: posting WM_QUIT to our own pump thread; failure (no queue
         // yet) is covered by the HOOK_STOP_REQUESTED / HOOKS_INSTALLED checks.
         unsafe {
             PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
         }
-    } else if !was_installed {
+    }
+}
+
+/// Real-shutdown hook teardown: uninstalls the watcher, drops the app
+/// callback registration and waits (bounded) for the pump thread to leave.
+/// Intermediate session teardowns must not call this — they keep the hooks
+/// installed so a later `begin_replacement` resumes Explorer-restart
+/// reconcile without a process restart.
+pub(crate) fn shutdown_shell_hooks() {
+    uninstall_shell_hooks();
+    set_shell_change_callback(None);
+    let deadline = std::time::Instant::now() + Duration::from_millis(SHELL_HOOK_STOP_TIMEOUT_MS);
+    while SHELL_HOOK_RUNNING.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(WORKER_SLEEP_SLICE_MS));
     }
 }
 

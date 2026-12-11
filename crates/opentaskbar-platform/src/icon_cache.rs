@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, mpsc};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::com::ComApartment;
 use super::pins::{apps_folder_id, package_install_roots, registered_package_entries};
@@ -95,10 +95,20 @@ const GENERIC_ICON_CACHE_MAX_BYTES: usize = 1536 * 1024;
 /// Flyout row icons are 32x32 (4 KiB each); `Option` slots also memoise a failed extraction.
 const PROCESS_ICON_CACHE_CAPACITY: usize = 96;
 const PROCESS_ICON_CACHE_MAX_BYTES: usize = 384 * 1024;
+/// Disk-cache bounds, enforced by [`maybe_prune_disk_cache`]: entries older
+/// than the age cap are removed outright, and the oldest entries are evicted
+/// until both the file-count and total-bytes caps hold. Without this the
+/// `.oticon` files of uninstalled apps accumulated forever.
+const DISK_CACHE_MAX_FILES: usize = 2048;
+const DISK_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const DISK_CACHE_MAX_AGE: Duration = Duration::from_hours(90 * 24);
+/// How often one process re-checks the disk-cache bounds (each check is a
+/// `read_dir` over the cache, so it must not run on every cache write).
+const DISK_CACHE_PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const WORKER_REQUEST_DEADLINE: Duration = Duration::from_millis(1500);
 const HWND_ICON_TIMEOUT_MS: u32 = 150;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawIcon {
     pub width: u32,
     pub height: u32,
@@ -115,7 +125,6 @@ pub struct RawIcon {
 struct MemoryCacheKey {
     spec_lower: String,
     size: u32,
-    pack_rev: u64,
 }
 
 struct MemoryCacheEntry {
@@ -311,33 +320,10 @@ fn lock_bounded_cache_write<V: IconEntryBytes>(
     })
 }
 
-fn current_pack_rev() -> u64 {
-    if !super::icon_pack::theme_application_icons_enabled() {
-        return 0;
-    }
-    match super::icon_pack::active_pack() {
-        None => 0,
-        Some(pack) => {
-            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            for b in pack.directory().to_string_lossy().as_bytes() {
-                h ^= u64::from(b.to_ascii_lowercase());
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-            for b in pack.name.as_bytes() {
-                h ^= u64::from(*b);
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-            h ^= (pack.icons.len() as u64).rotate_left(19);
-            h.max(1)
-        }
-    }
-}
-
-fn memory_cache_key(spec: &str, size: u32, pack_rev: u64) -> MemoryCacheKey {
+fn memory_cache_key(spec: &str, size: u32) -> MemoryCacheKey {
     MemoryCacheKey {
         spec_lower: spec.trim().to_ascii_lowercase(),
         size,
-        pack_rev,
     }
 }
 
@@ -345,7 +331,7 @@ fn lookup_memory_cached_raw(spec: &str, size: u32) -> Option<RawIcon> {
     if spec.trim().is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
-    let key = memory_cache_key(spec, size, current_pack_rev());
+    let key = memory_cache_key(spec, size);
     let guard = memory_cache()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -367,7 +353,7 @@ fn insert_memory_cache(spec: &str, size: u32, icon: &RawIcon) {
     {
         return;
     }
-    let key = memory_cache_key(spec, size, current_pack_rev());
+    let key = memory_cache_key(spec, size);
     let tick = MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed);
     let mut guard = memory_cache().write().unwrap_or_else(|poisoned| {
         // A panic mid-update may have left `bytes` out of step with `entries`.
@@ -456,6 +442,9 @@ const GLYPH_MAX_COVERAGE: f64 = 0.85;
 /// 1.00 at 0.47 coverage) put essentially all of theirs there; the 20%
 /// slack absorbs anti-aliased edges and resampling noise.
 const GLYPH_MIN_DOMINANT_SHARE: f64 = 0.80;
+/// A small amount of opposite-tone noise is acceptable, but intentional
+/// light-on-dark or dark-on-light artwork already has its own contrast.
+const GLYPH_MAX_OPPOSITE_SHARE: f64 = 0.02;
 /// Relative-luminance floor for the white cluster.
 const GLYPH_WHITE_LUMINANCE: f64 = 0.85;
 /// Relative-luminance ceiling for the black cluster.
@@ -517,9 +506,9 @@ pub fn icon_glyph_tone(pixels: &[u8], width: u32, height: u32) -> GlyphTone {
     }
     let white_share = white_sum / alpha_sum;
     let black_share = black_sum / alpha_sum;
-    if white_share >= GLYPH_MIN_DOMINANT_SHARE && white_share >= black_share {
+    if white_share >= GLYPH_MIN_DOMINANT_SHARE && black_share <= GLYPH_MAX_OPPOSITE_SHARE {
         GlyphTone::Light
-    } else if black_share >= GLYPH_MIN_DOMINANT_SHARE {
+    } else if black_share >= GLYPH_MIN_DOMINANT_SHARE && white_share <= GLYPH_MAX_OPPOSITE_SHARE {
         GlyphTone::Dark
     } else {
         GlyphTone::None
@@ -761,11 +750,20 @@ fn split_icon_location(spec: &str) -> (&str, i32) {
     (spec.trim(), 0)
 }
 
-fn modified_secs(meta: &fs::Metadata) -> u64 {
+fn modified_nanos(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Combines source length, nanosecond mtime and icon index into the cache
+/// fingerprint. Second-resolution mtime let an in-place update landing in
+/// the same second at the same size (installers that preserve mtimes do
+/// exactly this) reuse the stale cached icon; nanosecond resolution makes
+/// that collision practically impossible.
+fn combine_fingerprint(len: u64, modified_nanos: u64, idx: i32) -> u64 {
+    len.rotate_left(17) ^ modified_nanos ^ (idx as u64).rotate_left(7)
 }
 
 fn is_shell_spec(spec: &str) -> bool {
@@ -789,11 +787,11 @@ fn fingerprint(spec: &str) -> Option<u64> {
         fs::metadata(Path::new(path).join("desktop.ini"))
             .ok()
             .filter(fs::Metadata::is_file)
-            .map_or((0, 0), |ini| (ini.len(), modified_secs(&ini)))
+            .map_or((0, 0), |ini| (ini.len(), modified_nanos(&ini)))
     } else {
-        (meta.len(), modified_secs(&meta))
+        (meta.len(), modified_nanos(&meta))
     };
-    Some(len.rotate_left(17) ^ modified ^ (idx as u64).rotate_left(7))
+    Some(combine_fingerprint(len, modified, idx))
 }
 
 fn cache_path(spec: &str) -> PathBuf {
@@ -897,6 +895,125 @@ fn write_cached_sized(spec: &str, size: u32, icon: &RawIcon) {
     if fs::write(&tmp, &out).is_ok() {
         let _ = fs::rename(&tmp, &dst);
     }
+    drop(_guard);
+    maybe_prune_disk_cache();
+}
+
+/// One `.oticon` entry as seen by the pruner: path, byte size, mtime.
+struct DiskCacheEntry {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+}
+
+/// Selects which cache entries to delete: everything older than `max_age`,
+/// then the oldest remaining entries until both the file-count and the
+/// total-bytes caps hold. Pure (no I/O) so the bounds are unit-testable
+/// without fabricating file mtimes.
+fn select_prune_victims(
+    entries: &[DiskCacheEntry],
+    max_files: usize,
+    max_bytes: u64,
+    max_age: Duration,
+    now: SystemTime,
+) -> Vec<PathBuf> {
+    let cutoff = now.checked_sub(max_age);
+    let mut victims: Vec<&DiskCacheEntry> = entries
+        .iter()
+        .filter(|entry| cutoff.is_some_and(|cutoff| entry.modified < cutoff))
+        .collect();
+    let mut remaining: Vec<&DiskCacheEntry> = entries
+        .iter()
+        .filter(|entry| cutoff.is_none_or(|cutoff| entry.modified >= cutoff))
+        .collect();
+    // Oldest first (path tie-break keeps the choice deterministic).
+    remaining.sort_by(|a, b| {
+        a.modified
+            .cmp(&b.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let mut total_bytes: u64 = remaining.iter().map(|entry| entry.len).sum();
+    let mut evict = 0usize;
+    while evict < remaining.len()
+        && (remaining.len() - evict > max_files || total_bytes > max_bytes)
+    {
+        total_bytes = total_bytes.saturating_sub(remaining[evict].len);
+        evict += 1;
+    }
+    victims.extend(remaining.into_iter().take(evict));
+    victims
+        .into_iter()
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+/// Deletes the `.oticon` entries [`select_prune_victims`] picks in `dir`.
+/// Best-effort: an unreadable directory or a vanished entry skips silently.
+/// Returns how many entries were removed.
+fn prune_disk_cache_dir(
+    dir: &Path,
+    max_files: usize,
+    max_bytes: u64,
+    max_age: Duration,
+    now: SystemTime,
+) -> usize {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "oticon") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        entries.push(DiskCacheEntry {
+            path,
+            len: meta.len(),
+            modified: meta.modified().unwrap_or(UNIX_EPOCH),
+        });
+    }
+    let victims = select_prune_victims(&entries, max_files, max_bytes, max_age, now);
+    let mut removed = 0;
+    for victim in victims {
+        if fs::remove_file(&victim).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+static LAST_DISK_PRUNE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+
+/// Runs the disk-cache prune at most once per [`DISK_CACHE_PRUNE_INTERVAL`]
+/// per process, from the cache-write path (after the write lock is released,
+/// so a concurrent writer's temp file is never a victim). The first write
+/// in a process prunes immediately, which covers startup growth as well.
+fn maybe_prune_disk_cache() {
+    let last = LAST_DISK_PRUNE.get_or_init(|| Mutex::new(None));
+    {
+        let Ok(mut guard) = last.lock() else {
+            return;
+        };
+        if let Some(previous) = *guard
+            && previous.elapsed() < DISK_CACHE_PRUNE_INTERVAL
+        {
+            return;
+        }
+        *guard = Some(std::time::Instant::now());
+    }
+    let _ = prune_disk_cache_dir(
+        &cache_dir(),
+        DISK_CACHE_MAX_FILES,
+        DISK_CACHE_MAX_BYTES,
+        DISK_CACHE_MAX_AGE,
+        SystemTime::now(),
+    );
 }
 
 // ============================================================================================
@@ -1023,6 +1140,15 @@ fn hbitmap_to_bgra(bitmap: SYS_HBITMAP, premultiplied: bool) -> Option<RawIcon> 
 /// Extracts an `HICON` to top-down straight BGRA32, supporting 32bpp alpha icons,
 /// legacy color+AND-mask icons, and monochrome mask-only icons (`hbmColor == null`).
 pub(crate) fn hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
+    decode_hicon(hicon, false)
+}
+
+/// A notification icon may intentionally submit a fully transparent frame.
+pub fn tray_hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
+    decode_hicon(hicon, true)
+}
+
+fn decode_hicon(hicon: HICON, allow_transparent: bool) -> Option<RawIcon> {
     if hicon.is_null() {
         return None;
     }
@@ -1145,10 +1271,12 @@ pub(crate) fn hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
                 }
             }
 
-            return has_visible_pixels(&pixels, width, height).then(|| RawIcon {
-                width,
-                height,
-                pixels: Arc::from(pixels),
+            return (allow_transparent || has_visible_pixels(&pixels, width, height)).then(|| {
+                RawIcon {
+                    width,
+                    height,
+                    pixels: Arc::from(pixels),
+                }
             });
         }
 
@@ -1224,7 +1352,7 @@ pub(crate) fn hicon_to_bgra(hicon: HICON) -> Option<RawIcon> {
             }
         }
 
-        has_visible_pixels(&pixels, width, height).then(|| RawIcon {
+        (allow_transparent || has_visible_pixels(&pixels, width, height)).then(|| RawIcon {
             width,
             height,
             pixels: Arc::from(pixels),
@@ -1300,7 +1428,6 @@ pub fn extract_recycle_bin_icon(full: bool) -> Option<RawIcon> {
     let key = MemoryCacheKey {
         spec_lower: spec.to_ascii_lowercase(),
         size: RECYCLE_BIN_ICON_PX,
-        pack_rev: 0,
     };
     if let Ok(cache) = memory_cache().read()
         && let Some(entry) = cache.entries.get(&key)
@@ -2647,11 +2774,6 @@ fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
     )
 }
 
-/// Decodes a custom-pack image (PNG/ICO/JPG/BMP) into straight BGRA32.
-fn decode_pack_icon(path: &Path, size: u32) -> Option<RawIcon> {
-    decode_image_file(path, size)
-}
-
 fn fetch_from_worker_sized(worker: &mut Option<Worker>, spec: &str, size: u32) -> Option<RawIcon> {
     for _ in 0..2 {
         if worker.is_none() {
@@ -2682,12 +2804,6 @@ fn resolve_single_with_worker(
     }
     if let Some(hit) = lookup_memory_cached_raw(trimmed, size) {
         return Some(hit);
-    }
-    if let Some(icon) = super::icon_pack::find_for_spec(trimmed)
-        .and_then(|path| decode_pack_icon(Path::new(&path), size))
-    {
-        insert_memory_cache(trimmed, size, &icon);
-        return Some(icon);
     }
     if let Some(cached) = read_cached_sized(trimmed, size) {
         insert_memory_cache(trimmed, size, &cached);

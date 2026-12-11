@@ -19,7 +19,7 @@
 
 mod common;
 
-use opentaskbar_core::settings::{DockSettings, ai_providers};
+use opentaskbar_core::settings::{DockSettings, ai_providers, normalize_legacy_json};
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -178,8 +178,9 @@ fn severity_tracks_remaining_quota() {
     assert_eq!(severity(0.0), "critical");
 }
 
-/// Production bridge: the provider bits are real core constants and must agree
-/// with the reference flag-string serialization.
+/// Production bridge: the provider bits are real core constants, and the retired
+/// `AiUsageProviders` flag string survives only as migration input that expands
+/// the old single `AiUsage` widget into per-provider widgets.
 #[test]
 fn production_provider_flags_are_consistent() {
     assert_eq!(
@@ -190,20 +191,32 @@ fn production_provider_flags_are_consistent() {
     );
     assert_eq!(ai_providers::WIDGETS.len(), 9);
 
-    let settings = DockSettings {
-        ai_usage_providers: ai_providers::CLAUDE | ai_providers::OPEN_CODE,
-        ..DockSettings::default()
-    };
-    let json = serde_json::to_value(&settings).expect("settings serialize");
-    assert_eq!(json["AiUsageProviders"], "Claude, OpenCode");
-    let back: DockSettings = serde_json::from_value(json).expect("settings round-trip");
-    assert_eq!(
-        back.ai_usage_providers,
-        ai_providers::CLAUDE | ai_providers::OPEN_CODE
+    let raw = r#"{"Widgets":["AiUsage"],"AiUsageProviders":"Claude, OpenCode"}"#;
+    let normalized = normalize_legacy_json(raw);
+    let settings: DockSettings =
+        serde_json::from_str(&normalized).expect("legacy settings must deserialize");
+    assert!(
+        settings
+            .enabled_widgets
+            .iter()
+            .any(|id| id == "AiUsageClaude")
     );
+    assert!(
+        settings
+            .enabled_widgets
+            .iter()
+            .any(|id| id == "AiUsageOpenCode")
+    );
+    assert!(
+        !settings
+            .enabled_widgets
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case("AiUsage"))
+    );
+    assert!(!settings.extra.contains_key("AiUsageProviders"));
 
     common::assert_source_has(
         "crates/opentaskbar-core/src/settings/flags.rs",
-        &["parse_flag_names"],
+        &["parse_flag_names_text"],
     );
 }

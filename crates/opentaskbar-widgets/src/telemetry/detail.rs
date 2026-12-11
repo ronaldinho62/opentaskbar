@@ -53,6 +53,13 @@ pub struct AiFullDetail {
     pub balance_rows: Vec<(String, String)>,
     pub unlimited_credits: bool,
     pub error: Option<String>,
+    /// Stable non-secret fingerprint of the credential this detail was fetched
+    /// with (same `credential_id` semantics as `AiUsageSnapshot`). Empty when
+    /// no credential was read, e.g. a payload produced by the pure parser.
+    /// Completion handlers compare it against the credential current at
+    /// completion time so a rotated account's slow fetch cannot resurrect
+    /// under the new credential.
+    pub credential_id: String,
 }
 
 pub fn full_obj<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {

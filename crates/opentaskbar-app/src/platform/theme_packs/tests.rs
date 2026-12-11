@@ -97,7 +97,6 @@ fn discover_reads_manifest_and_widget_tokens() {
     assert_eq!(packs[0].manifest.name, "Demo Theme");
     assert_eq!(packs[0].manifest.author, "A");
     assert_eq!(packs[0].manifest.description, "D");
-    assert!(packs[0].manifest.preserve_original_icons);
     assert_eq!(read_widget_tokens(&packs[0])["tokens"]["WidgetRadius"], 8);
 
     let without_widgets = ThemePack {
@@ -123,10 +122,10 @@ fn export_delete_import_roundtrip() {
         r#"{"name":"My Theme","author":"Me"}"#,
     );
     write(
-        &theme.join("icons/pack.json"),
-        r#"{"icons":{"@start":"icons/start.png"}}"#,
+        &theme.join("widgets/icons/pack.json"),
+        r#"{"icons":{"widget:demo":"icons/start.png"}}"#,
     );
-    write(&theme.join("icons/start.png"), "fake png");
+    write(&theme.join("widgets/icons/start.png"), "fake png");
     write(
         &theme.join("widgets/pack.json"),
         r#"{"tokens":{"WidgetRadius":12}}"#,
@@ -147,7 +146,7 @@ fn export_delete_import_roundtrip() {
         .collect();
     assert!(names.iter().all(|name| name.starts_with("source/")));
     assert!(names.contains(&"source/theme.json".to_string()));
-    assert!(names.contains(&"source/icons/start.png".to_string()));
+    assert!(names.contains(&"source/widgets/icons/start.png".to_string()));
     drop(zip);
 
     delete_theme(&root, "source").expect("delete");
@@ -157,7 +156,7 @@ fn export_delete_import_roundtrip() {
     assert_eq!(id, "My-Theme");
     let imported = root.join(&id);
     assert!(imported.join("theme.json").is_file());
-    assert!(imported.join("icons/start.png").is_file());
+    assert!(imported.join("widgets/icons/start.png").is_file());
     let packs = discover(&root);
     assert_eq!(packs.len(), 1);
     assert_eq!(packs[0].manifest.name, "My Theme");

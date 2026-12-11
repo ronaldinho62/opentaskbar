@@ -52,6 +52,9 @@ pub enum HotkeyChoice {
     CtrlAltSpace,
     CtrlAltD,
     WinAltD,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A validated global hotkey combination (modifiers + Win32 virtual key + canonical display text).
@@ -260,7 +263,7 @@ impl HotkeyBinding {
                 "Ctrl+Alt+Space",
             ),
             HotkeyChoice::CtrlAltD => (Modifiers::CONTROL.0 | Modifiers::ALT.0, 0x44, "Ctrl+Alt+D"),
-            HotkeyChoice::Disabled | HotkeyChoice::WinAltD => return None,
+            HotkeyChoice::Disabled | HotkeyChoice::WinAltD | HotkeyChoice::Unknown => return None,
         };
         Some(Self {
             modifiers: u32::from(modifiers),

@@ -149,11 +149,25 @@ pub fn set_default_device(id: &str) -> bool {
         let Ok(policy) =
             CoCreateInstance::<_, PolicyConfig>(&POLICY_CONFIG_CLSID, None, CLSCTX_ALL)
         else {
+            opentaskbar_core::log::warn(
+                "Audio default device: PolicyConfigClient unavailable; keeping the current device.",
+            );
             return false;
         };
-        [0i32, 1, 2]
-            .iter()
-            .all(|&role| policy.set_default_endpoint(&wide, role))
+        // Try every role even if one fails: stopping at the first failure
+        // could leave roles split across two devices.
+        let mut all_ok = true;
+        for role in [0i32, 1, 2] {
+            if !policy.set_default_endpoint(&wide, role) {
+                all_ok = false;
+            }
+        }
+        if !all_ok {
+            opentaskbar_core::log::warn(format!(
+                "Audio default device: not all roles switched to {id} (undocumented PolicyConfigClient may be unavailable on this build)."
+            ));
+        }
+        all_ok
     }
 }
 

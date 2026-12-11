@@ -186,7 +186,15 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn open_flyout_for(&mut self, wid: &str) {
-        if !has_real_widget_flyout(wid) || self.flyout_open || is_modal_flyout_active() {
+        if has_real_widget_flyout(wid) {
+            self.open_flyout_unchecked(wid);
+        }
+    }
+
+    /// Opens the flyout `wid` below the island, including the helper flyouts
+    /// (`quicknetworkwifi`, `quicknetworkbt`) that are not widgets themselves.
+    pub(crate) fn open_flyout_unchecked(&mut self, wid: &str) {
+        if self.flyout_open || is_modal_flyout_active() {
             return;
         }
         let dpi = self.dpi();
@@ -377,22 +385,26 @@ impl DynamicIslandWindow {
         }
         if !horizontal
             && !shift
-            && self.notch_stats_expanded()
+            && self.island.expanded
             && let Some((window_x, window_y, _, _)) = self.window_bounds
-            && let Some(stats_layout) = self
-                .detail_layout
-                .as_ref()
-                .and_then(|layout| layout.notch_stats.as_ref())
+            && let Some((viewport, max_scroll)) = self.detail_layout.as_ref().and_then(|layout| {
+                layout.quote_viewport.or_else(|| {
+                    layout
+                        .notch_stats
+                        .as_ref()
+                        .map(|stats| (stats.viewport, stats.max_scroll))
+                })
+            })
         {
             let dpi = self.dpi();
             let (origin_x, origin_y) = self.origin_dips();
             let x = (screen_x - window_x) as f32 / dpi - origin_x;
             let y = (screen_y - window_y) as f32 / dpi - origin_y;
-            if rect_contains(stats_layout.viewport, x, y) {
+            if rect_contains(viewport, x, y) {
                 let scroll_delta = -(f32::from(delta) / 120.0) * NOTCH_STATS_WHEEL_STEP_DIPS;
                 let next = island_detail_scroll_offset(
                     self.detail_scroll_offset,
-                    stats_layout.max_scroll,
+                    max_scroll,
                     scroll_delta,
                 );
                 if (next - self.detail_scroll_offset).abs() > 0.1 {
@@ -405,11 +417,36 @@ impl DynamicIslandWindow {
         self.handle_wheel(delta, horizontal, shift);
     }
 
-    pub(crate) fn save_and_broadcast(&self) {
-        if let Err(err) = settings::save_to(&settings::settings_path(), &self.settings) {
-            opentaskbar_core::log::error(format!("DynamicIsland settings save failed: {err}"));
-            return;
-        }
+    /// Persists island-originated edits through the same locked 3-way merge
+    /// the dock uses: the island snapshot is merged onto the latest file
+    /// (concurrent Settings edits survive), and a file that has become
+    /// unreadable aborts the write instead of being replaced by defaults.
+    /// (N1: previously this wrote the whole in-memory snapshot directly,
+    /// silently swallowing concurrent Settings changes and, if the file was
+    /// rejected, erasing the recoverable original.)
+    pub(crate) fn save_and_broadcast(&mut self) {
+        let baseline = self.settings_baseline.clone();
+        let edited = self.settings.clone();
+        let result = settings::update_settings(&settings::settings_path(), |loaded| match loaded {
+            Ok(latest) => settings::merge_edited_settings(&baseline, &edited, latest)
+                .map(Some)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Some(edited.clone())),
+            Err(err) => Err(std::io::Error::new(
+                err.kind(),
+                format!("settings file became unreadable; refusing to overwrite it ({err})"),
+            )),
+        });
+        let merged = match result {
+            Ok(Some(merged)) => merged,
+            Ok(None) => return,
+            Err(err) => {
+                opentaskbar_core::log::error(format!("DynamicIsland settings save failed: {err}"));
+                return;
+            }
+        };
+        self.settings = merged.clone();
+        self.settings_baseline = merged;
         // SAFETY: `PostMessageW` is always asynchronous, even to same-thread
         // dock windows; `SendNotifyMessageW` would synchronously re-enter
         // `reload_settings_live` while `&mut DynamicIslandWindow` is still live.
@@ -462,6 +499,11 @@ impl DynamicIslandWindow {
             Presentation::Full => {}
         }
 
+        if let Some((kind, track)) = self.slider_drag {
+            self.apply_system_slider(kind, island_slider_ratio(track, mx));
+            return;
+        }
+
         if self.media_scrub_ratio.is_some() {
             if let Some(ratio) = self.media_progress_ratio_at_x(mx) {
                 self.media_scrub_ratio = Some(ratio);
@@ -505,7 +547,13 @@ impl DynamicIslandWindow {
         let next_btn = self.hit_button(mx, my);
         let next_action = self.hit_action(mx, my);
         let next_media_bar = self.hit_media_progress_ratio(mx, my).is_some();
-        let chip_hit = if next_btn.is_none() && next_action.is_none() {
+        let next_clock_day = self.hit_clock_day(mx, my).map(|(_, _, d)| d);
+        let next_clock_drawer = self.hit_clock_drawer(mx, my);
+        let chip_hit = if next_btn.is_none()
+            && next_action.is_none()
+            && next_clock_day.is_none()
+            && next_clock_drawer.is_none()
+        {
             self.hit_chip(mx, my)
         } else {
             None
@@ -520,12 +568,16 @@ impl DynamicIslandWindow {
             || next_chip != self.hovered_chip
             || next_sub != self.hovered_widget_sub
             || next_media_bar != self.hovered_media_bar
+            || next_clock_day != self.clock_hovered_day
+            || next_clock_drawer != self.clock_hovered_drawer_target
         {
             self.hovered_btn = next_btn;
             self.hovered_action = next_action;
             self.hovered_chip = next_chip;
             self.hovered_widget_sub = next_sub;
             self.hovered_media_bar = next_media_bar;
+            self.clock_hovered_day = next_clock_day;
+            self.clock_hovered_drawer_target = next_clock_drawer;
             // Strip: while compact, focus follows the hovered chip for hover-expand and
             // the context menu; once expanded, focus stays locked until clicked.
             if !self.island.expanded
@@ -538,6 +590,46 @@ impl DynamicIslandWindow {
                 self.focus_slot = slot;
             }
             self.render_all();
+            self.sync_chip_tooltip();
+        }
+    }
+
+    /// Shows the hovered compact capsule's tooltip (World Clock city and offset) below it.
+    pub(crate) fn sync_chip_tooltip(&mut self) {
+        let wanted = self
+            .hovered_chip
+            .filter(|_| !self.island.expanded && self.pointer_inside)
+            .and_then(|idx| {
+                let id = self.page_ids.get(idx)?;
+                let WidgetChipSpec::IslandProductivity(chip) = self.island_chip_spec(id) else {
+                    return None;
+                };
+                let text = chip.tooltip()?.to_owned();
+                let header = self.header_layout();
+                let (_, rect) = self
+                    .group_chip_rects(self.current_page, &header)
+                    .into_iter()
+                    .find(|(index, _)| *index == idx)?;
+                Some((text, rect))
+            });
+        let Some((text, rect)) = wanted else {
+            if let Some(tooltip) = self.chip_tooltip.as_mut() {
+                tooltip.hide();
+            }
+            return;
+        };
+        let Some((window_x, window_y, _, _)) = self.window_bounds else {
+            return;
+        };
+        let dpi = self.dpi();
+        let (origin_x, origin_y) = self.origin_dips();
+        let center_x = window_x + (((rect.0 + rect.2) * 0.5 + origin_x) * dpi).round() as i32;
+        let top = window_y + ((self.height_dips() + origin_y + 6.0) * dpi).round() as i32;
+        if self.chip_tooltip.is_none() {
+            self.chip_tooltip = super::super::tooltip::ChipTooltip::create(self.hwnd);
+        }
+        if let Some(tooltip) = self.chip_tooltip.as_mut() {
+            tooltip.show(&text, center_x, top);
         }
     }
 
@@ -566,14 +658,19 @@ impl DynamicIslandWindow {
             || self.hovered_chip.is_some()
             || self.hovered_action.is_some()
             || self.hovered_media_bar
+            || self.clock_hovered_day.is_some()
+            || self.clock_hovered_drawer_target.is_some()
         {
             self.hovered_btn = None;
             self.hovered_chip = None;
             self.hovered_widget_sub = None;
             self.hovered_action = None;
             self.hovered_media_bar = false;
+            self.clock_hovered_day = None;
+            self.clock_hovered_drawer_target = None;
             self.render_all();
         }
+        self.sync_chip_tooltip();
         if self.settings.dynamic_island_auto_hide {
             self.refresh_visibility();
         }
@@ -613,6 +710,44 @@ impl DynamicIslandWindow {
             self.render_all();
             return;
         }
+        if let Some(target) = self.hit_clock_drawer(mx, my) {
+            self.drag_start_x = 0.0;
+            match target {
+                ClockDrawerTarget::Close => self.close_clock_notes_drawer(),
+                ClockDrawerTarget::Input => {
+                    self.set_clock_note_input_focused(true);
+                    self.render_all();
+                }
+                ClockDrawerTarget::Add => self.commit_clock_note(),
+                ClockDrawerTarget::DeleteNote(idx) => self.delete_clock_note(idx),
+            }
+            return;
+        }
+        if let Some(day) = self.hit_clock_day(mx, my) {
+            self.drag_start_x = 0.0;
+            self.toggle_clock_selected_day(day);
+            return;
+        }
+        if self.clock_note_input_focused {
+            self.set_clock_note_input_focused(false);
+            self.render_all();
+        }
+        if let Some((kind, track)) = self.hit_system_slider(mx, my) {
+            self.begin_slider_drag(kind, track, mx);
+            return;
+        }
+        match self.hit_quick_pill(mx, my) {
+            Some(QuickPillHit::Opacity(track)) => {
+                self.begin_slider_drag(widgets::island_system::SystemSlider::Opacity, track, mx);
+                return;
+            }
+            Some(QuickPillHit::Action(action)) => {
+                self.pressed_quick = Some(action);
+                self.drag_start_x = 0.0;
+                return;
+            }
+            None => {}
+        }
         if let Some(ratio) = self.hit_media_progress_ratio(mx, my) {
             self.drag_start_x = 0.0;
             if self.can_scrub_media() {
@@ -633,6 +768,8 @@ impl DynamicIslandWindow {
     pub(crate) fn handle_capture_changed(&mut self) {
         let was_dragging = self.is_dragging;
         let was_scrubbing = self.media_scrub_ratio.take().is_some();
+        let was_sliding = self.finish_slider_drag(None);
+        self.pressed_quick = None;
         let had_pressed = self.pressed_btn.is_some()
             || self.pressed_chip.is_some()
             || self.pressed_action.is_some();
@@ -650,7 +787,9 @@ impl DynamicIslandWindow {
         if was_scrubbing {
             self.hovered_media_bar = false;
         }
-        if (was_dragging || was_scrubbing || had_pressed) && !is_modal_flyout_active() {
+        if (was_dragging || was_scrubbing || was_sliding || had_pressed)
+            && !is_modal_flyout_active()
+        {
             self.render_all();
         }
     }
@@ -684,6 +823,18 @@ impl DynamicIslandWindow {
                 return;
             }
             Presentation::Full => {}
+        }
+
+        if self.finish_slider_drag(Some(mx)) {
+            self.drag_start_x = 0.0;
+            return;
+        }
+        if let Some(action) = self.pressed_quick.take() {
+            self.drag_start_x = 0.0;
+            if self.hit_quick_pill(mx, my) == Some(QuickPillHit::Action(action)) {
+                self.dispatch_quick_pill_action(action);
+            }
+            return;
         }
 
         if let Some(scrub_ratio) = self.media_scrub_ratio.take() {
@@ -777,6 +928,12 @@ impl DynamicIslandWindow {
         let Some(wid) = self.page_ids.get(idx).cloned() else {
             return;
         };
+        // System & Controls capsules have no inline sub-controls besides the
+        // Quick Settings ones handled on press; a click opens their card.
+        if widgets::island_system::is_system_widget(registry::canonical_widget_id(&wid)) {
+            self.expand_or_toggle_chip(idx);
+            return;
+        }
         let rel_x = mx - l;
         let width = (r - l).max(1.0);
         // N6: the album art switches between SMTC sessions (Spotify, browser, ...).
@@ -892,7 +1049,47 @@ impl DynamicIslandWindow {
         else {
             return;
         };
-        if let Some(action) = spec.actions.get(index).filter(|_| index < 3) {
+        if let Some(detail) = &spec.productivity {
+            if let Some(&target) = detail.targets().get(index) {
+                self.dispatch_productivity_target(&page_id, &spec.title, target);
+            }
+            return;
+        }
+        // Generic cards show at most three actions before the full-flyout button;
+        // System & Controls cards lay out every action.
+        let action_cap = if self.active_system_card().is_some() {
+            spec.actions.len()
+        } else {
+            3
+        };
+        if let Some(action) = spec.actions.get(index).filter(|_| index < action_cap) {
+            if registry::canonical_widget_id(&page_id) == "currency" && action.id == "amount" {
+                let value = {
+                    let _modal_guard = ModalFlyoutGuard::enter();
+                    crate::ui::prompt::ask_name(
+                        self.hwnd,
+                        self.is_dark,
+                        &spec.title,
+                        &spec.title,
+                        &action.label,
+                    )
+                    .and_then(|text| widgets::island_quotes::parse_amount(&text))
+                };
+                if let Some(value) = value {
+                    self.runtime.get().converter_amount = value;
+                    self.render_all();
+                }
+                return;
+            }
+            if registry::canonical_widget_id(&page_id) == "currency" && action.id == "unit" {
+                let runtime = self.runtime.get();
+                runtime.converter_base = runtime.converter_base.wrapping_add(1);
+                self.render_all();
+                return;
+            }
+            if self.dispatch_window_action(&action.id) {
+                return;
+            }
             if registry::canonical_widget_id(&page_id) == "brightness" && action.id == "toggle_link"
             {
                 let next = !self.settings.brightness_unison();
@@ -913,8 +1110,74 @@ impl DynamicIslandWindow {
                 self.update_fast_tick();
             }
         } else if spec.has_full_flyout {
-            self.open_flyout_for(&page_id);
+            self.open_flyout_for(if registry::canonical_widget_id(&page_id) == "markets" {
+                "stockmarket"
+            } else {
+                &page_id
+            });
         }
+    }
+
+    /// A control of an expanded productivity card (notes, clips, Keep Awake).
+    fn dispatch_productivity_target(
+        &mut self,
+        page_id: &str,
+        title: &str,
+        target: widgets::island_productivity::ProductivityTarget,
+    ) {
+        use widgets::island_productivity::ProductivityTarget;
+        let now = Instant::now();
+        match target {
+            ProductivityTarget::OpenNotes => {
+                self.open_flyout_for(page_id);
+                return;
+            }
+            ProductivityTarget::AddNote => {
+                let typed = {
+                    let _modal_guard = ModalFlyoutGuard::enter();
+                    crate::ui::prompt::ask_name(
+                        self.hwnd,
+                        self.is_dark,
+                        title,
+                        &loc::t("StickyNoteNew"),
+                        "",
+                    )
+                };
+                if let Some(text) = typed {
+                    self.runtime.get().add_sticky_note(&text);
+                }
+            }
+            ProductivityTarget::CopyClip(index) => {
+                let Some((entry, content)) = self.runtime.get().island_clip(index) else {
+                    return;
+                };
+                if crate::dock::clipboard_history::write_clipboard_entry(self.hwnd as _, &content) {
+                    self.copied_clip = Some((entry, now));
+                }
+            }
+            ProductivityTarget::AwakeToggle => {
+                self.runtime.get().awake.toggle(&self.settings, now);
+            }
+            ProductivityTarget::AwakePreset(minutes) => {
+                let keep_display = self.settings.awake_keep_display;
+                self.runtime
+                    .get()
+                    .awake
+                    .activate(minutes, keep_display, now);
+            }
+            ProductivityTarget::AwakeKeepDisplay => {
+                self.settings.awake_keep_display = !self.settings.awake_keep_display;
+                // Apply the new scope to a running session right away.
+                let _ = self.runtime.get().awake.tick(&self.settings, now);
+                self.detail_key.clear();
+                self.save_and_broadcast();
+                return;
+            }
+        }
+        self.runtime.get().tooltip_text = None;
+        self.detail_key.clear();
+        self.render_all();
+        self.update_fast_tick();
     }
 
     pub(crate) fn handle_rbutton_up(&mut self) {
@@ -1021,6 +1284,159 @@ impl DynamicIslandWindow {
             }
             WidgetContextAction::Dock(_) | WidgetContextAction::None => {}
         }
+    }
+
+    pub(crate) fn hit_clock_day(&self, mx: f32, my: f32) -> Option<(i32, u32, u32)> {
+        if !self.island.expanded
+            || self.current_presentation() != Presentation::Full
+            || self.current_widget_id().map(registry::canonical_widget_id) != Some("clock")
+        {
+            return None;
+        }
+        let clock_layout = self.detail_layout.as_ref()?.clock.as_ref()?;
+        let info = widgets::telemetry::local_clock_info();
+        let day = hit_clock_calendar_day(
+            clock_layout.cal_grid,
+            info.year,
+            info.month,
+            info.first_day_of_week % 7,
+            mx,
+            my,
+        )?;
+        Some((info.year, info.month, day))
+    }
+
+    pub(crate) fn hit_clock_drawer(&self, mx: f32, my: f32) -> Option<ClockDrawerTarget> {
+        if !self.island.expanded
+            || self.current_presentation() != Presentation::Full
+            || self.current_widget_id().map(registry::canonical_widget_id) != Some("clock")
+        {
+            return None;
+        }
+        let drawer = self
+            .detail_layout
+            .as_ref()?
+            .clock
+            .as_ref()?
+            .notes_drawer
+            .as_ref()?;
+        if point_in_rect(mx, my, drawer.close_btn) {
+            return Some(ClockDrawerTarget::Close);
+        }
+        if point_in_rect(mx, my, drawer.add_btn) {
+            return Some(ClockDrawerTarget::Add);
+        }
+        if point_in_rect(mx, my, drawer.input_rect) {
+            return Some(ClockDrawerTarget::Input);
+        }
+        for (idx, &(_, del_rect)) in drawer.note_chips.iter().enumerate() {
+            if point_in_rect(mx, my, del_rect) {
+                return Some(ClockDrawerTarget::DeleteNote(idx));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn set_clock_note_input_focused(&mut self, focused: bool) {
+        if self.clock_note_input_focused == focused {
+            return;
+        }
+        self.clock_note_input_focused = focused;
+        let hwnd = self.hwnd as HWND;
+        // SAFETY: `self.hwnd` is this island's live window on the UI thread.
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let next_ex = if focused {
+                ex & !WS_EX_NOACTIVATE
+            } else {
+                ex | WS_EX_NOACTIVATE
+            };
+            if next_ex != ex {
+                set_window_long_ptr(hwnd, GWL_EXSTYLE, next_ex as isize);
+            }
+            if focused {
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(hwnd);
+            }
+        }
+    }
+
+    pub(crate) fn toggle_clock_selected_day(&mut self, day: (i32, u32, u32)) {
+        if self.clock_selected_day == Some(day) {
+            self.close_clock_notes_drawer();
+            return;
+        }
+        self.clock_selected_day = Some(day);
+        self.clock_note_draft.clear();
+        self.set_clock_note_input_focused(true);
+        self.position_window();
+        self.apply_glass_config();
+        self.chrome_key.clear();
+        self.detail_key.clear();
+        self.render_all();
+    }
+
+    pub(crate) fn close_clock_notes_drawer(&mut self) {
+        let was_open = self.clock_selected_day.take().is_some();
+        self.clock_note_draft.clear();
+        self.clock_hovered_drawer_target = None;
+        self.clock_note_ids.clear();
+        self.set_clock_note_input_focused(false);
+        if was_open {
+            self.position_window();
+            self.apply_glass_config();
+            self.chrome_key.clear();
+            self.detail_key.clear();
+            self.render_all();
+            self.arm_auto_close();
+        }
+    }
+
+    pub(crate) fn handle_char(&mut self, code_unit: u32) {
+        if !self.clock_note_input_focused || self.clock_selected_day.is_none() {
+            return;
+        }
+        let Some(ch) = char::from_u32(code_unit) else {
+            return;
+        };
+        if ch.is_control() || self.clock_note_draft.chars().count() >= 120 {
+            return;
+        }
+        self.clock_note_draft.push(ch);
+        self.render_all();
+    }
+
+    pub(crate) fn commit_clock_note(&mut self) {
+        let Some(day) = self.clock_selected_day else {
+            return;
+        };
+        let text = self.clock_note_draft.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        if let Ok(save_res) = self.runtime.get().reminders.add_note(day, &text) {
+            if let Err(err) = save_res {
+                opentaskbar_core::log::warn(format!(
+                    "Could not persist Dynamic Island calendar note: {err}"
+                ));
+            }
+            self.clock_note_draft.clear();
+            self.detail_key.clear();
+            self.render_all();
+        }
+    }
+
+    pub(crate) fn delete_clock_note(&mut self, idx: usize) {
+        let Some(&id) = self.clock_note_ids.get(idx) else {
+            return;
+        };
+        if let Err(err) = self.runtime.get().reminders.remove(id) {
+            opentaskbar_core::log::warn(format!(
+                "Could not remove Dynamic Island calendar note: {err}"
+            ));
+        }
+        self.detail_key.clear();
+        self.render_all();
     }
 
     /// Middle-click quick action on a Dynamic Island chip (e.g. instant hardware mic mute on

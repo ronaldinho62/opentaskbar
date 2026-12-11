@@ -18,7 +18,7 @@ impl SettingsView {
         match self.settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
-            AppTheme::System => win32::read_system_is_dark(),
+            AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
         }
     }
 
@@ -86,6 +86,7 @@ impl SettingsView {
             return;
         }
         let was_active = self.settings.theme_pack.eq_ignore_ascii_case(id);
+        let pre_action = self.settings.clone();
         match theme_packs::delete_theme(&Self::themes_root(), id) {
             Ok(()) => {
                 self.theme_status = loc::t("ThemePackDeleted");
@@ -93,7 +94,7 @@ impl SettingsView {
                     self.settings.theme_pack.clear();
                     self.custom_theme_name.clear();
                     self.custom_theme_name_selection = 0..0;
-                    self.apply_theme_change(window, true, cx);
+                    self.apply_theme_change_immediate(window, &pre_action, cx);
                     return;
                 }
             }
@@ -284,12 +285,32 @@ impl SettingsView {
         self.plausible_site_id_buf = self.settings.plausible_site_id.clone();
         let len = self.plausible_site_id_buf.encode_utf16().count();
         self.plausible_site_id_selection = len..len;
-        let yt_id = self.settings.youtube_channel_id.clone();
-        let yt_len = yt_id.encode_utf16().count();
-        self.social_id_buffers
-            .insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_id);
-        self.social_id_selections
-            .insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_len..yt_len);
+        for (wid, val) in [
+            (
+                widgets::telemetry::SOCIAL_YOUTUBE_ID,
+                self.settings.youtube_channel_id.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_TWITCH_ID,
+                self.settings.social_twitch_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_KICK_ID,
+                self.settings.social_kick_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_INSTAGRAM_ID,
+                self.settings.social_instagram_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_X_ID,
+                self.settings.social_x_handle.clone(),
+            ),
+        ] {
+            let len = val.encode_utf16().count();
+            self.social_id_buffers.insert(wid, val);
+            self.social_id_selections.insert(wid, len..len);
+        }
     }
 
     // ---- Theme brush picker value helpers -----------------------------------
@@ -411,62 +432,24 @@ impl SettingsView {
         kind: crate::dock::ShellButton,
     ) -> gpui::Div {
         let color = crate::dock::shell_button_color(&self.settings, kind);
-        let id = shell_color_key(kind);
-        let swatch_rgba = color.map_or(t.border, TokenRgba::to_gpui);
         let label = color.map_or_else(
             || loc::t("Automatic"),
             |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
         );
-        let hover = t.surface_hover;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .id(id)
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(t.surface_muted))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgba(hover)))
-                    .active(|s| s.opacity(0.86))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_brush_picker(BrushPickerTarget::ShellButton(kind), cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgba(t.border))
-                            .bg(rgba(swatch_rgba)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_primary))
-                            .child(label),
-                    ),
-            )
-            .when(color.is_some(), |row| {
-                row.child(compact_card_button(
-                    SharedString::from(format!("{id}-clear")),
-                    t,
-                    "\u{00D7}",
-                    ButtonVariant::DangerSubtle,
-                    cx.listener(move |this, _, window, cx| {
-                        this.reset_shell_button_color(kind, window, cx);
-                    }),
-                ))
-            })
+        color_field(
+            shell_color_key(kind),
+            t,
+            color.map(TokenRgba::to_gpui),
+            label,
+            None,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.open_brush_picker(BrushPickerTarget::ShellButton(kind), cx);
+            }),
+            Some(cx.listener(move |this, _, window, cx| {
+                this.reset_shell_button_color(kind, window, cx);
+            })),
+        )
     }
 
     #[allow(clippy::too_many_arguments)] // merged WS-E settings row helper signature
@@ -504,7 +487,15 @@ impl SettingsView {
             "surf-settings" => "\u{E713}",
             _ => "\u{E81E}",
         };
-        self.target_row(row_id, t, Some(glyph), label, dd)
+        self.setting_row(
+            Some(row_id),
+            t,
+            Some(glyph),
+            label,
+            None,
+            dd,
+            SettingRowLayout::Inline,
+        )
     }
 
     /// One independent opacity row per surface (dock / menu / widget / settings).
@@ -531,12 +522,13 @@ impl SettingsView {
             SurfaceKind::Widget => "\u{F246}",
             SurfaceKind::Settings => "\u{E713}",
         };
-        self.target_row(
-            row_id,
+        self.setting_row(
+            Some(row_id),
             t,
             Some(glyph),
             label,
-            live_slider(
+            None,
+            self.setting_slider(
                 slider_id,
                 t,
                 ((current as f32) - 0.2) / 0.8,
@@ -545,45 +537,42 @@ impl SettingsView {
                     let pct = (current * 100.0).round() as i32;
                     loc::t_fmt("OpacityPercent", &[&pct.to_string()])
                 },
-                move |i| {
-                    let entity = cx.entity().downgrade();
-                    std::rc::Rc::new(move |win, app| {
-                        let _ = entity.update(app, |this, cx| {
-                            let next = (0.20 + (i as f64) * 0.05).clamp(0.20, 1.0);
-                            let (old, target) = match kind {
-                                SurfaceKind::Dock => {
-                                    (this.settings.dock_opacity, &mut this.settings.dock_opacity)
-                                }
-                                SurfaceKind::Menu => {
-                                    (this.settings.menu_opacity, &mut this.settings.menu_opacity)
-                                }
-                                SurfaceKind::Widget => (
-                                    this.settings.widget_opacity,
-                                    &mut this.settings.widget_opacity,
-                                ),
-                                SurfaceKind::Settings => (
-                                    this.settings.settings_opacity,
-                                    &mut this.settings.settings_opacity,
-                                ),
-                            };
-                            let changed = (old - next).abs() > 0.001;
-                            *target = next;
-                            let _ = ThemeManager::set_surface(kind, background, next);
-                            if kind == SurfaceKind::Settings {
-                                this.sync_settings_glass(win);
-                            }
-                            if changed {
-                                // Live surface: the dock reads the file, and
-                                // the debounced auto_save would leave it on
-                                // the old value until the drag settles.
-                                this.live_save(cx);
-                            } else {
-                                cx.notify();
-                            }
-                        });
-                    })
+                move |this, i, win, cx| {
+                    let next = (0.20 + (i as f64) * 0.05).clamp(0.20, 1.0);
+                    let (old, target) = match kind {
+                        SurfaceKind::Dock => {
+                            (this.settings.dock_opacity, &mut this.settings.dock_opacity)
+                        }
+                        SurfaceKind::Menu => {
+                            (this.settings.menu_opacity, &mut this.settings.menu_opacity)
+                        }
+                        SurfaceKind::Widget => (
+                            this.settings.widget_opacity,
+                            &mut this.settings.widget_opacity,
+                        ),
+                        SurfaceKind::Settings => (
+                            this.settings.settings_opacity,
+                            &mut this.settings.settings_opacity,
+                        ),
+                    };
+                    let changed = (old - next).abs() > 0.001;
+                    *target = next;
+                    let _ = ThemeManager::set_surface(kind, background, next);
+                    if kind == SurfaceKind::Settings {
+                        this.sync_settings_glass(win);
+                    }
+                    if changed {
+                        // Explicit-save model: the drag only previews
+                        // here (set_surface above); the dock reads the
+                        // new value after the user presses Save.
+                        this.live_save(cx);
+                    } else {
+                        cx.notify();
+                    }
                 },
+                cx,
             ),
+            SettingRowLayout::Inline,
         )
     }
 

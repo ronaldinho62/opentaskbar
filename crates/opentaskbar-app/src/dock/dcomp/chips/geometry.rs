@@ -87,6 +87,14 @@ pub struct IslandMediaDetail {
     pub artwork_revision: u64,
 }
 
+/// One day note or timed reminder shown in the Dynamic Island Clock note drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandClockNoteEntry {
+    pub id: u64,
+    pub text: String,
+    pub is_reminder: bool,
+}
+
 /// Clock & mini-calendar data rendered inside the expanded Dynamic Island Clock card.
 pub struct IslandClockDetail {
     pub time_text: String,
@@ -101,6 +109,22 @@ pub struct IslandClockDetail {
     pub month: u32,
     pub today_day: u32,
     pub first_day_of_week: u32,
+    /// Bit `day - 1` is set when `(year, month, day)` has at least one note/reminder.
+    pub noted_days_mask: u32,
+    /// Currently selected day `(year, month, day)` when the bottom note drawer is open.
+    pub selected_day: Option<(i32, u32, u32)>,
+    pub selected_day_heading: String,
+    pub selected_day_notes: Vec<IslandClockNoteEntry>,
+    pub note_draft: String,
+    pub note_input_focused: bool,
+    pub note_placeholder: String,
+    pub note_empty_label: String,
+    pub note_add_label: String,
+    pub hovered_day: Option<u32>,
+    pub hovered_close: bool,
+    pub hovered_input: bool,
+    pub hovered_add: bool,
+    pub hovered_delete_note: Option<usize>,
 }
 
 /// One forecast day row inside the expanded Dynamic Island Weather card.
@@ -158,6 +182,8 @@ pub struct IslandDetailRender<'a> {
     pub clock: Option<&'a IslandClockDetail>,
     pub weather: Option<&'a IslandWeatherDetail>,
     pub stats: Option<&'a crate::widgets::IslandStatsDetail>,
+    pub(crate) quotes: Option<&'a [crate::widgets::island_quotes::QuoteRow]>,
+    pub live: Option<&'a crate::widgets::IslandLiveDetail>,
 }
 
 /// Keep the compact network unit column fixed, with room for the speed-test units.

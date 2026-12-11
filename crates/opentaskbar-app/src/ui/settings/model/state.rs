@@ -63,6 +63,26 @@ fn settings_for_save_from_latest(
     }
 }
 
+/// Baseline after an action-scoped save: the previous saved snapshot with only
+/// the action's own diff (`pre_action` -> `edited`) applied. Pending edits made
+/// before the action are not in the baseline, so they stay dirty against it and
+/// Cancel can still revert them; the action's fields match the baseline because
+/// they were just persisted.
+fn scoped_saved_baseline(
+    pre_action: &DockSettings,
+    edited: &DockSettings,
+    saved: &DockSettings,
+    monitors: &[win32::MonitorInfo],
+) -> DockSettings {
+    let mut pre_action = pre_action.clone();
+    let mut edited = edited.clone();
+    let mut saved = saved.clone();
+    for snapshot in [&mut pre_action, &mut edited, &mut saved] {
+        crate::dock::migrate_monitor_bindings(snapshot, monitors);
+    }
+    settings::merge_edited_settings(&pre_action, &edited, saved.clone()).unwrap_or(saved)
+}
+
 fn write_settings_change(
     path: &Path,
     baseline: &DockSettings,
@@ -104,6 +124,7 @@ impl SettingsView {
             ("hint-drawer-", 4),
             ("hint-animations-mag-", 4),
             ("hint-animations-card-", 8),
+            ("hint-opacity-", 5),
         ] {
             hint_ids.extend((0..count).map(|index| format!("{prefix}{index}")));
         }
@@ -144,7 +165,7 @@ impl SettingsView {
         let is_dark = match settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
-            AppTheme::System => win32::read_system_is_dark(),
+            AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
         };
         let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
         let glass_cfg = SpatialGlassConfig::from_settings(
@@ -248,6 +269,29 @@ impl SettingsView {
         social_id_selections.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, yt_len..yt_len);
         social_id_focus.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, cx.focus_handle());
         social_secret_focus.insert(widgets::telemetry::SOCIAL_YOUTUBE_ID, cx.focus_handle());
+        for (wid, initial) in [
+            (
+                widgets::telemetry::SOCIAL_TWITCH_ID,
+                settings.social_twitch_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_KICK_ID,
+                settings.social_kick_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_INSTAGRAM_ID,
+                settings.social_instagram_handle.clone(),
+            ),
+            (
+                widgets::telemetry::SOCIAL_X_ID,
+                settings.social_x_handle.clone(),
+            ),
+        ] {
+            let len = initial.encode_utf16().count();
+            social_id_buffers.insert(wid, initial);
+            social_id_selections.insert(wid, len..len);
+            social_id_focus.insert(wid, cx.focus_handle());
+        }
         let initial_theme_name = if !settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&settings.theme_pack)
         {
@@ -285,6 +329,7 @@ impl SettingsView {
             search_text: String::new(),
             search_selection: 0..0,
             search_focus: cx.focus_handle(),
+            ime_marked: None,
             stepper_edit: None,
             stepper_edit_focus: cx.focus_handle(),
             custom_theme_name: initial_theme_name,
@@ -369,7 +414,14 @@ impl SettingsView {
             sidebar_scrollbar_drag: None,
             highlight_row: deep_link_widget.map(|id| format!("widget-{id}")),
             scroll_anchor,
-            save_error: None,
+            // Surface a rejected settings file from the first frame: saving is
+            // blocked for the session, so the banner (with "Start clean")
+            // must not wait for a failed Save attempt to appear.
+            save_error: settings_unreadable
+                .map(|reason| loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()])),
+            saved_confirmation: false,
+            saved_confirmation_generation: 0,
+            saved_confirmation_task: None,
             settings_unreadable,
             installed_fonts,
             font_picker: SearchableDropdownState::new(),
@@ -379,12 +431,10 @@ impl SettingsView {
             hotkey_error: None,
             theme_status: String::new(),
             save_pending: false,
-            save_generation: 0,
-            save_task: None,
+            close_confirm_pending: false,
             stepper_repeat_generation: 0,
             stepper_repeat_task: None,
             stepper_repeat_dirty: false,
-            last_live_save: None,
             update_status: String::new(),
             update_release: None,
             widget_panel: None,
@@ -692,6 +742,9 @@ impl SettingsView {
         range: Range<usize>,
         text: &str,
     ) {
+        // Any direct edit ends the current IME composition's marked range;
+        // `replace_and_mark_text_in_range` re-establishes it right after.
+        self.ime_marked = None;
         // Strip newlines from single-line inputs (e.g. pasted API keys or theme names).
         let clean: String = text
             .chars()
@@ -853,6 +906,40 @@ impl SettingsView {
         }
     }
 
+    /// Sets one field's selection (UTF-16 offsets), clamped to its text length.
+    pub(crate) fn set_text_field_selection(&mut self, field: ActiveTextField, range: Range<usize>) {
+        let (text, _) = self.text_field_ref(field);
+        let len = text.encode_utf16().count();
+        let start = range.start.min(len);
+        let end = range.end.clamp(start, len);
+        match field {
+            ActiveTextField::Search => self.search_selection = start..end,
+            ActiveTextField::CustomThemeName => self.custom_theme_name_selection = start..end,
+            ActiveTextField::WidgetInput(pid) => {
+                self.widget_input_selections.insert(pid, start..end);
+            }
+            ActiveTextField::Stepper(id) => {
+                if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) {
+                    edit.selection = start..end;
+                }
+            }
+            ActiveTextField::StockMarketSecret => self.stock_market_secret_selection = start..end,
+            ActiveTextField::GitHubActivitySecret => {
+                self.github_activity_secret_selection = start..end;
+            }
+            ActiveTextField::AnalyticsSecret(pid) => {
+                self.analytics_secret_selections.insert(pid, start..end);
+            }
+            ActiveTextField::PlausibleSiteId => self.plausible_site_id_selection = start..end,
+            ActiveTextField::SocialId(wid) => {
+                self.social_id_selections.insert(wid, start..end);
+            }
+            ActiveTextField::SocialSecret(wid) => {
+                self.social_secret_selections.insert(wid, start..end);
+            }
+        }
+    }
+
     pub(crate) fn handle_text_field_key_down(
         &mut self,
         field: ActiveTextField,
@@ -979,60 +1066,80 @@ impl SettingsView {
         text.len()
     }
 
+    /// Which range an IME composition update replaces: the platform passes
+    /// `None` for composition updates, meaning "the currently marked text";
+    /// fall back to the selection only when nothing is marked.
+    pub(crate) fn ime_replacement_range(
+        passed: Option<Range<usize>>,
+        marked: Option<Range<usize>>,
+        selection: Range<usize>,
+    ) -> Range<usize> {
+        passed.or(marked).unwrap_or(selection)
+    }
+
+    /// The marked range after a composition update inserts `clean_len`
+    /// UTF-16 units at `target`: exactly the inserted text when the edit
+    /// landed as expected, or `None` when the buffer rejected it (stepper
+    /// validation), so a stale range can never replace unrelated text.
+    pub(crate) fn ime_marked_after(
+        before_len: usize,
+        target: &Range<usize>,
+        clean_len: usize,
+        after_len: usize,
+    ) -> Option<Range<usize>> {
+        (after_len == before_len - (target.end - target.start) + clean_len)
+            .then(|| target.start..target.start + clean_len)
+    }
+
     pub(crate) fn clear_search(&mut self) {
         self.search_text.clear();
         self.search_selection = 0..0;
     }
 
-    /// Render a searchable setting row. The stable `id` is shared with the search catalog;
-    /// highlight and scroll anchor are attached only while this row is the active target.
-    pub(crate) fn target_row(
-        &self,
-        id: &'static str,
-        t: &UiTheme,
-        icon: Option<&'static str>,
-        title: impl Into<SharedString>,
-        control: impl IntoElement,
-    ) -> AnyElement {
-        if let Some(desc_key) = setting_description_key(id) {
-            return self.target_row_desc(id, t, icon, title, loc::t(desc_key), control);
-        }
-        let highlighted = self.highlight_row.as_deref() == Some(id);
-        let anchor = if highlighted {
-            self.scroll_anchor.clone()
-        } else {
-            None
-        };
-        setting_row_with_id(id, t, anchor, highlighted, icon, title, control).into_any_element()
-    }
-
+    /// The single setting-row entry point for every Settings page and widget card.
+    ///
+    /// `id` is the stable id shared with the search catalog: with `Some(id)` the row is a
+    /// search target (element id + scroll anchor, accent highlight while it is the active
+    /// target); `None` renders a plain row. `description` is always the caller's explicit
+    /// choice — `Some` wins as given, and only `None` together with `Some(id)` resolves the
+    /// catalog description for that id ([`setting_description_key`]) here, the single place
+    /// that knows this policy. The retired plain / described / targeted wrappers differed
+    /// only in these two arguments, so each migrated call site keeps its exact previous
+    /// description and highlight behavior.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn target_row_desc(
+    pub(crate) fn setting_row(
         &self,
-        id: &'static str,
+        id: Option<&'static str>,
         t: &UiTheme,
         icon: Option<&'static str>,
         title: impl Into<SharedString>,
-        description: impl Into<SharedString>,
+        description: Option<SharedString>,
         control: impl IntoElement,
+        layout: SettingRowLayout,
     ) -> AnyElement {
-        let highlighted = self.highlight_row.as_deref() == Some(id);
+        let description = match description {
+            Some(description) => Some(description),
+            None => id
+                .and_then(setting_description_key)
+                .map(|key| SharedString::from(loc::t(key))),
+        };
+        let highlighted = id.is_some_and(|id| self.highlight_row.as_deref() == Some(id));
         let anchor = if highlighted {
             self.scroll_anchor.clone()
         } else {
             None
         };
-        setting_row_with_id_desc(
-            id,
+        crate::ui::components::build_setting_row(
             t,
+            id.map(SharedString::from),
             anchor,
             highlighted,
             icon,
             title,
             description,
             control,
+            layout,
         )
-        .into_any_element()
     }
 }
 
@@ -1043,7 +1150,7 @@ impl SettingsView {
         match self.settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
-            AppTheme::System => win32::read_system_is_dark(),
+            AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
         }
     }
 
@@ -1073,21 +1180,40 @@ impl SettingsView {
         }
     }
 
+    /// Marks the in-memory edits dirty without writing anything. Explicit-save
+    /// model: edits reach disk only through the footer Save button (or an
+    /// explicit immediate action), never on a debounce timer.
     pub(crate) fn auto_save(&mut self, cx: &mut Context<Self>) {
+        self.clear_saved_confirmation();
         self.widget_runtime.tick_timers(&self.settings);
         self.save_pending = true;
-        self.save_generation = self.save_generation.wrapping_add(1);
-        let generation = self.save_generation;
         cx.notify();
-        self.save_task = Some(cx.spawn(async move |this, cx| {
-            // True trailing-edge debounce: replacing `save_task` cancels any prior
-            // timer immediately so rapid edits never accumulate detached tasks.
+    }
+
+    /// Hides the "Saved" footer confirmation and cancels its expiry timer.
+    /// Called on the next edit, so the confirmation never outlives the state
+    /// it describes.
+    fn clear_saved_confirmation(&mut self) {
+        self.saved_confirmation = false;
+        self.saved_confirmation_generation = self.saved_confirmation_generation.wrapping_add(1);
+        self.saved_confirmation_task = None;
+    }
+
+    /// Shows the "Saved" footer confirmation for a few seconds. The generation
+    /// guard keeps a stale timer from hiding a newer confirmation.
+    fn show_saved_confirmation(&mut self, cx: &mut Context<Self>) {
+        self.saved_confirmation_generation = self.saved_confirmation_generation.wrapping_add(1);
+        let generation = self.saved_confirmation_generation;
+        self.saved_confirmation = true;
+        self.saved_confirmation_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(std::time::Duration::from_millis(2500))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.save_pending && view.save_generation == generation {
-                    view.flush_pending_save(cx);
+                if view.saved_confirmation_generation == generation {
+                    view.saved_confirmation = false;
+                    view.saved_confirmation_task = None;
+                    cx.notify();
                 }
             });
         }));
@@ -1095,8 +1221,8 @@ impl SettingsView {
 
     /// Applies one stepper press immediately and starts an accelerated repeat while
     /// the button stays held. The repeat task is generation-guarded and cancelled by
-    /// [`Self::end_stepper_repeat`]; values are persisted once on release instead of
-    /// writing every repeat tick.
+    /// [`Self::end_stepper_repeat`]; the accumulated value is marked dirty once on
+    /// release instead of on every repeat tick.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_stepper_repeat(
         &mut self,
@@ -1159,7 +1285,7 @@ impl SettingsView {
         }
     }
 
-    /// Stops a press-and-hold repeat and flushes one debounced save for the accumulated edits.
+    /// Stops a press-and-hold repeat and marks the accumulated edits dirty.
     pub(crate) fn end_stepper_repeat(&mut self, cx: &mut Context<Self>) {
         self.stepper_repeat_generation = self.stepper_repeat_generation.wrapping_add(1);
         self.stepper_repeat_task = None;
@@ -1169,41 +1295,174 @@ impl SettingsView {
         }
     }
 
-    /// Save path for the dock sizing sliders. The dock only sees what is on
-    /// disk, so a drag writes as it goes: at once, then at most every
-    /// `LIVE_SAVE_INTERVAL`, and once more for the final value.
+    /// Edit path for the dock sizing sliders. Under the explicit-save model a
+    /// drag only drives the in-Settings preview; the dock picks the value up
+    /// from disk after the user presses Save.
     pub(crate) fn live_save(&mut self, cx: &mut Context<Self>) {
-        self.save_pending = true;
-        self.save_generation = self.save_generation.wrapping_add(1);
-        let generation = self.save_generation;
-        let delay = live_save_delay(self.last_live_save, Instant::now());
-        if delay.is_zero() {
-            self.save_task = None;
-            self.last_live_save = Some(Instant::now());
-            self.save_settings(cx);
-            return;
-        }
-        cx.notify();
-        self.save_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |view, cx| {
-                if view.save_pending && view.save_generation == generation {
-                    view.last_live_save = Some(Instant::now());
-                    view.save_settings(cx);
-                }
-            });
-        }));
+        self.auto_save(cx);
     }
 
+    /// Full flush: persists every pending edit. Only the footer Save button may
+    /// use this; immediate actions must use [`Self::save_immediately_scoped`] so
+    /// unrelated pending edits are not silently committed past Cancel.
     pub(crate) fn save_immediately(&mut self, cx: &mut Context<Self>) {
         self.save_settings(cx);
     }
 
-    /// Flushes a debounced write before the window goes away.
-    pub(crate) fn flush_pending_save(&mut self, cx: &mut Context<Self>) {
-        if self.save_pending {
-            self.save_settings(cx);
+    /// Persists only the changes made since `pre_action` (a snapshot of
+    /// `self.settings` taken before the immediate action mutated it). Other
+    /// pending edits stay in `self.settings`, stay dirty against the updated
+    /// saved baseline, and remain revertable by Cancel.
+    pub(crate) fn save_immediately_scoped(
+        &mut self,
+        pre_action: &DockSettings,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = self.settings_unreadable {
+            self.save_error = Some(loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()]));
+            cx.notify();
+            return;
         }
+        let result = write_settings_change(
+            &settings::settings_path(),
+            pre_action,
+            &self.settings,
+            SaveMode::Merge,
+            &self.display_monitors,
+        );
+        match result {
+            Ok(_) => self.finish_scoped_save(pre_action, cx),
+            Err(err) => self.report_save_error(err, cx),
+        }
+    }
+
+    fn finish_scoped_save(&mut self, pre_action: &DockSettings, cx: &mut Context<Self>) {
+        let old_saved = self.saved_settings.clone();
+        let new_baseline = scoped_saved_baseline(
+            pre_action,
+            &self.settings,
+            &old_saved,
+            &self.display_monitors,
+        );
+        let weather_changed = old_saved.weather_city != new_baseline.weather_city
+            || old_saved.active_profile != new_baseline.active_profile
+            || old_saved.language != new_baseline.language;
+        let prayer_changed = old_saved.prayer_country != new_baseline.prayer_country
+            || old_saved.active_profile != new_baseline.active_profile;
+        let persisted_changed = new_baseline != old_saved;
+        // `self.settings` is deliberately left untouched: pending edits remain
+        // visible and dirty against the new baseline.
+        self.saved_settings = new_baseline;
+        self.save_pending = self.settings != self.saved_settings;
+        self.save_error = None;
+        if weather_changed {
+            self.sync_weather_picker(cx);
+        }
+        if prayer_changed {
+            self.ensure_prayer_cities_loaded(cx);
+        }
+        if persisted_changed {
+            notify_docks_reload();
+        }
+        cx.notify();
+    }
+
+    /// Applies the saved `UriProtocolEnabled` preference to the HKCU
+    /// registration (unpackaged only; packaged installs are gated by the
+    /// preference itself). Called only when a save actually changed the
+    /// preference, so ordinary saves never touch the registry.
+    fn sync_uri_registration_to_saved(&mut self) {
+        if opentaskbar_platform::app_identity::is_packaged() {
+            self.uri_protocol_status.clear();
+            return;
+        }
+        let enabled = self.saved_settings.uri_protocol_enabled();
+        let result = if enabled {
+            crate::platform::uri_protocol::register()
+        } else {
+            crate::platform::uri_protocol::unregister()
+        };
+        self.uri_protocol_registered = crate::platform::uri_protocol::is_registered();
+        self.uri_protocol_status = match result {
+            Ok(()) => loc::t(if enabled {
+                "UriProtocolRegistered"
+            } else {
+                "UriProtocolUnregistered"
+            }),
+            Err(err_key) => loc::t(err_key),
+        };
+    }
+
+    /// Requests closing the Settings window (caption X or native Alt+F4 /
+    /// WM_CLOSE). Returns `true` when there is nothing unsaved and the caller
+    /// may close immediately. With unsaved edits the close is vetoed instead:
+    /// a native confirmation runs off the GPUI thread, No (the default
+    /// button) keeps the window open, and Yes discards the pending edits and
+    /// removes the window. The footer Cancel button stays in-window and does
+    /// not go through this confirmation.
+    pub(crate) fn request_window_close(
+        &mut self,
+        handle: gpui::AnyWindowHandle,
+        hwnd: isize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.cancel_hotkey_recording(hwnd, cx);
+        if self.settings == self.saved_settings {
+            self.discard_pending_changes(cx);
+            return true;
+        }
+        if self.close_confirm_pending {
+            return false;
+        }
+        self.close_confirm_pending = true;
+        let title = loc::t("SettingsCloseConfirmTitle");
+        let message = loc::t("SettingsCloseConfirmMessage");
+        cx.spawn(async move |this, cx| {
+            let confirmed = cx
+                .background_executor()
+                .spawn(async move { prompt::confirm_replace(&title, &message) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.close_confirm_pending = false;
+                if confirmed {
+                    view.discard_pending_changes(cx);
+                }
+                cx.notify();
+            });
+            if confirmed {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// Discards every unsaved edit: restores the saved baseline, clears the
+    /// dirty flag and stops any held stepper repeat. Writes nothing. Used by
+    /// the footer Cancel button (in-window revert, no confirmation) and by
+    /// the confirmed window-close path (`request_window_close`).
+    pub(crate) fn discard_pending_changes(&mut self, cx: &mut Context<Self>) {
+        self.stepper_repeat_generation = self.stepper_repeat_generation.wrapping_add(1);
+        self.stepper_repeat_task = None;
+        self.stepper_repeat_dirty = false;
+        self.stepper_edit = None;
+        self.save_pending = false;
+        self.clear_saved_confirmation();
+        // A stale save-error banner must not survive Cancel. The unreadable
+        // banner is the exception: it routes through `save_error` too, but
+        // saving stays blocked for the session, so it stays until Start clean.
+        if self.settings_unreadable.is_none() {
+            self.save_error = None;
+        }
+        if self.settings != self.saved_settings {
+            self.settings = self.saved_settings.clone();
+            self.apply_reloaded_settings();
+        }
+        // The URI toggle only stages a pending preference (the registry is
+        // synced at Save), so discard just drops its pending status text.
+        self.uri_protocol_status.clear();
+        self.uri_protocol_registered = crate::platform::uri_protocol::is_registered();
+        cx.notify();
     }
 
     pub(crate) fn settings_for_export(&self) -> DockSettings {
@@ -1281,7 +1540,13 @@ impl SettingsView {
             Ok(()) => {
                 self.settings_unreadable = None;
                 self.save_error = None;
+                let uri_enabled_changed = self.saved_settings.uri_protocol_enabled()
+                    != self.settings.uri_protocol_enabled();
                 self.saved_settings = self.settings.clone();
+                self.show_saved_confirmation(cx);
+                if uri_enabled_changed {
+                    self.sync_uri_registration_to_saved();
+                }
                 notify_docks_reload();
                 cx.notify();
             }
@@ -1303,6 +1568,8 @@ impl SettingsView {
             || self.settings.active_profile != saved.active_profile;
         let persisted_changed = self.saved_settings != saved;
         let settings_changed = self.settings != saved;
+        let uri_enabled_changed =
+            self.saved_settings.uri_protocol_enabled() != saved.uri_protocol_enabled();
         self.saved_settings = saved.clone();
         self.settings = saved;
         if replaced || settings_changed {
@@ -1317,6 +1584,10 @@ impl SettingsView {
             self.ensure_prayer_cities_loaded(cx);
         }
         self.save_error = None;
+        self.show_saved_confirmation(cx);
+        if uri_enabled_changed {
+            self.sync_uri_registration_to_saved();
+        }
         if replaced || persisted_changed {
             notify_docks_reload();
         }
@@ -1328,7 +1599,7 @@ impl SettingsView {
         if !self.flyout_preview {
             return;
         }
-        use crate::ui::flyout::{FlyoutBlock, FlyoutSpec, show_flyout};
+        use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
         let is_dark = self.resolve_is_dark();
         let (anchor_x, anchor_y) =
             window_chrome::window_flyout_anchor(owner_hwnd).unwrap_or((0, 0));
@@ -1364,8 +1635,11 @@ impl SettingsView {
             ],
         };
         // Own modal message loop: run it off the GPUI thread to avoid nesting loops.
+        let border = crate::ui::flyout::settings_border_style(is_dark, &self.settings);
         std::thread::spawn(move || {
-            let _ = show_flyout(owner_hwnd, is_dark, anchor_x, anchor_y, spec);
+            let _ = crate::ui::flyout::show_settings_flyout(
+                owner_hwnd, is_dark, anchor_x, anchor_y, spec, border,
+            );
         });
     }
 
@@ -1375,8 +1649,11 @@ impl SettingsView {
             window_chrome::window_flyout_anchor(owner_hwnd).unwrap_or((0, 0));
         self.widget_runtime.tick_timers(&self.settings);
         let spec = self.widget_runtime.live_spec(id, &self.settings, is_dark);
+        let border = crate::ui::flyout::settings_border_style(is_dark, &self.settings);
         std::thread::spawn(move || {
-            let _ = crate::ui::flyout::show_flyout(owner_hwnd, is_dark, anchor_x, anchor_y, spec);
+            let _ = crate::ui::flyout::show_settings_flyout(
+                owner_hwnd, is_dark, anchor_x, anchor_y, spec, border,
+            );
         });
     }
 
@@ -1589,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn debounced_save_preserves_dock_changes_written_after_edit() -> std::io::Result<()> {
+    fn explicit_save_preserves_dock_changes_written_after_edit() -> std::io::Result<()> {
         let temp = TestSettingsPath::new();
         let path = &temp.0;
         settings::save_to(path, &DockSettings::default())?;
@@ -1625,6 +1902,42 @@ mod tests {
         assert_eq!(saved.dynamic_island_placements.len(), 2);
         assert!(saved.dynamic_island_placements.contains_key("Clock"));
         assert!(saved.dynamic_island_placements.contains_key("Weather"));
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_save_persists_only_the_action_delta_and_keeps_pending_edits_dirty()
+    -> std::io::Result<()> {
+        let temp = TestSettingsPath::new();
+        let path = &temp.0;
+        settings::save_to(path, &DockSettings::default())?;
+        let saved = settings::try_load_from(path)?;
+
+        // Pending edit made before the immediate action (e.g. a dock toggle).
+        let mut pre_action = saved.clone();
+        pre_action.command_palette_compat_enabled = !saved.command_palette_compat_enabled;
+        // The immediate action's own edit (e.g. applying a theme pack).
+        let mut edited = pre_action.clone();
+        edited.theme_pack = "my-theme".to_owned();
+
+        // What reaches disk contains the theme change but not the pending edit.
+        let _ = write_settings_change(path, &pre_action, &edited, SaveMode::Merge, &[])?;
+        let on_disk = settings::try_load_from(path)?;
+        assert_eq!(on_disk.theme_pack, "my-theme");
+        assert_eq!(
+            on_disk.command_palette_compat_enabled,
+            saved.command_palette_compat_enabled
+        );
+
+        // The new baseline carries the persisted theme change only, so the
+        // pending toggle edit is still dirty against it and Cancel can revert it.
+        let baseline = scoped_saved_baseline(&pre_action, &edited, &saved, &[]);
+        assert_eq!(baseline.theme_pack, "my-theme");
+        assert_eq!(
+            baseline.command_palette_compat_enabled,
+            saved.command_palette_compat_enabled
+        );
+        assert_ne!(baseline, edited);
         Ok(())
     }
 

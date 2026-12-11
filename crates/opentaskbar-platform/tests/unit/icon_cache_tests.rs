@@ -162,6 +162,26 @@ fn glyph_tone_rejects_multicolour_pictorial_icons() {
         }
     });
     assert_eq!(icon_glyph_tone(&two_tone, 8, 8), GlyphTone::None);
+    // A contrasting symbol on its own dark or light background is artwork
+    // even when most of its visible pixels are in one extreme cluster.
+    for (background, symbol) in [
+        ([0, 0, 0, 255], [255, 255, 255, 255]),
+        ([255, 255, 255, 255], [0, 0, 0, 255]),
+    ] {
+        let mut icon = vec![0u8; 8 * 8 * 4];
+        for y in 1..7 {
+            for x in 1..7 {
+                let color = if x == 3 && (2..6).contains(&y) {
+                    symbol
+                } else {
+                    background
+                };
+                let offset = (y * 8 + x) * 4;
+                icon[offset..offset + 4].copy_from_slice(&color);
+            }
+        }
+        assert_eq!(icon_glyph_tone(&icon, 8, 8), GlyphTone::None);
+    }
 }
 
 #[test]
@@ -654,7 +674,7 @@ fn test_icon(bytes: usize) -> RawIcon {
 }
 
 fn test_key(name: &str) -> MemoryCacheKey {
-    memory_cache_key(name, 4, 0)
+    memory_cache_key(name, 4)
 }
 
 #[test]

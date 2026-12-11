@@ -113,6 +113,9 @@ fn native_taskbar_is_visible() -> bool {
     let Some(tray) = native_tray::try_acquire() else {
         return false;
     };
+    if !tray.is_valid_primary() {
+        return false;
+    }
     // SAFETY: lease-validated Explorer taskbar.
     if unsafe { IsWindowVisible(tray.hwnd as HWND) } == 0 {
         return false;
@@ -375,7 +378,7 @@ pub fn ensure_hidden() -> bool {
 pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
     if desired_total_px <= 0 {
         if session::replacement_active() {
-            end_replacement();
+            teardown_replacement();
         }
         return;
     }
@@ -413,8 +416,37 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     flyout_writer::write_search();
     flyout_writer::write_control_center();
     watchdog::arm();
+    if !watchdog::is_armed() {
+        // Fail closed: without a live watchdog a crash could leave the
+        // native taskbar hidden with no recovery path. Refuse to replace
+        // it rather than hiding it unprotected.
+        opentaskbar_core::log::error(
+            "Watchdog could not be armed; refusing to replace the native taskbar without crash recovery.",
+        );
+        teardown_replacement();
+        return;
+    }
+    // Guarantee the Explorer-restart watcher before hiding starts: an
+    // intermediate teardown no longer uninstalls it, and a failed first
+    // install (or a real-shutdown uninstall in a reused process) must not
+    // silently lose reconcile for the rest of the process lifetime. The
+    // install itself is idempotent and retries with bounded backoff.
+    if !session::ensure_shell_hooks_installed() {
+        // Deliberately not fail-closed, unlike the watchdog gate above: the
+        // hooks only add Explorer-restart reconcile, while crash recovery
+        // (journal + watchdog) stays armed either way. Without them the
+        // failure direction is a visible native taskbar after an Explorer
+        // restart — annoying, not stranded-hidden — and the next
+        // `begin_replacement` retries the bounded install. Log it so the
+        // dead watcher is diagnosable instead of silently absent.
+        opentaskbar_core::log::warn(
+            "Shell-event hooks unavailable; continuing replacement without \
+             Explorer-restart reconcile. The bounded install retry runs again \
+             on the next begin_replacement.",
+        );
+    }
     if !apply_appbar_height(dock_hwnd, auto_hide, desired_total_px, prev) {
-        end_replacement();
+        teardown_replacement();
         return;
     }
     // Bounded startup settle: 40 attempts / 10 consecutive clean passes.
@@ -433,38 +465,51 @@ pub fn restore_from_journal() {
     // with a different state (reference ForceRestore) - unless this session
     // recorded the state itself, which a visible tray cannot override.
     let prev = restore_target(session_baseline(), active_state());
-    let tray = find_primary_tray();
-    let verified = if tray.is_null() {
-        false
-    } else {
-        // Mirror `watchdog.c` RestoreNativeTaskbars: at most 3 rounds of
-        // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive visible
-        // observations. There is NO sleep after the final round.
-        let mut state_verified = false;
-        let visible_verified =
-            session::verify_restored_with(tray as usize, session::RESTORE_ATTEMPTS, || {
-                state_verified = set_taskbar_state(prev);
-                // SAFETY: restoring Explorer's primary taskbar window with SWP_SHOWWINDOW | SWP_FRAMECHANGED.
-                unsafe {
-                    ShowWindow(tray, SW_SHOW);
-                    SetWindowPos(
-                        tray,
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE
-                            | SWP_NOSIZE
-                            | SWP_NOZORDER
-                            | SWP_NOACTIVATE
-                            | SWP_SHOWWINDOW
-                            | SWP_FRAMECHANGED,
-                    );
-                }
-                set_secondary_trays_visible(true);
-            });
-        visible_verified && state_verified
+    // Keep the whole lease (HWND + PID + class), not just the HWND: between
+    // rounds Explorer may destroy its tray and the OS recycle the handle to
+    // an unrelated visible window, whose visibility must never authorize
+    // deleting the journal or signalling the watchdog clean exit.
+    let verified = match native_tray::try_acquire() {
+        None => false,
+        Some(lease) => {
+            let tray = lease.hwnd as HWND;
+            // Mirror `watchdog.c` RestoreNativeTaskbars: at most 3 rounds of
+            // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive visible
+            // observations. There is NO sleep after the final round.
+            let mut state_verified = false;
+            let visible_verified =
+                session::verify_restored_with(lease, session::RESTORE_ATTEMPTS, || {
+                    if !lease.is_valid_primary() {
+                        state_verified = false;
+                        return;
+                    }
+                    state_verified = set_taskbar_state(prev);
+                    if !lease.is_valid_primary() {
+                        state_verified = false;
+                        return;
+                    }
+                    // SAFETY: restoring Explorer's primary taskbar window with SWP_SHOWWINDOW | SWP_FRAMECHANGED.
+                    unsafe {
+                        ShowWindow(tray, SW_SHOW);
+                        SetWindowPos(
+                            tray,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_SHOWWINDOW
+                                | SWP_FRAMECHANGED,
+                        );
+                    }
+                    set_secondary_trays_visible(true);
+                });
+            visible_verified && state_verified && lease.is_valid_primary()
+        }
     };
     opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
     LAST_RESTORE_VERIFIED.store(verified, Ordering::SeqCst);
@@ -572,14 +617,21 @@ pub fn hide_observation() -> session::HideObservation {
     classify_hide_observation(true, was_visible, hid)
 }
 
-fn finish_replacement(wait_for_workers: bool) {
-    // Always tear the replacement session down first (hooks, hide timers,
+fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
+    // Always tear the replacement session down first (hide timers and
     // reconcile workers) before restoring: otherwise the SHOW event of the
-    // restore re-arms the hide timer and the taskbar disappears again.
+    // restore re-arms the hide timer and the taskbar disappears again. The
+    // shell hooks may stay installed across an intermediate teardown — their
+    // handler no-ops while no session is active — and only a real shutdown
+    // uninstalls them, still before the restore so no late hook event can
+    // race it.
     if wait_for_workers {
         session::end_replacement_session();
     } else {
         session::abort_replacement_session();
+    }
+    if final_shutdown {
+        session::shutdown_shell_hooks();
     }
     // Idempotent: a second shutdown path (e.g. ContextAction::Exit followed by
     // main() cleanup) must not run a redundant journal restore.
@@ -597,12 +649,23 @@ fn finish_replacement(wait_for_workers: bool) {
     watchdog::set_restore_verified(false);
 }
 
+/// Real process shutdown: restores Explorer, signals the watchdog clean
+/// exit and uninstalls the shell hooks. App exit paths call this.
 pub fn end_replacement() {
-    finish_replacement(true);
+    finish_replacement(true, true);
 }
 
 pub(crate) fn abort_replacement() {
-    finish_replacement(false);
+    finish_replacement(false, false);
+}
+
+/// Intermediate in-process teardown (height-0 transition, failed
+/// `begin_replacement` rollback, failed height update): same restore and
+/// watchdog signalling as [`end_replacement`], but the shell hooks stay
+/// installed so a later `begin_replacement` resumes Explorer-restart
+/// reconcile without a process restart.
+fn teardown_replacement() {
+    finish_replacement(true, false);
 }
 
 // ---- Native Windows shell triggers ----
@@ -878,7 +941,7 @@ pub fn update_replacement_settings(dock_hwnd: usize, auto_hide: bool, desired_to
 pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
     if desired_total_px <= 0 {
         if session::replacement_active() {
-            end_replacement();
+            teardown_replacement();
         }
         return;
     }
@@ -890,7 +953,7 @@ pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px:
             replacement_baseline(),
         )
     {
-        end_replacement();
+        teardown_replacement();
     }
 }
 

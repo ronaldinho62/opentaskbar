@@ -88,6 +88,125 @@ fn api_key_providers_have_no_local_identity() {
 }
 
 #[test]
+fn local_consent_starts_unrecorded_and_is_recorded_per_provider() {
+    let mut settings = DockSettings::default();
+    for provider in AI_LOCAL_CREDENTIAL_PROVIDERS {
+        assert!(ai_requires_local_consent(provider), "{provider}");
+        assert!(!ai_local_consent_granted(&settings, provider), "{provider}");
+    }
+    assert!(record_ai_local_consent(&mut settings, "claude"));
+    assert!(ai_local_consent_granted(&settings, "aiusage_claude"));
+    assert!(ai_local_consent_granted(&settings, "Claude"));
+    assert!(!ai_local_consent_granted(&settings, "aiusage_codex"));
+
+    // API-key-only providers never need local consent.
+    for provider in [
+        "aiusage_deepseek",
+        "aiusage_ollama",
+        "aiusage_kimi",
+        "aiusage_openrouter",
+    ] {
+        assert!(!ai_requires_local_consent(provider), "{provider}");
+        assert!(ai_local_consent_granted(&settings, provider), "{provider}");
+    }
+    assert!(!ai_requires_local_consent("unknown-provider"));
+    assert!(!ai_local_consent_granted(&settings, "unknown-provider"));
+    assert!(!record_ai_local_consent(&mut settings, "unknown-provider"));
+}
+
+fn temp_home_with(tag: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!(
+        "opentaskbar-ai-consent-test-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&home);
+    home
+}
+
+#[test]
+fn codex_file_token_is_read_only_with_consent() {
+    let home = temp_home_with("codex");
+    let codex_dir = home.join(".codex");
+    std::fs::create_dir_all(&codex_dir).unwrap();
+    std::fs::write(
+        codex_dir.join("auth.json"),
+        r#"{"tokens":{"access_token":"file-token","account_id":"acct-1"}}"#,
+    )
+    .unwrap();
+
+    // Without consent the local file source must not be read at all; only a
+    // DPAPI key saved in OpenTaskbar itself could be returned instead.
+    let denied = read_provider_token_inner("aiusage_codex", Some(&home), None, false);
+    assert_ne!(
+        denied.as_ref().map(|(token, _)| token.as_str()),
+        Some("file-token")
+    );
+
+    let allowed = read_provider_token_inner("aiusage_codex", Some(&home), None, true);
+    assert_eq!(
+        allowed,
+        Some(("file-token".to_owned(), Some("acct-1".to_owned())))
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn claude_file_token_is_read_only_with_consent() {
+    let home = temp_home_with("claude");
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"claude-file-token","subscriptionType":"max"}}"#,
+    )
+    .unwrap();
+
+    let denied = read_provider_token_inner("aiusage_claude", Some(&home), None, false);
+    assert_ne!(
+        denied.as_ref().map(|(token, _)| token.as_str()),
+        Some("claude-file-token")
+    );
+
+    let allowed = read_provider_token_inner("aiusage_claude", Some(&home), None, true);
+    assert_eq!(
+        allowed.map(|(token, _)| token),
+        Some("claude-file-token".to_owned())
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn account_identity_is_hidden_without_consent() {
+    let home = temp_home_with("identity");
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"secret","email":"alice@example.com"}}"#,
+    )
+    .unwrap();
+
+    assert!(ai_account_identity_inner("aiusage_claude", Some(&home), None, false).is_empty());
+    let allowed = ai_account_identity_inner("aiusage_claude", Some(&home), None, true);
+    assert_eq!(allowed.email.as_deref(), Some("alice@example.com"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn auth_probe_without_consent_never_reports_local_sources() {
+    // Deterministic on any machine: without consent the probe must not
+    // consult env vars or CLI files, so it can never report them.
+    for provider in AI_LOCAL_CREDENTIAL_PROVIDERS {
+        let probe = ai_auth_probe_inner(provider, false);
+        assert!(!probe.env_override, "{provider}");
+        assert_ne!(probe.source, AiAuthSource::CliFile, "{provider}");
+        assert_ne!(probe.source, AiAuthSource::Env, "{provider}");
+        assert_ne!(probe.source, AiAuthSource::GhKeyring, "{provider}");
+        assert_ne!(probe.source, AiAuthSource::CursorPkce, "{provider}");
+    }
+}
+
+#[test]
 fn ollama_usage_preserves_daily_totals_and_balance() {
     let mut detail = AiFullDetail {
         credits: Some(50.0),
@@ -125,4 +244,37 @@ fn balance_requests_share_retry_after_and_allow_authentication_retries() {
     let blocked = balance_request(&cooldown, || panic!("request during backoff")).unwrap();
     assert_eq!(blocked.0, 429);
     assert!(blocked.2.unwrap() >= 119);
+}
+
+#[test]
+fn merge_ai_snapshot_never_carries_readings_across_credentials() {
+    let previous = AiUsageSnapshot {
+        credential_id: "fnv1a:aaaaaaaaaaaaaaa1".to_owned(),
+        has_cred: true,
+        data_at: Some(std::time::Instant::now()),
+        windows: vec![AiWindowData {
+            label: "5h".to_owned(),
+            used: 0.4,
+            reset_text: String::new(),
+            reset_unix_ms: Some(i64::MAX),
+        }],
+        ..Default::default()
+    };
+    // Same credential: stale readings survive a failed fetch.
+    let same = AiUsageSnapshot {
+        credential_id: previous.credential_id.clone(),
+        has_cred: true,
+        ..Default::default()
+    };
+    let merged = merge_ai_snapshot(Some(&previous), same, 0);
+    assert_eq!(merged.windows.len(), 1);
+    // Rotated credential: the previous account's readings must not leak over.
+    let rotated = AiUsageSnapshot {
+        credential_id: "fnv1a:bbbbbbbbbbbbbbb2".to_owned(),
+        has_cred: true,
+        ..Default::default()
+    };
+    let merged = merge_ai_snapshot(Some(&previous), rotated, 0);
+    assert!(merged.windows.is_empty());
+    assert!(merged.data_at.is_none());
 }

@@ -1,6 +1,6 @@
 # OpenTaskbar
 
-[English](README.md) · 繁體中文（台灣）
+[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md)
 
 <div align="center">
 
@@ -76,10 +76,10 @@ Dock 執行期間，所有變更都會立即套用。
 
 ## 開始使用
 
-1. 前往 [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) 並下載 MSI 安裝程式：<code>OpenTaskbar-v0.3.5-stable-win-x64.msi</code>（大多數電腦適用）或 <code>OpenTaskbar-v0.3.5-stable-win-x86.msi</code>（32 位元 Windows）。
+1. 前往 [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) 並下載 MSI 安裝程式：<code>OpenTaskbar-x64.msi</code>（大多數電腦適用）或 <code>OpenTaskbar-x86.msi</code>（32 位元 Windows）。
 2. 按兩下安裝程式，並在 **Destination Folder** 頁面選擇任意資料夾。安裝只會套用至目前使用者、建立開始功能表捷徑，並可從「設定 → 應用程式」移除。無需系統管理員權限或額外軟體。
 
-不想安裝？下載 <code>OpenTaskbar-v0.3.5-stable-win-x64.exe</code>（或 x86 版本）後按兩下即可，程式會從所在位置直接執行。免安裝版會自行檢查更新。每個版本也提供 ZIP、檢查碼和版本資訊。
+不想安裝？下載 <code>OpenTaskbar-x64.exe</code>（或 x86 版本）後按兩下即可，程式會從所在位置直接執行。免安裝版會自行檢查更新。每個版本也提供 ZIP、檢查碼和版本資訊。
 
 需要 Windows 10（版本 2004 或更新版本）或 Windows 11。語系轉換、無人值守部署和套件管理員相關說明，請參閱[安裝指南](docs/guides/installing.md)。
 

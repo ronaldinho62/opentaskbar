@@ -85,6 +85,57 @@ fn local_widget_store_publishes_only_after_persistent_write() {
 }
 
 #[test]
+fn local_widget_store_transact_preserves_external_writes_after_load() {
+    // The store holds an in-memory snapshot; a record another writer persists
+    // after that snapshot must survive this store's next transaction instead
+    // of being overwritten by the stale copy.
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::at(path.clone());
+    store.ensure_loaded();
+    store
+        .transact(|data| {
+            data.add_note("First".to_owned(), "Body".to_owned(), 1)?;
+            Ok(())
+        })
+        .expect("first note should persist");
+
+    // External writer (another window/process) adds a task via its own load.
+    let mut external = load_from(&path).expect("external load");
+    external
+        .add_task("External task".to_owned(), 2)
+        .expect("external task");
+    opentaskbar_core::local_widget_data::save_to(&path, &external)
+        .expect("external write should persist");
+
+    store
+        .transact(|data| {
+            data.add_note("Second".to_owned(), "Body".to_owned(), 3)?;
+            Ok(())
+        })
+        .expect("second note should persist");
+
+    let persisted = load_from(&path).expect("store should be readable after write");
+    assert!(
+        persisted.tasks().iter().any(|t| t.title == "External task"),
+        "external task must not be lost to the stale snapshot"
+    );
+    assert_eq!(persisted.notes().len(), 2);
+    assert!(
+        store
+            .data()
+            .expect("loaded store")
+            .tasks()
+            .iter()
+            .any(|t| t.title == "External task"),
+        "published in-memory state must include the external record"
+    );
+
+    drop(fs::remove_dir_all(
+        path.parent().expect("temporary directory"),
+    ));
+}
+
+#[test]
 fn local_widget_store_recovers_an_unfinished_note_draft() {
     let path = temp_store_path();
     let mut store = LocalWidgetStore::at(path.clone());

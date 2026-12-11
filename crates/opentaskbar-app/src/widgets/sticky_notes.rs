@@ -327,6 +327,11 @@ impl NoteService {
         self.file.get()
     }
 
+    /// Adds and saves a note titled `title`; `false` when it was rejected or not saved.
+    pub fn add(&mut self, title: &str) -> bool {
+        self.change(|book| book.add(title)).is_ok()
+    }
+
     /// Changes the notes and saves them; the change stays in memory when saving fails.
     fn change<T>(
         &mut self,

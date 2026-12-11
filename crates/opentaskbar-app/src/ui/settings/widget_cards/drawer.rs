@@ -3,7 +3,6 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::ui::components::DisabledReasons;
-use crate::ui::components::setting_row;
 use crate::ui::settings::*;
 
 impl SettingsView {
@@ -96,6 +95,25 @@ impl SettingsView {
                     on_select: std::rc::Rc::new(move |_win, app| {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
+                            if target.is_some() {
+                                // Placing the widget enables it, so AI
+                                // providers with a local CLI sign-in ask for
+                                // consent first; declining keeps both the
+                                // placement and the enabled state unchanged.
+                                let placement_target = target.clone();
+                                this.with_ai_local_consent(wid, cx, move |this, cx| {
+                                    if !apply_widget_island_placement(
+                                        &mut this.settings,
+                                        wid,
+                                        placement_target.as_deref(),
+                                    ) {
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.auto_save(cx);
+                                });
+                                return;
+                            }
                             if !apply_widget_island_placement(
                                 &mut this.settings,
                                 wid,
@@ -177,20 +195,24 @@ impl SettingsView {
             _ => None,
         };
         rows.push(if let Some(target_id) = density_target {
-            self.target_row(
-                target_id,
+            self.setting_row(
+                Some(target_id),
                 t,
                 Some("\u{E80A}"),
                 loc::t("WidgetDensity"),
+                None,
                 density_control,
+                SettingRowLayout::Inline,
             )
         } else {
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E80A}"),
                 loc::t("WidgetDensity"),
-                loc::t("SettingDescWidgetDensity"),
+                Some(loc::t("SettingDescWidgetDensity").into()),
                 density_control,
+                SettingRowLayout::Inline,
             )
             .into_any_element()
         });
@@ -217,6 +239,9 @@ impl SettingsView {
             }
             "social_youtube" => self.render_social_widget_drawer(wid, t, window, cx),
             "yt_studio" => self.render_yt_studio_drawer(t, window, cx),
+            "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
+                self.render_social_follower_drawer(wid, t, window, cx)
+            }
             id if let Some(widget) = widgets::telemetry::FinanceWidget::from_id(id) => {
                 self.render_finance_drawer(widget, t, window, cx)
             }
@@ -233,11 +258,12 @@ impl SettingsView {
                         .map(|sym| (sym.display_name(), sym))
                         .collect();
                 vec![
-                    self.target_row(
-                        "MarketsPrimarySymbol",
+                    self.setting_row(
+                        Some("MarketsPrimarySymbol"),
                         t,
                         Some("\u{EB05}"),
                         loc::t("MarketsPrimarySymbol"),
+                        None,
                         self.enum_dropdown(
                             "markets-primary-symbol",
                             t,
@@ -250,6 +276,7 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
                     div()
                         .px(px(12.0))
@@ -260,39 +287,57 @@ impl SettingsView {
                         .into_any_element(),
                 ]
             }
-            "privacy" => vec![self.target_row(
-                "PrivacyGuardCompactMode",
+            "privacy" => vec![self.setting_row(
+                Some("PrivacyGuardCompactMode"),
                 t,
                 Some("\u{E720}"),
                 loc::t("PrivacyGuardCompactMode"),
-                self.widget_bool_switch("sw-privacy-compact", t, "PrivacyCompactMode", cx),
+                None,
+                self.bool_switch(
+                    "sw-privacy-compact",
+                    t,
+                    BoolSwitchBinding::Extra {
+                        key: "PrivacyCompactMode".into(),
+                        default: false,
+                    },
+                    cx,
+                ),
+                SettingRowLayout::Inline,
             )],
             "clock" => vec![
-                self.target_row(
-                    "ClockFormat24Hour",
+                self.setting_row(
+                    Some("ClockFormat24Hour"),
                     t,
                     Some("\u{E823}"),
                     loc::t("ClockFormat24Hour"),
+                    None,
                     self.bool_switch(
                         "sw-24h",
                         t,
-                        self.settings.clock_24_hour,
-                        |s| &mut s.clock_24_hour,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.clock_24_hour,
+                            field: |s| &mut s.clock_24_hour,
+                        },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "ClockShowSeconds",
+                self.setting_row(
+                    Some("ClockShowSeconds"),
                     t,
                     Some("\u{E916}"),
                     loc::t("ClockShowSeconds"),
+                    None,
                     self.bool_switch(
                         "sw-seconds",
                         t,
-                        self.settings.clock_show_seconds,
-                        |s| &mut s.clock_show_seconds,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.clock_show_seconds,
+                            field: |s| &mut s.clock_show_seconds,
+                        },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
                 self.target_row(
                     "ClockReligiousDays",
@@ -302,8 +347,10 @@ impl SettingsView {
                     self.bool_switch(
                         "sw-religious-days",
                         t,
-                        self.settings.clock_religious_days,
-                        |s| &mut s.clock_religious_days,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.clock_religious_days,
+                            field: |s| &mut s.clock_religious_days,
+                        },
                         cx,
                     ),
                 ),
@@ -315,8 +362,10 @@ impl SettingsView {
                     self.bool_switch(
                         "sw-national-days",
                         t,
-                        self.settings.clock_national_days,
-                        |s| &mut s.clock_national_days,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.clock_national_days,
+                            field: |s| &mut s.clock_national_days,
+                        },
                         cx,
                     ),
                 ),
@@ -328,16 +377,19 @@ impl SettingsView {
                     self.bool_switch(
                         "sw-world-days",
                         t,
-                        self.settings.clock_world_days,
-                        |s| &mut s.clock_world_days,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.clock_world_days,
+                            field: |s| &mut s.clock_world_days,
+                        },
                         cx,
                     ),
                 ),
-                self.target_row(
-                    "DateStyleDayShort",
+                self.setting_row(
+                    Some("DateStyleDayShort"),
                     t,
                     Some("\u{E787}"),
                     loc::t("ClockDateStyleLabel"),
+                    None,
                     self.enum_dropdown(
                         "clock-date-style",
                         t,
@@ -358,12 +410,14 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "ClockDateLayout",
+                self.setting_row(
+                    Some("ClockDateLayout"),
                     t,
                     Some("\u{E8A1}"),
                     loc::t("ClockDateLayout"),
+                    None,
                     self.enum_dropdown(
                         "clock-date-layout",
                         t,
@@ -382,12 +436,14 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "ClockDateFormat",
+                self.setting_row(
+                    Some("ClockDateFormat"),
                     t,
                     Some("\u{E8BF}"),
                     loc::t("ClockDateFormat"),
+                    None,
                     self.enum_dropdown(
                         "clock-date-format",
                         t,
@@ -403,16 +459,27 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ],
             "weather" => {
                 let mut weather_rows = self.render_weather_picker(t, cx);
-                weather_rows.push(self.target_row(
-                    "WeatherCompactMode",
+                weather_rows.push(self.setting_row(
+                    Some("WeatherCompactMode"),
                     t,
                     Some("\u{E753}"),
                     loc::t("WeatherCompactMode"),
-                    self.widget_bool_switch("sw-weather-compact", t, "WeatherCompactMode", cx),
+                    None,
+                    self.bool_switch(
+                        "sw-weather-compact",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: "WeatherCompactMode".into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
                 ));
                 weather_rows
             }
@@ -421,24 +488,16 @@ impl SettingsView {
                 .map(|meter| self.stats_meter_row(meter, t, cx))
                 .collect(),
             "bluetoothbattery" => {
-                let extra_ignored = self
-                    .settings
-                    .extra
-                    .get("IgnoredWirelessDevices")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                let ignored_count = self
-                    .settings
-                    .ignored_wireless_devices
-                    .len()
-                    .max(extra_ignored);
+                // Typed field is the single authority for the ignored list
+                // (legacy `extra` copies are retired on load).
+                let ignored_count = self.settings.ignored_wireless_devices.len();
                 vec![
-                    self.target_row(
-                        "WirelessBatteryLowThreshold",
+                    self.setting_row(
+                        Some("WirelessBatteryLowThreshold"),
                         t,
                         Some("\u{E850}"),
                         loc::t("WirelessBatteryAlertLabel"),
+                        None,
                         self.enum_dropdown(
                             "bt-low-threshold",
                             t,
@@ -455,15 +514,17 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "WirelessBatteryPollSeconds",
+                    self.setting_row(
+                        Some("WirelessBatteryPollSeconds"),
                         t,
                         Some("\u{E916}"),
                         loc::t_fmt(
                             "WirelessBatteryPollInterval",
                             &[&self.settings.wireless_battery_poll_seconds.to_string()],
                         ),
+                        None,
                         self.enum_dropdown(
                             "bt-poll-interval",
                             t,
@@ -480,9 +541,10 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "WirelessBatteryListenOnly",
+                    self.setting_row(
+                        Some("WirelessBatteryListenOnly"),
                         t,
                         Some("\u{E702}"),
                         loc::t_fmt(
@@ -493,19 +555,24 @@ impl SettingsView {
                                 "WirelessBatteryListenOnlyOff"
                             })],
                         ),
+                        None,
                         self.bool_switch(
                             "sw-bt-listen-only",
                             t,
-                            self.settings.wireless_battery_listen_only,
-                            |s| &mut s.wireless_battery_listen_only,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.wireless_battery_listen_only,
+                                field: |s| &mut s.wireless_battery_listen_only,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "RestoreIgnoredDevices",
+                    self.setting_row(
+                        Some("RestoreIgnoredDevices"),
                         t,
                         Some("\u{E777}"),
                         loc::t("RestoreIgnoredDevices"),
+                        None,
                         button_with_state(
                             "btn-bt-restore-ignored",
                             t,
@@ -521,51 +588,86 @@ impl SettingsView {
                             ignored_count > 0,
                             cx.listener(|this, _, _, cx| {
                                 this.settings.ignored_wireless_devices.clear();
-                                this.settings.extra.remove("IgnoredWirelessDevices");
                                 this.auto_save(cx);
                             }),
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "WirelessMultiBrandEnabled",
+                    self.setting_row(
+                        Some("WirelessMultiBrandEnabled"),
                         t,
                         Some("\u{E702}"),
                         loc::t("WirelessMultiBrandEnabled"),
-                        ios_switch(
+                        None,
+                        self.bool_switch(
                             "sw-bt-multi-brand",
                             t,
-                            self.settings.wireless_multi_brand_enabled(),
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.wireless_multi_brand_enabled();
-                                this.settings.set_wireless_multi_brand_enabled(next);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.wireless_multi_brand_enabled(),
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.settings.wireless_multi_brand_enabled();
+                                    this.settings.set_wireless_multi_brand_enabled(next);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
                 ]
             }
             "netspeed" => vec![
-                self.target_row(
-                    "NetSpeedCompactMode",
+                self.setting_row(
+                    Some("NetSpeedCompactMode"),
                     t,
                     Some("\u{E8A9}"),
                     loc::t("NetSpeedCompactMode"),
-                    self.widget_bool_switch("sw-netspeed-compact", t, "NetSpeedCompactMode", cx),
+                    None,
+                    self.bool_switch(
+                        "sw-netspeed-compact",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: "NetSpeedCompactMode".into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "NetSpeedPerAppUsage",
+                self.setting_row(
+                    Some("NetSpeedPerAppUsage"),
                     t,
                     Some("\u{E7FC}"),
                     loc::t("NetSpeedPerAppUsage"),
-                    self.widget_bool_switch("sw-netspeed-per-app", t, "NetSpeedPerAppUsage", cx),
+                    None,
+                    self.bool_switch(
+                        "sw-netspeed-per-app",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: "NetSpeedPerAppUsage".into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
                 ),
             ],
-            "storage" => vec![self.target_row(
-                "StorageCompactMode",
+            "storage" => vec![self.setting_row(
+                Some("StorageCompactMode"),
                 t,
                 Some("\u{EDA2}"),
                 loc::t("StorageCompactMode"),
-                self.widget_bool_switch("sw-storage-compact", t, "StorageCompactMode", cx),
+                None,
+                self.bool_switch(
+                    "sw-storage-compact",
+                    t,
+                    BoolSwitchBinding::Extra {
+                        key: "StorageCompactMode".into(),
+                        default: false,
+                    },
+                    cx,
+                ),
+                SettingRowLayout::Inline,
             )],
             "uptime" => self.render_uptime_drawer(t, window, cx),
             "media" => {
@@ -589,42 +691,26 @@ impl SettingsView {
                 let source_rows = self.media_source_rows(t, cx);
 
                 let mut rows = vec![
-                    self.target_row(
-                        "ShowMedia",
-                        t,
-                        Some("\u{E8D6}"),
-                        loc::t("WidgetShowInDockMedia"),
-                        ios_switch(
-                            "sw-show-media",
-                            t,
-                            self.settings.show_media,
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.show_media;
-                                this.settings.show_media = next;
-                                if next && this.settings.focus_mode {
-                                    this.settings.focus_mode = false;
-                                }
-                                this.settings.set_widget_enabled("media", next);
-                                this.auto_save(cx);
-                            }),
-                        ),
-                    ),
-                    self.target_row_desc(
-                        "MediaAdaptiveBackground",
+                    self.setting_row(
+                        Some("MediaAdaptiveBackground"),
                         t,
                         Some("\u{E790}"),
                         loc::t("MediaAdaptiveBackground"),
-                        loc::t("MediaAdaptiveBackgroundDescription"),
-                        ios_switch(
+                        Some(loc::t("MediaAdaptiveBackgroundDescription").into()),
+                        self.bool_switch(
                             "sw-media-adaptive-bg",
                             t,
-                            adaptive_on,
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.media_adaptive_background_enabled();
-                                this.settings.set_media_adaptive_background_enabled(next);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: adaptive_on,
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.settings.media_adaptive_background_enabled();
+                                    this.settings.set_media_adaptive_background_enabled(next);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
                     disabled_hint(
                         SharedString::from("hint-drawer-0"),
@@ -634,25 +720,29 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.target_row_desc(
-                            "MediaAnimatedGradient",
+                        self.setting_row(
+                            Some("MediaAnimatedGradient"),
                             t,
                             Some("\u{E945}"),
                             loc::t("MediaAnimatedGradient"),
-                            loc::t("MediaAnimatedGradientDescription"),
-                            ios_switch(
+                            Some(loc::t("MediaAnimatedGradientDescription").into()),
+                            self.bool_switch(
                                 "sw-media-animated-gradient",
                                 t,
-                                animated_on,
-                                cx.listener(|this, _, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled() {
-                                        return;
-                                    }
-                                    let next = !this.settings.media_animated_gradient_enabled();
-                                    this.settings.set_media_animated_gradient_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: animated_on,
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        if !this.settings.media_adaptive_background_enabled() {
+                                            return;
+                                        }
+                                        let next = !this.settings.media_animated_gradient_enabled();
+                                        this.settings.set_media_animated_gradient_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -680,12 +770,12 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row_desc(
-                            "MediaAnimationSpeed",
+                        self.setting_row(
+                            Some("MediaAnimationSpeed"),
                             t,
                             Some("\u{EC4A}"),
                             loc::t("MediaAnimationSpeed"),
-                            loc::t("MediaAnimationSpeedDescription"),
+                            Some(loc::t("MediaAnimationSpeedDescription").into()),
                             self.setting_slider(
                                 "sl-media-anim-speed",
                                 t,
@@ -707,6 +797,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -720,12 +811,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.target_row_desc(
-                            "MediaColorIntensity",
+                        self.setting_row(
+                            Some("MediaColorIntensity"),
                             t,
                             Some("\u{E7B3}"),
                             loc::t("MediaColorIntensity"),
-                            loc::t("MediaColorIntensityDescription"),
+                            Some(loc::t("MediaColorIntensityDescription").into()),
                             self.setting_slider(
                                 "sl-media-color-intensity",
                                 t,
@@ -745,6 +836,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -772,113 +864,141 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row_desc(
-                            "MediaPauseWhenIdle",
+                        self.setting_row(
+                            Some("MediaPauseWhenIdle"),
                             t,
                             Some("\u{E769}"),
                             loc::t("MediaPauseWhenIdle"),
-                            loc::t("MediaPauseWhenIdleDescription"),
-                            ios_switch(
+                            Some(loc::t("MediaPauseWhenIdleDescription").into()),
+                            self.bool_switch(
                                 "sw-media-pause-idle",
                                 t,
-                                pause_idle,
-                                cx.listener(|this, _, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled()
-                                        || !this.settings.media_animated_gradient_enabled()
-                                    {
-                                        return;
-                                    }
-                                    let next = !this.settings.media_pause_animation_when_idle();
-                                    this.settings.set_media_pause_animation_when_idle(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: pause_idle,
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        if !this.settings.media_adaptive_background_enabled()
+                                            || !this.settings.media_animated_gradient_enabled()
+                                        {
+                                            return;
+                                        }
+                                        let next = !this.settings.media_pause_animation_when_idle();
+                                        this.settings.set_media_pause_animation_when_idle(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    self.target_row(
-                        "MediaWaveformEnabled",
+                    self.setting_row(
+                        Some("MediaWaveformEnabled"),
                         t,
                         Some("\u{E9D2}"),
                         loc::t("MediaWaveformEnabled"),
-                        ios_switch(
+                        None,
+                        self.bool_switch(
                             "sw-media-waveform",
                             t,
-                            self.settings.media_waveform_enabled(),
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.media_waveform_enabled();
-                                this.settings.set_media_waveform_enabled(next);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.media_waveform_enabled(),
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.settings.media_waveform_enabled();
+                                    this.settings.set_media_waveform_enabled(next);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "MediaLyricsEnabled",
+                    self.setting_row(
+                        Some("MediaLyricsEnabled"),
                         t,
                         Some("\u{E8D6}"),
                         loc::t("MediaLyricsEnabled"),
-                        ios_switch(
+                        None,
+                        self.bool_switch(
                             "sw-media-lyrics",
                             t,
-                            self.settings.media_lyrics_enabled(),
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.media_lyrics_enabled();
-                                this.settings.set_media_lyrics_enabled(next);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.media_lyrics_enabled(),
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.settings.media_lyrics_enabled();
+                                    this.settings.set_media_lyrics_enabled(next);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "MediaLyricsPillEnabled",
+                    self.setting_row(
+                        Some("MediaLyricsPillEnabled"),
                         t,
                         Some("\u{E8A1}"),
                         loc::t("MediaLyricsPillEnabled"),
-                        ios_switch(
+                        None,
+                        self.bool_switch(
                             "sw-media-lyrics-pill",
                             t,
-                            self.settings.media_lyrics_pill_enabled(),
-                            cx.listener(|this, _, _, cx| {
-                                let next = !this.settings.media_lyrics_pill_enabled();
-                                this.settings.set_media_lyrics_pill_enabled(next);
-                                this.auto_save(cx);
-                            }),
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.media_lyrics_pill_enabled(),
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.settings.media_lyrics_pill_enabled();
+                                    this.settings.set_media_lyrics_pill_enabled(next);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8A7}"),
                         loc::t("MediaPlayerFlyout"),
-                        loc::t("MediaPlayerFlyoutDescription"),
-                        self.extra_bool_switch(
+                        Some(loc::t("MediaPlayerFlyoutDescription").into()),
+                        self.bool_switch(
                             "sw-media-player-flyout",
                             t,
-                            widgets::MEDIA_PLAYER_FLYOUT_SETTING,
-                            false,
+                            BoolSwitchBinding::Extra {
+                                key: widgets::MEDIA_PLAYER_FLYOUT_SETTING.into(),
+                                default: false,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{ED1A}"),
                         loc::t("MediaHideWhenIdle"),
-                        loc::t("MediaHideWhenIdleDescription"),
-                        self.extra_bool_switch(
+                        Some(loc::t("MediaHideWhenIdleDescription").into()),
+                        self.bool_switch(
                             "sw-media-hide-idle",
                             t,
-                            widgets::MEDIA_HIDE_WHEN_IDLE_SETTING,
-                            false,
+                            BoolSwitchBinding::Extra {
+                                key: widgets::MEDIA_HIDE_WHEN_IDLE_SETTING.into(),
+                                default: false,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    self.target_row(
-                        "ResetMediaAmbient",
+                    self.setting_row(
+                        Some("ResetMediaAmbient"),
                         t,
                         Some("\u{E777}"),
                         loc::t("ResetDefaults"),
+                        None,
                         button(
                             "btn-reset-media-ambient",
                             t,
@@ -889,6 +1009,7 @@ impl SettingsView {
                                 this.auto_save(cx);
                             }),
                         ),
+                        SettingRowLayout::Inline,
                     ),
                 ];
                 // Keep the reset button last.
@@ -984,24 +1105,29 @@ impl SettingsView {
                 rows
             }
             "audio" => vec![
-                setting_row_desc(
+                self.setting_row(
+                    Some("WheelVolume"),
                     t,
                     Some("\u{E767}"),
                     loc::t("WheelVolume"),
-                    loc::t("WheelVolumeDescription"),
-                    self.extra_bool_switch(
+                    Some(loc::t("WheelVolumeDescription").into()),
+                    self.bool_switch(
                         "sw-audio-wheel-volume",
                         t,
-                        widgets::AUDIO_WHEEL_VOLUME_SETTING,
-                        true,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::AUDIO_WHEEL_VOLUME_SETTING.into(),
+                            default: true,
+                        },
                         cx,
                     ),
-                )
-                .into_any_element(),
-                setting_row(
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E767}"),
                     loc::t("VolumeWheelStep"),
+                    None,
                     self.number_stepper_with_suffix(
                         "audio-wheel-step",
                         t,
@@ -1020,66 +1146,80 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             ],
             "brightness" => vec![
-                self.target_row_desc(
-                    "BrightnessUnison",
+                self.setting_row(
+                    Some("BrightnessUnison"),
                     t,
                     Some("\u{E71B}"),
                     loc::t("BrightnessUnison"),
-                    loc::t("BrightnessUnisonDescription"),
-                    ios_switch(
+                    Some(loc::t("BrightnessUnisonDescription").into()),
+                    self.bool_switch(
                         "sw-brightness-unison",
                         t,
-                        self.settings.brightness_unison(),
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.settings.brightness_unison();
-                            this.settings.set_brightness_unison(next);
-                            this.auto_save(cx);
-                        }),
+                        BoolSwitchBinding::Custom {
+                            checked: self.settings.brightness_unison(),
+                            on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                let next = !this.settings.brightness_unison();
+                                this.settings.set_brightness_unison(next);
+                                this.auto_save(cx);
+                            }),
+                        },
+                        cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row_desc(
-                    "BrightnessShowPercent",
+                self.setting_row(
+                    Some("BrightnessShowPercent"),
                     t,
                     Some("\u{E706}"),
                     loc::t("BrightnessShowPercent"),
-                    loc::t("BrightnessShowPercentDescription"),
-                    ios_switch(
+                    Some(loc::t("BrightnessShowPercentDescription").into()),
+                    self.bool_switch(
                         "sw-brightness-show-percent",
                         t,
-                        self.settings.brightness_show_percent(),
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.settings.brightness_show_percent();
-                            this.settings.set_brightness_show_percent(next);
-                            this.auto_save(cx);
-                        }),
+                        BoolSwitchBinding::Custom {
+                            checked: self.settings.brightness_show_percent(),
+                            on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                let next = !this.settings.brightness_show_percent();
+                                this.settings.set_brightness_show_percent(next);
+                                this.auto_save(cx);
+                            }),
+                        },
+                        cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row_desc(
-                    "BrightnessWheelEnabled",
+                self.setting_row(
+                    Some("BrightnessWheelEnabled"),
                     t,
                     Some("\u{E962}"),
                     loc::t("BrightnessWheel"),
-                    loc::t("BrightnessWheelDescription"),
-                    ios_switch(
+                    Some(loc::t("BrightnessWheelDescription").into()),
+                    self.bool_switch(
                         "sw-brightness-wheel-enabled",
                         t,
-                        self.settings.brightness_wheel_enabled(),
-                        cx.listener(|this, _, _, cx| {
-                            let next = !this.settings.brightness_wheel_enabled();
-                            this.settings.set_brightness_wheel_enabled(next);
-                            this.auto_save(cx);
-                        }),
+                        BoolSwitchBinding::Custom {
+                            checked: self.settings.brightness_wheel_enabled(),
+                            on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                let next = !this.settings.brightness_wheel_enabled();
+                                this.settings.set_brightness_wheel_enabled(next);
+                                this.auto_save(cx);
+                            }),
+                        },
+                        cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "BrightnessWheelStep",
+                self.setting_row(
+                    Some("BrightnessWheelStep"),
                     t,
                     Some("\u{E706}"),
                     loc::t("BrightnessWheelStep"),
+                    None,
                     self.number_stepper_with_suffix(
                         "brightness-wheel-step",
                         t,
@@ -1097,14 +1237,16 @@ impl SettingsView {
                         },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ],
             "focus" => vec![
-                self.target_row(
-                    "FocusMinutes",
+                self.setting_row(
+                    Some("FocusMinutes"),
                     t,
                     Some("\u{E7C8}"),
                     loc::t("FocusMinutesLabel"),
+                    None,
                     self.number_stepper(
                         "focus-minutes",
                         t,
@@ -1115,12 +1257,14 @@ impl SettingsView {
                         |s, value| s.focus_minutes = value,
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "FocusBreakMinutes",
+                self.setting_row(
+                    Some("FocusBreakMinutes"),
                     t,
                     Some("\u{E7C8}"),
                     loc::t("FocusBreakMinutesLabel"),
+                    None,
                     self.number_stepper(
                         "focus-break-minutes",
                         t,
@@ -1131,12 +1275,14 @@ impl SettingsView {
                         |s, value| s.focus_break_minutes = value,
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
-                self.target_row(
-                    "FocusSessions",
+                self.setting_row(
+                    Some("FocusSessions"),
                     t,
                     Some("\u{E7C8}"),
                     loc::t("FocusSessionsLabel"),
+                    None,
                     self.number_stepper(
                         "focus-sessions",
                         t,
@@ -1147,6 +1293,7 @@ impl SettingsView {
                         |s, value| s.focus_sessions = value,
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 ),
             ],
             "releases" => {
@@ -1220,13 +1367,14 @@ impl SettingsView {
                             this.auto_save(cx);
                         }),
                     ));
-                let mut rows = vec![self.target_row_desc(
-                    "ReleaseRepos",
+                let mut rows = vec![self.setting_row(
+                    Some("ReleaseRepos"),
                     t,
                     Some("\u{E8EC}"),
                     loc::t("ReleasesReposLabel"),
-                    loc::t("SettingDescReleaseRepos"),
+                    Some(loc::t("SettingDescReleaseRepos").into()),
                     controls,
+                    SettingRowLayout::Inline,
                 )];
                 for (index, repo) in current.iter().enumerate() {
                     let remove_key = repo.key();
@@ -1391,37 +1539,43 @@ impl SettingsView {
                             this.auto_save(cx);
                         }),
                     ));
-                vec![self.target_row_desc(
-                    "TwitchChannels",
+                vec![self.setting_row(
+                    Some("TwitchChannels"),
                     t,
                     Some("\u{E7C4}"),
                     loc::t("TwitchChannelsLabel"),
-                    loc::t("SettingDescTwitchChannels"),
+                    Some(loc::t("SettingDescTwitchChannels").into()),
                     controls,
+                    SettingRowLayout::Inline,
                 )]
             }
             "quicknotes" => vec![
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E8A5}"),
                     loc::t("QuickNotesShowTitle"),
-                    loc::t("QuickNotesShowTitleDescription"),
-                    self.extra_bool_switch(
+                    Some(loc::t("QuickNotesShowTitleDescription").into()),
+                    self.bool_switch(
                         "sw-quicknotes-show-title",
                         t,
-                        "QuickNotesShowTitle",
-                        true,
+                        BoolSwitchBinding::Extra {
+                            key: "QuickNotesShowTitle".into(),
+                            default: true,
+                        },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             ],
             "filedrop" => vec![
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E9E9}"),
                     loc::t("ShelfMaxItems"),
-                    loc::t("FileDropMaxItemsDescription"),
+                    Some(loc::t("FileDropMaxItemsDescription").into()),
                     self.number_stepper(
                         "filedrop-max-items",
                         t,
@@ -1432,20 +1586,25 @@ impl SettingsView {
                         |s, value| s.set_shelf_max_items(value.clamp(4, 32) as usize),
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E73A}"),
                     loc::t("FileDropConfirmClear"),
-                    loc::t("FileDropConfirmClearDescription"),
-                    self.extra_bool_switch(
+                    Some(loc::t("FileDropConfirmClearDescription").into()),
+                    self.bool_switch(
                         "sw-filedrop-confirm-clear",
                         t,
-                        "ShelfConfirmClear",
-                        true,
+                        BoolSwitchBinding::Extra {
+                            key: "ShelfConfirmClear".into(),
+                            default: true,
+                        },
                         cx,
                     ),
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             ],
@@ -1461,25 +1620,30 @@ impl SettingsView {
                     )
                 };
                 vec![
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8C8}"),
                         loc::t("ClipboardCollection"),
-                        loc::t("ClipboardConsentBody"),
-                        self.extra_bool_switch(
+                        Some(loc::t("ClipboardConsentBody").into()),
+                        self.bool_switch(
                             "sw-clipboard-history-collection",
                             t,
-                            "ClipboardHistoryEnabled",
-                            false,
+                            BoolSwitchBinding::Extra {
+                                key: "ClipboardHistoryEnabled".into(),
+                                default: false,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8D7}"),
                         loc::t("ClipboardRetention"),
-                        loc::t("ClipboardRetentionDescription"),
+                        Some(loc::t("ClipboardRetentionDescription").into()),
                         self.number_stepper_with_suffix(
                             "clipboard-retention-days",
                             t,
@@ -1492,13 +1656,15 @@ impl SettingsView {
                             |s, value| s.set_clipboard_retention_days(value.clamp(1, 30) as u32),
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E9D2}"),
                         loc::t("ClipboardMaxItems"),
-                        loc::t("ClipboardMaxItemsDescription"),
+                        Some(loc::t("ClipboardMaxItemsDescription").into()),
                         self.number_stepper(
                             "clipboard-max-items",
                             t,
@@ -1509,13 +1675,15 @@ impl SettingsView {
                             |s, value| s.set_clipboard_max_items(value.clamp(5, 50) as usize),
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8D7}"),
                         loc::t("ClipboardExcludedApps"),
-                        excluded_summary,
+                        Some(excluded_summary.into()),
                         button(
                             "clipboard-excluded-apps-manage",
                             t,
@@ -1551,6 +1719,7 @@ impl SettingsView {
                                 );
                             }),
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 ]
@@ -1578,11 +1747,12 @@ impl SettingsView {
                         .collect::<Vec<_>>()
                 };
                 vec![
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CurrencyBase"),
-                        loc::t("CurrencyPairDescription"),
+                        Some(loc::t("CurrencyPairDescription").into()),
                         self.enum_dropdown(
                             "currency-base",
                             t,
@@ -1596,13 +1766,15 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CurrencyQuote"),
-                        loc::t("CurrencyPairDescription"),
+                        Some(loc::t("CurrencyPairDescription").into()),
                         self.enum_dropdown(
                             "currency-quote",
                             t,
@@ -1616,13 +1788,15 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E895}"),
                         loc::t("CurrencyRefresh"),
-                        loc::t("CurrencyRefreshDescription"),
+                        Some(loc::t("CurrencyRefreshDescription").into()),
                         self.enum_dropdown(
                             "currency-refresh",
                             t,
@@ -1642,20 +1816,25 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E73E}"),
                         loc::t("CurrencyShowChange"),
-                        loc::t("CurrencyShowChangeDescription"),
-                        self.extra_bool_switch(
+                        Some(loc::t("CurrencyShowChangeDescription").into()),
+                        self.bool_switch(
                             "sw-currency-show-change",
                             t,
-                            "CurrencyShowChange",
-                            true,
+                            BoolSwitchBinding::Extra {
+                                key: "CurrencyShowChange".into(),
+                                default: true,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 ]
@@ -1718,11 +1897,12 @@ impl SettingsView {
                     .position(|option| option == &quote)
                     .unwrap_or(0);
                 vec![
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E945}"),
                         loc::t("CryptoWatchlist"),
-                        loc::t("CryptoWatchlistDescription"),
+                        Some(loc::t("CryptoWatchlistDescription").into()),
                         self.make_dropdown_labeled(
                             "crypto-watchlist",
                             SharedString::from(watchlist_summary),
@@ -1730,13 +1910,15 @@ impl SettingsView {
                             watchlist_options,
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CryptoQuote"),
-                        loc::t("CryptoQuoteDescription"),
+                        Some(loc::t("CryptoQuoteDescription").into()),
                         self.enum_dropdown(
                             "crypto-quote",
                             t,
@@ -1755,13 +1937,15 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E895}"),
                         loc::t("CryptoRefresh"),
-                        loc::t("CryptoRefreshDescription"),
+                        Some(loc::t("CryptoRefreshDescription").into()),
                         self.enum_dropdown(
                             "crypto-refresh",
                             t,
@@ -1778,13 +1962,15 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    setting_row_desc(
+                    self.setting_row(
+                        None,
                         t,
                         Some("\u{E823}"),
                         loc::t("CryptoPeriod"),
-                        loc::t("CryptoPeriodDescription"),
+                        Some(loc::t("CryptoPeriodDescription").into()),
                         self.enum_dropdown(
                             "crypto-period",
                             t,
@@ -1801,6 +1987,7 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     )
                     .into_any_element(),
                 ]
@@ -1821,24 +2008,29 @@ impl SettingsView {
                     })
                     .collect();
                 vec![
-                    self.target_row(
-                        "AwakeKeepDisplay",
+                    self.setting_row(
+                        Some("AwakeKeepDisplay"),
                         t,
                         Some("\u{E7F4}"),
                         loc::t("AwakeKeepDisplay"),
+                        None,
                         self.bool_switch(
                             "sw-awake-display",
                             t,
-                            self.settings.awake_keep_display,
-                            |s| &mut s.awake_keep_display,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.awake_keep_display,
+                                field: |s| &mut s.awake_keep_display,
+                            },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
-                    self.target_row(
-                        "AwakeDefaultMinutes",
+                    self.setting_row(
+                        Some("AwakeDefaultMinutes"),
                         t,
                         Some(widgets::awake::AWAKE_GLYPH_STR),
                         loc::t("AwakeDefaultDuration"),
+                        None,
                         self.enum_dropdown(
                             "awake-default-minutes",
                             t,
@@ -1850,6 +2042,7 @@ impl SettingsView {
                             },
                             cx,
                         ),
+                        SettingRowLayout::Inline,
                     ),
                 ]
             }
@@ -1927,20 +2120,22 @@ impl SettingsView {
                             this.auto_save(cx);
                         }),
                     ));
-                vec![self.target_row_desc(
-                    "KickChannels",
+                vec![self.setting_row(
+                    Some("KickChannels"),
                     t,
                     Some("\u{E7C4}"),
                     loc::t("KickChannelsLabel"),
-                    loc::t("SettingDescKickChannels"),
+                    Some(loc::t("SettingDescKickChannels").into()),
                     controls,
+                    SettingRowLayout::Inline,
                 )]
             }
-            "countdown" => vec![self.target_row(
-                "CountdownDefaultMinutes",
+            "countdown" => vec![self.setting_row(
+                Some("CountdownDefaultMinutes"),
                 t,
                 Some("\u{EA8F}"),
                 loc::t("CountdownDefaultMinutes"),
+                None,
                 self.number_stepper_with_suffix(
                     "countdown-default-minutes",
                     t,
@@ -1953,6 +2148,7 @@ impl SettingsView {
                     |s, value| s.set_countdown_default_minutes(value.clamp(1, 180) as u32),
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )],
             _ => Vec::new(),
         };
@@ -1973,12 +2169,14 @@ impl SettingsView {
                 this.auto_save(cx);
             }),
         );
-        let header = self.target_row(
-            "WorldClockWatchlist",
+        let header = self.setting_row(
+            Some("WorldClockWatchlist"),
             t,
             Some("\u{E774}"),
             loc::t("WorldClockWatchlist"),
+            None,
             reset_btn,
+            SettingRowLayout::Inline,
         );
         let mut grid = div()
             .w_full()
@@ -2035,6 +2233,158 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    pub(crate) fn render_social_follower_drawer(
+        &self,
+        wid: &'static str,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let saved_target = match wid {
+            "social_twitch" => self.settings.social_twitch_handle.trim(),
+            "social_kick" => self.settings.social_kick_handle.trim(),
+            "social_instagram" => self.settings.social_instagram_handle.trim(),
+            "social_x" => self.settings.social_x_handle.trim(),
+            _ => "",
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(id_focus) = self.social_id_focus.get(wid).cloned() {
+            let raw_id = self
+                .social_id_buffers
+                .get(wid)
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_focused = id_focus.is_focused(window);
+            let dirty = raw_id.trim() != saved_target;
+
+            let id_display = if !raw_id.is_empty() {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_color(rgba(t.text_primary))
+                            .child(raw_id.to_owned()),
+                    )
+                    .when(is_focused, |line| {
+                        line.child(crate::ui::text_input::blinking_caret(
+                            SharedString::from(format!("social-id-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
+                    })
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(fonts::scaled_size(11.5)))
+                    .text_color(rgba(t.text_secondary))
+                    .child(loc::t("SocialHandlePlaceholder"))
+            };
+
+            let focus_for_click = id_focus.clone();
+            let focus_for_keys = id_focus.clone();
+            let id_inner = apply_focus_ring(
+                div()
+                    .id(SharedString::from(format!("social-id-input-{wid}")))
+                    .track_focus(&id_focus)
+                    .tab_index(0)
+                    .w(px(190.0))
+                    .min_w(px(140.0))
+                    .max_w(px(220.0))
+                    .h(px(28.0))
+                    .px(px(9.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(rgba(t.surface))
+                    .border_1()
+                    .border_color(rgba(if is_focused {
+                        t.focus_indicator
+                    } else {
+                        t.border
+                    }))
+                    .cursor_text(),
+                t,
+                FocusPolicy::Always,
+            )
+            .on_click(cx.listener(move |_, _, window, cx| {
+                focus_for_click.focus(window);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !focus_for_keys.is_focused(window) {
+                    return;
+                }
+                if this.handle_text_field_key_down(ActiveTextField::SocialId(wid), event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(id_display);
+
+            let id_input = TextInput::new(id_inner, id_focus, cx.entity());
+            let id_controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(6.0))
+                .child(id_input)
+                .child(button_with_state(
+                    SharedString::from(format!("social-id-save-{wid}")),
+                    t,
+                    loc::t("AiUsageApiKeySave"),
+                    ButtonVariant::Primary,
+                    dirty,
+                    cx.listener(move |this, _, _, cx| {
+                        let next: String = this
+                            .social_id_buffers
+                            .get(wid)
+                            .map(|s| s.trim().chars().take(128).collect())
+                            .unwrap_or_default();
+                        match wid {
+                            "social_twitch" => this.settings.social_twitch_handle.clone_from(&next),
+                            "social_kick" => this.settings.social_kick_handle.clone_from(&next),
+                            "social_instagram" => {
+                                this.settings.social_instagram_handle.clone_from(&next);
+                            }
+                            "social_x" => this.settings.social_x_handle.clone_from(&next),
+                            _ => {}
+                        }
+                        let len = next.encode_utf16().count();
+                        this.social_id_buffers.insert(wid, next);
+                        this.social_id_selections.insert(wid, len..len);
+                        this.auto_save(cx);
+                    }),
+                ));
+
+            // Per-widget row ids: the search catalog keys each social
+            // widget's handle row separately (row ids must be unique).
+            let row_id = match wid {
+                "social_twitch" => "SocialHandleLabelTwitch",
+                "social_kick" => "SocialHandleLabelKick",
+                "social_instagram" => "SocialHandleLabelInstagram",
+                "social_x" => "SocialHandleLabelX",
+                _ => "SocialHandleLabelX",
+            };
+            rows.push(self.setting_row(
+                Some(row_id),
+                t,
+                Some("\u{E77B}"),
+                loc::t("SocialHandleLabel"),
+                None,
+                id_controls,
+                SettingRowLayout::Inline,
+            ));
+        }
+        rows
+    }
+
     pub(crate) fn render_social_widget_drawer(
         &self,
         wid: &'static str,
@@ -2095,11 +2445,14 @@ impl SettingsView {
                 }),
             ));
         rows.push(
-            setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E774}"),
                 loc::t("WidgetDetailStatus"),
+                None,
                 status_controls,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );
@@ -2110,21 +2463,16 @@ impl SettingsView {
                     .w_full()
                     .px(px(14.0))
                     .py(px(6.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(rgba(if *ok {
-                                t.accent_soft
-                            } else {
-                                t.destructive_soft
-                            }))
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(if *ok { t.accent } else { t.destructive }))
-                            .child(msg.clone()),
-                    )
+                    .child(status_banner(
+                        t,
+                        if *ok {
+                            StatusBannerKind::Success
+                        } else {
+                            StatusBannerKind::Error
+                        },
+                        msg.clone(),
+                        None,
+                    ))
                     .into_any_element(),
             );
         }
@@ -2237,12 +2585,14 @@ impl SettingsView {
                     }),
                 ));
 
-            rows.push(self.target_row(
-                "SocialYoutubeChannelLabel",
+            rows.push(self.setting_row(
+                Some("SocialYoutubeChannelLabel"),
                 t,
                 Some("\u{E77B}"),
                 loc::t("SocialYoutubeChannelLabel"),
+                None,
                 id_controls,
+                SettingRowLayout::Inline,
             ));
         }
 
@@ -2404,12 +2754,14 @@ impl SettingsView {
                     }),
                 ));
 
-            rows.push(self.target_row(
-                "SocialYoutubeApiKeyLabel",
+            rows.push(self.setting_row(
+                Some("SocialYoutubeApiKeyLabel"),
                 t,
                 Some("\u{E8D7}"),
                 loc::t("SocialYoutubeApiKeyLabel"),
+                None,
                 secret_controls,
+                SettingRowLayout::Inline,
             ));
         }
 
@@ -2425,7 +2777,6 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        use crate::ui::components::setting_row_desc;
         const UPTIME_URL_INPUT: &str = "uptime_url";
         let draft = self
             .text_field_ref(ActiveTextField::WidgetInput(UPTIME_URL_INPUT))
@@ -2495,23 +2846,23 @@ impl SettingsView {
         } else {
             "UptimeDrawerHelp"
         });
-        let controls_row = setting_row_desc(
+        let controls_row = self.setting_row(
+            Some("UptimeUrlLabel"),
             t,
             Some("\u{E95E}"),
             loc::t("UptimeUrlLabel"),
-            description,
+            Some(description.into()),
             controls,
+            SettingRowLayout::Inline,
         );
-        rows.push(
-            self.mark_target("UptimeUrlLabel", t, controls_row)
-                .into_any_element(),
-        );
+        rows.push(controls_row);
         for (index, url) in self.settings.uptime_urls.iter().enumerate() {
-            let row = setting_row_desc(
+            let row = self.setting_row(
+                None,
                 t,
                 Some("\u{E7F4}"),
                 url.clone(),
-                loc::t("UptimeRemoveUrl"),
+                Some(loc::t("UptimeRemoveUrl").into()),
                 button_with_state(
                     SharedString::from(format!("uptime-remove-{index}")),
                     t,
@@ -2529,6 +2880,7 @@ impl SettingsView {
                         }
                     }),
                 ),
+                SettingRowLayout::Inline,
             );
             rows.push(row.into_any_element());
         }
@@ -2548,26 +2900,50 @@ impl SettingsView {
         use widgets::StatsMeter;
         let control = self.stats_meter_control(meter, t, cx);
         match meter {
-            StatsMeter::Cpu => self.target_row("Cpu", t, Some("\u{E950}"), loc::t("Cpu"), control),
-            StatsMeter::CpuTemperature => self.target_row_desc(
-                "CpuTemperature",
+            StatsMeter::Cpu => self.setting_row(
+                Some("Cpu"),
+                t,
+                Some("\u{E950}"),
+                loc::t("Cpu"),
+                None,
+                control,
+                SettingRowLayout::Inline,
+            ),
+            StatsMeter::CpuTemperature => self.setting_row(
+                Some("CpuTemperature"),
                 t,
                 Some("\u{E9CA}"),
                 loc::t("CpuTemperature"),
-                loc::t("StatsAvailabilityNote"),
+                Some(loc::t("StatsAvailabilityNote").into()),
                 control,
+                SettingRowLayout::Inline,
             ),
-            StatsMeter::Memory => {
-                self.target_row("Memory", t, Some("\u{E964}"), loc::t("Memory"), control)
-            }
-            StatsMeter::Gpu => self.target_row("Gpu", t, Some("\u{E7F4}"), loc::t("Gpu"), control),
-            StatsMeter::GpuTemperature => self.target_row_desc(
-                "GpuTemperature",
+            StatsMeter::Memory => self.setting_row(
+                Some("Memory"),
+                t,
+                Some("\u{E964}"),
+                loc::t("Memory"),
+                None,
+                control,
+                SettingRowLayout::Inline,
+            ),
+            StatsMeter::Gpu => self.setting_row(
+                Some("Gpu"),
+                t,
+                Some("\u{E7F4}"),
+                loc::t("Gpu"),
+                None,
+                control,
+                SettingRowLayout::Inline,
+            ),
+            StatsMeter::GpuTemperature => self.setting_row(
+                Some("GpuTemperature"),
                 t,
                 Some("\u{E9CA}"),
                 loc::t("GpuTemperature"),
-                loc::t("StatsAvailabilityNote"),
+                Some(loc::t("StatsAvailabilityNote").into()),
                 control,
+                SettingRowLayout::Inline,
             ),
         }
     }

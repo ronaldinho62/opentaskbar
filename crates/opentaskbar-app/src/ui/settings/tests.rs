@@ -1,11 +1,12 @@
 use super::{
-    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, SettingsLayoutMode, SettingsPage, WIN_H, WIN_W,
-    ai_cli_sign_in_command, brush_to_json, build_backup, build_brush, city_list, civil_from_days,
-    close_spawned_settings_windows, field_cell_hsv, fit_settings_size, gradient_stop_at,
-    import_backup_into, inspect_backup, persist_theme_tokens, read_density_override,
-    reorder_gradient_stop, resolve_startup_toggle, safe_backup_path, settings_corner_radius,
-    settings_layout_mode, settings_root_draws_border, settings_search, settings_window_options,
-    weather_country_for, widget_glyph, write_density_override, zip_store, zip_unstore,
+    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, PreparedBackupImport, SettingsLayoutMode,
+    SettingsPage, WIN_H, WIN_W, ai_cli_sign_in_command, brush_to_json, build_backup, build_brush,
+    city_list, civil_from_days, close_spawned_settings_windows, field_cell_hsv, fit_settings_size,
+    gradient_stop_at, import_backup_into, inspect_backup, persist_theme_tokens,
+    read_density_override, reorder_gradient_stop, resolve_startup_toggle, safe_backup_path,
+    settings_corner_radius, settings_layout_mode, settings_root_draws_border, settings_search,
+    settings_window_options, weather_country_for, widget_glyph, write_density_override, zip_store,
+    zip_unstore,
 };
 use crate::design::brush::Hsv;
 use crate::design::theme::{apply_token_overrides, theme_test_guard, token_overrides_from_json};
@@ -422,6 +423,38 @@ fn import_backup_cleans_staging_when_commit_fails() {
 }
 
 #[test]
+fn prepared_backup_import_commits_themes_only_on_commit() {
+    // Two-phase import: preparing (and dropping) must never touch the live
+    // theme folder, so a settings save refused after preparation cannot
+    // leave imported theme files behind.
+    let root = temp_theme_root("prepared");
+    let bytes = backup_with_themes(&[("current.json", br#"{"Id":"catppuccin"}"#)]);
+
+    let prepared = PreparedBackupImport::prepare(&bytes, &root).expect("prepare must succeed");
+    assert_eq!(prepared.settings().theme_pack, "catppuccin");
+    assert!(
+        !root.join("current.json").exists(),
+        "prepare must not commit theme files"
+    );
+    drop(prepared);
+    assert!(
+        staging_folders(&root).is_empty(),
+        "dropping a prepared import must remove its staging directory"
+    );
+    assert!(!root.join("current.json").exists());
+
+    let prepared = PreparedBackupImport::prepare(&bytes, &root).expect("prepare must succeed");
+    let imported = prepared.commit_themes().expect("commit must succeed");
+    assert_eq!(imported.theme_pack, "catppuccin");
+    assert_eq!(
+        std::fs::read(root.join("current.json")).unwrap(),
+        br#"{"Id":"catppuccin"}"#
+    );
+    assert_eq!(staging_folders(&root).len(), 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn backup_paths_reject_traversal() {
     assert!(safe_backup_path("theme/a.json").is_some());
     assert!(safe_backup_path("../secret").is_none());
@@ -504,29 +537,17 @@ fn settings_window_uses_the_fixed_dialog_size_and_disables_resize() {
     assert!(!options.is_resizable);
     assert!(options.titlebar.is_some());
     // The retired folder-stack row must not be reachable from the search catalogue.
-    let catalog = settings_search::SearchCatalog::from_settings(&DockSettings::default());
-    assert_eq!(
-        catalog.search("StackFolders"),
-        [] as [&settings_search::SearchEntry; 0]
+    let catalog = settings_search::catalog(&DockSettings::default(), true);
+    assert!(
+        catalog
+            .iter()
+            .all(|entry| !entry.row_id.contains("StackFolders"))
     );
-    assert_eq!(
-        catalog.search("Add Folder Stack"),
-        [] as [&settings_search::SearchEntry; 0]
-    );
-    // Both dock hide switches stay discoverable through the WS-A parity catalogue too.
+    // Both dock hide switches stay discoverable through the live catalogue.
     for field in ["ShowSearchButton", "ShowTaskViewButton"] {
         assert!(
-            catalog
-                .search(field)
-                .iter()
-                .any(|entry| entry.field == field),
+            catalog.iter().any(|entry| entry.row_id == field),
             "{field} must be discoverable from the settings search catalogue"
-        );
-        assert!(
-            settings_search::SETTINGS_ROWS
-                .iter()
-                .any(|row| row.3 == field),
-            "{field} must be mirrored in SETTINGS_ROWS"
         );
     }
 }
@@ -544,16 +565,17 @@ fn settings_navigation_switches_to_an_icon_rail_at_the_design_breakpoints() {
         settings_layout_mode(f32::NAN),
         SettingsLayoutMode::FullSidebar
     );
-    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 10);
+    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 9);
 }
 
 #[test]
-fn dock_hide_toggle_target_rows_match_search_row_ids() {
+fn dock_hide_toggle_setting_rows_match_search_row_ids() {
     // Search results jump to a rendered row by `row_id`; a mismatch silently lands nowhere.
     // The Settings module tree is scanned as one combined source string.
     let source = concat!(
         include_str!("../settings.rs"),
         include_str!("backup.rs"),
+        include_str!("fork_compat.rs"),
         include_str!("model.rs"),
         include_str!("model/actions.rs"),
         include_str!("model/fields.rs"),
@@ -592,7 +614,6 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
         include_str!("pages/themes/accent.rs"),
         include_str!("pages/themes/brush_picker.rs"),
         include_str!("pages/themes/cards.rs"),
-        include_str!("pages/themes/gallery.rs"),
         include_str!("pages/themes/page.rs"),
         include_str!("pages/themes/presets.rs"),
         include_str!("pages/themes/studio.rs"),
@@ -600,18 +621,19 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
         include_str!("pages/widgets.rs"),
     );
     let rendered_ids: Vec<&str> = source
-        .match_indices("self.target_row(")
+        .match_indices("self.setting_row(")
         .filter_map(|(offset, _)| {
-            let after = &source[offset + "self.target_row(".len()..];
+            let after = &source[offset + "self.setting_row(".len()..];
             let first_arg = after.split(',').next()?.trim();
+            let first_arg = first_arg.strip_prefix("Some(")?.trim();
             first_arg.strip_prefix('"')?.split('"').next()
         })
         .collect();
-    let catalog = settings_search::catalog();
+    let catalog = settings_search::catalog(&DockSettings::default(), true);
     for row_id in ["ShowSearchButton", "ShowTaskViewButton"] {
         assert!(
             rendered_ids.contains(&row_id),
-            "{row_id} is not a rendered target_row id"
+            "{row_id} is not a rendered setting_row id"
         );
         let hits: Vec<_> = catalog
             .iter()
@@ -625,14 +647,14 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
     for row_id in ["LauncherHotkey", "DockHotkey", "HotkeyIslandToggle"] {
         assert!(
             rendered_ids.contains(&row_id),
-            "{row_id} is not a rendered target_row id"
+            "{row_id} is not a rendered setting_row id"
         );
         let hits: Vec<_> = catalog
             .iter()
             .filter(|entry| entry.row_id == row_id)
             .collect();
         assert_eq!(hits.len(), 1, "expected one search entry for {row_id}");
-        assert!(matches!(hits[0].page, SettingsPage::Shortcuts));
+        assert!(matches!(hits[0].page, SettingsPage::Preferences));
         assert_eq!(hits[0].title, loc::t(row_id));
         assert_eq!(hits[0].section, loc::t("SectionHotkeys"));
     }
@@ -678,18 +700,14 @@ fn gradient_stop_drag_is_bounded_and_keeps_all_stops() {
 fn retired_ai_provider_ui_is_gone() {
     // Split needle so this regression test does not reintroduce the token it forbids.
     let needle = concat!("antig", "ravity");
-    assert!(settings_search::SETTINGS_ROWS.iter().all(|row| {
-        !row.2.to_ascii_lowercase().contains(needle)
-            && !row.3.to_ascii_lowercase().contains(needle)
-            && row
-                .4
-                .iter()
-                .all(|alias| !alias.to_ascii_lowercase().contains(needle))
-    }));
-    let catalog = settings_search::SearchCatalog::from_settings(&DockSettings::default());
-    assert_eq!(
-        catalog.search(needle),
-        [] as [&settings_search::SearchEntry; 0]
+    assert!(
+        settings_search::catalog(&DockSettings::default(), true)
+            .iter()
+            .all(|entry| {
+                !entry.row_id.to_ascii_lowercase().contains(needle)
+                    && !entry.title.to_ascii_lowercase().contains(needle)
+                    && !entry.keywords.to_ascii_lowercase().contains(needle)
+            })
     );
     assert!(ai_cli_sign_in_command(&format!("aiusage_{needle}")).is_none());
 }
@@ -701,7 +719,6 @@ fn runtime_settings_round_trip_through_the_persisted_schema() {
         "MagnificationExpandsDock",
         "ContentAlignment",
         "PreviewsEnabled",
-        "WheelVolumeEnabled",
         "FocusMinutes",
         "FocusBreakMinutes",
         "FocusSessions",
@@ -709,7 +726,6 @@ fn runtime_settings_round_trip_through_the_persisted_schema() {
         "AwakeDefaultMinutes",
         "WidgetDensityOverrides",
         "AiUsageRing",
-        "ShowMedia",
         "DockWidthMode",
         "DockHeightMode",
         "DockTopGapUnit",
@@ -759,7 +775,6 @@ fn profile_snapshot_covers_full_field_contract() {
     assert_eq!(profile.dock_width_pixels, Some(240));
     assert_eq!(profile.theme_pack.as_deref(), Some("catppuccin"));
     assert!(profile.launcher_hotkey.is_some() && profile.dock_hotkey.is_some());
-    assert!(profile.theme_application_icons.is_some());
     assert_eq!(profile.dock_item_order, [] as [std::string::String; 0]);
 
     let mut target = DockSettings::default();
@@ -870,7 +885,22 @@ fn parse_hex_color_accepts_rgb_and_argb() {
 }
 
 #[test]
-fn widget_has_card_drawer_covers_all_catalog_entries_and_ai_providers() {
+fn widget_has_card_drawer_matches_registry_settings_flag() {
+    // Widgets whose drawer renders no widget-specific rows (the `_ => Vec::new()`
+    // arm in `render_widget_inline_settings`): no gear button may be shown.
+    // A new drawer arm must be added here as filled, never as empty.
+    const EMPTY_DRAWER_WIDGETS: &[&str] = &[
+        "obs",
+        "dayprogress",
+        "stopwatch",
+        "battery",
+        "quicksettings",
+        "keyboard",
+        "stickynotes",
+        "colorpicker",
+        "screenshot",
+        "todo",
+    ];
     assert_eq!(crate::widgets::telemetry::AI_PROVIDERS.len(), 9);
     for provider in crate::widgets::telemetry::AI_PROVIDERS {
         assert!(
@@ -892,26 +922,29 @@ fn widget_has_card_drawer_covers_all_catalog_entries_and_ai_providers() {
         "WidgetCategoryDeveloper"
     );
     for widget in crate::widgets::catalog_widgets() {
-        assert!(
+        let expect_drawer = !EMPTY_DRAWER_WIDGETS.contains(&widget.id)
+            && !crate::widgets::custom_widgets::is_custom(widget.id);
+        assert_eq!(
             super::widget_has_card_drawer(widget.id),
-            "missing card drawer for catalog widget {}",
+            expect_drawer,
+            "drawer/gear mismatch for catalog widget {}",
+            widget.id
+        );
+        assert_eq!(
+            crate::widgets::descriptor_has_settings(widget.id),
+            expect_drawer,
+            "has_settings flag out of alignment for catalog widget {}",
             widget.id
         );
     }
-}
-
-#[test]
-fn live_save_writes_at_once_then_paces_a_drag() {
-    let start = std::time::Instant::now();
-    let interval = super::LIVE_SAVE_INTERVAL;
-    assert!(super::live_save_delay(None, start).is_zero());
-    assert_eq!(super::live_save_delay(Some(start), start), interval);
-    let part = interval / 3;
-    assert_eq!(
-        super::live_save_delay(Some(start), start + part),
-        interval.saturating_sub(part)
-    );
-    assert!(super::live_save_delay(Some(start), start + interval).is_zero());
+    for id in EMPTY_DRAWER_WIDGETS {
+        assert!(
+            !super::widget_has_card_drawer(id),
+            "{id} has an empty drawer and must not show a gear"
+        );
+    }
+    // Custom widgets expose no built-in drawer rows either.
+    assert!(!super::widget_has_card_drawer("custom_missing_widget"));
 }
 
 #[test]
@@ -1268,26 +1301,19 @@ fn dynamic_island_position_drag_presets_reset_and_legacy_compat() {
         0.5
     );
 
-    // Dock preview bar fraction reflects real DockWidthMode and full_width settings.
+    // Dock preview bar fraction reflects real DockWidthMode settings.
     settings.dock_width_mode = DockWidthMode::Auto;
-    settings.full_width = false;
     assert_eq!(
         preview_dock_bar_fraction(&settings, &mon, DockEdge::Bottom),
         0.56
     );
-    settings.full_width = true;
+    settings.dock_width_mode = DockWidthMode::Fill;
     assert_eq!(
         preview_dock_bar_fraction(&settings, &mon, DockEdge::Bottom),
         0.92
     );
     settings.dock_width_mode = DockWidthMode::Percent;
     settings.dock_width_percent = 70;
-    // Unified Full Width policy: explicit full_width stays full-width until cleared.
-    assert_eq!(
-        preview_dock_bar_fraction(&settings, &mon, DockEdge::Bottom),
-        0.92
-    );
-    settings.full_width = false;
     assert_eq!(
         preview_dock_bar_fraction(&settings, &mon, DockEdge::Bottom),
         0.70
@@ -1764,7 +1790,6 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     // (4) Dock preview bar reflects DockShellStyle::FullWidthBar and shared effective_width.
     let mut full_bar_settings = DockSettings {
         dock_width_mode: DockWidthMode::Auto,
-        full_width: false,
         dock_shell_style: DockShellStyle::FullWidthBar,
         ..Default::default()
     };
@@ -1912,7 +1937,7 @@ fn social_youtube_widget_exposes_glyph_search_entries_and_descriptions() {
             "missing description key for {key}"
         );
     }
-    let entries = settings_search::catalog();
+    let entries = settings_search::catalog(&DockSettings::default(), true);
     let yt_hits = settings_search::search(&entries, "youtube");
     assert!(
         yt_hits
@@ -1943,6 +1968,13 @@ fn settings_section_deep_link_maps_every_section_to_its_page() {
         super::settings_page_for_section(SettingsSection::Preferences),
         SettingsPage::Preferences
     );
+    // The `shortcuts` slug is a deep-link alias: Shortcuts is now a section
+    // inside Preferences, so the alias must land there.
+    assert_eq!(
+        super::settings_page_for_section(SettingsSection::Shortcuts),
+        SettingsPage::Preferences
+    );
+    assert_eq!(SettingsSection::Shortcuts.slug(), "shortcuts");
     assert_eq!(
         super::settings_page_for_section(SettingsSection::About),
         SettingsPage::About
@@ -1973,4 +2005,33 @@ fn finance_widgets_expose_category_glyph_and_drawer_targets() {
         );
         assert!(crate::ui::settings::widget_has_card_drawer(widget.id()));
     }
+}
+
+#[test]
+fn ime_composition_updates_replace_the_marked_range_in_place() {
+    use crate::ui::settings::SettingsView;
+    // No composition yet: the update replaces the current selection.
+    assert_eq!(SettingsView::ime_replacement_range(None, None, 3..3), 3..3);
+    // GPUI passes None for every composition update; the tracked marked
+    // range (previous composition text) is what gets replaced, so updates
+    // like t -> ti -> tianqi never accumulate.
+    assert_eq!(
+        SettingsView::ime_replacement_range(None, Some(0..2), 2..2),
+        0..2
+    );
+    // An explicit range from the platform wins over the tracked one.
+    assert_eq!(
+        SettingsView::ime_replacement_range(Some(1..4), Some(0..2), 2..2),
+        1..4
+    );
+    // After inserting "tianqi" (6 units) at 0, the marked range covers it;
+    // committing "天气" (2 UTF-16 units) replaces exactly that range.
+    let marked = SettingsView::ime_marked_after(0, &(0..0), 6, 6).expect("marked range");
+    assert_eq!(marked, 0..6);
+    assert_eq!(
+        SettingsView::ime_replacement_range(None, Some(marked.clone()), 6..6),
+        marked
+    );
+    // A rejected edit (stepper validation) leaves no marked range behind.
+    assert_eq!(SettingsView::ime_marked_after(3, &(0..0), 2, 3), None);
 }

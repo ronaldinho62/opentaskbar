@@ -76,6 +76,19 @@ fn state_verification_compares_supported_bits_and_probe_is_250ms() {
 }
 
 #[test]
+fn unobserved_state_never_verifies_even_when_zero_was_requested() {
+    // Regression: `get_state()` collapsed probe failure to 0, so requesting
+    // state 0 (the common restore target) "verified" against Explorer being
+    // absent/hung and the journal was deleted without any restore.
+    assert!(!state_verified(0, None));
+    assert!(!state_verified(1, None));
+    assert!(state_verified(0, Some(0)));
+    assert!(state_verified(3, Some(0x83)));
+    assert!(!state_verified(0, Some(2)));
+    assert!(!state_verified(2, Some(0)));
+}
+
+#[test]
 fn shell_tray_spy_hwnd_registers_and_clears() {
     set_shell_tray_spy_hwnd(0x1234);
     assert_eq!(SHELL_TRAY_SPY_HWND.load(Ordering::Acquire), 0x1234);

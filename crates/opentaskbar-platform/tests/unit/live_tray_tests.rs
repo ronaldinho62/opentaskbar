@@ -7,6 +7,7 @@ struct PacketSpec<'a> {
     uid: u32,
     flags: u32,
     callback_message: u32,
+    icon_handle: u32,
     tooltip: Option<&'a str>,
     state: Option<(u32, u32)>,
     version: Option<u32>,
@@ -24,6 +25,7 @@ fn build_shell_tray_packet(spec: PacketSpec<'_>) -> Vec<u8> {
     buf[NID_OFFSET_FLAGS..NID_OFFSET_FLAGS + 4].copy_from_slice(&spec.flags.to_le_bytes());
     buf[NID_OFFSET_CALLBACK..NID_OFFSET_CALLBACK + 4]
         .copy_from_slice(&spec.callback_message.to_le_bytes());
+    buf[NID_OFFSET_ICON..NID_OFFSET_ICON + 4].copy_from_slice(&spec.icon_handle.to_le_bytes());
     if let Some(tip) = spec.tooltip {
         for (i, unit) in tip.encode_utf16().take(NID_TIP_CHARS - 1).enumerate() {
             let off = NID_OFFSET_TIP + i * 2;
@@ -203,12 +205,16 @@ fn registration_version_is_preserved_on_modify_and_reset_on_add() {
         .unwrap();
         store.apply(event, 1234, "example.exe".into());
     };
+    // An icon registered before the observer may send a modification first.
+    apply(&mut store, NIM_MODIFY, None);
+    assert_eq!(store.visible_icons()[0].version, None);
     apply(&mut store, NIM_ADD, None);
+    assert_eq!(store.visible_icons()[0].version, Some(0));
     apply(&mut store, NIM_SETVERSION, Some(NOTIFYICON_VERSION_4));
     apply(&mut store, NIM_MODIFY, None);
-    assert_eq!(store.visible_icons()[0].version, NOTIFYICON_VERSION_4);
+    assert_eq!(store.visible_icons()[0].version, Some(NOTIFYICON_VERSION_4));
     apply(&mut store, NIM_ADD, None);
-    assert_eq!(store.visible_icons()[0].version, 0);
+    assert_eq!(store.visible_icons()[0].version, Some(0));
 }
 
 #[test]
@@ -225,13 +231,18 @@ fn primary_activation_uses_registered_icon_id_and_protocol() {
     let packed = pack_point_wparam(point);
     assert_eq!(
         primary_activation_messages(42, NOTIFYICON_VERSION_4, point, false),
-        vec![(packed, pack_v4_lparam(WM_USER, 42))], // NIN_SELECT
+        vec![
+            (packed, pack_v4_lparam(WM_LBUTTONDOWN, 42)),
+            (packed, pack_v4_lparam(WM_LBUTTONUP, 42)),
+            (packed, pack_v4_lparam(WM_USER, 42)),
+        ],
     );
     assert_eq!(
         primary_activation_messages(42, NOTIFYICON_VERSION_4, point, true),
         vec![
             (packed, pack_v4_lparam(WM_LBUTTONDBLCLK, 42)),
             (packed, pack_v4_lparam(WM_LBUTTONUP, 42)),
+            (packed, pack_v4_lparam(WM_USER, 42)),
         ],
     );
 }
@@ -279,7 +290,7 @@ fn live_windows_tray_discovery_diagnostic() {
     println!("=== LIVE TRAY SNAPSHOT ({} icons) ===", icons.len());
     for icon in &icons {
         println!(
-            "  pid={} hwnd=0x{:x} uid={} ver={} cb=0x{:x} guid={:?} tip={:?} exe={}",
+            "  pid={} hwnd=0x{:x} uid={} ver={:?} cb=0x{:x} guid={:?} tip={:?} exe={}",
             icon.pid,
             icon.hwnd,
             icon.uid,
@@ -386,4 +397,52 @@ fn reassert_budget_caps_a_burst_and_recovers_after_the_window() {
     assert!(!budget.allow(t0 + Duration::from_millis(500)));
     assert!(budget.allow(t0 + spy::REASSERT_BURST_WINDOW));
     assert!(budget.allow(t0 + spy::REASSERT_BURST_WINDOW + Duration::from_millis(1)));
+}
+
+#[test]
+fn artwork_is_replaced_including_transparent_frames_and_preserved_on_tooltip_changes() {
+    let path = r"C:\Apps\Tray.exe";
+    let mut store = LiveTrayStore::default();
+    let packet = |message, flags| {
+        build_shell_tray_packet(PacketSpec {
+            message,
+            flags,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 0x1234,
+            ..Default::default()
+        })
+    };
+    let mut add = parse_shell_tray_data(&packet(NIM_ADD, NIF_ICON | NIF_MESSAGE)).unwrap();
+    assert_eq!(add.icon_handle, Some(0x1234));
+    let opaque = crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([12, 34, 56, 255]),
+    };
+    add.image = Some(opaque.clone());
+    store.apply(add, 1234, path.into());
+    let tip = parse_shell_tray_data(&packet(NIM_MODIFY, NIF_TIP)).unwrap();
+    assert_eq!(tip.icon_handle, None);
+    store.apply(tip, 1234, path.into());
+    assert_eq!(store.visible_icons()[0].image.as_ref(), Some(&opaque));
+    let mut modify = parse_shell_tray_data(&packet(NIM_MODIFY, NIF_ICON)).unwrap();
+    let transparent = crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([0, 0, 0, 0]),
+    };
+    modify.image = Some(transparent.clone());
+    store.apply(modify, 1234, path.into());
+    assert_eq!(store.visible_icons()[0].image.as_ref(), Some(&transparent));
+    let delete = parse_shell_tray_data(&packet(NIM_DELETE, 0)).unwrap();
+    store.apply(delete, 1234, path.into());
+    assert_eq!(store.visible_icons(), [] as [LiveTrayIcon; 0]);
+    assert!(
+        store
+            .observed_pin_keys()
+            .contains(r"path:c:\apps\tray.exe|7")
+    );
+    store.clear();
+    assert!(store.observed_pin_keys().is_empty());
 }

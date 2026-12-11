@@ -67,7 +67,7 @@ diagnostic.
 
 ```powershell
 cargo xtask release msi --arch x64 --tag v0.3.5-<commit> --install-tool
-cargo xtask gate msi --msi-path artifacts/msi-rust/OpenTaskbar-<tag>-win-x64.msi --architecture x64 --smoke-install
+cargo xtask gate msi --msi-path artifacts/msi-rust/OpenTaskbar-x64.msi --architecture x64 --smoke-install
 ```
 
 The gate runs `wix msi validate` without `-sice` suppression, checks the

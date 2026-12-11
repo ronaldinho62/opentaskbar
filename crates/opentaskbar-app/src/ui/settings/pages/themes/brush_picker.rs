@@ -389,16 +389,6 @@ impl SettingsView {
                 );
             }
 
-            let angle_handler = |i: usize| -> UiHandler {
-                let entity = cx.entity().downgrade();
-                std::rc::Rc::new(move |_win, app| {
-                    let _ = entity.update(app, |this, cx| {
-                        this.brush_angle = (i as f64 * 360.0 / 36.0).min(360.0);
-                        cx.notify();
-                    });
-                })
-            };
-
             modal = modal
                 .child(strip)
                 .child(
@@ -451,13 +441,17 @@ impl SettingsView {
                                 .text_color(rgba(t.text_secondary))
                                 .child(loc::t("ColorAngle")),
                         )
-                        .child(live_slider(
+                        .child(self.setting_slider(
                             "figma-brush-angle",
                             t,
                             self.brush_angle as f32 / 360.0,
                             37,
                             format!("{:.0}\u{00B0}", self.brush_angle),
-                            angle_handler,
+                            move |this, i, _, cx| {
+                                this.brush_angle = (i as f64 * 360.0 / 36.0).min(360.0);
+                                cx.notify();
+                            },
+                            cx,
                         )),
                 );
         }
@@ -639,7 +633,7 @@ impl SettingsView {
                         this.settings.dynamic_island_background_color = None;
                         this.settings.dynamic_island_use_theme = true;
                         this.close_brush_picker(window, cx);
-                        this.apply_theme_change(Some(window), false, cx);
+                        this.apply_theme_change(Some(window), cx);
                     }),
                 ));
             }

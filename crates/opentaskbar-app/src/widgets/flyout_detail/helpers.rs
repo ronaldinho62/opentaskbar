@@ -2,6 +2,38 @@
 #![allow(clippy::duration_suboptimal_units)]
 use crate::widgets::*;
 
+/// Whether a finished full-detail fetch may still be written to the cache:
+/// its captured generation must be current (no disable/invalidate happened
+/// mid-flight) and the credential the payload was fetched with must still be
+/// the stored one (no token rotation mid-flight). An empty payload
+/// credential (pure-parser payloads) relies on the generation alone.
+fn ai_full_completion_is_current(
+    captured_generation: u64,
+    current_generation: u64,
+    detail_credential_id: &str,
+    current_credential_id: &str,
+) -> bool {
+    captured_generation == current_generation
+        && (detail_credential_id.is_empty() || detail_credential_id == current_credential_id)
+}
+
+/// Releases the full-detail single-flight claim when the worker exits —
+/// including panic unwind — but only for its own generation, so a stale
+/// worker can never drop a newer fetch's claim.
+struct AiFullFlightGuard {
+    state: Arc<Mutex<AiFullFlightState>>,
+    id: String,
+    generation: u64,
+}
+
+impl Drop for AiFullFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.release_claim(&self.id, self.generation);
+        }
+    }
+}
+
 impl WidgetRuntime {
     /// Rebuilds a flyout spec from the *current* widget state. Called by the live flyout WM_TIMER
     /// update path (WS-7 `LiveEvent::Update`) so Clock / Stats / Focus / Countdown / Stopwatch /
@@ -30,6 +62,18 @@ impl WidgetRuntime {
             "yt_studio" => self.yt_studio_flyout(settings),
             "obs" => crate::widgets::obs_widget::obs_flyout(),
             "releases" => crate::widgets::releases_widget::releases_flyout(settings, &[]).0,
+            "social_twitch" => {
+                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Twitch, settings)
+            }
+            "social_kick" => {
+                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Kick, settings)
+            }
+            "social_instagram" => {
+                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Instagram, settings)
+            }
+            "social_x" => {
+                self.social_follower_flyout(telemetry::SocialFollowerPlatform::X, settings)
+            }
             "markets" => {
                 let snap = self.markets_snapshot();
                 Self::markets_spec(&snap, self.active_market_symbol(settings), is_dark)
@@ -160,9 +204,27 @@ impl WidgetRuntime {
     /// Last successfully fetched full AI detail. The flyout never substitutes an empty default
     /// when a cached payload exists.
     pub fn ai_full_detail(&self, id: &str) -> Option<telemetry::AiFullDetail> {
-        self.ai_full.lock().ok()?.get(id).and_then(|(at, detail)| {
+        // Rotation guard for already-cached payloads: the chip snapshot's
+        // credential identity is the same fingerprint the full detail was
+        // fetched with, so a mismatch means the cached spend/breakdown
+        // belongs to the previous account and must not be shown.
+        let chip_credential_id = self.ai_usage.lock().ok().and_then(|cache| {
+            cache
+                .providers
+                .get(id)
+                .map(|snapshot| snapshot.credential_id.clone())
+        });
+        let detail = self.ai_full.lock().ok()?.get(id).and_then(|(at, detail)| {
             (at.elapsed() < Duration::from_secs(600)).then(|| detail.clone())
-        })
+        })?;
+        if !detail.credential_id.is_empty()
+            && chip_credential_id.as_deref().is_some_and(|credential| {
+                !credential.is_empty() && credential != detail.credential_id
+            })
+        {
+            return None;
+        }
+        Some(detail)
     }
 
     /// Whether the automatic poll may fetch full detail again after an earlier failure.
@@ -195,15 +257,19 @@ impl WidgetRuntime {
     }
 
     /// Fetches `ai_fetch_full` off the UI thread and writes the result into the shared cache.
-    /// Concurrent refreshes for the same provider are coalesced.
+    /// Concurrent refreshes for the same provider are coalesced. The claim
+    /// captures the flight generation atomically; completion re-checks both
+    /// that generation and the credential fingerprint, so a fetch started
+    /// before a disable or token rotation can never resurrect the previous
+    /// account's detail (the chip path's `credential_id` guard, mirrored).
     pub fn refresh_ai_full(&self, id: &'static str) {
-        let claimed = match self.ai_full_in_flight.lock() {
-            Ok(mut guard) => guard.insert(id.to_owned()),
-            Err(_) => false,
+        let generation = match self.ai_full_in_flight.lock() {
+            Ok(mut guard) => guard.claim(id),
+            Err(_) => None,
         };
-        if !claimed {
+        let Some(generation) = generation else {
             return;
-        }
+        };
         let cache = Arc::clone(&self.ai_full);
         let retry_at = Arc::clone(&self.ai_full_retry_at);
         let in_flight = Arc::clone(&self.ai_full_in_flight);
@@ -213,30 +279,61 @@ impl WidgetRuntime {
         let spawned = std::thread::Builder::new()
             .name(format!("otb-ai-full-{id}"))
             .spawn(move || {
+                let _flight = AiFullFlightGuard {
+                    state: Arc::clone(&worker_in_flight),
+                    id: id.to_owned(),
+                    generation,
+                };
                 let detail = telemetry::ai_fetch_full(id);
                 let moved_on = claude_account
                     .is_some_and(|account| account != telemetry::shown_claude_account_dir());
-                if let Ok(mut guard) = retry_at.lock() {
-                    if detail.error.is_none() && detail.retry_after_secs.is_none() {
-                        guard.remove(id);
-                    } else {
-                        let delay = telemetry::ai_full_retry_delay(detail.retry_after_secs);
-                        guard.insert(id.to_owned(), Instant::now() + delay);
+                let generation_current = worker_in_flight
+                    .lock()
+                    .is_ok_and(|state| state.is_current(generation));
+                if generation_current {
+                    let current_credential_id = telemetry::ai_provider_credential_id(id);
+                    let current_generation = worker_in_flight
+                        .lock()
+                        .map_or(generation, |state| state.generation);
+                    if ai_full_completion_is_current(
+                        generation,
+                        current_generation,
+                        &detail.credential_id,
+                        &current_credential_id,
+                    ) {
+                        if let Ok(mut guard) = retry_at.lock() {
+                            if detail.error.is_none() && detail.retry_after_secs.is_none() {
+                                guard.remove(id);
+                            } else {
+                                let delay = telemetry::ai_full_retry_delay(detail.retry_after_secs);
+                                guard.insert(id.to_owned(), Instant::now() + delay);
+                            }
+                        }
+                        if detail.error.is_none()
+                            && !moved_on
+                            && let Ok(mut guard) = cache.lock()
+                        {
+                            guard.insert(id.to_owned(), (Instant::now(), detail));
+                        }
                     }
-                }
-                if detail.error.is_none()
-                    && !moved_on
-                    && let Ok(mut guard) = cache.lock()
-                {
-                    guard.insert(id.to_owned(), (Instant::now(), detail));
-                }
-                if let Ok(mut guard) = worker_in_flight.lock() {
-                    guard.remove(id);
                 }
             })
             .is_ok();
-        if !spawned && let Ok(mut guard) = in_flight.lock() {
-            guard.remove(id);
+        if !spawned {
+            if let Ok(mut state) = in_flight.lock() {
+                state.release_claim(id, generation);
+            }
+            if self
+                .ai_full_in_flight
+                .lock()
+                .is_ok_and(|state| state.is_current(generation))
+                && let Ok(mut guard) = self.ai_full_retry_at.lock()
+            {
+                guard.insert(
+                    id.to_owned(),
+                    Instant::now() + telemetry::ai_full_retry_delay(None),
+                );
+            }
         }
     }
 
@@ -258,5 +355,49 @@ impl WidgetRuntime {
             used: peak,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod ai_full_guard_tests {
+    use super::*;
+
+    #[test]
+    fn completion_requires_current_generation_and_credential() {
+        // Matching generation + credential commits.
+        assert!(ai_full_completion_is_current(3, 3, "fnv1a:a", "fnv1a:a"));
+        // Disable/invalidate mid-flight bumped the generation: drop even
+        // when the credential still matches.
+        assert!(!ai_full_completion_is_current(3, 4, "fnv1a:a", "fnv1a:a"));
+        // Token rotated mid-flight: the payload's credential is stale.
+        assert!(!ai_full_completion_is_current(
+            3,
+            3,
+            "fnv1a:old",
+            "fnv1a:new"
+        ));
+        // Credential deleted mid-flight (current is empty) is also a
+        // rotation away from the fetched account.
+        assert!(!ai_full_completion_is_current(3, 3, "fnv1a:a", ""));
+        // Payloads without a credential identity (pure parser) rely on the
+        // generation alone.
+        assert!(ai_full_completion_is_current(3, 3, "", "fnv1a:a"));
+    }
+
+    #[test]
+    fn claim_invalidate_and_release_are_generation_scoped() {
+        let mut state = AiFullFlightState::default();
+        assert_eq!(state.claim("aiusage_claude"), Some(0));
+        assert_eq!(state.claim("aiusage_claude"), None);
+
+        // Disable: generation bumps, claims clear. A fresh claim captures
+        // the new generation, and the stale worker's release (old
+        // generation) must not drop the new claim.
+        state.invalidate();
+        assert_eq!(state.claim("aiusage_claude"), Some(1));
+        state.release_claim("aiusage_claude", 0);
+        assert_eq!(state.claim("aiusage_claude"), None);
+        state.release_claim("aiusage_claude", 1);
+        assert_eq!(state.claim("aiusage_claude"), Some(1));
     }
 }

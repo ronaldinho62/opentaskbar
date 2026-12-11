@@ -17,6 +17,39 @@ pub(crate) fn shell_button_screen_anchor_in(
         .unwrap_or((0, 0, 0, 0))
 }
 
+/// Main-axis length of a vertical dock in DIPs. Fill/FullWidthBar spans the
+/// full available length (the HWND already does, via `window_rect_for_edge`);
+/// otherwise the custom width or the natural content height wins, clamped.
+pub(crate) fn side_dock_main_dips(
+    fill_active: bool,
+    custom: Option<f32>,
+    natural: f32,
+    max_main: f32,
+) -> f32 {
+    if fill_active {
+        max_main.max(1.0)
+    } else {
+        let min_main = (layout::MIN_CELL_SIZE_DIPS * 2.0).min(max_main);
+        custom.unwrap_or(natural).clamp(min_main, max_main.max(1.0))
+    }
+}
+
+/// Pill height of a vertical dock: the full window height under Fill (the
+/// horizontal analog spans the full width), otherwise custom/natural clamped.
+pub(crate) fn side_pill_height_dips(
+    fill_active: bool,
+    custom: Option<f32>,
+    natural: f32,
+    win_h: f32,
+) -> f32 {
+    if fill_active {
+        win_h.max(1.0)
+    } else {
+        let min_h = (layout::MIN_CELL_SIZE_DIPS * 2.0).min(win_h.max(1.0));
+        custom.unwrap_or(natural).clamp(min_h, win_h.max(1.0))
+    }
+}
+
 /// Foreground is live state, not a property of a cached enumeration.
 fn refresh_foreground_flags(windows: &mut [RunningWindow], foreground: usize) {
     for window in windows {
@@ -210,6 +243,16 @@ impl DockState {
                     || a.rep_hwnd != b.rep_hwnd
                     || a.group_index != b.group_index
                     || a.secondary_icon_source != b.secondary_icon_source
+                    || a.group_members.len() != b.group_members.len()
+                    || a.group_members
+                        .iter()
+                        .zip(&b.group_members)
+                        .take(4)
+                        .any(|(x, y)| {
+                            x.icon_source != y.icon_source
+                                || x.rep_hwnd != y.rep_hwnd
+                                || x.icon_candidates != y.icon_candidates
+                        })
             });
         // Purge cached EVENT_SYSTEM_ALERT counts for any slot that became foreground or closed
         // so stale counts cannot reappear on the next alert.
@@ -310,6 +353,18 @@ impl DockState {
             .iter()
             .map(|key| icon_cache::hover_variant_key(key, true))
             .collect();
+        let member_keys: Vec<String> = self
+            .slots
+            .iter()
+            .flat_map(|slot| slot.group_members.iter().skip(1).take(3))
+            .filter_map(|member| group_member_icon_key(member).map(Cow::into_owned))
+            .collect();
+        let live_tray_keys: Vec<String> = self
+            .settings
+            .user_pinned_background_apps
+            .iter()
+            .map(|pin| tray::live_pin_surface_key(pin))
+            .collect();
         let keep: HashSet<&str> = slot_icon_keys
             .iter()
             .map(String::as_str)
@@ -319,6 +374,8 @@ impl DockState {
                     .filter_map(|slot| slot.secondary_icon_source.as_deref()),
             )
             .chain(hover_keys.iter().map(String::as_str))
+            .chain(member_keys.iter().map(String::as_str))
+            .chain(live_tray_keys.iter().map(String::as_str))
             .chain(
                 self.settings
                     .user_pinned_background_apps
@@ -337,15 +394,7 @@ impl DockState {
     pub(crate) fn sync_window_bounds(&mut self) {
         // Feed the live resting content width (dynamic widget widths, stacks) into
         // the window sizing so the HWND always holds the whole resting strip.
-        // Collapsed chips are counted fully open, so the window holds still
-        // while one of them expands.
-        let closed_room: f32 = self
-            .widget_visuals
-            .iter()
-            .filter(|wv| wv.compact_dips > 0.0)
-            .map(|wv| (self.widget_open_width_for(wv.id) - self.widget_main_size(wv)).max(0.0))
-            .sum();
-        let live = self.rest_content_width_at(Instant::now()) + closed_room;
+        let live = self.rest_content_width_at(Instant::now());
         self.effective.live_rest_content_dips = Some(live);
         self.hover_rest_sm = None;
         let rect = self.window_rect_for_layout();
@@ -399,12 +448,12 @@ impl DockState {
                     max_main,
                 )
             });
-            let min_main = (layout::MIN_CELL_SIZE_DIPS * 2.0).min(max_main);
-            let main = self
-                .settings
-                .dock_custom_width_dips
-                .unwrap_or(natural_main)
-                .clamp(min_main, max_main);
+            let main = side_dock_main_dips(
+                layout::themed_full_width_active(&self.settings),
+                self.settings.dock_custom_width_dips,
+                natural_main,
+                max_main,
+            );
             return (cross, main);
         }
         let mon_w = self.mon_w_dips();
@@ -557,12 +606,12 @@ impl DockState {
             let (win_w, win_h) = self.window_dips_for_layout();
             let pill_w = self.size_profile().shelf.min(win_w);
             let natural_h = self.rest_content_width_at(now);
-            let min_h = (layout::MIN_CELL_SIZE_DIPS * 2.0).min(win_h.max(1.0));
-            let pill_h = self
-                .settings
-                .dock_custom_width_dips
-                .unwrap_or(natural_h)
-                .clamp(min_h, win_h.max(1.0));
+            let pill_h = side_pill_height_dips(
+                layout::themed_full_width_active(&self.settings),
+                self.settings.dock_custom_width_dips,
+                natural_h,
+                win_h,
+            );
             return (
                 (win_w - pill_w) * 0.5,
                 (win_h - pill_h) * 0.5,
@@ -1648,7 +1697,7 @@ impl DockState {
                 bounds.right + slide.max(0),
                 bounds.bottom,
             ),
-            DockEdge::Bottom => (
+            DockEdge::Bottom | DockEdge::Unknown => (
                 bounds.left + px(x),
                 (bounds.top + px(y) + slide).min(bounds.bottom - 1),
                 bounds.left + px(x + w),
@@ -1668,7 +1717,7 @@ impl DockState {
     pub(crate) fn dock_menu_anchor(&self) -> Option<menu::MenuAnchor> {
         use opentaskbar_core::settings::DockEdge;
         let edge = match effective_edge(&self.settings) {
-            DockEdge::Bottom => menu::MenuEdge::Bottom,
+            DockEdge::Bottom | DockEdge::Unknown => menu::MenuEdge::Bottom,
             DockEdge::Left => menu::MenuEdge::Left,
             DockEdge::Right => menu::MenuEdge::Right,
         };
@@ -1682,7 +1731,7 @@ impl DockState {
     pub(crate) fn dock_flyout_edge(&self) -> FlyoutEdge {
         use opentaskbar_core::settings::DockEdge;
         match effective_edge(&self.settings) {
-            DockEdge::Bottom => FlyoutEdge::Bottom,
+            DockEdge::Bottom | DockEdge::Unknown => FlyoutEdge::Bottom,
             DockEdge::Left => FlyoutEdge::Left,
             DockEdge::Right => FlyoutEdge::Right,
         }
@@ -2179,6 +2228,31 @@ impl DockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_fill_spans_the_full_main_axis_like_horizontal_fill() {
+        // Fill: the vertical analog of horizontal full-width.
+        assert_eq!(
+            side_dock_main_dips(true, Some(280.0), 420.0, 1056.0),
+            1056.0
+        );
+        assert_eq!(
+            side_pill_height_dips(true, Some(280.0), 420.0, 1056.0),
+            1056.0
+        );
+        // Non-Fill keeps custom/natural content sizing, clamped both ways.
+        assert_eq!(
+            side_dock_main_dips(false, Some(280.0), 420.0, 1056.0),
+            280.0
+        );
+        assert_eq!(side_dock_main_dips(false, None, 420.0, 1056.0), 420.0);
+        assert_eq!(side_dock_main_dips(false, None, 5000.0, 1056.0), 1056.0);
+        assert_eq!(side_pill_height_dips(false, None, 420.0, 1056.0), 420.0);
+        assert_eq!(
+            side_pill_height_dips(false, Some(5000.0), 420.0, 1056.0),
+            1056.0
+        );
+    }
 
     #[test]
     fn resting_band_starts_just_above_the_pill_of_a_bottom_dock() {

@@ -55,19 +55,54 @@ pub fn default_audio_device_name(capture: bool) -> Option<String> {
     }
 }
 
+/// How long a cached render endpoint may be reused for *reads*. The 1 Hz
+/// poll previously paid enumerator + endpoint activation on every call;
+/// the endpoint object itself reports live volume/mute, so only a default
+/// device *switch* can go stale — bounded by this TTL, and every write
+/// path below invalidates immediately.
+const ENDPOINT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+thread_local! {
+    static CACHED_RENDER_ENDPOINT: std::cell::RefCell<
+        Option<(std::time::Instant, IAudioEndpointVolume)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+fn invalidate_cached_render_endpoint() {
+    CACHED_RENDER_ENDPOINT.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+fn cached_render_endpoint() -> Option<IAudioEndpointVolume> {
+    CACHED_RENDER_ENDPOINT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((at, ep)) = slot.as_ref()
+            && at.elapsed() < ENDPOINT_CACHE_TTL
+        {
+            return Some(ep.clone());
+        }
+        let ep = endpoint_volume_for(eRender)?;
+        *slot = Some((std::time::Instant::now(), ep.clone()));
+        Some(ep)
+    })
+}
+
 pub fn get_audio_state() -> (u32, bool) {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eRender) else {
+    let Some(ep) = cached_render_endpoint() else {
         return (0, false);
     };
     unsafe {
-        let vol = ep
-            .GetMasterVolumeLevelScalar()
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-        ((vol * 100.0).round() as u32, muted)
+        if let Ok(vol) = ep.GetMasterVolumeLevelScalar() {
+            let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            return ((vol.clamp(0.0, 1.0) * 100.0).round() as u32, muted);
+        }
     }
+    // Stale endpoint (device removed/switched): drop the cache so the next
+    // poll re-activates instead of reading a dead interface forever.
+    invalidate_cached_render_endpoint();
+    (0, false)
 }
 
 pub fn get_mic_state() -> Option<(u32, bool)> {
@@ -96,6 +131,7 @@ pub fn adjust_audio_volume(delta_pct: i32) {
             let _ = ep.SetMute(false, std::ptr::null());
         }
     }
+    invalidate_cached_render_endpoint();
 }
 
 /// Sets output volume (`0..=100`). When `unmute_if_increasing` is `false` (e.g. scrolling down
@@ -112,6 +148,7 @@ pub fn set_audio_volume_preserving_mute(pct: u32, unmute_if_increasing: bool) {
             let _ = ep.SetMute(false, std::ptr::null());
         }
     }
+    invalidate_cached_render_endpoint();
 }
 
 pub fn set_audio_volume(pct: u32) {
@@ -127,6 +164,7 @@ pub fn toggle_audio_mute() {
         let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
         let _ = ep.SetMute(!muted, std::ptr::null());
     }
+    invalidate_cached_render_endpoint();
 }
 
 pub fn set_mic_volume(pct: u32) {

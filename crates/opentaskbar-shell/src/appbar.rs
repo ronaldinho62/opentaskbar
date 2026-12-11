@@ -241,6 +241,15 @@ pub fn is_explorer_taskbar_ready() -> bool {
 /// reentrancy suppression. Returns 0 when no real Explorer taskbar exists or
 /// when it failed to answer the 250 ms probe.
 pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
+    send_inner(message, data, reason).unwrap_or(0)
+}
+
+/// [`send`] variant that distinguishes "Explorer never answered" (`None`) from
+/// a delivered call whose legitimate result is 0. `ABM_GETSTATE` can return 3
+/// bits, and probe failure also yields 0 — collapsing the two made a failed
+/// probe look exactly like state 0 ("not auto-hidden") and verified a restore
+/// that never happened.
+fn send_inner(message: u32, data: &mut APPBARDATA, reason: &str) -> Option<usize> {
     let Some(taskbar) = native_tray::try_acquire() else {
         log::event(
             "AppBarSkipped",
@@ -251,7 +260,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("cause", "no-taskbar".to_owned()),
             ],
         );
-        return 0;
+        return None;
     };
 
     if !responds(taskbar) {
@@ -265,7 +274,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("pid", taskbar.pid.to_string()),
             ],
         );
-        return 0;
+        return None;
     }
 
     let sequence = log::next_sequence();
@@ -276,9 +285,11 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
         unsafe { SHAppBarMessage(message, data) }
     };
 
+    // APPBARDATA is packed: copy fields out by value so formatting never
+    // forms a misaligned reference (E0793 on x86). `uEdge.to_string()` would
+    // borrow the packed field; the copied local is what gets formatted.
+    let u_edge = data.uEdge;
     if matches!(message, ABM_QUERYPOS | ABM_SETPOS) {
-        // APPBARDATA is packed: copy the rect fields out by value so the
-        // formatter never forms a misaligned reference (E0793 on x86).
         let (rc_left, rc_top, rc_right, rc_bottom) =
             (data.rc.left, data.rc.top, data.rc.right, data.rc.bottom);
         log::event(
@@ -288,7 +299,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
                 ("hwnd", format!("{:#x}", data.hWnd as usize)),
-                ("edge", data.uEdge.to_string()),
+                ("edge", u_edge.to_string()),
                 ("result", result.to_string()),
                 ("pid", taskbar.pid.to_string()),
                 ("rc", format!("{rc_left},{rc_top},{rc_right},{rc_bottom}")),
@@ -302,18 +313,25 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
                 ("hwnd", format!("{:#x}", data.hWnd as usize)),
-                ("edge", data.uEdge.to_string()),
+                ("edge", u_edge.to_string()),
                 ("result", result.to_string()),
                 ("pid", taskbar.pid.to_string()),
             ],
         );
     }
-    result
+    Some(result)
 }
 
 pub fn get_state(reason: &str) -> u32 {
+    try_get_state(reason).unwrap_or(0)
+}
+
+/// `ABM_GETSTATE` that keeps probe failure distinct from a real state of 0:
+/// `None` means no validated Explorer taskbar answered, so no state was
+/// observed at all.
+pub fn try_get_state(reason: &str) -> Option<u32> {
     let mut data = create_data(0);
-    send(ABM_GETSTATE, &mut data, reason) as u32
+    send_inner(ABM_GETSTATE, &mut data, reason).map(|result| result as u32)
 }
 
 /// True when Explorer reports the requested state (only the two supported bits
@@ -323,12 +341,24 @@ pub const fn state_matches(requested: u32, observed: u32) -> bool {
     (observed & SUPPORTED_STATE_MASK) == (requested & SUPPORTED_STATE_MASK)
 }
 
+/// Verification requires an *observed* state: a failed probe (`None`) never
+/// verifies, not even against requested state 0, where the old
+/// `get_state() == 0` fallback made a hung/absent Explorer vacuous proof that
+/// the restore had already happened.
+#[must_use]
+pub const fn state_verified(requested: u32, observed: Option<u32>) -> bool {
+    match observed {
+        Some(observed) => state_matches(requested, observed),
+        None => false,
+    }
+}
+
 /// Publishes an AppBar state and verifies it with a fresh `ABM_GETSTATE`.
-/// Skips the send when the state already matches, so our own
+/// Skips the send when the observed state already matches, so our own
 /// `ABN_STATECHANGE` cannot start a reconcile feedback loop.
 pub fn set_and_verify_state(state: u32, reason: &str) -> bool {
     let state = state & SUPPORTED_STATE_MASK;
-    if state_matches(state, get_state(&format!("{reason}/GetState"))) {
+    if state_verified(state, try_get_state(&format!("{reason}/GetState"))) {
         return true;
     }
     let Some(taskbar) = native_tray::try_acquire() else {
@@ -336,8 +366,18 @@ pub fn set_and_verify_state(state: u32, reason: &str) -> bool {
     };
     let mut data = create_data(taskbar.hwnd);
     data.lParam = state as isize;
-    send(ABM_SETSTATE, &mut data, reason);
-    let verified = state_matches(state, get_state(&format!("{reason}/Verify")));
+    if send_inner(ABM_SETSTATE, &mut data, reason).is_none() {
+        log::event(
+            "AppBarStateVerified",
+            &[
+                ("reason", reason.to_owned()),
+                ("state", state.to_string()),
+                ("verified", false.to_string()),
+            ],
+        );
+        return false;
+    }
+    let verified = state_verified(state, try_get_state(&format!("{reason}/Verify")));
     log::event(
         "AppBarStateVerified",
         &[

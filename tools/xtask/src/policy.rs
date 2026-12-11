@@ -227,6 +227,7 @@ const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/platform/update.rs",
     "crates/opentaskbar-app/src/platform/uri_protocol.rs",
     "crates/opentaskbar-app/src/ui/settings/model/actions.rs",
+    "crates/opentaskbar-app/src/ui/settings/model/state.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-app/src/ui/settings_search.rs",
     "crates/opentaskbar-platform/src/app_identity.rs",
@@ -310,11 +311,17 @@ const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/platform/update.rs", 2),
     ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
     ("crates/opentaskbar-app/src/ui/settings/model/actions.rs", 1),
+    // URI registration sync on save: the HKCU Url *mechanism* is unpackaged-only,
+    // while the preference itself applies in both channels (packaged installs
+    // are gated by the manifest protocol). Reviewed with the Save/Cancel model.
+    ("crates/opentaskbar-app/src/ui/settings/model/state.rs", 1),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
-        3,
+        2,
     ),
-    ("crates/opentaskbar-app/src/ui/settings_search.rs", 1),
+    // Second site: the URI-registration search row is catalogued only on the
+    // channel that renders it (unpackaged), matching the preferences toggle.
+    ("crates/opentaskbar-app/src/ui/settings_search.rs", 2),
     ("crates/opentaskbar-platform/src/app_identity.rs", 6),
     (
         "crates/opentaskbar-platform/src/notification_listener.rs",

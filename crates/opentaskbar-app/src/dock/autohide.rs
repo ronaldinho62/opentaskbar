@@ -992,7 +992,8 @@ impl DockState {
         let edge = effective_edge(&self.settings);
         let headroom_px = (layout::HEADROOM_DIPS * self.dpi).round() as i32;
         let (dl, dt, dr, db) = match edge {
-            opentaskbar_core::settings::DockEdge::Bottom => (
+            opentaskbar_core::settings::DockEdge::Bottom
+            | opentaskbar_core::settings::DockEdge::Unknown => (
                 rect.0,
                 rect.1 + headroom_px,
                 rect.0 + rect.2,
@@ -1986,7 +1987,7 @@ mod tests {
                             true
                         } else {
                             match mode {
-                                AutoHideMode::Disabled => false,
+                                AutoHideMode::Disabled | AutoHideMode::Unknown => false,
                                 AutoHideMode::Smart => overlap && !start_on_own,
                                 AutoHideMode::Always => !start_on_own,
                             }

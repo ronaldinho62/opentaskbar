@@ -72,6 +72,87 @@ pub struct IslandStatsDetail {
     pub process_status_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandDevIcon {
+    GitHub,
+    PullRequest,
+    Issue,
+    Star,
+    GitBranch,
+    Linear,
+    Supabase,
+    Resend,
+    LeetCode,
+    Plausible,
+    DataFast,
+    Dub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandDevBadgeTone {
+    Open,
+    Merged,
+    Closed,
+    Neutral,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandDevListItem {
+    pub is_pr: bool,
+    pub title: String,
+    pub number: String,
+    pub badge: String,
+    pub tone: IslandDevBadgeTone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandDevStatCell {
+    pub value: String,
+    pub label: String,
+    pub accent_positive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IslandDevBody {
+    /// GitHub PR & Issues list (`dev_github_notifications`).
+    GitHubList {
+        items: Vec<IslandDevListItem>,
+        empty_message: Option<String>,
+    },
+    /// GitHub Contributions heatmap (`dev_github_activity`): 7 rows x N cols, 2px gap, 2px radius.
+    Heatmap {
+        cells: Vec<u8>,
+        less_label: String,
+        more_label: String,
+    },
+    /// GitHub Stars (`dev_github_overview`): star count + delta on top, area/line chart below.
+    StarsChart {
+        total_stars: String,
+        delta_text: Option<String>,
+        delta_positive: bool,
+        points: Vec<f32>,
+    },
+    /// Clean minimal stat grid (Linear, Supabase, Resend, LeetCode, GitStatus, GitHubActivity, Analytics).
+    StatGrid {
+        columns: u8,
+        boxed: bool,
+        cells: Vec<IslandDevStatCell>,
+        /// Optional quota/progress bar below the stat grid (e.g. Resend).
+        progress: Option<(f32, String)>,
+        /// Optional line sparkline below the stat grid (e.g. Plausible / DataFast / Dub).
+        sparkline: Option<Vec<f32>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IslandDevDetail {
+    pub icon: IslandDevIcon,
+    pub title: String,
+    pub meta: String,
+    pub meta_positive: bool,
+    pub body: IslandDevBody,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IslandDetailSpec {
     pub widget_id: String,
@@ -82,6 +163,11 @@ pub struct IslandDetailSpec {
     pub actions: Vec<IslandDetailAction>,
     pub has_full_flyout: bool,
     pub stats: Option<IslandStatsDetail>,
+    /// Twitch / Kick / YouTube live card content (preview, channel, timeline, link).
+    pub live: Option<IslandLiveDetail>,
+    /// Dedicated card of the productivity widgets (World Clock, notes, clips, Keep Awake).
+    pub productivity: Option<super::island_productivity::ProductivityDetail>,
+    pub dev: Option<IslandDevDetail>,
 }
 
 pub struct AudioDetailCache {
@@ -122,6 +208,12 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
 /// Cached top-process row: display name, real executable icon, working-set bytes.
 pub type TopProcessRow = (String, Option<crate::ui::flyout::FlyoutIcon>, u64);
 
+/// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
+pub type TopCpuRow = (String, Option<crate::ui::flyout::FlyoutIcon>, f32);
+
+/// Cumulative per-name CPU times of the previous process sweep and when it ran.
+pub type CpuTimeBaseline = (Instant, HashMap<String, u64>);
+
 /// Cached `(telemetry_revision, rendered_rows)` snapshot for Dynamic Island Bluetooth HUDs.
 pub type BtSummaryPairsCache = (u64, Vec<(String, u8)>);
 
@@ -140,6 +232,11 @@ pub struct WidgetRuntime {
     /// Coalesces background top-process sampling: the live flyout may not spawn a new thread
     /// on every 1 Hz refresh tick.
     pub(crate) stats_top_in_flight: Arc<AtomicBool>,
+    /// Busiest processes by CPU share between the last two sweeps (island Stats card).
+    pub(crate) stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
+    pub(crate) stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
+    /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.
+    pub(crate) stats_island_seen: Option<Instant>,
     /// GPU utilization percent (`SystemStatsWidget` GPU meter).
     pub(crate) gpu_pct: u32,
     /// GPU die temperature in °C (reference GPU temperature meter).
@@ -179,6 +276,11 @@ pub struct WidgetRuntime {
     /// strictly while the Privacy Guard widget is enabled).
     pub(crate) privacy: telemetry::PrivacySnapshot,
     pub(crate) privacy_last_poll: Option<Instant>,
+    /// In-flight async privacy poll: the ConsentStore walk runs on a
+    /// worker thread (never the UI thread); the tick folds the result in
+    /// when it lands. `privacy_in_flight` is the single-flight claim.
+    pub(crate) privacy_rx: Option<std::sync::mpsc::Receiver<telemetry::PrivacySnapshot>>,
+    pub(crate) privacy_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Rolling 10-sample throughput history (bytes/sec) for the NetSpeed sparkline chip.
     pub(crate) net_down_history: VecDeque<u64>,
     pub(crate) net_up_history: VecDeque<u64>,
@@ -223,6 +325,8 @@ pub struct WidgetRuntime {
     pub(crate) weather_retry_at: Option<Instant>,
     pub(crate) currency: Arc<Mutex<telemetry::CurrencyCache>>,
     pub(crate) crypto: Arc<Mutex<telemetry::CryptoCache>>,
+    pub(crate) converter_amount: f64,
+    pub(crate) converter_base: usize,
     pub(crate) stock_market: Arc<Mutex<telemetry::StockMarketCache>>,
     pub(crate) git_status: Arc<Mutex<telemetry::GitStatusCache>>,
     pub(crate) github_activity: Arc<Mutex<telemetry::GitHubActivityCache>>,
@@ -280,7 +384,7 @@ pub struct WidgetRuntime {
     /// Full `ai_fetch_full` payloads keyed by provider id. Never rendered as `default()`: the
     /// flyout reads the last successfully fetched spend / breakdown / reset / plan / limit data.
     pub(crate) ai_full: Arc<Mutex<HashMap<String, (Instant, telemetry::AiFullDetail)>>>,
-    pub(crate) ai_full_in_flight: Arc<Mutex<HashSet<String>>>,
+    pub(crate) ai_full_in_flight: Arc<Mutex<AiFullFlightState>>,
     /// Earliest automatic retry after a failed full-detail fetch, keyed by provider id.
     pub(crate) ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
     /// Full flyout detail of the Claude accounts not shown right now, by config folder.
@@ -384,6 +488,50 @@ pub struct WidgetRuntime {
     pub(crate) release_fingerprint: Option<u64>,
 }
 
+/// Single-flight state for full AI detail fetches: the in-flight set and
+/// the generation counter live under one mutex so claiming a slot and
+/// capturing its generation are atomic. Disabling the AI widget bumps the
+/// generation (`invalidate`), and a worker started before that can neither
+/// write its (now other-account) result back nor release a newer claim —
+/// the resurrection the bare `HashSet` allowed.
+#[derive(Default)]
+pub(crate) struct AiFullFlightState {
+    pub(crate) generation: u64,
+    pub(crate) in_flight: HashSet<String>,
+}
+
+impl AiFullFlightState {
+    /// Claims the slot for `id`, returning the generation the worker must
+    /// commit against, or `None` when a fetch is already running.
+    pub(crate) fn claim(&mut self, id: &str) -> Option<u64> {
+        if !self.in_flight.insert(id.to_owned()) {
+            return None;
+        }
+        Some(self.generation)
+    }
+
+    /// Bumps the generation and drops every claim (widget disabled). Claims
+    /// are re-created by the next `claim`; stale workers fail the generation
+    /// check and cannot release the new claim because their captured
+    /// generation no longer matches.
+    pub(crate) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight.clear();
+        self.in_flight.shrink_to_fit();
+    }
+
+    /// Releases `id`'s claim only when it still belongs to `generation`.
+    pub(crate) fn release_claim(&mut self, id: &str, generation: u64) {
+        if self.generation == generation {
+            self.in_flight.remove(id);
+        }
+    }
+
+    pub(crate) fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+}
+
 impl Default for WidgetRuntime {
     fn default() -> Self {
         Self::with_settings(&DockSettings::default())
@@ -403,6 +551,9 @@ impl WidgetRuntime {
             last_stats_top: None,
             stats_live_update: Arc::new(Mutex::new(None)),
             stats_top_in_flight: Arc::new(AtomicBool::new(false)),
+            stats_top_cpu: Arc::new(Mutex::new(Vec::new())),
+            stats_cpu_baseline: Arc::new(Mutex::new(None)),
+            stats_island_seen: None,
             gpu_pct: 0,
             gpu_temp_c: None,
             cpu_temp_c: None,
@@ -427,6 +578,8 @@ impl WidgetRuntime {
             privacy_width: 132.0,
             privacy: telemetry::PrivacySnapshot::default(),
             privacy_last_poll: None,
+            privacy_rx: None,
+            privacy_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
             flyout_samples_widget: None,
@@ -458,6 +611,8 @@ impl WidgetRuntime {
             weather_retry_at: None,
             currency: Arc::new(Mutex::new(telemetry::CurrencyCache::default())),
             crypto: Arc::new(Mutex::new(telemetry::CryptoCache::default())),
+            converter_amount: 100.0,
+            converter_base: 0,
             stock_market: Arc::new(Mutex::new(telemetry::StockMarketCache::default())),
             git_status: Arc::new(Mutex::new(telemetry::GitStatusCache::default())),
             github_activity: Arc::new(Mutex::new(telemetry::GitHubActivityCache::default())),
@@ -489,7 +644,7 @@ impl WidgetRuntime {
             ai_usage: Arc::new(Mutex::new(telemetry::AiUsageCache::default())),
             social: Arc::new(Mutex::new(telemetry::SocialCache::default())),
             ai_full: Arc::new(Mutex::new(HashMap::new())),
-            ai_full_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            ai_full_in_flight: Arc::new(Mutex::new(AiFullFlightState::default())),
             ai_full_retry_at: Arc::new(Mutex::new(HashMap::new())),
             claude_full_stash: HashMap::new(),
             claude_credentials_watch: (None, None),

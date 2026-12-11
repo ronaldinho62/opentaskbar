@@ -179,6 +179,13 @@ pub enum TypeRole {
     ChipPrimary,
     ChipSecondary,
     ChipNumeric,
+    /// Settings section header above a card (`section_card` title). Smaller than
+    /// [`Self::SectionTitle`], which stays reserved for larger section headings.
+    SectionHeader,
+    /// Title text of a single settings row.
+    RowTitle,
+    /// Compact status text (banners, footers, badges).
+    StatusText,
 }
 
 /// Logical DIP typography metrics for a semantic [`TypeRole`] before user font scaling.
@@ -246,6 +253,19 @@ impl TypeRole {
                 size_dip: 14.0,
                 line_dip: 18.0,
                 weight: 600,
+            },
+            // Section header and row title share the metrics the Settings
+            // components were authored with (13 px semibold); the roles exist
+            // so the two surfaces can diverge independently later.
+            Self::SectionHeader | Self::RowTitle => TypeSpec {
+                size_dip: 13.0,
+                line_dip: 18.0,
+                weight: 600,
+            },
+            Self::StatusText => TypeSpec {
+                size_dip: 12.0,
+                line_dip: 16.0,
+                weight: 500,
             },
         }
     }
@@ -424,7 +444,7 @@ pub struct Gradient {
 }
 
 impl Gradient {
-    /// Two-stop vertical gradient, the reference default for `WidgetAccentFill` / materials.
+    /// Two-stop vertical gradient, the reference default for materials.
     pub fn vertical(start: Rgba, end: Rgba) -> Self {
         Self {
             stops: vec![
@@ -486,7 +506,7 @@ pub fn theme_to_picker_angle(angle_deg: f64) -> f64 {
     (angle_deg - 90.0).rem_euclid(360.0)
 }
 
-/// `RadialGradientBrush` (used by `IconHoverGlow` / `WidgetIsland`) data.
+/// `RadialGradientBrush` (used by `WidgetIsland`) data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RadialGradient {
     pub stops: Vec<GradientStop>,
@@ -644,8 +664,7 @@ impl TokenKind {
             TokenKind::CornerRadius
         } else if lower.contains("thickness") || lower.contains("padding") {
             TokenKind::Thickness
-        } else if lower.contains("opacity")
-            || lower.contains("blur")
+        } else if lower.contains("blur")
             || lower.contains("scale")
             || lower.contains("width")
             || lower.contains("height")
@@ -654,12 +673,7 @@ impl TokenKind {
             || lower.contains("spacing")
         {
             TokenKind::Double
-        } else if lower == "textprimary"
-            || lower == "textsecondary"
-            || lower == "textmuted"
-            || lower == "surfacehovercolor"
-            || lower.ends_with("color")
-        {
+        } else if lower == "textprimary" || lower == "textsecondary" || lower.ends_with("color") {
             TokenKind::Color
         } else {
             TokenKind::Brush
@@ -675,11 +689,10 @@ pub struct EditorToken {
     pub kind: TokenKind,
 }
 
-/// Type registry: the 51 editor keys plus the advanced/pack keys reference ships in its
-/// palettes and `pack.json` manifests. This is what replaces the reference UI's
-/// `Application.Current.Resources[key]` type lookup on the Rust side.
+/// Type registry: editor/pack keys with a live consumer. This replaces the reference
+/// UI's `Application.Current.Resources[key]` type lookup on the Rust side.
 pub static EDITOR_TOKENS: &[EditorToken] = &[
-    // ThemePropertyEditor sections (51 keys).
+    // ThemePropertyEditor sections.
     EditorToken {
         key: "TextPrimary",
         kind: TokenKind::Brush,
@@ -741,22 +754,6 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::CornerRadius,
     },
     EditorToken {
-        key: "DockWidgetPadding",
-        kind: TokenKind::Thickness,
-    },
-    EditorToken {
-        key: "DockShadowBlur",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "DockShadowOpacity",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "DockShadowColor",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
         key: "WidgetCard",
         kind: TokenKind::Brush,
     },
@@ -770,10 +767,6 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
     },
     EditorToken {
         key: "WidgetCardStroke",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetTrack",
         kind: TokenKind::Brush,
     },
     EditorToken {
@@ -801,24 +794,12 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::Brush,
     },
     EditorToken {
-        key: "MenuLabelWidth",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
         key: "PopupRadius",
-        kind: TokenKind::CornerRadius,
-    },
-    EditorToken {
-        key: "PopupInnerRadius",
         kind: TokenKind::CornerRadius,
     },
     EditorToken {
         key: "SettingsBackground",
         kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "SettingsBackgroundOpacity",
-        kind: TokenKind::Double,
     },
     EditorToken {
         key: "SettingsControl",
@@ -833,27 +814,7 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::Brush,
     },
     EditorToken {
-        key: "IconForeground",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
         key: "WindowsLogoBrush",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "IconHoverGlow",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "StartTileBackground",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "StartTileStroke",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "StartTileHover",
         kind: TokenKind::Brush,
     },
     EditorToken {
@@ -861,62 +822,10 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::Brush,
     },
     EditorToken {
-        key: "WidgetFocusAccent",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "InterfaceFont",
-        kind: TokenKind::FontFamily,
-    },
-    EditorToken {
-        key: "TextSizeBody",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "TextSizeCaption",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
         key: "ControlRadius",
         kind: TokenKind::CornerRadius,
     },
-    EditorToken {
-        key: "SettingsPageInset",
-        kind: TokenKind::Thickness,
-    },
     // Advanced editor tokens and keys shipped by the bundled theme packs.
-    EditorToken {
-        key: "AccentTrack",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "CaptionCloseForeground",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DangerText",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DockInnerBevelMaterial",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DockScrollScrimStart",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DockScrollScrimEnd",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DockScrollScrimTop",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "DockScrollScrimBottom",
-        kind: TokenKind::Brush,
-    },
     EditorToken {
         key: "DockSheenRadius",
         kind: TokenKind::CornerRadius,
@@ -938,83 +847,11 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::Brush,
     },
     EditorToken {
-        key: "NotificationBrush",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "SettingsTrack",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "ShellButtonHover",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "ShellButtonPressed",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "StartTileBorder",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "StartTilePressed",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
         key: "SurfaceDanger",
         kind: TokenKind::Brush,
     },
     EditorToken {
-        key: "SurfaceKeyboardFocus",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "SurfaceHoverColor",
-        kind: TokenKind::Color,
-    },
-    EditorToken {
-        key: "SurfaceSelectedStrong",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "TextMuted",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "TextSizeWidgetLabel",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "TextSizeWidgetValue",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "WidgetAccentFill",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetAccentText",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetActionFont",
-        kind: TokenKind::FontFamily,
-    },
-    EditorToken {
         key: "WidgetBlue",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetDangerForeground",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetDangerHover",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetDangerStroke",
         kind: TokenKind::Brush,
     },
     EditorToken {
@@ -1022,31 +859,11 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         kind: TokenKind::CornerRadius,
     },
     EditorToken {
-        key: "WidgetGlassCard",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetGlassCardHover",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetGlassCardStroke",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetGreen",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
         key: "WidgetIsland",
         kind: TokenKind::Brush,
     },
     EditorToken {
         key: "WidgetIslandStroke",
-        kind: TokenKind::Brush,
-    },
-    EditorToken {
-        key: "WidgetOnStroke",
         kind: TokenKind::Brush,
     },
     EditorToken {
@@ -1069,35 +886,6 @@ pub static EDITOR_TOKENS: &[EditorToken] = &[
         key: "WidgetSelectedStroke",
         kind: TokenKind::Brush,
     },
-    EditorToken {
-        key: "MenuRowPadding",
-        kind: TokenKind::Thickness,
-    },
-    EditorToken {
-        key: "MenuDividerInset",
-        kind: TokenKind::Thickness,
-    },
-    // Per-surface opacity keys persisted by the settings UI.
-    EditorToken {
-        key: "SurfaceOpacity",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "DockOpacity",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "MenuOpacity",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "WidgetOpacity",
-        kind: TokenKind::Double,
-    },
-    EditorToken {
-        key: "SettingsOpacity",
-        kind: TokenKind::Double,
-    },
 ];
 
 /// Exact (case-insensitive) type lookup for an editable theme token.
@@ -1108,7 +896,7 @@ pub fn editor_token_kind(key: &str) -> Option<TokenKind> {
         .map(|token| token.kind)
 }
 
-/// Number of registered editor tokens (51 reference editor keys + advanced/pack keys).
+/// Number of registered editor tokens.
 pub const fn editor_token_count() -> usize {
     EDITOR_TOKENS.len()
 }

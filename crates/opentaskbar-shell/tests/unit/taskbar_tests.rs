@@ -172,7 +172,7 @@ fn appbar_height_update_heals_stale_reservations() {
 fn end_replacement_order_tears_down_session_before_restore() {
     let src = include_str!("../../src/taskbar.rs");
     let finish_start = src
-        .find("fn finish_replacement(wait_for_workers: bool)")
+        .find("fn finish_replacement(wait_for_workers: bool, final_shutdown: bool)")
         .expect("shared replacement finalizer");
     let finish_end = src[finish_start..]
         .find("pub fn end_replacement()")
@@ -197,8 +197,66 @@ fn end_replacement_order_tears_down_session_before_restore() {
     assert!(abort < guard);
     assert!(guard < restore);
     assert!(restore < clean);
-    assert!(src.contains("pub fn end_replacement() {\n    finish_replacement(true);"));
-    assert!(src.contains("pub(crate) fn abort_replacement() {\n    finish_replacement(false);"));
+    assert!(src.contains("pub fn end_replacement() {\n    finish_replacement(true, true);"));
+    assert!(
+        src.contains("pub(crate) fn abort_replacement() {\n    finish_replacement(false, false);")
+    );
+}
+
+#[test]
+fn intermediate_teardown_keeps_shell_hooks_for_next_begin() {
+    // Regression: an intermediate end (height-0 transition or a failed
+    // begin/apply rollback) uninstalled the WinEvent watcher and
+    // `begin_replacement` never reinstalled it, so Explorer-restart
+    // reconcile was lost for the rest of the process lifetime. Only the
+    // real-shutdown path may uninstall the hooks.
+    let src = include_str!("../../src/taskbar.rs");
+    assert!(
+        src.contains("fn teardown_replacement() {\n    finish_replacement(true, false);"),
+        "intermediate teardown must not be the final-shutdown path"
+    );
+    let finish_start = src
+        .find("fn finish_replacement(wait_for_workers: bool, final_shutdown: bool)")
+        .expect("shared replacement finalizer");
+    let finish_end = src[finish_start..]
+        .find("pub fn end_replacement()")
+        .map_or(src.len(), |offset| finish_start + offset);
+    let body = &src[finish_start..finish_end];
+    let shutdown = body
+        .find("session::shutdown_shell_hooks()")
+        .expect("hook shutdown call");
+    let guard = body
+        .find("END_REPLACEMENT_DONE.swap(true")
+        .expect("idempotent guard");
+    assert!(
+        body.contains("if final_shutdown {"),
+        "hook uninstall must stay behind the real-shutdown flag"
+    );
+    assert!(
+        body.find("session::end_replacement_session()")
+            .expect("session teardown")
+            < shutdown
+    );
+    assert!(shutdown < guard);
+    // Intermediate internal callers route through teardown, not the
+    // final-shutdown entry point.
+    let begin_start = src
+        .find("pub fn begin_replacement(")
+        .expect("begin_replacement");
+    let begin_end = src[begin_start..]
+        .find("fn restore_from_journal")
+        .map_or(src.len(), |offset| begin_start + offset);
+    let begin_body = &src[begin_start..begin_end];
+    assert!(begin_body.contains("teardown_replacement();"));
+    assert!(
+        begin_body.contains("if !session::ensure_shell_hooks_installed()"),
+        "a failed hook install must be observed and logged by begin_replacement, not discarded"
+    );
+    assert!(
+        !begin_body.contains("let _ = session::ensure_shell_hooks_installed()"),
+        "the ensure result must not be silently dropped"
+    );
+    assert!(!begin_body.contains("\n        end_replacement();"));
 }
 
 #[test]

@@ -1194,6 +1194,10 @@ struct ProviderCacheEntry {
     rate_limit_until: Option<Instant>,
     in_flight: bool,
     config_fingerprint: String,
+    /// Bumped on every invalidation/fingerprint change. A worker captures the
+    /// generation at spawn and only writes its result if it still matches, so
+    /// a rotated secret's slow fetch can never land under the new credential.
+    generation: u64,
 }
 
 static FINANCE_CACHE: LazyLock<Mutex<HashMap<FinanceWidget, ProviderCacheEntry>>> =
@@ -1237,14 +1241,30 @@ fn provider_fingerprint(provider: FinanceWidget, settings: &DockSettings) -> Str
 
 /// Clears cached data for one provider (or all providers when `TotalRevenue` is passed).
 /// Call after saving/clearing a DPAPI secret or changing `shopify_store_domain`.
+///
+/// The entry is kept (not removed) with a bumped generation: an in-flight
+/// worker still finds/touches `in_flight`, and its completion is dropped by the
+/// generation check instead of resurrecting the entry with stale results and a
+/// fresh 10-minute lock. `in_flight` itself is left alone — the running worker
+/// owns clearing it, so invalidation can never spawn a second concurrent fetch.
 pub fn invalidate_finance_cache(widget: FinanceWidget) {
-    if let Ok(mut map) = FINANCE_CACHE.lock() {
-        if widget == FinanceWidget::TotalRevenue {
-            map.clear();
-        } else {
-            map.remove(&widget);
+    let mut map = FINANCE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reset = |entry: &mut ProviderCacheEntry| {
+        entry.generation = entry.generation.wrapping_add(1);
+        entry.snapshot = FinanceProviderSnapshot::default();
+        entry.next_poll_at = None;
+        entry.rate_limit_until = None;
+    };
+    if widget == FinanceWidget::TotalRevenue {
+        for entry in map.values_mut() {
+            reset(entry);
         }
+    } else if let Some(entry) = map.get_mut(&widget) {
+        reset(entry);
     }
+    drop(map);
 }
 
 /// Reads the current cached snapshot for one provider without triggering network I/O.
@@ -1312,14 +1332,20 @@ fn poll_single_finance_provider(provider: FinanceWidget, settings: &DockSettings
     };
     let fingerprint = provider_fingerprint(provider, settings);
     let now = Instant::now();
-    {
-        let Ok(mut map) = FINANCE_CACHE.lock() else {
-            return;
-        };
+    let generation = {
+        let mut map = FINANCE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = map.entry(provider).or_default();
         if entry.config_fingerprint != fingerprint {
+            // Preserve in_flight: resetting it here let a second worker spawn
+            // while the first was still running; both completions then raced.
+            let in_flight = entry.in_flight;
+            let generation = entry.generation.wrapping_add(1);
             *entry = ProviderCacheEntry {
                 config_fingerprint: fingerprint.clone(),
+                generation,
+                in_flight,
                 ..Default::default()
             };
         }
@@ -1335,7 +1361,10 @@ fn poll_single_finance_provider(provider: FinanceWidget, settings: &DockSettings
         }
         entry.in_flight = true;
         entry.snapshot.loading = true;
-    }
+        let generation = entry.generation;
+        drop(map);
+        generation
+    };
 
     notify_finance_update(provider);
     let shopify_domain = settings.shopify_store_domain.clone();
@@ -1349,10 +1378,23 @@ fn poll_single_finance_provider(provider: FinanceWidget, settings: &DockSettings
                 _ => Err((FinanceError::Unauthorized, FINANCE_CACHE_TTL)),
             };
             let finished = Instant::now();
-            if let Ok(mut map) = FINANCE_CACHE.lock() {
-                let entry = map.entry(provider).or_default();
+            {
+                let mut map = FINANCE_CACHE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(entry) = map.get_mut(&provider) else {
+                    notify_finance_update(provider);
+                    return;
+                };
                 entry.in_flight = false;
                 entry.snapshot.loading = false;
+                // Stale generation (secret rotated / invalidated mid-flight):
+                // drop the result instead of writing another credential's
+                // data under the new one — and don't arm the 10-min TTL.
+                if entry.generation != generation {
+                    notify_finance_update(provider);
+                    return;
+                }
                 match result {
                     Ok(metrics) => {
                         entry.snapshot.metrics = Some(metrics);
@@ -1373,17 +1415,21 @@ fn poll_single_finance_provider(provider: FinanceWidget, settings: &DockSettings
                             (err == FinanceError::RateLimited).then_some(finished + backoff);
                     }
                 }
+                drop(map);
             }
             notify_finance_update(provider);
         })
         .is_ok();
 
-    if !spawned
-        && let Ok(mut map) = FINANCE_CACHE.lock()
-        && let Some(entry) = map.get_mut(&provider)
-    {
-        entry.in_flight = false;
-        entry.snapshot.loading = false;
+    if !spawned {
+        let mut map = FINANCE_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = map.get_mut(&provider) {
+            entry.in_flight = false;
+            entry.snapshot.loading = false;
+        }
+        drop(map);
     }
     if !spawned {
         notify_finance_update(provider);

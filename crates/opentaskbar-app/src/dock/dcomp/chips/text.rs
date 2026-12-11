@@ -24,7 +24,7 @@ fn frosted_pill_colors(is_dark: bool, interaction: WidgetInteraction) -> (ChipCo
 #[cfg(test)]
 #[test]
 fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
-    use opentaskbar_core::settings::{DockSettings, DockShellStyle};
+    use opentaskbar_core::settings::{DockSettings, DockShellStyle, GlassRimStyle};
 
     let mut settings = DockSettings::default();
     let chip = WidgetChipSpec::Audio {
@@ -32,9 +32,8 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
         muted: true,
     };
     let mut key = String::new();
-    let mut key_for = |preset_id| {
-        let preset = design::shell_style::find_shell_preset(preset_id).unwrap();
-        design::shell_style::apply_shell_preset(&mut settings, preset);
+    let mut key_for = |shell_style| {
+        settings.dock_shell_style = shell_style;
         let chrome = ChipChrome::for_dock(&settings);
         chip.write_dock_surface_key(
             &mut key,
@@ -46,14 +45,17 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
         );
         (chrome, key.clone())
     };
-    let (bare, bare_key) = key_for("bubbles");
-    let (glass, glass_key) = key_for("liquid_glass_2");
+    let (bare, bare_key) = key_for(DockShellStyle::Bare);
+    let (glass, glass_key) = key_for(DockShellStyle::SplitIslands);
     assert_eq!(bare, ChipChrome::FrostedPill);
     assert_eq!(glass, ChipChrome::Glass);
     assert_ne!(bare_key, glass_key);
-    assert_eq!(key_for("bubbles").1, bare_key);
+    assert_eq!(key_for(DockShellStyle::Bare).1, bare_key);
     for shell in [DockShellStyle::FloatingPill, DockShellStyle::FullWidthBar] {
         settings.dock_shell_style = shell;
+        settings.glass_rim_style = GlassRimStyle::Sheen;
+        assert_eq!(ChipChrome::for_dock(&settings), ChipChrome::Card);
+        settings.glass_rim_style = GlassRimStyle::GradientRim;
         assert_eq!(ChipChrome::for_dock(&settings), ChipChrome::Glass);
     }
     assert_eq!(FROSTED_PILL_RIM_DIPS, 1.0);

@@ -2,15 +2,8 @@
   "name": "Dracula Widgets",
   "tokens": {
     "WidgetAccent": "#FFBD93F9",
-    "WidgetAccentFill": { "stops": ["#FFBD93F9", "#FFFF79C6"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FFBD93F9",
     "IndicatorForegroundBrush": { "stops": ["#FFBD93F9", "#FF8BE9FD"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FFBD93F9", "#FFFF79C6"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3ABD93F9",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#26BD93F9",
-    "StartTilePressed": "#3ABD93F9",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 18,
     "DockInnerRadius": 17,
     "DockSheenRadius": "17,17,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFF8F8F2",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2ABD93F9",
     "WidgetCardPressed": "#42BD93F9",
     "WidgetCardStroke": "#26BD93F9",
-    "WidgetTrack": "#32BD93F9",
     "WidgetIsland": "#12BD93F9",
     "WidgetIslandStroke": "#1EBD93F9",
     "DockWidgetSurface": "#6621222C",

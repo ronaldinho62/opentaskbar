@@ -111,6 +111,28 @@ pub fn run() -> i32 {
         return 1;
     }
     let stop = Handle(stop);
+    if !dock_running() && !super::setup::owner_present() {
+        // Logon-triggered start with no dock owner (e.g. the dock was
+        // uninstalled while the helper was not running). Watch briefly for
+        // the dock or an update transient to reappear; if it never does,
+        // self-cleanup without ever starting the ETW trace.
+        let mut absent_polls = 0u32;
+        loop {
+            // SAFETY: `stop` is a live event handle.
+            if unsafe { WaitForSingleObject(stop.0, OWNER_POLL_MS) } != WAIT_TIMEOUT {
+                return 0;
+            }
+            if dock_running() || super::setup::owner_present() {
+                break;
+            }
+            absent_polls += 1;
+            if absent_polls >= OWNER_ABSENT_POLLS {
+                log::info("Network monitor: no owner at startup; running self-cleanup.");
+                super::setup::cleanup_if_unowned();
+                return 0;
+            }
+        }
+    }
     let Some(mut writer) = SnapshotWriter::create() else {
         log::warn("Network monitor: the shared section could not be created.");
         return 1;

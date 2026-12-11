@@ -761,6 +761,99 @@ impl WidgetRuntime {
         }
     }
 
+    pub(crate) fn social_follower_flyout(
+        &self,
+        platform: telemetry::SocialFollowerPlatform,
+        settings: &DockSettings,
+    ) -> FlyoutSpec {
+        let raw_handle = match platform {
+            telemetry::SocialFollowerPlatform::Twitch => settings.social_twitch_handle.as_str(),
+            telemetry::SocialFollowerPlatform::Kick => settings.social_kick_handle.as_str(),
+            telemetry::SocialFollowerPlatform::Instagram => {
+                settings.social_instagram_handle.as_str()
+            }
+            telemetry::SocialFollowerPlatform::X => settings.social_x_handle.as_str(),
+            telemetry::SocialFollowerPlatform::YouTube => settings.youtube_channel_id.as_str(),
+        };
+        let handle = telemetry::format_social_handle(raw_handle);
+        let configured = !handle.is_empty();
+        let snap = self
+            .social
+            .lock()
+            .ok()
+            .map(|g| match platform {
+                telemetry::SocialFollowerPlatform::Twitch => g.twitch.clone(),
+                telemetry::SocialFollowerPlatform::Kick => g.kick.clone(),
+                telemetry::SocialFollowerPlatform::Instagram => g.instagram.clone(),
+                telemetry::SocialFollowerPlatform::X => g.x.clone(),
+                telemetry::SocialFollowerPlatform::YouTube => {
+                    telemetry::SocialWidgetSnapshot::default()
+                }
+            })
+            .unwrap_or_default();
+        let lang = loc::language();
+        let mut blocks = Vec::new();
+        if let Some(stats) = snap.data {
+            let primary_compact =
+                telemetry::format_social_compact_count_for_locale(stats.followers, lang);
+            let primary_full = telemetry::format_grouped_count_for_locale(stats.followers, lang);
+            blocks.push(FlyoutBlock::Hero {
+                value: primary_compact,
+                caption: Some(loc::t(platform.primary_label_key())),
+                right_meta: Some(loc::t(platform.title_key())),
+                centered: false,
+                large: true,
+            });
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t(platform.primary_label_key()),
+                value: primary_full,
+            });
+            if platform.has_following() {
+                let following_text = stats.following.map_or_else(
+                    || "—".to_owned(),
+                    |c| telemetry::format_grouped_count_for_locale(c, lang),
+                );
+                blocks.push(FlyoutBlock::StatRow {
+                    label: loc::t("SocialFollowingShort"),
+                    value: following_text,
+                });
+            }
+        } else {
+            let status_key = if !configured {
+                "SocialSetupHint"
+            } else if snap.loading {
+                "AiUsageStatusLoading"
+            } else {
+                snap.error.map_or(
+                    "SocialStatusUnavailable",
+                    telemetry::SocialError::status_key,
+                )
+            };
+            blocks.push(FlyoutBlock::Note(loc::t(status_key)));
+        }
+        let buttons = if configured {
+            vec![
+                crate::ui::flyout::FlyoutButton::new(1, loc::t("AiUsageRefresh"), true),
+                crate::ui::flyout::FlyoutButton::new(2, loc::t("Settings"), false),
+            ]
+        } else {
+            vec![crate::ui::flyout::FlyoutButton::new(
+                2,
+                loc::t("Settings"),
+                true,
+            )]
+        };
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(buttons));
+        FlyoutSpec {
+            atmosphere: None,
+            title: platform.platform_name().to_owned(),
+            subtitle: configured.then_some(handle),
+            width_dips: 312.0,
+            blocks,
+        }
+    }
+
     /// Trading-desk Markets flyout: reactive `SurfaceAtmosphere::Market(trend)`, HeroHeader,
     /// 5-ticker live switcher, trend-accented sparkline Chart, 5-row watchlist, and Refresh.
     #[must_use]

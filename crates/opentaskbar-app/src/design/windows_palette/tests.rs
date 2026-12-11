@@ -18,7 +18,7 @@ fn sample() -> [Rgba; 8] {
 }
 
 #[test]
-fn derives_33_tokens_and_wcag_foreground() {
+fn derives_23_tokens_and_wcag_foreground() {
     let palette = WindowsPalette::from_stops(sample(), true);
     assert_eq!(palette.len(), WindowsPalette::TOKEN_COUNT);
     assert_eq!(
@@ -35,8 +35,8 @@ fn derives_33_tokens_and_wcag_foreground() {
         Some(TokenValue::Gradient(_))
     ));
     assert_eq!(
-        palette.color("TextMuted"),
-        Some(Rgba::from_rgb(124, 134, 152).with_alpha(0x80))
+        palette.color("TextSecondary"),
+        Some(Rgba::from_rgb(170, 178, 192))
     );
 }
 

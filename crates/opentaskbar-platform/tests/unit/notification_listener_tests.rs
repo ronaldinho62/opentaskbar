@@ -56,7 +56,7 @@ fn ring_buffer_never_exceeds_cap() {
     assert_eq!(mirror.recent().back().unwrap().title, "Message 39");
     assert!(mirror.cooldowns.len() <= MAX_COOLDOWN_ENTRIES);
     mirror.clear();
-    assert!(mirror.recent().is_empty());
+    assert_eq!(mirror.recent().len(), 0);
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn disabled_feature_returns_none() {
         None
     );
     assert_eq!(mirror.poll_msix(&settings, false), None);
-    assert!(mirror.recent().is_empty());
+    assert_eq!(mirror.recent().len(), 0);
 }
 
 #[test]

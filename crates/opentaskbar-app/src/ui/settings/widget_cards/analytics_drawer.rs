@@ -5,7 +5,7 @@
 //! (`save_dpapi_secret` / `clear_dpapi_secret`), and cleared from memory immediately on save.
 //! Plausible's non-secret `plausible_site_id` (domain) is stored in `settings.json`.
 
-use crate::ui::components::{badge, button, button_with_state, setting_row, setting_row_desc};
+use crate::ui::components::{badge, button, button_with_state};
 use crate::ui::settings::*;
 
 impl SettingsView {
@@ -68,11 +68,14 @@ impl SettingsView {
             ));
 
         rows.push(
-            setting_row(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E9D9}"),
                 loc::t("WidgetDetailStatus"),
+                None,
                 status_controls,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );
@@ -183,12 +186,14 @@ impl SettingsView {
                 ));
 
             rows.push(
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E774}"),
                     loc::t("AnalyticsSiteDomainLabel"),
-                    loc::t("AnalyticsSiteDomainDesc"),
+                    Some(loc::t("AnalyticsSiteDomainDesc").into()),
                     site_controls,
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
@@ -338,12 +343,14 @@ impl SettingsView {
                 ));
 
             rows.push(
-                setting_row_desc(
+                self.setting_row(
+                    None,
                     t,
                     Some("\u{E8D7}"),
                     loc::t("AnalyticsApiKeyLabel"),
-                    loc::t("AnalyticsConfigureHint"),
+                    Some(loc::t("AnalyticsConfigureHint").into()),
                     key_controls,
+                    SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );

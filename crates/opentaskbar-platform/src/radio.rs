@@ -57,9 +57,11 @@ const IID_RADIO_STATICS: GUID = GUID::from_u128(0x5fb6_a12e_67cb_46ae_aae9_6591_
 
 // WinRT activation entry points come from combase.dll. Loading them dynamically
 // avoids a `combase.lib` import-library dependency (absent from some SDKs).
+// LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800) keeps a planted combase.dll in the
+// working directory from being picked up instead of the system copy.
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryW(file_name: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(file_name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const i8) -> *mut c_void;
 }
 
@@ -80,7 +82,7 @@ fn combase() -> Option<&'static Combase> {
         let name: Vec<u16> = "combase.dll\0".encode_utf16().collect();
         // SAFETY: null-terminated module name; the module stays loaded for the
         // lifetime of the process (deliberately never freed).
-        let module = unsafe { LoadLibraryW(name.as_ptr()) };
+        let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), 0x800) };
         if module.is_null() {
             return None;
         }

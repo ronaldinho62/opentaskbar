@@ -3,7 +3,6 @@
   // Value types and the 256-token limit are documented in docs/guides/themes.md.
   "tokens": {
     "WidgetAccent": "#FF2DD4BF",
-    "WidgetAccentFill": { "stops": ["#FF2DD4BF", "#FF0EA5E9"], "direction": "vertical" },
     "WidgetRadius": 12
   },
   "dark": {

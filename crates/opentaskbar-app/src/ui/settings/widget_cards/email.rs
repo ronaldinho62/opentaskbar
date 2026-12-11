@@ -41,6 +41,7 @@ impl SettingsView {
                 let Some(entered) = entered else {
                     return;
                 };
+                let pre_action = this.settings.clone();
                 let value = entered.trim();
                 if value.is_empty() {
                     if this.settings.email_client_id().is_empty() {
@@ -61,7 +62,7 @@ impl SettingsView {
 
                 this.settings.mark_email_credentials_changed();
                 this.refresh_email_account_summary();
-                this.save_immediately(cx);
+                this.save_immediately_scoped(&pre_action, cx);
                 cx.notify();
             },
         );
@@ -112,8 +113,9 @@ impl SettingsView {
                 view.email_connecting = false;
                 match result {
                     Ok(account) => {
+                        let pre_action = view.settings.clone();
                         view.settings.mark_email_credentials_changed();
-                        view.save_immediately(cx);
+                        view.save_immediately_scoped(&pre_action, cx);
                         view.refresh_email_account_summary();
                         view.email_status = None;
                         view.email_accounts
@@ -143,9 +145,10 @@ impl SettingsView {
         self.email_accounts.clear();
         self.email_credentials_present = false;
         self.email_client_id_changed = false;
+        let pre_action = self.settings.clone();
         self.settings.mark_email_credentials_changed();
         self.email_status = Some(loc::t("EmailNotConnected"));
-        self.save_immediately(cx);
+        self.save_immediately_scoped(&pre_action, cx);
         cx.notify();
     }
 
@@ -210,34 +213,41 @@ impl SettingsView {
             loc::t("EmailNotConnected")
         };
         let mut rows = vec![
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E8D7}"),
                 loc::t("EmailClientId"),
-                client_id_description,
+                Some(client_id_description.into()),
                 client_id_button,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E77B}"),
                 loc::t("GitHubActivityAccount"),
-                account_description,
+                Some(account_description.into()),
                 account_controls,
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         ];
         for account in &self.email_accounts {
             rows.push(
-                setting_row_desc(
-                    t,
-                    Some("\u{E715}"),
-                    account.address.clone(),
-                    loc::t("EmailAvailable"),
-                    div(),
-                )
-                .id(SharedString::from(format!("email-account-{}", account.id)))
-                .into_any_element(),
+                div()
+                    .id(SharedString::from(format!("email-account-{}", account.id)))
+                    .child(self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E715}"),
+                        account.address.clone(),
+                        Some(loc::t("EmailAvailable").into()),
+                        div(),
+                        SettingRowLayout::Inline,
+                    ))
+                    .into_any_element(),
             );
         }
 
@@ -246,11 +256,12 @@ impl SettingsView {
             .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
             .collect();
         rows.push(
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E895}"),
                 loc::t("GitHubActivityRefresh"),
-                loc::t("EmailRefreshDescription"),
+                Some(loc::t("EmailRefreshDescription").into()),
                 self.enum_dropdown(
                     "email-refresh-interval",
                     t,
@@ -262,26 +273,31 @@ impl SettingsView {
                     },
                     cx,
                 ),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );
         rows.push(
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E7F4}"),
                 loc::t("EmailUnreadOnly"),
-                loc::t("EmailUnreadOnlyDescription"),
+                Some(loc::t("EmailUnreadOnlyDescription").into()),
                 div(),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );
         rows.push(
-            setting_row_desc(
+            self.setting_row(
+                None,
                 t,
                 Some("\u{E8A5}"),
                 loc::t("EmailPreviewsUnavailable"),
-                loc::t("EmailPreviewsUnavailableDescription"),
+                Some(loc::t("EmailPreviewsUnavailableDescription").into()),
                 div(),
+                SettingRowLayout::Inline,
             )
             .into_any_element(),
         );

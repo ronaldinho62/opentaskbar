@@ -133,6 +133,21 @@ fn push_msiexec_transform(command: &mut Command, transform: &str) {
     }
 }
 
+/// Last lines of an msiexec verbose log, for turning a bare exit code
+/// (for example 1619, ERROR_INSTALL_PACKAGE_OPEN) into an actionable error.
+fn msi_log_tail(log: &Path) -> String {
+    let Ok(text) = fs::read_to_string(log) else {
+        return "(verbose log unavailable)".to_owned();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(30)..].join("\n");
+    if tail.trim().is_empty() {
+        "(verbose log empty)".to_owned()
+    } else {
+        tail
+    }
+}
+
 fn run_smoke_install(
     msi: &Path,
     install_dir: &Path,
@@ -162,18 +177,28 @@ fn run_smoke_install(
         })
         .transpose()?;
 
+    let msi_size = fs::metadata(&msi_canonical).map_or(0, |meta| meta.len());
+    let install_log = canonical.with_extension("msi-smoke-install.log");
     let mut install_cmd = Command::new("msiexec.exe");
     install_cmd.arg("/i").arg(&msi_canonical);
     if let Some(value) = &transform_arg {
         push_msiexec_transform(&mut install_cmd, value);
     }
     install_cmd.args(["/qn", "/norestart"]);
+    install_cmd.arg("/lv").arg(&install_log);
     push_msiexec_property(&mut install_cmd, "INSTALLFOLDER", &canonical);
     let install = install_cmd
         .status()
         .map_err(|error| format!("Cannot run msiexec install: {error}"))?;
     if !install.success() {
-        return Err(format!("Silent MSI install failed with status {install}."));
+        return Err(format!(
+            "Silent MSI install failed with status {install} for {} ({} bytes); \
+             verbose log {} tail: {}",
+            msi_canonical.display(),
+            msi_size,
+            install_log.display(),
+            msi_log_tail(&install_log)
+        ));
     }
     if !install_dir.join("OpenTaskbar.exe").is_file() {
         return Err(format!(

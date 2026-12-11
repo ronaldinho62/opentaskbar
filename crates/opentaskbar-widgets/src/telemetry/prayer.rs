@@ -1217,8 +1217,13 @@ impl PrayerFetchError {
 
 /// Claims the single transaction slot. A manual request arriving while a transaction
 /// runs schedules one full reload after that transaction completes (coalescing); any
-/// repeated click just coalesces. Returns `false` when the slot was already taken.
-pub fn claim_prayer_refresh(state: &Arc<Mutex<PrayerRuntime>>, manual: bool) -> bool {
+/// repeated click just coalesces. Returns `None` when the slot was already taken.
+///
+/// On success the generation is captured under the same lock as the claim:
+/// reading it afterwards in a second lock would let a selection change bump
+/// the generation in between, and the worker would then run the old city's
+/// transaction while believing it belongs to the new selection.
+pub fn claim_prayer_refresh(state: &Arc<Mutex<PrayerRuntime>>, manual: bool) -> Option<u64> {
     let mut guard = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1226,7 +1231,7 @@ pub fn claim_prayer_refresh(state: &Arc<Mutex<PrayerRuntime>>, manual: bool) -> 
         if manual && guard.flight_kind != PrayerFlightKind::Manual {
             guard.queued_manual = true;
         }
-        return false;
+        return None;
     }
     guard.in_flight = true;
     guard.flight_kind = if manual {
@@ -1234,7 +1239,7 @@ pub fn claim_prayer_refresh(state: &Arc<Mutex<PrayerRuntime>>, manual: bool) -> 
     } else {
         PrayerFlightKind::Auto
     };
-    true
+    Some(guard.generation)
 }
 
 /// Validates a completed transaction against the runtime generation, then commits the
@@ -1271,13 +1276,9 @@ pub fn request_prayer_refresh_with<F>(
 ) where
     F: Fn() + Send + Sync + 'static,
 {
-    if !claim_prayer_refresh(state, manual) {
+    let Some(generation) = claim_prayer_refresh(state, manual) else {
         return;
-    }
-    let generation = state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .generation;
+    };
     let on_notify = Arc::new(on_notify);
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-prayer".to_owned())

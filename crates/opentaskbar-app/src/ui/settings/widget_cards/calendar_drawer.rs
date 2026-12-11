@@ -1,4 +1,3 @@
-use crate::ui::components::setting_row_desc;
 use crate::ui::settings::*;
 use crate::widgets::telemetry::{self, CALENDAR_ICS_URL_SECRET_KEY, CalendarSourceKind};
 
@@ -71,28 +70,32 @@ impl SettingsView {
                 }),
             ));
 
-        let row = setting_row_desc(
+        let source_row = self.setting_row(
+            Some("calendar_ics_source"),
             t,
             Some("\u{E787}"),
             loc::t("CalendarSourceLabel"),
-            description,
+            Some(description.into()),
             controls,
+            SettingRowLayout::Inline,
         );
-        let marked = self.mark_target("calendar_ics_source", t, row);
-        let source_row = marked.into_any_element();
 
-        let all_day_row = self.target_row(
-            "CalendarShowAllDay",
+        let all_day_row = self.setting_row(
+            Some("CalendarShowAllDay"),
             t,
             Some("\u{E8BF}"),
             loc::t("CalendarShowAllDay"),
+            None,
             self.bool_switch(
                 "sw-cal-allday",
                 t,
-                self.settings.calendar_show_all_day,
-                |s| &mut s.calendar_show_all_day,
+                BoolSwitchBinding::Field {
+                    checked: self.settings.calendar_show_all_day,
+                    field: |s| &mut s.calendar_show_all_day,
+                },
                 cx,
             ),
+            SettingRowLayout::Inline,
         );
 
         vec![source_row, all_day_row]

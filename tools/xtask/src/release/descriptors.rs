@@ -38,7 +38,7 @@ fn render(output: &Path, tag: &str) -> Result<[(&'static str, String); 4], Strin
     let common = format!("PackageIdentifier: OpenTaskbar.OpenTaskbar\nPackageVersion: {version}\n");
     let mut installer = format!("{common}InstallerType: wix\nScope: user\nInstallers:\n");
     for arch in ["x64", "x86"] {
-        let name = format!("OpenTaskbar-{tag}-win-{arch}.msi");
+        let name = super::msi_name(arch);
         let hash = lookup(&name)?;
         writeln!(
             installer,
@@ -55,7 +55,7 @@ fn render(output: &Path, tag: &str) -> Result<[(&'static str, String); 4], Strin
         format!("{common}DefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.10.0\n");
     let mut architectures = serde_json::Map::new();
     for (key, arch) in [("64bit", "x64"), ("32bit", "x86")] {
-        let name = format!("OpenTaskbar-{tag}-win-{arch}.zip");
+        let name = super::zip_name(arch);
         architectures.insert(
             key.to_owned(),
             json!({
@@ -74,19 +74,19 @@ fn render(output: &Path, tag: &str) -> Result<[(&'static str, String); 4], Strin
         "shortcuts": [["OpenTaskBar.exe", "OpenTaskbar"]]
     });
     Ok([
-        ("winget-installer.yaml", installer),
-        ("winget-default.yaml", default),
-        ("winget-version.yaml", version_manifest),
+        (super::WINGET_INSTALLER_FILE, installer),
+        (super::WINGET_DEFAULT_FILE, default),
+        (super::WINGET_VERSION_FILE, version_manifest),
         (
-            "scoop.json",
+            super::SCOOP_FILE,
             serde_json::to_string_pretty(&scoop).map_err(|error| error.to_string())?,
         ),
     ])
 }
 
 pub(super) fn verify_expected(output: &Path, tag: &str) -> Result<(), String> {
-    for (suffix, expected) in render(output, tag)? {
-        let path = output.join(format!("OpenTaskbar-{tag}-{suffix}"));
+    for (name, expected) in render(output, tag)? {
+        let path = output.join(name);
         let actual = fs::read_to_string(&path).map_err(|error| error.to_string())?;
         if actual != expected {
             return Err(format!(
@@ -99,9 +99,16 @@ pub(super) fn verify_expected(output: &Path, tag: &str) -> Result<(), String> {
 }
 
 pub(super) fn generate(output: &Path, tag: &str) -> Result<(), String> {
-    super::archive::verify(output)?;
-    for (suffix, content) in render(output, tag)? {
-        let path = output.join(format!("OpenTaskbar-{tag}-{suffix}"));
+    // Full verification when the complete bundle is present (CI packaging);
+    // checksums-only when regenerating descriptors after the technical
+    // artifact expired, where only a published checksums.txt is available.
+    if output.join("release-manifest.json").is_file() {
+        super::archive::verify(output)?;
+    } else {
+        super::archive::verify_checksums_only(output)?;
+    }
+    for (name, content) in render(output, tag)? {
+        let path = output.join(name);
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&temp, content).map_err(|error| error.to_string())?;
         fs::rename(&temp, &path).map_err(|error| error.to_string())?;
@@ -130,21 +137,18 @@ pub(super) fn validate_command(args: &[String]) -> Result<(), String> {
     crate::manifests::run(Some(tag.clone()), None).map_err(|errors| errors.join("\n"))?;
     let stage = super::workspace::Stage::new(&root.join("artifacts"), "winget-validate")?;
     for (suffix, name) in [
-        ("winget-version.yaml", "OpenTaskbar.OpenTaskbar.yaml"),
+        (super::WINGET_VERSION_FILE, "OpenTaskbar.OpenTaskbar.yaml"),
         (
-            "winget-installer.yaml",
+            super::WINGET_INSTALLER_FILE,
             "OpenTaskbar.OpenTaskbar.installer.yaml",
         ),
         (
-            "winget-default.yaml",
+            super::WINGET_DEFAULT_FILE,
             "OpenTaskbar.OpenTaskbar.locale.en-US.yaml",
         ),
     ] {
-        fs::copy(
-            output.join(format!("OpenTaskbar-{tag}-{suffix}")),
-            stage.path().join(name),
-        )
-        .map_err(|error| error.to_string())?;
+        fs::copy(output.join(suffix), stage.path().join(name))
+            .map_err(|error| error.to_string())?;
     }
     super::execute(
         &root,
@@ -171,20 +175,14 @@ mod tests {
         let tag = "v1.2.3-stable";
         let mut checksums = String::new();
         for arch in ["x64", "x86"] {
-            for ext in ["zip", "msi"] {
-                writeln!(
-                    checksums,
-                    "{} *OpenTaskbar-{tag}-win-{arch}.{ext}",
-                    "a".repeat(64)
-                )
-                .expect("checksum row");
+            for name in [super::super::zip_name(arch), super::super::msi_name(arch)] {
+                writeln!(checksums, "{} *{name}", "a".repeat(64)).expect("checksum row");
             }
         }
         fs::write(output.join("checksums.txt"), checksums).expect("checksums");
         let generated = render(output, tag).expect("render descriptors");
-        for (suffix, content) in generated {
-            fs::write(output.join(format!("OpenTaskbar-{tag}-{suffix}")), content)
-                .expect("descriptor fixture");
+        for (name, content) in generated {
+            fs::write(output.join(name), content).expect("descriptor fixture");
         }
         assert!(verify_expected(output, tag).is_ok());
         assert!(
@@ -194,7 +192,7 @@ mod tests {
             )
             .is_ok()
         );
-        let path = output.join(format!("OpenTaskbar-{tag}-winget-version.yaml"));
+        let path = output.join(super::super::WINGET_VERSION_FILE);
         let content = fs::read_to_string(&path).expect("version manifest");
         assert!(content.contains("ManifestType: version"));
         assert!(content.contains("DefaultLocale: en-US"));
@@ -204,5 +202,39 @@ mod tests {
         )
         .expect("modified manifest");
         assert!(verify_expected(output, tag).is_err());
+    }
+
+    #[test]
+    fn regenerates_descriptors_from_checksums_only() {
+        // After the 90-day technical artifact expires, only the published
+        // checksums.txt remains; descriptors must regenerate from it alone.
+        let stage =
+            super::super::workspace::Stage::new(&std::env::temp_dir(), "descriptor-regen-test")
+                .expect("test directory");
+        let output = stage.path();
+        let tag = "v1.2.3-stable";
+        let mut checksums = String::new();
+        for arch in ["x64", "x86"] {
+            for name in [super::super::zip_name(arch), super::super::msi_name(arch)] {
+                writeln!(checksums, "{} *{name}", "b".repeat(64)).expect("checksum row");
+            }
+        }
+        fs::write(output.join("checksums.txt"), checksums).expect("checksums");
+        generate(output, tag).expect("regenerate from checksums only");
+        for name in [
+            super::super::WINGET_VERSION_FILE,
+            super::super::WINGET_INSTALLER_FILE,
+            super::super::WINGET_DEFAULT_FILE,
+            super::super::SCOOP_FILE,
+        ] {
+            assert!(output.join(name).is_file(), "missing {name}");
+        }
+        assert!(
+            crate::manifests::run(
+                Some(tag.to_owned()),
+                Some(output.to_string_lossy().into_owned())
+            )
+            .is_ok()
+        );
     }
 }

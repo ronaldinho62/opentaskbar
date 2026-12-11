@@ -29,6 +29,46 @@ fn package_name_in_buffer_validates_offsets() {
 }
 
 #[test]
+fn stale_packaged_lnk_pin_is_detected_but_current_and_plain_pins_are_not() {
+    let mk = |target: Option<&str>| PinnedApp {
+        name: "WhatsApp".into(),
+        launch_path: r"C:\Pins\WhatsApp.Root.lnk".into(),
+        target_exe: target.map(str::to_owned),
+        aumid: Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!WhatsApp".into()),
+        icon_source: r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!WhatsApp".into(),
+    };
+    let stale = mk(Some(
+        r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2645.101.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe",
+    ));
+    assert!(
+        is_stale_packaged_pin_with(&stale, |_| false),
+        "superseded WindowsApps version folder must read as stale"
+    );
+
+    let current = mk(Some(
+        r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2647.101.0_x64__cv1g1gvanyjgm\WhatsApp.Root.exe",
+    ));
+    assert!(
+        !is_stale_packaged_pin_with(&current, |_| true),
+        "the installed version must survive"
+    );
+
+    let plain = mk(Some(r"C:\Apps\missing.exe"));
+    assert!(
+        !is_stale_packaged_pin_with(&plain, |_| false),
+        "only WindowsApps targets are filtered; other missing exes stay"
+    );
+
+    let no_target = mk(None);
+    assert!(!is_stale_packaged_pin_with(&no_target, |_| false));
+
+    let forward_slashes = mk(Some(
+        "C:/Program Files/WindowsApps/5319275A.WhatsAppDesktop_2.2645.101.0_x64__cv1g1gvanyjgm/WhatsApp.Root.exe",
+    ));
+    assert!(is_stale_packaged_pin_with(&forward_slashes, |_| false));
+}
+
+#[test]
 fn legacy_pin_json_defaults_aumid_and_omits_it_when_serializing() {
     let json =
         r#"{"name":"App","launch_path":"app.exe","target_exe":null,"icon_source":"app.exe"}"#;

@@ -52,7 +52,9 @@ pub(crate) use workers::{
     SearchStability, consistent_edge, fast_canvas_eligible, search_monitor_action,
     search_rect_is_panel,
 };
-pub use workers::{apply_cached_start_canvas, reposition_flyout, reposition_start};
+pub use workers::{
+    apply_cached_search_window, apply_cached_start_canvas, reposition_flyout, reposition_start,
+};
 
 // Test-only aliases: the relocated unit module uses `use super::*` and must see
 // the same private helpers it saw before the split.

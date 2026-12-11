@@ -24,31 +24,184 @@ impl SettingsView {
         let auto_close_write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(|settings, value| {
             settings.set_dynamic_island_auto_close_secs(value.clamp(0, 120) as u32);
         });
-        let repeat_entity = cx.entity().downgrade();
-        let end_repeat = move |_window: &mut gpui::Window, app: &mut gpui::App| {
-            let _ = repeat_entity.update(app, SettingsView::end_stepper_repeat);
-        };
-
         let di_disabled = !self.settings.dynamic_island_enable;
+        // Island-specific appearance rows, moved here from Themes > Surfaces so
+        // everything that changes how the island looks lives on this page.
+        // Per-display placement stays on Displays; the bridge row in the main
+        // card above links there.
+        let appearance_rows: Vec<AnyElement> = vec![
+            disabled_hint(
+                SharedString::from("hint-island-25"),
+                t,
+                di_disabled,
+                loc::t_fmt(
+                    "DisabledReasonEnableAbove",
+                    &[&loc::t("DynamicIslandEnable")],
+                ),
+                self.surface_row(
+                    t,
+                    cx,
+                    "surf-island",
+                    "DynamicIslandSurface",
+                    loc::t("DynamicIslandTitle"),
+                    self.settings.dynamic_island_background,
+                    |settings, value| settings.dynamic_island_background = value,
+                ),
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
+            disabled_hint(
+                SharedString::from("hint-island-26"),
+                t,
+                di_disabled || self.settings.dynamic_island_background == SurfaceBackground::None,
+                DisabledReasons::from_iter(
+                    [
+                        di_disabled.then(|| {
+                            loc::t_fmt(
+                                "DisabledReasonEnableAbove",
+                                &[&loc::t("DynamicIslandEnable")],
+                            )
+                        }),
+                        (self.settings.dynamic_island_background == SurfaceBackground::None)
+                            .then(|| loc::t("DisabledReasonOpacityNeedsSurface")),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                ),
+                self.setting_row(
+                    Some("DynamicIslandOpacity"),
+                    t,
+                    Some("\u{E8A1}"),
+                    format!(
+                        "{} · {}",
+                        loc::t("DynamicIslandTitle"),
+                        loc::t("SurfaceOpacityLabel")
+                    ),
+                    Some(loc::t("DynamicIslandOpacityDescription").into()),
+                    self.setting_slider(
+                        "di-opacity",
+                        t,
+                        ((self.settings.dynamic_island_opacity as f32) - 0.1) / 0.9,
+                        19,
+                        {
+                            let pct = (self.settings.dynamic_island_opacity * 100.0).round() as i32;
+                            loc::t_fmt("OpacityPercent", &[&pct.to_string()])
+                        },
+                        |this, i, _, cx| {
+                            let next = (0.10 + (i as f64) * 0.05).clamp(0.10, 1.0);
+                            if (this.settings.dynamic_island_opacity - next).abs() > 0.001 {
+                                this.settings.dynamic_island_opacity = next;
+                                this.live_save(cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
+            disabled_hint(
+                SharedString::from("hint-island-27"),
+                t,
+                di_disabled,
+                loc::t_fmt(
+                    "DisabledReasonEnableAbove",
+                    &[&loc::t("DynamicIslandEnable")],
+                ),
+                self.setting_row(
+                    Some("DynamicIslandUseTheme"),
+                    t,
+                    Some("\u{E790}"),
+                    format!(
+                        "{} · {}",
+                        loc::t("DynamicIslandTitle"),
+                        loc::t("DynamicIslandUseTheme")
+                    ),
+                    Some(loc::t("SettingDescDynamicIslandUseTheme").into()),
+                    self.bool_switch(
+                        "di-use-theme",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.dynamic_island_use_theme,
+                            field: |s| &mut s.dynamic_island_use_theme,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
+            disabled_hint(
+                SharedString::from("hint-island-28"),
+                t,
+                di_disabled,
+                loc::t_fmt(
+                    "DisabledReasonEnableAbove",
+                    &[&loc::t("DynamicIslandEnable")],
+                ),
+                {
+                    let island_color = self
+                        .settings
+                        .dynamic_island_background_hex()
+                        .map(str::to_owned);
+                    let color_btn = color_field(
+                        "di-bg-color",
+                        t,
+                        island_color.as_deref().and_then(parse_hex_color),
+                        island_color.unwrap_or_else(|| loc::t("Automatic")),
+                        None,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_brush_picker(BrushPickerTarget::DynamicIslandBackground, cx);
+                        }),
+                        Some(cx.listener(|this, _, win, cx| {
+                            this.settings.dynamic_island_background_color = None;
+                            this.settings.dynamic_island_use_theme = true;
+                            this.apply_theme_change(Some(win), cx);
+                        })),
+                    );
+                    self.setting_row(
+                        Some("DynamicIslandBackground"),
+                        t,
+                        Some("\u{E790}"),
+                        loc::t("DynamicIslandBackground"),
+                        Some(loc::t("DynamicIslandBackgroundDescription").into()),
+                        color_btn,
+                        SettingRowLayout::Inline,
+                    )
+                },
+                self.disabled_hint_state(),
+                cx,
+            )
+            .into_any_element(),
+        ];
         vec![
             section_card(
                 t,
                 loc::t("DynamicIslandTitle"),
                 vec![
-                    setting_row_desc(
+                    self.setting_row(
+                        Some("DynamicIslandEnable"),
                         t,
                         Some("\u{E8A1}"),
                         loc::t("DynamicIslandEnable"),
-                        loc::t("DynamicIslandEnableDescription"),
+                        Some(loc::t("DynamicIslandEnableDescription").into()),
                         self.bool_switch(
                             "di-enable",
                             t,
-                            self.settings.dynamic_island_enable,
-                            |s| &mut s.dynamic_island_enable,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.dynamic_island_enable,
+                                field: |s| &mut s.dynamic_island_enable,
+                            },
                             cx,
                         ),
-                    )
-                    .into_any_element(),
+                        SettingRowLayout::Inline,
+                    ),
                     disabled_hint(
                         SharedString::from("hint-island-0"),
                         t,
@@ -57,11 +210,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandIdleMode",
+                        self.setting_row(
+                            Some("DynamicIslandIdleMode"),
                             t,
                             Some("\u{E8A1}"),
                             loc::t("DynamicIslandIdleMode"),
+                            None,
                             self.enum_dropdown(
                                 "di-idle-mode",
                                 t,
@@ -83,6 +237,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -106,11 +261,12 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row(
-                            "DynamicIslandClosedDisplay",
+                        self.setting_row(
+                            Some("DynamicIslandClosedDisplay"),
                             t,
                             Some("\u{E80A}"),
                             loc::t("DynamicIslandClosedDisplay"),
+                            None,
                             self.enum_dropdown(
                                 "di-closed-display",
                                 t,
@@ -131,6 +287,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -144,21 +301,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandHoverExpand",
+                        self.setting_row(
+                            Some("DynamicIslandHoverExpand"),
                             t,
                             Some("\u{E8B0}"),
                             loc::t("DynamicIslandHoverExpand"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "di-hover-expand",
                                 t,
-                                self.settings.dynamic_island_hover_expand(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.dynamic_island_hover_expand();
-                                    this.settings.set_dynamic_island_hover_expand(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.dynamic_island_hover_expand(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.dynamic_island_hover_expand();
+                                        this.settings.set_dynamic_island_hover_expand(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -172,50 +334,24 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandAutoClose",
+                        self.setting_row(
+                            Some("DynamicIslandAutoClose"),
                             t,
                             Some("\u{E916}"),
                             loc::t("DynamicIslandAutoClose"),
-                            hold_stepper(
-                                "di-auto-close-minus",
-                                "di-auto-close-plus",
+                            None,
+                            self.stepper_with_readout(
+                                "di-auto-close",
                                 t,
                                 auto_close_label,
-                                {
-                                    let read = auto_close_read.clone();
-                                    let write = auto_close_write.clone();
-                                    cx.listener(move |this, kind, _, cx| {
-                                        this.begin_stepper_repeat(
-                                            0,
-                                            120,
-                                            2,
-                                            *kind,
-                                            -1,
-                                            read.clone(),
-                                            write.clone(),
-                                            cx,
-                                        );
-                                    })
-                                },
-                                {
-                                    let read = auto_close_read.clone();
-                                    let write = auto_close_write.clone();
-                                    cx.listener(move |this, kind, _, cx| {
-                                        this.begin_stepper_repeat(
-                                            0,
-                                            120,
-                                            2,
-                                            *kind,
-                                            1,
-                                            read.clone(),
-                                            write.clone(),
-                                            cx,
-                                        );
-                                    })
-                                },
-                                end_repeat,
+                                0,
+                                120,
+                                2,
+                                auto_close_read,
+                                auto_close_write,
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -229,11 +365,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        setting_row_desc(
+                        self.setting_row(
+                            None,
                             t,
                             Some("\u{E7F4}"),
                             loc::t("SectionDisplays"),
-                            loc::t("SettingsPageDisplaysDescription"),
+                            Some(loc::t("SettingsPageDisplaysDescription").into()),
                             button(
                                 "di-open-displays",
                                 t,
@@ -250,6 +387,7 @@ impl SettingsView {
                                     cx.notify();
                                 }),
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -263,32 +401,28 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandScale",
+                        self.setting_row(
+                            Some("DynamicIslandScale"),
                             t,
                             Some("\u{E71E}"),
                             loc::t("DynamicIslandScale"),
-                            live_slider(
+                            None,
+                            self.setting_slider(
                                 "di-scale",
                                 t,
                                 ((di_scale - 0.80) / 0.55).clamp(0.0, 1.0),
                                 12,
                                 loc::t_fmt("OpacityPercent", &[&di_scale_pct.to_string()]),
-                                |i| {
-                                    let entity = cx.entity().downgrade();
-                                    std::rc::Rc::new(move |_win, app| {
-                                        let _ = entity.update(app, |this, cx| {
-                                            let next = (0.80 + (i as f32) * 0.05).clamp(0.80, 1.35);
-                                            if (this.settings.dynamic_island_scale() - next).abs()
-                                                > 0.001
-                                            {
-                                                this.settings.set_dynamic_island_scale(next);
-                                                this.auto_save(cx);
-                                            }
-                                        });
-                                    })
+                                move |this, i, _, cx| {
+                                    let next = (0.80 + (i as f32) * 0.05).clamp(0.80, 1.35);
+                                    if (this.settings.dynamic_island_scale() - next).abs() > 0.001 {
+                                        this.settings.set_dynamic_island_scale(next);
+                                        this.auto_save(cx);
+                                    }
                                 },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -302,21 +436,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "PrivacyIndicatorsEnabled",
+                        self.setting_row(
+                            Some("PrivacyIndicatorsEnabled"),
                             t,
                             Some("\u{E720}"),
                             loc::t("PrivacyIndicatorsEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "di-privacy-dots",
                                 t,
-                                self.settings.privacy_indicators_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.privacy_indicators_enabled();
-                                    this.settings.set_privacy_indicators_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.privacy_indicators_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.privacy_indicators_enabled();
+                                        this.settings.set_privacy_indicators_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -330,11 +469,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandStyleLabel",
+                        self.setting_row(
+                            Some("DynamicIslandStyleLabel"),
                             t,
                             Some("\u{E8A1}"),
                             loc::t("DynamicIslandStyleLabel"),
+                            None,
                             self.enum_dropdown(
                                 "di-style",
                                 t,
@@ -352,6 +492,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -365,11 +506,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandLayoutLabel",
+                        self.setting_row(
+                            Some("DynamicIslandLayoutLabel"),
                             t,
                             Some("\u{E80A}"),
                             loc::t("DynamicIslandLayoutLabel"),
+                            None,
                             self.enum_dropdown(
                                 "di-layout",
                                 t,
@@ -390,6 +532,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -403,21 +546,27 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "DynamicIslandShowFocusWidgets",
+                        self.setting_row(
+                            Some("DynamicIslandShowFocusWidgets"),
                             t,
                             Some("\u{E7C8}"),
                             loc::t("DynamicIslandShowFocusWidgets"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "di-show-focus-widgets",
                                 t,
-                                self.settings.dynamic_island_show_focus_widgets(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.dynamic_island_show_focus_widgets();
-                                    this.settings.set_dynamic_island_show_focus_widgets(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.dynamic_island_show_focus_widgets(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next =
+                                            !this.settings.dynamic_island_show_focus_widgets();
+                                        this.settings.set_dynamic_island_show_focus_widgets(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -431,12 +580,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row_desc(
-                            "DynamicIslandVisibility",
+                        self.setting_row(
+                            Some("DynamicIslandVisibility"),
                             t,
                             Some("\u{E7B3}"),
                             loc::t("DynamicIslandVisibility"),
-                            loc::t("DynamicIslandVisibilityDescription"),
+                            Some(loc::t("DynamicIslandVisibilityDescription").into()),
                             self.enum_dropdown(
                                 "di-vis",
                                 t,
@@ -457,6 +606,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -470,19 +620,22 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row_desc(
-                            "DynamicIslandHideFullscreen",
+                        self.setting_row(
+                            Some("DynamicIslandHideFullscreen"),
                             t,
                             Some("\u{E740}"),
                             loc::t("DynamicIslandHideFullscreen"),
-                            loc::t("DynamicIslandHideFullscreenDescription"),
+                            Some(loc::t("DynamicIslandHideFullscreenDescription").into()),
                             self.bool_switch(
                                 "di-hide-fs",
                                 t,
-                                self.settings.dynamic_island_hide_in_fullscreen,
-                                |s| &mut s.dynamic_island_hide_in_fullscreen,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.dynamic_island_hide_in_fullscreen,
+                                    field: |s| &mut s.dynamic_island_hide_in_fullscreen,
+                                },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -496,19 +649,22 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row_desc(
-                            "DynamicIslandAutoHide",
+                        self.setting_row(
+                            Some("DynamicIslandAutoHide"),
                             t,
                             Some("\u{ED1A}"),
                             loc::t("DynamicIslandAutoHide"),
-                            loc::t("DynamicIslandAutoHideDescription"),
+                            Some(loc::t("DynamicIslandAutoHideDescription").into()),
                             self.bool_switch(
                                 "di-auto-hide",
                                 t,
-                                self.settings.dynamic_island_auto_hide,
-                                |s| &mut s.dynamic_island_auto_hide,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.dynamic_island_auto_hide,
+                                    field: |s| &mut s.dynamic_island_auto_hide,
+                                },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -517,6 +673,7 @@ impl SettingsView {
                 ],
             )
             .into_any_element(),
+            section_card(t, loc::t("Appearance"), appearance_rows).into_any_element(),
             section_card(
                 t,
                 loc::t("SectionIslandHuds"),
@@ -529,21 +686,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudVolumeEnabled",
+                        self.setting_row(
+                            Some("HudVolumeEnabled"),
                             t,
                             Some("\u{E995}"),
                             loc::t("HudVolumeEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-volume",
                                 t,
-                                self.settings.hud_volume_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_volume_enabled();
-                                    this.settings.set_hud_volume_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_volume_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_volume_enabled();
+                                        this.settings.set_hud_volume_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -573,19 +735,22 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row_desc(
-                            "DynamicIslandReplaceVolumeOsd",
+                        self.setting_row(
+                            Some("DynamicIslandReplaceVolumeOsd"),
                             t,
                             Some("\u{E74F}"),
                             loc::t("DynamicIslandReplaceVolumeOsd"),
-                            loc::t("SettingDescDynamicIslandReplaceVolumeOsd"),
-                            self.extra_bool_switch(
+                            Some(loc::t("SettingDescDynamicIslandReplaceVolumeOsd").into()),
+                            self.bool_switch(
                                 "sw-island-replace-volume-osd",
                                 t,
-                                "DynamicIslandReplaceVolumeOsd",
-                                true,
+                                BoolSwitchBinding::Extra {
+                                    key: "DynamicIslandReplaceVolumeOsd".into(),
+                                    default: true,
+                                },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -599,21 +764,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudBrightnessEnabled",
+                        self.setting_row(
+                            Some("HudBrightnessEnabled"),
                             t,
                             Some("\u{E706}"),
                             loc::t("HudBrightnessEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-brightness",
                                 t,
-                                self.settings.hud_brightness_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_brightness_enabled();
-                                    this.settings.set_hud_brightness_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_brightness_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_brightness_enabled();
+                                        this.settings.set_hud_brightness_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -627,21 +797,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudCapsLockEnabled",
+                        self.setting_row(
+                            Some("HudCapsLockEnabled"),
                             t,
                             Some("\u{E765}"),
                             loc::t("HudCapsLockEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-capslock",
                                 t,
-                                self.settings.hud_capslock_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_capslock_enabled();
-                                    this.settings.set_hud_capslock_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_capslock_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_capslock_enabled();
+                                        this.settings.set_hud_capslock_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -655,21 +830,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudKeyboardLangEnabled",
+                        self.setting_row(
+                            Some("HudKeyboardLangEnabled"),
                             t,
                             Some("\u{E774}"),
                             loc::t("HudKeyboardLangEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-kbd-lang",
                                 t,
-                                self.settings.hud_keyboard_lang_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_keyboard_lang_enabled();
-                                    this.settings.set_hud_keyboard_lang_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_keyboard_lang_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_keyboard_lang_enabled();
+                                        this.settings.set_hud_keyboard_lang_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -683,21 +863,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudPowerEnabled",
+                        self.setting_row(
+                            Some("HudPowerEnabled"),
                             t,
                             Some("\u{E850}"),
                             loc::t("HudPowerEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-power",
                                 t,
-                                self.settings.hud_power_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_power_enabled();
-                                    this.settings.set_hud_power_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_power_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_power_enabled();
+                                        this.settings.set_hud_power_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -711,21 +896,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudNetworkEnabled",
+                        self.setting_row(
+                            Some("HudNetworkEnabled"),
                             t,
                             Some("\u{E701}"),
                             loc::t("HudNetworkEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-network",
                                 t,
-                                self.settings.hud_network_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_network_enabled();
-                                    this.settings.set_hud_network_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_network_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_network_enabled();
+                                        this.settings.set_hud_network_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -739,21 +929,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudBluetoothEnabled",
+                        self.setting_row(
+                            Some("HudBluetoothEnabled"),
                             t,
                             Some("\u{E702}"),
                             loc::t("HudBluetoothEnabled"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-hud-bluetooth",
                                 t,
-                                self.settings.hud_bluetooth_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.hud_bluetooth_enabled();
-                                    this.settings.set_hud_bluetooth_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.hud_bluetooth_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.hud_bluetooth_enabled();
+                                        this.settings.set_hud_bluetooth_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -767,11 +962,12 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row(
-                            "HudDurationMs",
+                        self.setting_row(
+                            Some("HudDurationMs"),
                             t,
                             Some("\u{E916}"),
                             loc::t("HudDurationMs"),
+                            None,
                             self.number_stepper_with_suffix(
                                 "hud-duration-ms",
                                 t,
@@ -784,6 +980,7 @@ impl SettingsView {
                                 |s, value| s.set_hud_duration_ms(value.clamp(600, 6000) as u32),
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -797,22 +994,26 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("DynamicIslandEnable")],
                         ),
-                        self.target_row_desc(
-                            "IslandNotificationsEnabled",
+                        self.setting_row(
+                            Some("IslandNotificationsEnabled"),
                             t,
                             Some("\u{EA8F}"),
                             loc::t("IslandNotificationsEnabled"),
-                            loc::t("IslandNotificationsDesc"),
-                            ios_switch(
+                            Some(loc::t("IslandNotificationsDesc").into()),
+                            self.bool_switch(
                                 "sw-island-notifications",
                                 t,
-                                self.settings.island_notifications_enabled(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.island_notifications_enabled();
-                                    this.settings.set_island_notifications_enabled(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.island_notifications_enabled(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next = !this.settings.island_notifications_enabled();
+                                        this.settings.set_island_notifications_enabled(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -840,11 +1041,12 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row(
-                            "IslandNotificationsDuration",
+                        self.setting_row(
+                            Some("IslandNotificationsDuration"),
                             t,
                             Some("\u{E916}"),
                             loc::t("IslandNotificationsDuration"),
+                            None,
                             self.number_stepper_with_suffix(
                                 "island-notif-duration",
                                 t,
@@ -861,6 +1063,7 @@ impl SettingsView {
                                 },
                                 cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,
@@ -888,21 +1091,27 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.target_row(
-                            "IslandNotificationsRespectFocus",
+                        self.setting_row(
+                            Some("IslandNotificationsRespectFocus"),
                             t,
                             Some("\u{E7C8}"),
                             loc::t("IslandNotificationsRespectFocus"),
-                            ios_switch(
+                            None,
+                            self.bool_switch(
                                 "sw-island-notif-focus",
                                 t,
-                                self.settings.island_notifications_respect_focus(),
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.settings.island_notifications_respect_focus();
-                                    this.settings.set_island_notifications_respect_focus(next);
-                                    this.auto_save(cx);
-                                }),
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.island_notifications_respect_focus(),
+                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                        let next =
+                                            !this.settings.island_notifications_respect_focus();
+                                        this.settings.set_island_notifications_respect_focus(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
                             ),
+                            SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
                         cx,

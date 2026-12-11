@@ -466,8 +466,30 @@ pub fn is_system_mouse_or_keyboard(handle: Handle) -> bool {
         && matches!(caps.usage, 0x0002 | 0x0006)
 }
 
+/// Heap-owned state of one overlapped transfer. A pending IRP may write to
+/// `overlapped` and `buffer` and signal `event` until the transfer completes, so
+/// all three live together behind one `Box`: freeing any of them separately (or
+/// letting the stack frame die) while the IRP is still pending is a
+/// use-after-free. The event handle is closed when the operation is dropped;
+/// the leaked path in [`overlapped_io`] forgets the whole box instead.
+struct OverlappedOperation {
+    overlapped: Overlapped,
+    buffer: Box<[u8]>,
+    event: Handle,
+}
+
+impl Drop for OverlappedOperation {
+    fn drop(&mut self) {
+        // SAFETY: `event` is a live handle owned solely by this operation (created
+        // in `overlapped_io`); it is closed exactly once, here. When the operation
+        // is intentionally leaked instead, this drop never runs.
+        unsafe { CloseHandle(self.event) };
+    }
+}
+
 /// Overlapped ReadFile/WriteFile. Zaman aşımında bekleyen IRP buffer'ı hâlâ kullanıyor
-/// olabilir; bu nadir durumda buffer/event'i bilerek sızdırıyoruz (use-after-free yok).
+/// olabilir; bu nadir durumda overlapped + buffer + event'i birlikte bilerek
+/// sızdırıyoruz (use-after-free yok).
 pub fn overlapped_io(
     handle: Handle,
     write: bool,
@@ -488,13 +510,19 @@ pub fn overlapped_io(
     if invalid(event) {
         return None;
     }
+    // SAFETY: an all-zero Overlapped is valid (zero offsets/internal fields);
+    // `h_event` is set to the live event handle right below.
     let mut overlapped: Overlapped = unsafe { std::mem::zeroed() };
     overlapped.h_event = event;
-    let mut buffer = vec![0u8; length].into_boxed_slice();
+    let mut operation = Box::new(OverlappedOperation {
+        overlapped,
+        buffer: vec![0u8; length].into_boxed_slice(),
+        event,
+    });
     if write {
-        buffer.copy_from_slice(request);
+        operation.buffer.copy_from_slice(request);
     }
-    let ptr = buffer.as_mut_ptr();
+    let ptr = operation.buffer.as_mut_ptr();
     let ok = unsafe {
         if write {
             WriteFile(
@@ -502,7 +530,7 @@ pub fn overlapped_io(
                 ptr,
                 length as u32,
                 std::ptr::null_mut(),
-                &mut overlapped,
+                &mut operation.overlapped,
             )
         } else {
             ReadFile(
@@ -510,29 +538,36 @@ pub fn overlapped_io(
                 ptr,
                 length as u32,
                 std::ptr::null_mut(),
-                &mut overlapped,
+                &mut operation.overlapped,
             )
         }
     } != 0;
     let mut transferred = 0u32;
     let mut success = false;
     if ok {
-        success = unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, 0) } != 0;
+        success =
+            unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) } != 0;
     } else if unsafe { GetLastError() } == ERROR_IO_PENDING {
-        if unsafe { WaitForSingleObject(event, clamped) } == WAIT_OBJECT_0 {
-            success = unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, 0) } != 0;
+        if unsafe { WaitForSingleObject(operation.event, clamped) } == WAIT_OBJECT_0 {
+            success =
+                unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) }
+                    != 0;
         } else {
-            let cancelled = unsafe { CancelIoEx(handle, &overlapped) } != 0;
-            let cancel_error = unsafe { GetLastError() };
-            let drained = unsafe { WaitForSingleObject(event, 250) } == WAIT_OBJECT_0;
-            if !drained && (!cancelled || cancel_error != ERROR_NOT_FOUND) {
-                std::mem::forget(buffer);
+            let _ = unsafe { CancelIoEx(handle, &operation.overlapped) };
+            let drained = unsafe { WaitForSingleObject(operation.event, 250) } == WAIT_OBJECT_0;
+            if !drained {
+                // No completion guarantee: the event never signalled, so the IRP
+                // may still write to `overlapped`/`buffer` and signal `event`.
+                // Leak the whole operation (one small HID buffer + one event
+                // handle per undrained timeout; the device is wedged anyway)
+                // rather than freeing memory the kernel can still touch.
+                let _ = Box::leak(operation);
                 return None;
             }
-            let _ = unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, 0) };
+            let _ =
+                unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) };
         }
     }
-    unsafe { CloseHandle(event) };
     if !success {
         return None;
     }
@@ -541,7 +576,7 @@ pub fn overlapped_io(
     }
     let count = (transferred as usize).min(length);
     if let Some(destination) = destination {
-        destination[..count].copy_from_slice(&buffer[..count]);
+        destination[..count].copy_from_slice(&operation.buffer[..count]);
     }
     Some(count)
 }

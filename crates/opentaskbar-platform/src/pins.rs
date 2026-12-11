@@ -973,6 +973,28 @@ pub fn import_packaged_pins() -> Vec<PinnedApp> {
     pins
 }
 
+/// True when a pin's target is a packaged executable under `WindowsApps`
+/// that no longer exists on disk. Windows 11 still leaves the legacy
+/// `.lnk` in `User Pinned\TaskBar` after a Store app is unpinned or updated,
+/// but the live pin lives only in the Taskband Favorites blob (imported via
+/// [`import_packaged_pins`] with the *current* install roots). A stale
+/// `.lnk` therefore surfaces as a ghost pin that cannot launch and whose
+/// icon cannot resolve, so it is dropped here.
+fn is_stale_packaged_pin(pin: &PinnedApp) -> bool {
+    is_stale_packaged_pin_with(pin, |path| Path::new(path).exists())
+}
+
+fn is_stale_packaged_pin_with(pin: &PinnedApp, exists: impl Fn(&str) -> bool) -> bool {
+    let Some(exe) = pin.target_exe.as_deref().map(str::trim) else {
+        return false;
+    };
+    if exe.is_empty() || exists(exe) {
+        return false;
+    }
+    let normalized = exe.replace('/', "\\").to_ascii_lowercase();
+    normalized.contains(r"\windowsapps\") && !normalized.ends_with(r"\windowsapps")
+}
+
 pub fn load_pins() -> Vec<PinnedApp> {
     let dir = pins_dir();
     let entries = fs::read_dir(&dir).ok();
@@ -1003,6 +1025,9 @@ pub fn load_pins() -> Vec<PinnedApp> {
     // with `.lnk` pins and keep one row per launch target or normalized AUMID.
     let mut deduped: Vec<PinnedApp> = Vec::with_capacity(items.len());
     for pin in items.into_iter().chain(import_packaged_pins()) {
+        if is_stale_packaged_pin(&pin) {
+            continue;
+        }
         if !deduped
             .iter()
             .any(|existing| pins_share_identity(existing, &pin))

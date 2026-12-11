@@ -204,7 +204,7 @@ fn chord_release_runs_even_when_the_action_fails() {
     let mut held: HashSet<String> = HashSet::new();
     let released = release_stuck_modifiers(&mut held, &["Win", "Shift"], false);
     assert_eq!(released, vec!["Shift", "Win"]);
-    assert!(held.is_empty());
+    assert_eq!(held.len(), 0);
 }
 
 #[test]

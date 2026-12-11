@@ -28,7 +28,6 @@
     "StartupRestoreError": "The startup preference could not be restored either. Check Windows startup settings.",
     "SectionBehavior": "Behavior",
     "SectionDisplays": "Displays",
-    "SectionDockLayout": "Layout",
     "SectionHotkeys": "Keyboard Shortcuts",
     "SectionInteractions": "Start Button & Mouse",
     "SectionSurfaces": "Surfaces",

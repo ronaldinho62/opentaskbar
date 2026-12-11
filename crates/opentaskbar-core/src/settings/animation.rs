@@ -37,6 +37,9 @@ pub enum IconEffect {
     Jelly,
     Shake,
     Blink,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 impl IconEffect {
@@ -70,6 +73,9 @@ pub enum AppearEffect {
     Pop,
     Spin,
     None,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How an icon leaves when its app closes.
@@ -81,6 +87,9 @@ pub enum VanishEffect {
     Drop,
     Spin,
     None,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

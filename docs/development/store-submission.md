@@ -46,8 +46,10 @@ notification content leaves the device.
 ### location (device capability, privacy-sensitive)
 
 Requested only when the user taps "Detect location" in the weather
-widget's settings (`Geolocator.RequestAccessAsync`); used once to fill the
-weather city field, then discarded. No background location tracking.
+widget's settings (`Geolocator.RequestAccessAsync`); used to resolve the
+weather place and then stored in plain text in the user's local settings
+(and resent to the weather provider at reduced precision for forecasts).
+No background location tracking. See PRIVACY.md for the full flow.
 
 ### graphicsCapture (general-use capability, privacy-sensitive)
 
@@ -106,8 +108,10 @@ the Store build is built around explicit, revocable consent:
     helper pattern.
 - **Flyout anchoring** (Start/Search/Quick Settings following the dock
   button) is a user-facing setting (`native_flyout_reposition`, default
-  on, recorded as part of the first-run consent) and can be turned off;
-  with it off the shell flies out at its native positions.
+  on) and is additionally gated by the taskbar-replacement consent
+  itself: users who declined replacement keep fully native flyout
+  positions. Turning replacement on records the flyout choice explicitly
+  for fresh installs.
 
 ### Window animations (Genie effect)
 

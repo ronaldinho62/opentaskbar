@@ -28,6 +28,9 @@ pub struct KickChannelStatus {
     pub category_name: String,
     pub viewers: u64,
     pub followers: Option<u64>,
+    /// UTC Unix seconds the current livestream started (`start_time`, else `created_at`);
+    /// `None` while offline or when the field is missing or malformed.
+    pub started_at_unix: Option<i64>,
 }
 
 /// Normalizes a user-entered channel slug or URL to Kick rules `[a-z0-9_-]{1,32}`.
@@ -161,6 +164,12 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         ),
         None => (false, 0, String::new(), String::new()),
     };
+    let started_at_unix = stream.and_then(|stream| {
+        ["start_time", "created_at"]
+            .iter()
+            .filter_map(|key| stream.get(*key).and_then(serde_json::Value::as_str))
+            .find_map(parse_iso8601_unix_secs)
+    });
 
     Some(KickChannelStatus {
         slug,
@@ -170,6 +179,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         category_name,
         viewers,
         followers,
+        started_at_unix,
     })
 }
 
@@ -398,6 +408,7 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                             category_name: String::new(),
                             viewers: 0,
                             followers: None,
+                            started_at_unix: None,
                         });
                     }
                     Some((429, _, retry)) => {
@@ -555,6 +566,7 @@ mod tests {
             "user": { "username": "xQc" },
             "livestream": {
                 "viewer_count": 7669,
+                "start_time": "2024-05-01 18:30:00",
                 "session_title": "BIG STREAM TODAY",
                 "categories": [
                     { "name": "Just Chatting" }
@@ -570,6 +582,7 @@ mod tests {
         assert_eq!(live.followers, Some(1_942_619));
         assert_eq!(live.title, "BIG STREAM TODAY");
         assert_eq!(live.category_name, "Just Chatting");
+        assert_eq!(live.started_at_unix, Some(1_714_588_200));
 
         let offline_body = serde_json::json!({
             "slug": "elraenn",
@@ -586,6 +599,7 @@ mod tests {
         assert_eq!(offline.followers, Some(1_546_197));
         assert_eq!(offline.title, "");
         assert_eq!(offline.category_name, "");
+        assert_eq!(offline.started_at_unix, None);
     }
 
     #[test]

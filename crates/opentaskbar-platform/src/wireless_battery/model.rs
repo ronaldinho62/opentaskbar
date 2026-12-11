@@ -391,7 +391,11 @@ unsafe extern "system" {
     // Local kernel32 aliases for the dynamic XInput loader. These intentionally coexist with
     // the windows_sys declarations in `platform::radio` (different signatures at each call site).
     #[allow(clashing_extern_declarations)]
-    pub fn LoadLibraryW(lp_lib_file_name: *const u16) -> Handle;
+    pub fn LoadLibraryExW(
+        lp_lib_file_name: *const u16,
+        h_file: *mut core::ffi::c_void,
+        dw_flags: u32,
+    ) -> Handle;
     #[allow(clashing_extern_declarations)]
     #[link_name = "GetProcAddress"]
     pub fn GetProcAddressWb(h_module: Handle, lp_proc_name: *const u8) -> *const c_void;

@@ -14,7 +14,6 @@ on:
       # Frozen locale reference catalogs are compared with the embedded Rust
       # catalogs by `cargo xtask gate locale`.
       - "tests/reference/locales/**"
-      - "scripts/**"
       - "tools/xtask/**"
       # The native helper is embedded via build.rs/include_bytes!, so a C-only
       # change must rebuild and re-verify both architectures.
@@ -31,7 +30,6 @@ on:
       - "resources/assets/**"
       - "resources/themes/**"
       - "tests/reference/locales/**"
-      - "scripts/**"
       - "tools/xtask/**"
       - "tools/watchdog/**"
       - "packaging/msix/AppxManifest.Rust.xml"
@@ -54,9 +52,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The locale gate only parses the JSON catalogs, the locale schema and the
+  # MSIX manifest with portable Rust code (xtask already builds and runs on
+  # Linux in CI's fast-checks job), so it does not need a Windows runner.
+  # workspaces points rust-cache at the artifacts/cargo target directory
+  # configured in .cargo/config.toml instead of the unused ./target default.
   locale-parity:
     name: Locale key parity (15 languages)
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -68,6 +71,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
+          workspaces: . -> artifacts/cargo
           key: locale-parity
       - name: Verify frozen reference, Rust catalogs and MSIX languages
         shell: bash

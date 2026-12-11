@@ -63,35 +63,6 @@ where
     Ok(Option::<i32>::deserialize(deserializer)?.unwrap_or(6))
 }
 
-pub fn deserialize_layout_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct LayoutVisitor;
-    impl Visitor<'_> for LayoutVisitor {
-        type Value = bool;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bool or reference DockLayout string (Floating/FullWidth)")
-        }
-        fn visit_bool<E: DeError>(self, value: bool) -> Result<bool, E> {
-            Ok(value)
-        }
-        fn visit_str<E: DeError>(self, value: &str) -> Result<bool, E> {
-            if value.eq_ignore_ascii_case("FullWidth") {
-                Ok(true)
-            } else if value.eq_ignore_ascii_case("Floating") {
-                Ok(false)
-            } else {
-                Err(E::custom("unknown DockLayout value"))
-            }
-        }
-        fn visit_unit<E: DeError>(self) -> Result<bool, E> {
-            Ok(false)
-        }
-    }
-    deserializer.deserialize_any(LayoutVisitor)
-}
-
 // `JsonStringEnumConverter` writes `[Flags]` enums as "None", "All" or "A, B"; older files
 // sometimes carry raw integers. Both representations must round-trip.
 
@@ -724,16 +695,6 @@ impl DockSettings {
         self.set_extra_u32_clamped("HudDurationMs", ms, 600, 6000);
     }
 
-    pub fn any_hud_enabled(&self) -> bool {
-        self.hud_volume_enabled()
-            || self.hud_brightness_enabled()
-            || self.hud_capslock_enabled()
-            || self.hud_keyboard_lang_enabled()
-            || self.hud_power_enabled()
-            || self.hud_network_enabled()
-            || self.hud_bluetooth_enabled()
-    }
-
     // ---- O5 Windows Notification Mirroring ----
 
     pub fn island_notifications_enabled(&self) -> bool {
@@ -769,14 +730,6 @@ impl DockSettings {
     }
 
     // ---- N2 File Shelf ----
-
-    pub fn shelf_enabled(&self) -> bool {
-        self.extra_bool("ShelfEnabled", true)
-    }
-
-    pub fn set_shelf_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("ShelfEnabled", enabled);
-    }
 
     pub fn shelf_max_items(&self) -> usize {
         self.extra_usize_clamped("ShelfMaxItems", 16, 4, 32)
@@ -1116,14 +1069,6 @@ impl DockSettings {
         self.set_extra_usize_clamped("ClipboardMaxItems", max_items, 5, 50);
     }
 
-    pub fn clipboard_ignore_sensitive(&self) -> bool {
-        self.extra_bool("ClipboardIgnoreSensitive", true)
-    }
-
-    pub fn set_clipboard_ignore_sensitive(&mut self, enabled: bool) {
-        self.set_extra_bool("ClipboardIgnoreSensitive", enabled);
-    }
-
     pub fn clipboard_retention_days(&self) -> u32 {
         self.extra_u32_clamped("ClipboardRetentionDays", 7, 1, 30)
     }
@@ -1148,24 +1093,6 @@ impl DockSettings {
                 .take(64)
                 .collect(),
         );
-    }
-
-    // ---- N5 Smart OCR & Screenshot ----
-
-    pub fn smart_ocr_enabled(&self) -> bool {
-        self.extra_bool("SmartOcrEnabled", true)
-    }
-
-    pub fn set_smart_ocr_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("SmartOcrEnabled", enabled);
-    }
-
-    pub fn quick_screenshot_enabled(&self) -> bool {
-        self.extra_bool("QuickScreenshotEnabled", true)
-    }
-
-    pub fn set_quick_screenshot_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("QuickScreenshotEnabled", enabled);
     }
 
     // ---- N6 Media Waveform & Lyrics ----
@@ -1366,50 +1293,6 @@ impl DockSettings {
         self.extra.remove("MediaPauseAnimationWhenIdle");
     }
 
-    // ---- N7 AI Coding Agent Monitor ----
-
-    pub fn agent_monitor_enabled(&self) -> bool {
-        self.extra_bool("AgentMonitorEnabled", false)
-    }
-
-    pub fn set_agent_monitor_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("AgentMonitorEnabled", enabled);
-    }
-
-    pub fn agent_approval_banners(&self) -> bool {
-        self.extra_bool("AgentApprovalBanners", true)
-    }
-
-    pub fn set_agent_approval_banners(&mut self, enabled: bool) {
-        self.set_extra_bool("AgentApprovalBanners", enabled);
-    }
-
-    // ---- N8 To-Do & iCal Calendar ----
-
-    pub fn todo_reminders_enabled(&self) -> bool {
-        self.extra_bool("TodoRemindersEnabled", true)
-    }
-
-    pub fn set_todo_reminders_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("TodoRemindersEnabled", enabled);
-    }
-
-    pub fn ical_feed_url(&self) -> String {
-        self.extra_string("TodoIcalUrl")
-    }
-
-    pub fn set_ical_feed_url(&mut self, url: String) {
-        self.set_extra_string("TodoIcalUrl", url);
-    }
-
-    pub fn ical_poll_minutes(&self) -> u32 {
-        self.extra_u32_clamped("TodoIcalPollMinutes", 15, 5, 120)
-    }
-
-    pub fn set_ical_poll_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("TodoIcalPollMinutes", minutes, 5, 120);
-    }
-
     // ---- N9 Privacy Dots, Quick Power & Multi-Hotkey Conflict Detection ----
 
     pub fn privacy_indicators_enabled(&self) -> bool {
@@ -1450,30 +1333,6 @@ impl DockSettings {
         self.set_extra_string("IslandToggleHotkey", hotkey);
     }
 
-    pub fn ocr_hotkey(&self) -> String {
-        self.extra_string("OcrHotkey")
-    }
-
-    pub fn set_ocr_hotkey(&mut self, hotkey: String) {
-        self.set_extra_string("OcrHotkey", hotkey);
-    }
-
-    pub fn screenshot_hotkey(&self) -> String {
-        self.extra_string("ScreenshotHotkey")
-    }
-
-    pub fn set_screenshot_hotkey(&mut self, hotkey: String) {
-        self.set_extra_string("ScreenshotHotkey", hotkey);
-    }
-
-    pub fn clipboard_hotkey(&self) -> String {
-        self.extra_string("ClipboardHotkey")
-    }
-
-    pub fn set_clipboard_hotkey(&mut self, hotkey: String) {
-        self.set_extra_string("ClipboardHotkey", hotkey);
-    }
-
     pub fn extra_hotkey_binding(&self, key: &str) -> Option<crate::hotkey::HotkeyBinding> {
         let raw = self.extra.get(key).and_then(Value::as_str)?.trim();
         if is_disabled_hotkey(raw) {
@@ -1483,21 +1342,12 @@ impl DockSettings {
     }
 
     pub fn detect_hotkey_conflicts(&self) -> Vec<(String, String)> {
-        let slots: [(&str, Option<HotkeyBinding>); 6] = [
+        let slots: [(&str, Option<HotkeyBinding>); 3] = [
             ("LauncherHotkey", self.launcher_binding()),
             ("DockHotkey", self.dock_binding()),
             (
                 "IslandToggleHotkey",
                 self.extra_hotkey_binding("IslandToggleHotkey"),
-            ),
-            ("OcrHotkey", self.extra_hotkey_binding("OcrHotkey")),
-            (
-                "ScreenshotHotkey",
-                self.extra_hotkey_binding("ScreenshotHotkey"),
-            ),
-            (
-                "ClipboardHotkey",
-                self.extra_hotkey_binding("ClipboardHotkey"),
             ),
         ];
         let mut conflicts = Vec::new();
@@ -1713,22 +1563,6 @@ fn valid_clipboard_executable_name(name: &str) -> bool {
 }
 
 impl DockSettings {
-    /// Icon resting size in DIPs for the active size profile.
-    pub fn icon_dips(&self) -> f32 {
-        let base = match self.size {
-            DockSize::ExtraSmall => 24.0,
-            DockSize::Small => 30.0,
-            DockSize::Compact => 36.0,
-            DockSize::Medium => 44.0,
-            DockSize::Large => 52.0,
-            DockSize::ExtraLarge => 60.0,
-        };
-        let scale = self
-            .dock_scale
-            .clamp(dock_metrics::MIN_DOCK_SCALE, dock_metrics::MAX_DOCK_SCALE);
-        (base * scale as f32).round()
-    }
-
     /// Corner radius in DIPs.
     pub fn corner_radius_dips(&self) -> f32 {
         match self.dock_corner_radius {
@@ -1736,7 +1570,7 @@ impl DockSettings {
             None => match self.size {
                 DockSize::ExtraSmall => 11.0,
                 DockSize::Small => 14.0,
-                DockSize::Compact => 16.0,
+                DockSize::Compact | DockSize::Unknown => 16.0,
                 DockSize::Medium => 18.0,
                 DockSize::Large => 20.0,
                 DockSize::ExtraLarge => 22.0,
@@ -1747,34 +1581,6 @@ impl DockSettings {
     /// `DockMetrics.For` for the current size/scale/icon-padding settings.
     pub fn size_profile(&self) -> dock_metrics::SizeProfile {
         dock_metrics::for_size(self.size, self.dock_scale, self.dock_icon_padding)
-    }
-
-    pub fn effective_width(&self, monitor_w: f32) -> f32 {
-        effective_width(self, monitor_w)
-    }
-
-    pub fn effective_height(&self) -> f32 {
-        effective_height(self)
-    }
-
-    pub fn effective_height_for(&self, extent: f32) -> f32 {
-        effective_height_for(self, extent)
-    }
-
-    pub fn effective_top_gap(&self) -> i32 {
-        effective_top_gap(self)
-    }
-
-    pub fn effective_top_gap_for(&self, extent: f32) -> i32 {
-        effective_top_gap_for(self, extent)
-    }
-
-    pub fn effective_bottom_gap(&self) -> i32 {
-        effective_bottom_gap(self)
-    }
-
-    pub fn effective_bottom_gap_for(&self, extent: f32) -> i32 {
-        effective_bottom_gap_for(self, extent)
     }
 
     /// Effective density for a widget: an override (case-insensitive) wins over the global mode.
@@ -1799,7 +1605,7 @@ pub fn effective_width(settings: &DockSettings, monitor_w: f32) -> f32 {
     let extent = monitor_w.max(0.0);
     let maximum = extent.max(dock_metrics::MIN_DOCK_SURFACE_WIDTH);
     match settings.dock_width_mode {
-        DockWidthMode::Auto => settings
+        DockWidthMode::Auto | DockWidthMode::Unknown => settings
             .dock_custom_width_dips
             .filter(|width| width.is_finite() && *width > 0.0)
             .unwrap_or(dock_metrics::MIN_DOCK_SURFACE_WIDTH),
@@ -1823,7 +1629,7 @@ pub fn effective_height(settings: &DockSettings) -> f32 {
 pub fn effective_height_for(settings: &DockSettings, extent: f32) -> f32 {
     let minimum = settings.size_profile().surface_height();
     match settings.dock_height_mode {
-        DockHeightMode::Auto | DockHeightMode::Fill => minimum,
+        DockHeightMode::Auto | DockHeightMode::Fill | DockHeightMode::Unknown => minimum,
         DockHeightMode::Pixels | DockHeightMode::Percent => dock_metrics::resolve_height(
             settings.dock_height_mode,
             settings.dock_height_pixels,
@@ -1885,7 +1691,7 @@ pub fn resolve_widget_density(settings: &DockSettings, id: &str) -> WidgetDensit
 pub fn widget_density_for(settings: &DockSettings, id: &str) -> f32 {
     match resolve_widget_density(settings, id) {
         WidgetDensityMode::Compact => 0.82,
-        WidgetDensityMode::Auto | WidgetDensityMode::Full => 1.0,
+        WidgetDensityMode::Auto | WidgetDensityMode::Full | WidgetDensityMode::Unknown => 1.0,
     }
 }
 
@@ -1933,7 +1739,7 @@ pub fn canonical_widget_list(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Applies all profile-scoped fields (the 15 `DockProfile` properties). A profile whose
+/// Applies all profile-scoped fields (the 14 `DockProfile` properties). A profile whose
 /// scoped fields are all unset only activates its name, matching the reference legacy-profile guard.
 pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
     let legacy = profile.enabled_widgets.is_empty()
@@ -1945,7 +1751,6 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
         && profile.dock_width_percent.is_none()
         && profile.theme.is_none()
         && profile.theme_pack.is_none()
-        && profile.theme_application_icons.is_none()
         && profile.launcher_hotkey.is_none()
         && profile.dock_hotkey.is_none()
         && profile.custom_launcher_hotkey.is_none()
@@ -1997,9 +1802,6 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
     // A profile without an explicit theme pack must not erase the current one.
     if let Some(pack) = &profile.theme_pack {
         settings.theme_pack.clone_from(pack);
-    }
-    if let Some(icons) = profile.theme_application_icons {
-        settings.theme_application_icons = icons;
     }
 
     let previous_launcher_custom = settings.custom_launcher_hotkey.clone();

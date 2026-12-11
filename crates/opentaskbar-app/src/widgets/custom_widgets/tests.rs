@@ -670,7 +670,7 @@ fn requests_are_queued_while_the_worker_slot_is_busy() {
         Some((_, _, RequestKind::Click(7)))
     ));
     handle.invalidate();
-    assert!(handle.pending.lock().unwrap().is_empty());
+    assert_eq!(handle.pending.lock().unwrap().len(), 0);
 }
 
 #[test]

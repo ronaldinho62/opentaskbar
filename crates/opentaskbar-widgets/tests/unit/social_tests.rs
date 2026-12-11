@@ -276,5 +276,98 @@ fn secret_keys_match_dpapi_contract() {
         social_secret_key("SocialYouTube"),
         Some("social_youtube_api_key")
     );
+    assert_eq!(
+        social_secret_key("social_instagram"),
+        Some("social_instagram_token")
+    );
+    assert_eq!(social_secret_key("social_x"), Some("social_x_bearer_token"));
     assert_eq!(social_secret_key("unknown"), None);
+}
+
+#[test]
+fn social_follower_platforms_handles_and_localized_counts_format_cleanly() {
+    assert_eq!(
+        SocialFollowerPlatform::from_widget_id("social_twitch"),
+        Some(SocialFollowerPlatform::Twitch)
+    );
+    assert_eq!(
+        SocialFollowerPlatform::from_widget_id("social_kick"),
+        Some(SocialFollowerPlatform::Kick)
+    );
+    assert_eq!(
+        SocialFollowerPlatform::from_widget_id("social_youtube"),
+        Some(SocialFollowerPlatform::YouTube)
+    );
+    assert_eq!(
+        SocialFollowerPlatform::from_widget_id("social_instagram"),
+        Some(SocialFollowerPlatform::Instagram)
+    );
+    assert_eq!(
+        SocialFollowerPlatform::from_widget_id("social_x"),
+        Some(SocialFollowerPlatform::X)
+    );
+    assert!(SocialFollowerPlatform::Instagram.has_following());
+    assert!(SocialFollowerPlatform::X.has_following());
+    assert!(!SocialFollowerPlatform::Twitch.has_following());
+    assert!(!SocialFollowerPlatform::Kick.has_following());
+    assert!(!SocialFollowerPlatform::YouTube.has_following());
+
+    assert_eq!(format_social_handle("  @denizplays "), "@denizplays");
+    assert_eq!(format_social_handle("eceatolye"), "@eceatolye");
+    assert_eq!(format_social_handle("   "), "");
+    assert_eq!(avatar_initials_from_handle("@arda.dev"), "AD");
+    assert_eq!(avatar_initials_from_handle("@kspinf"), "K");
+
+    assert_eq!(format_grouped_count_for_locale(48_240, "tr-TR"), "48.240");
+    assert_eq!(format_grouped_count_for_locale(48_240, "en-US"), "48,240");
+    assert_eq!(
+        format_social_compact_count_for_locale(48_240, "tr-TR"),
+        "48,2B"
+    );
+    assert_eq!(
+        format_social_compact_count_for_locale(48_240, "en-US"),
+        "48.2K"
+    );
+    assert_eq!(
+        format_social_compact_count_for_locale(12_680, "tr-TR"),
+        "12,7B"
+    );
+    assert_eq!(
+        format_social_compact_count_for_locale(134_500, "tr-TR"),
+        "134,5B"
+    );
+    assert_eq!(format_social_compact_count_for_locale(312, "tr-TR"), "312");
+    assert_eq!(format_social_delta(124), Some("+124".to_owned()));
+    assert_eq!(format_social_delta(0), None);
+    assert_eq!(format_social_delta(-5), None);
+}
+
+#[test]
+fn parses_x_and_instagram_follower_responses() {
+    let x_json = r#"{
+        "data": {
+            "username": "kspinf",
+            "name": "Kspin",
+            "public_metrics": {
+                "followers_count": 6890,
+                "following_count": 248
+            }
+        }
+    }"#;
+    let x_stats = parse_x_user_metrics_response(x_json).expect("valid X payload");
+    assert_eq!(x_stats.handle, "@kspinf");
+    assert_eq!(x_stats.followers, 6890);
+    assert_eq!(x_stats.following, Some(248));
+
+    let ig_json = r#"{
+        "username": "arda.dev",
+        "name": "Arda",
+        "followers_count": 18940,
+        "follows_count": 312
+    }"#;
+    let ig_stats =
+        parse_instagram_metrics_response(ig_json, "arda.dev").expect("valid Instagram payload");
+    assert_eq!(ig_stats.handle, "@arda.dev");
+    assert_eq!(ig_stats.followers, 18940);
+    assert_eq!(ig_stats.following, Some(312));
 }

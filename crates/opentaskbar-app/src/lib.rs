@@ -130,7 +130,12 @@ pub mod testing {
 
     impl SettingsSearchCatalog {
         pub fn load() -> Self {
-            Self(crate::ui::settings_search::catalog())
+            // Test-support snapshot with default settings and a selected
+            // display, so every conditionally rendered row is listed.
+            Self(crate::ui::settings_search::catalog(
+                &opentaskbar_core::settings::DockSettings::default(),
+                true,
+            ))
         }
 
         pub fn items(&self) -> Vec<SearchCatalogItem> {
@@ -236,6 +241,12 @@ pub(crate) fn on_shell_flyout_opened(
         right,
         bottom,
     };
+    if kind == FlyoutKind::Search {
+        // Same synchronous-first principle as Start: move the cloaked
+        // Search window before queueing the stability worker, so it does
+        // not flash at its resting position on fast reopens.
+        let _ = opentaskbar_shell::flyout_reposition::apply_cached_search_window(anchor);
+    }
     let _ = reposition_flyout(kind, anchor, hwnd);
 }
 
@@ -259,11 +270,20 @@ pub(crate) fn native_flyout_reposition_enabled(
 /// Pure form of [`native_flyout_reposition_enabled`]: stored preference wins,
 /// otherwise the shared default (`true`) applies regardless of channel.
 /// The `packaged` argument is retained for call-site symmetry and ignored.
+///
+/// Taskbar replacement is the consent boundary: flyouts are only moved
+/// while replacement itself is on (`replace_windows_taskbar`, which the
+/// first-run consent dialog writes). A user who declined replacement —
+/// or turns it off — keeps fully native flyout positions even if a stale
+/// stored flyout preference says otherwise.
 #[cfg(windows)]
 pub(crate) fn native_flyout_reposition_enabled_for(
     settings: &opentaskbar_core::settings::DockSettings,
     _packaged: bool,
 ) -> bool {
+    if !settings.replace_windows_taskbar {
+        return false;
+    }
     settings
         .extra
         .get("native_flyout_reposition")
@@ -579,6 +599,41 @@ mod native_flyout_default_tests {
         let settings = DockSettings::default();
         assert!(native_flyout_reposition_enabled_for(&settings, true));
         assert!(native_flyout_reposition_enabled_for(&settings, false));
+    }
+
+    #[test]
+    fn declined_taskbar_replacement_disables_flyout_repositioning() {
+        // Consent boundary: without taskbar replacement the shell flies
+        // out natively, whatever a stale stored flyout preference says.
+        fn with(replace_windows_taskbar: bool, flyout: Option<bool>) -> DockSettings {
+            let mut settings = DockSettings {
+                replace_windows_taskbar,
+                ..Default::default()
+            };
+            if let Some(value) = flyout {
+                settings
+                    .extra
+                    .insert("native_flyout_reposition".to_owned(), value.into());
+            }
+            settings
+        }
+        assert!(!native_flyout_reposition_enabled_for(
+            &with(false, None),
+            true
+        ));
+        assert!(!native_flyout_reposition_enabled_for(
+            &with(false, None),
+            false
+        ));
+        assert!(!native_flyout_reposition_enabled_for(
+            &with(false, Some(true)),
+            true
+        ));
+        // Re-enabling replacement restores the stored preference.
+        assert!(native_flyout_reposition_enabled_for(
+            &with(true, Some(true)),
+            true
+        ));
     }
 
     #[test]

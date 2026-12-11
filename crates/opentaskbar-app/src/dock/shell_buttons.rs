@@ -252,6 +252,20 @@ pub fn visible_tray_pin_count(
         .min(settings.user_pinned_background_apps.len())
 }
 
+/// `true` when the live tray-pin visuals no longer match the count the
+/// current settings would show (a pin was added/removed, the tray button was
+/// hidden, or the width budget changed). `tray_pin_visuals` is only resized
+/// inside `rebuild_visual_tree`, so a settings reload must check this and
+/// rebuild before anything indexes the pinned-apps list through the visuals.
+pub fn tray_pin_visual_count_stale(
+    visual_count: usize,
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+) -> bool {
+    visual_count != visible_tray_pin_count(settings, slot_count, mon_w_dips)
+}
+
 pub fn widgets_section_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
     widgets_strip_width(settings, slot_count > 0 || stack_folder_count(settings) > 0)
         + base_trail_width(settings)

@@ -42,21 +42,6 @@ fn manifest_limits_and_safe_ids() {
 }
 
 #[test]
-fn plate_derives_colors_from_icon() {
-    let mut icon = RgbaImage::new(4, 4);
-    for pixel in icon.pixels_mut() {
-        *pixel = Rgba([200, 100, 50, 255]);
-    }
-    let light = auto_background(&icon);
-    assert!(light.r > 200 && light.g > light.b);
-    let dark = dark_plate_color(&icon);
-    assert_eq!(dark.r, (22.0_f64 + 200.0_f64 * 0.16).round() as u8);
-    let plate = plate_icon(&icon, true);
-    assert_eq!(plate.dimensions(), (RENDER_SIZE, RENDER_SIZE));
-    assert!(plate.get_pixel(0, 0).0[3] == 0 || plate.get_pixel(64, 64).0[3] > 0);
-}
-
-#[test]
 fn widget_override_is_typed() {
     let _guard = crate::design::theme::theme_test_guard();
     let pack = ThemePack::load(Path::new(crate::resource!("themes/nord"))).unwrap();
@@ -79,7 +64,6 @@ fn save_custom_theme_validates_and_round_trips_swatches_export_import() {
         name: Some("Midnight Berry".to_owned()),
         author: Some("OpenTaskbar Test".to_owned()),
         description: Some("Custom theme roundtrip".to_owned()),
-        preserve_original_icons: true,
     };
     let mut widgets = WidgetPackManifest {
         name: Some("Midnight Berry Widgets".to_owned()),
@@ -109,7 +93,6 @@ fn save_custom_theme_validates_and_round_trips_swatches_export_import() {
     let saved = save_custom_theme(&root, None, &manifest, &widgets).expect("save custom");
     assert_eq!(saved.id, "Midnight-Berry");
     assert_eq!(saved.manifest.name, "Midnight Berry");
-    assert!(saved.manifest.preserve_original_icons);
 
     let swatches = preview_swatches(&saved, opentaskbar_core::settings::AppTheme::Dark);
     assert_eq!(swatches.surface, TokenRgba::from_rgb(0x21, 0x16, 0x2E));

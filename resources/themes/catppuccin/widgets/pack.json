@@ -2,15 +2,8 @@
   "name": "Catppuccin Widgets",
   "tokens": {
     "WidgetAccent": "#FFCBA6F7",
-    "WidgetAccentFill": { "stops": ["#FFCBA6F7", "#FF74C7EC"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FFCBA6F7",
     "IndicatorForegroundBrush": { "stops": ["#FFCBA6F7", "#FFF5C2E7"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FFCBA6F7", "#FF74C7EC"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3ACBA6F7",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#26CBA6F7",
-    "StartTilePressed": "#3ACBA6F7",
     "WidgetRadius": 14,
     "DockWidgetRadius": 12,
     "DockWidgetActionRadius": 7,
@@ -19,7 +12,6 @@
     "DockRadius": 22,
     "DockInnerRadius": 21,
     "DockSheenRadius": "21,21,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFCDD6F4",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2CCBA6F7",
     "WidgetCardPressed": "#44CBA6F7",
     "WidgetCardStroke": "#28CBA6F7",
-    "WidgetTrack": "#34CBA6F7",
     "WidgetIsland": "#12CBA6F7",
     "WidgetIslandStroke": "#1ECBA6F7",
     "DockWidgetSurface": "#66181825",

@@ -496,14 +496,6 @@ fn check_language_mix(
                     "other.ContentAlignmentDescription",
                     "Posiziona app e widget all'interno di una barra del dock a larghezza intera."
                 ) | (
-                    "it-IT",
-                    "themes.ThemePresetOs26LiquidGlassDesc",
-                    "Una pillola capsula flottante con bolle icone satinate e alone morbido."
-                ) | (
-                    "it-IT",
-                    "themes.ThemePresetLayerMicaUiDesc",
-                    "Una barra mica a tutta larghezza a strati con grana fine e vetro vivido."
-                ) | (
                     "es-ES",
                     "other.BurnInShiftHelp",
                     "Mueve la barra uno o dos píxeles de vez en cuando para reducir la retención de imágenes estáticas."
@@ -523,11 +515,6 @@ fn check_language_mix(
                     )
                     | ("es-ES", "themes.ThemeSystem", "Tema del sistema")
                     | (
-                        "es-ES",
-                        "themes.ThemeGalleryHint",
-                        "Apariencias curadas del dock. Aplicar un tema solo cambia el estilo del dock; tus anclajes, widgets y atajos no se tocan."
-                    )
-                    | (
                         "pt-BR",
                         "widgets.WidgetGroupsHint",
                         "Adicione aplicativos a grupos para vê-los aqui"
@@ -536,6 +523,11 @@ fn check_language_mix(
                         "pt-BR",
                         "widgets.WidgetStacksHint",
                         "Adicione aplicativos a pilhas para vê-los aqui"
+                    )
+                    | (
+                        "es-ES",
+                        "dock.LauncherHotkeyDescription",
+                        "Atajo de teclado para abrir la búsqueda y el lanzador de aplicaciones."
                     )
             ) {
                 continue;

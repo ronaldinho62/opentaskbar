@@ -2,15 +2,8 @@
   "name": "Solarized Widgets",
   "tokens": {
     "WidgetAccent": "#FF2AA198",
-    "WidgetAccentFill": { "stops": ["#FF2AA198", "#FF268BD2"], "direction": "diagonal" },
-    "WidgetOnStroke": "#FF2AA198",
     "IndicatorForegroundBrush": { "stops": ["#FF2AA198", "#FF859900"], "direction": "horizontal" },
     "WindowsLogoBrush": { "stops": ["#FF2AA198", "#FF268BD2"], "direction": "diagonal" },
-    "SurfaceSelectedStrong": "#3A2AA198",
-    "StartTileBackground": "#00000000",
-    "StartTileBorder": "#00000000",
-    "StartTileHover": "#262AA198",
-    "StartTilePressed": "#3A2AA198",
     "WidgetRadius": 12,
     "DockWidgetRadius": 10,
     "DockWidgetActionRadius": 6,
@@ -19,7 +12,6 @@
     "DockRadius": 20,
     "DockInnerRadius": 19,
     "DockSheenRadius": "19,19,0,0",
-    "InterfaceFont": "Segoe UI Variable Display"
   },
   "dark": {
     "TextPrimary": "#FFEEE8D5",
@@ -33,7 +25,6 @@
     "WidgetCardHover": "#2A2AA198",
     "WidgetCardPressed": "#422AA198",
     "WidgetCardStroke": "#262AA198",
-    "WidgetTrack": "#322AA198",
     "WidgetIsland": "#122AA198",
     "WidgetIslandStroke": "#1E2AA198",
     "DockWidgetSurface": "#6600212B",

@@ -17,35 +17,16 @@ pub struct WidgetVisual {
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
     pub(crate) node: VisualNode,
-    pub(crate) summary_node: Option<VisualNode>,
-    pub(crate) full_clip: Option<IDCompositionRectangleClip>,
     pub(crate) last_key: String,
-    pub(crate) has_collapsible_surfaces: bool,
-    /// Collapsed width in chip layout DIPs; `0.0` for a chip that never collapses.
-    pub(crate) compact_dips: f32,
-    /// `0.0` collapsed to `1.0` fully expanded.
-    pub(crate) expand: f32,
-    pub(crate) expand_velocity: f32,
     pub(crate) glass_hover: Option<GlassChipHover>,
     /// The chip content runs a compositor opacity pulse (AI quota reset alert);
     /// static opacity updates leave `node` alone until it stops.
     pub(crate) pulsing: bool,
-    /// Sound wave bars of a collapsed media chip; empty for every other chip.
-    pub(crate) wave_nodes: Vec<VisualNode>,
-    /// Top-left of the chip in window pixels, as last positioned.
-    pub(crate) wave_origin_px: Option<(f32, f32)>,
 }
 
 impl WidgetVisual {
     pub(crate) fn set_chip_opacity(&self, opacity: f32) {
-        if self.has_collapsible_surfaces
-            && let Some(summary_node) = &self.summary_node
-        {
-            if !self.pulsing {
-                self.node.set_opacity(opacity * self.expand);
-                summary_node.set_opacity(opacity * (1.0 - self.expand));
-            }
-        } else if !self.pulsing {
+        if !self.pulsing {
             self.node.set_opacity(opacity);
         }
     }
@@ -458,7 +439,7 @@ pub fn resolve_is_dark(theme: AppTheme) -> bool {
     match theme {
         AppTheme::Dark => true,
         AppTheme::Light => false,
-        AppTheme::System => win32::read_system_is_dark(),
+        AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
     }
 }
 
@@ -493,6 +474,27 @@ impl ShellButton {
 pub enum BounceKind {
     Launch,
     Restore,
+}
+
+/// Item a middle-button press landed on, hit-tested from the press
+/// coordinates so the release can demand the same target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MiddlePressTarget {
+    TrayPin(usize),
+    Widget(&'static str),
+    App(usize),
+}
+
+/// Icon identity of one member of a collapsed app group, in group order.
+/// The dock mosaic draws the first four members; the flyout lists them all.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GroupMemberIcon {
+    pub(crate) launch_path: String,
+    pub(crate) aumid: Option<String>,
+    pub(crate) icon_source: String,
+    pub(crate) icon_candidates: Vec<String>,
+    pub(crate) rep_hwnd: Option<isize>,
+    pub(crate) label: String,
 }
 
 #[derive(Clone)]
@@ -537,8 +539,14 @@ pub struct DockSlot {
     /// Notification badge count painted on the icon (`UNREAD_DOT_BADGE` = compact red dot).
     pub(crate) badge: u32,
     /// When `Some(gidx)`, this slot represents `settings.app_groups[gidx]`
-    /// with the 1st member icon in front and the 2nd member icon stacked behind.
+    /// as an adaptive mosaic of its first four members (see
+    /// `group_mosaic_cells`); empty for ordinary slots.
     pub(crate) group_index: Option<usize>,
+    pub(crate) group_members: Vec<GroupMemberIcon>,
+    /// Stable id of the app group this slot was collapsed from (`""` when the
+    /// slot is not a group slot). Set together with `group_index` by
+    /// `collapse_app_groups`; unlike the index it survives group reordering.
+    pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
     pub(crate) secondary_icon_candidates: Vec<String>,
     pub(crate) secondary_rep_hwnd: Option<isize>,
@@ -640,6 +648,19 @@ pub struct StackDragState {
     pub(crate) from_index: usize,
 }
 
+/// One extra mosaic cell (members 3 and 4) of a group slot: a transform
+/// group holding a silhouette-halo child behind its glyph, mirroring the
+/// primary/secondary icon structure.
+#[derive(Clone, Default)]
+pub(crate) struct MosaicCellVisual {
+    pub(crate) icon: Option<VisualNode>,
+    pub(crate) glyph: Option<VisualNode>,
+    pub(crate) backdrop: Option<VisualNode>,
+    pub(crate) bound_source: String,
+    pub(crate) bound_has_icon: bool,
+    pub(crate) bound_surface_gen: u64,
+}
+
 pub struct SlotVisuals {
     pub bg: Option<VisualNode>,
     pub(crate) active_tile: Option<VisualNode>,
@@ -649,6 +670,8 @@ pub struct SlotVisuals {
     pub(crate) secondary_glyph: Option<VisualNode>,
     /// Silhouette-halo child of `secondary_icon`, behind its glyph.
     pub(crate) secondary_backdrop: Option<VisualNode>,
+    /// Mosaic cells for group members 3 and 4 (index 0 = 3rd member).
+    pub(crate) mosaic_cells: Vec<MosaicCellVisual>,
     pub(crate) icon: VisualNode,
     /// Glyph artwork child of `icon`; the parent is a transform-only group
     /// so glyph and halo share every transform/opacity update.
@@ -960,6 +983,10 @@ pub struct DockState {
     pub(crate) hovered_shell: Option<ShellButton>,
     pub(crate) hovered_tray: bool,
     pub(crate) hovered_tray_pin: Option<usize>,
+    pub(crate) active_tray_pins: Vec<String>,
+    pub(crate) fallback_tray_pins: Vec<String>,
+    pub(crate) tray_refresh_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    pub(crate) tray_live_labels: HashMap<String, String>,
     pub(crate) hovered_bin: bool,
     pub(crate) hovered_widget: Option<&'static str>,
     pub(crate) hovered_widget_sub: Option<u8>,
@@ -991,6 +1018,9 @@ pub struct DockState {
     pub(crate) start_toggle_last: Option<Instant>,
     pub(crate) pressed_tray: bool,
     pub(crate) pressed_tray_pin: Option<String>,
+    pub(crate) pressed_middle_tray_pin: Option<String>,
+    pub(crate) last_tray_click: Option<String>,
+    pub(crate) tray_double_press: bool,
     pub(crate) pressed_bin: bool,
     pub(crate) pressed_widget: Option<&'static str>,
     /// Per-provider watch of the 5-hour quota reset moment.
@@ -1052,8 +1082,6 @@ pub struct DockState {
     /// Window and time of the latest `HSHELL_FLASH`, to tell the redraw between two
     /// flashes apart from an ordinary title or icon redraw.
     pub(crate) attention_flashes: Vec<(usize, Instant)>,
-    /// 450 ms drag-hover bring-to-front gesture.
-    pub(crate) drag_hover_started: Option<Instant>,
     /// Smart auto-hide rescans only on a genuine shell/foreground change, never
     /// from a mouse event or the 200 ms revealed-guard tick. Even then the 1 s
     /// `last_overlap_scan` throttle applies.
@@ -1084,17 +1112,9 @@ pub struct DockState {
     pub(crate) size_settle_pending: bool,
     /// Mouse-over effects: the hovered icon's, plus any still playing out.
     pub(crate) hover_effects: Vec<HoverEffect>,
-    /// Bar heights (`0..=100`) of the collapsed media chip's sound wave.
-    pub(crate) media_wave_bars: [u8; 4],
-    /// Colour the wave bars were last drawn in.
-    pub(crate) media_wave_color: Option<(u8, u8, u8)>,
-    /// `TIMER_MEDIA_WAVE` is running.
-    pub(crate) media_wave_timer: bool,
     /// Set while `TIMER_WIDGET_ANIM` is parked because the dock is hidden, covered
     /// by a fullscreen app or suspended; cleared when the dock is back on screen.
     pub(crate) widget_anim_parked: bool,
-    /// Backoff deadline after `SetTimer` fails for the media wave.
-    pub(crate) media_wave_retry_after: Option<Instant>,
     /// Rate-limits animation wake-ups to one per VSync frame (>=8 ms).
     pub(crate) last_animation_request: Option<Instant>,
     /// Dynamic Island page/expanded state (headless policy, shared with the dock host).
@@ -1103,6 +1123,10 @@ pub struct DockState {
     pub(crate) scroll_target: f32,
     pub(crate) split_capsule_scroll_limit: Option<f32>,
     pub(crate) scroll_pan: Option<(f32, f32, bool)>,
+    /// Middle-click target hit-tested at `WM_MBUTTONDOWN`. The matching
+    /// release must re-hit-test the same item; the hover snapshot alone
+    /// never decides a middle click.
+    pub(crate) pressed_middle: Option<MiddlePressTarget>,
     pub(crate) tracking_mouse: bool,
     /// Pure touch gesture state machine fed by this dock's `WM_TOUCH` contacts.
     /// One instance per dock; the UI thread owns it, so no locking.
@@ -1116,6 +1140,9 @@ pub struct DockState {
     pub(crate) hide_vel: f32,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
+    /// Count of TIMER_WIDGETS ticks skipped while fully hidden (the heavy
+    /// telemetry refresh runs only every Nth tick in that state).
+    pub(crate) hidden_widget_ticks: u8,
     /// Explicit visibility override set by external commands (`hide-dock` / `show-dock` /
     /// `toggle-dock`). `Some(true)` keeps the dock hidden until shown again or Win-key revealed.
     pub(crate) manual_hidden_override: Option<bool>,
@@ -1163,8 +1190,8 @@ impl DockState {
         let profile = layout::size_profile(&settings);
         let base = profile.cell;
         let pill_h = pill_height_dips(&settings);
-        // `IconPack.CornerRadius` = 16/19/22 per profile; an explicit user
-        // override in settings still wins.
+        // The dock corner radius defaults to 16/19/22 per size profile; an
+        // explicit user override in settings still wins.
         let radius =
             design::shell_style::resolve_dock_corner_radius(&settings, pill_h).min(pill_h * 0.5);
 
@@ -1211,11 +1238,14 @@ impl DockState {
         let true_black = settings.dock_background == SurfaceBackground::TrueBlack;
         let bg_alpha = match settings.dock_background {
             SurfaceBackground::None => 0.0_f32,
-            SurfaceBackground::Solid => 1.0_f32,
-            SurfaceBackground::Glass if glass_host_active => 0.0_f32,
-            SurfaceBackground::Glass => (settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32,
-            // OLED care: a fully opaque black capsule with no tint, rim or shadow.
-            SurfaceBackground::TrueBlack => 1.0_f32,
+            SurfaceBackground::Solid => settings.dock_opacity.clamp(0.0, 1.0) as f32,
+            SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
+            SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+                (settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32
+            }
+            // OLED care: a black capsule with no tint, rim or shadow; its
+            // alpha follows the general surface opacity like Solid's.
+            SurfaceBackground::TrueBlack => settings.dock_opacity.clamp(0.0, 1.0) as f32,
         };
         let bd_alpha = if settings.dock_background == SurfaceBackground::None
             || true_black
@@ -1573,6 +1603,10 @@ impl DockState {
             hovered_shell: None,
             hovered_tray: false,
             hovered_tray_pin: None,
+            active_tray_pins: Vec::new(),
+            fallback_tray_pins: Vec::new(),
+            tray_refresh_rx: None,
+            tray_live_labels: HashMap::new(),
             hovered_bin: false,
             hovered_widget: None,
             hovered_widget_sub: None,
@@ -1591,6 +1625,9 @@ impl DockState {
             start_toggle_last: None,
             pressed_tray: false,
             pressed_tray_pin: None,
+            pressed_middle_tray_pin: None,
+            last_tray_click: None,
+            tray_double_press: false,
             pressed_bin: false,
             pressed_widget: None,
             ai_reset_watches: Vec::new(),
@@ -1630,7 +1667,6 @@ impl DockState {
             display_off: false,
             shell_hook_registered: false,
             attention_flashes: Vec::new(),
-            drag_hover_started: None,
             overlap_dirty: true,
             last_overlap_scan: None,
             cached_overlap: false,
@@ -1645,17 +1681,14 @@ impl DockState {
             settings_reload_pending: false,
             size_settle_pending: false,
             hover_effects: Vec::new(),
-            media_wave_bars: [0; 4],
-            media_wave_color: None,
-            media_wave_timer: false,
             widget_anim_parked: false,
-            media_wave_retry_after: None,
             last_animation_request: None,
             island: IslandState::new(Vec::new()),
             scroll_offset: 0.0,
             scroll_target: 0.0,
             split_capsule_scroll_limit: None,
             scroll_pan: None,
+            pressed_middle: None,
             tracking_mouse: false,
             touch: crate::touch::TouchRecognizer::default(),
             pointer_over_content: false,
@@ -1664,6 +1697,7 @@ impl DockState {
             hide_vel: 0.0,
             hide_opacity_applied: 1.0,
             target_hidden: false,
+            hidden_widget_ticks: 0,
             manual_hidden_override: None,
             // Startup (`run.rs`) creates the HWND without `WS_EX_TRANSPARENT`,
             // shows it with `SW_SHOWNOACTIVATE`, and creates the corner with
@@ -1766,7 +1800,7 @@ pub(crate) fn indicator_dimensions(
 ) -> (f32, f32, f32, f32) {
     use opentaskbar_core::settings::ActiveIndicatorStyle;
     match style {
-        ActiveIndicatorStyle::Dot => (6.0, 16.0, 3.5, 1.75),
+        ActiveIndicatorStyle::Dot | ActiveIndicatorStyle::Unknown => (6.0, 16.0, 3.5, 1.75),
         ActiveIndicatorStyle::Bar => (12.0, 24.0, 3.8, 1.1),
         ActiveIndicatorStyle::Tile => (5.0, 10.0, 2.5, 1.25),
     }

@@ -1,4 +1,3 @@
-use crate::ui::components::setting_row_desc;
 use crate::ui::settings::*;
 use crate::widgets::telemetry::{self, DeveloperWidget};
 
@@ -274,14 +273,15 @@ impl SettingsView {
                     this.save_developer_field(field, String::new(), cx);
                 }),
             ));
-        let row = setting_row_desc(
+        self.setting_row(
+            Some(key),
             t,
             Some(if masked { "\u{E8D7}" } else { "\u{E943}" }),
             loc::t(label),
-            description,
+            Some(description.into()),
             controls,
-        );
-        self.mark_target(key, t, row).into_any_element()
+            SettingRowLayout::Inline,
+        )
     }
 
     fn save_developer_field(
