@@ -46,7 +46,12 @@ const FLAG_NAME: &str = "native_flyout_reposition";
 pub const START_EXE: &str = "startmenuexperiencehost.exe";
 pub const SEARCH_EXES: &[&str] = &["searchhost.exe", "searchapp.exe"];
 pub const SHELL_EXPERIENCE_EXE: &str = "shellexperiencehost.exe";
-pub const CONTROL_CENTER_EXES: &[&str] = &[SHELL_EXPERIENCE_EXE, "systemsettings.exe"];
+/// Quick Settings hosts by Windows version: ShellExperienceHost up to
+/// Windows 11 23H2, `ShellHost.exe` from 24H2 on, SystemSettings on
+/// Windows 10. Missing the 24H2 host silently disables Control Center
+/// anchoring and journaling there (discovery is exact-exe-match).
+pub const CONTROL_CENTER_EXES: &[&str] =
+    &[SHELL_EXPERIENCE_EXE, "shellhost.exe", "systemsettings.exe"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlyoutPosition {

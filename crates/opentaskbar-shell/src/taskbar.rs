@@ -270,10 +270,16 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
     if REGISTERED_APPBAR.load(Ordering::SeqCst) != dock_hwnd {
         unregister_appbar();
         let mut abd = appbar::create_data(dock_hwnd);
-        if appbar::send(appbar::ABM_NEW, &mut abd, "Register") == 0 {
-            return false;
+        if appbar::send(appbar::ABM_NEW, &mut abd, "Register") != 0 {
+            REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
         }
-        REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
+        // ABM_NEW can fail while Explorer still tracks this HWND as an
+        // AppBar — e.g. an ABM_REMOVE during ClearRegistration did not land,
+        // leaving a stale server-side registration that makes every later
+        // ABM_NEW fail. Fall through to QUERYPOS/SETPOS instead of aborting:
+        // they reassert the strip on the existing registration, and success
+        // below re-tracks the HWND. Without this a single failed REMOVE
+        // stranded the work area at zero thickness until the dock restarted.
     }
 
     let mut abd = appbar::create_data(dock_hwnd);
@@ -308,6 +314,10 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
         unregister_appbar();
         return false;
     }
+    // Re-track even when ABM_NEW failed above: a successful SETPOS proves
+    // Explorer holds (or accepted) this HWND's registration, so the next
+    // commit must skip ABM_NEW rather than fail against the stale entry.
+    REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
     true
 }
 
@@ -518,7 +528,19 @@ pub fn clear_appbar_registration() {
         bottom: 0,
     };
     appbar::send(appbar::ABM_SETPOS, &mut abd, "ClearRegistration/SETPOS");
-    appbar::send(appbar::ABM_REMOVE, &mut abd, "ClearRegistration/REMOVE");
+    if appbar::send(appbar::ABM_REMOVE, &mut abd, "ClearRegistration/REMOVE") == 0 {
+        opentaskbar_core::log::warn(format!(
+            "AppBar ABM_REMOVE did not land for hwnd {hwnd:#x}; keeping local tracking so the next commit reasserts via QUERYPOS/SETPOS"
+        ));
+        // The remove did not land (Explorer busy/recreating its tray — the
+        // send gate also reports 0 without calling SHAppBarMessage when the
+        // probe times out). Explorer therefore likely still tracks this
+        // HWND, and every later ABM_NEW would fail against that stale
+        // registration. Keep the HWND tracked so the next commit skips
+        // ABM_NEW and reasserts the strip via QUERYPOS/SETPOS instead of
+        // stranding the work area at zero thickness until restart.
+        REGISTERED_APPBAR.store(hwnd, Ordering::SeqCst);
+    }
 }
 
 /// Pure classification of one hide-enforcement observation.

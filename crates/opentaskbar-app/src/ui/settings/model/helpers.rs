@@ -13,16 +13,12 @@
 use crate::ui::settings::*;
 
 pub const SETTINGS_ARG: &str = "--settings";
-pub const GETTING_STARTED_ARG: &str = "--getting-started";
-pub const GETTING_STARTED_STEP_ARG: &str = "--getting-started-step";
 pub const RELOAD_MSG_NAME: &str = "OpenTaskBarReloadSettings";
 
 /// The settings window is a fixed-size dialog: both bounds and minimum size use these values,
 /// and `WindowOptions::is_resizable` is false, so no resize handle is rendered.
 pub const WIN_W: f32 = 1040.0;
 pub const WIN_H: f32 = 740.0;
-pub const GETTING_STARTED_W: f32 = 1040.0;
-pub const GETTING_STARTED_H: f32 = 662.0;
 pub const SIDEBAR_BREAKPOINT: f32 = 900.0;
 pub const SETTINGS_COMPACT_CONTENT_BREAKPOINT: f32 = 720.0;
 pub const SIDEBAR_WIDTH: f32 = 244.0;
@@ -114,35 +110,6 @@ pub fn spawn_settings_window_for_section(
             }
         }
         Err(error) => opentaskbar_core::log::error(format!("Cannot open Settings: {error}")),
-    }
-}
-
-pub fn spawn_getting_started_window(step: u8) {
-    let Ok(exe) = std::env::current_exe() else {
-        opentaskbar_core::log::error("Cannot open Getting started: current_exe failed.");
-        return;
-    };
-    let step_arg = step
-        .min(opentaskbar_core::settings::GETTING_STARTED_STEP_COUNT - 1)
-        .to_string();
-    match std::process::Command::new(exe)
-        .args([
-            SETTINGS_ARG,
-            GETTING_STARTED_ARG,
-            GETTING_STARTED_STEP_ARG,
-            &step_arg,
-        ])
-        .spawn()
-    {
-        Ok(child) => {
-            if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
-                children.retain_mut(|existing| matches!(existing.try_wait(), Ok(None)));
-                children.push(child);
-            }
-        }
-        Err(error) => {
-            opentaskbar_core::log::error(format!("Cannot open Getting started: {error}"));
-        }
     }
 }
 
@@ -691,26 +658,6 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     size(px(w.floor()), px(h.floor()))
 }
 
-/// Fits the Getting started window to the monitor work area while keeping its fixed footer visible.
-pub fn fit_getting_started_size(
-    work: Option<gpui::Size<gpui::Pixels>>,
-) -> gpui::Size<gpui::Pixels> {
-    const MARGIN: f32 = 16.0;
-    const FLOOR_W: f32 = 360.0;
-    const FLOOR_H: f32 = 300.0;
-    let Some(work) = work else {
-        return size(px(GETTING_STARTED_W), px(GETTING_STARTED_H));
-    };
-    let work_w = f32::from(work.width);
-    let work_h = f32::from(work.height);
-    if !(work_w.is_finite() && work_h.is_finite()) || work_w <= 0.0 || work_h <= 0.0 {
-        return size(px(GETTING_STARTED_W), px(GETTING_STARTED_H));
-    }
-    let width = GETTING_STARTED_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
-    let height = GETTING_STARTED_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
-    size(px(width.floor()), px(height.floor()))
-}
-
 pub fn extra_number(settings: &DockSettings, key: &str, fallback: i32) -> i32 {
     settings
         .extra
@@ -996,20 +943,7 @@ pub struct SettingsView {
     pub(crate) widget_tree_open: bool,
     pub(crate) widget_category: &'static str,
     pub focus: FocusHandle,
-    pub(crate) getting_started: Option<GettingStartedSession>,
-    pub(crate) getting_started_preview: GettingStartedPreview,
-    pub(crate) getting_started_skip_confirmation: bool,
-    pub(crate) getting_started_drag_active: bool,
-    pub(crate) tutorial_target_focus: FocusHandle,
-    pub(crate) tutorial_practice_focus: FocusHandle,
-    pub(crate) tutorial_skip_focus: FocusHandle,
-    pub(crate) tutorial_back_focus: FocusHandle,
-    pub(crate) tutorial_continue_focus: FocusHandle,
-    pub(crate) tutorial_close_focus: FocusHandle,
-    pub(crate) tutorial_keep_focus: FocusHandle,
-    pub(crate) tutorial_confirm_skip_focus: FocusHandle,
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
-    pub(crate) getting_started_window_size: gpui::Size<gpui::Pixels>,
     pub(crate) disabled_hint_focus: HashMap<String, FocusHandle>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
@@ -1184,6 +1118,15 @@ pub struct SettingsView {
     pub(crate) weather_place_results: Vec<crate::widgets::telemetry::PlaceSuggestion>,
     /// Bumped on every keystroke so only the newest place search lands.
     pub(crate) weather_place_search_generation: u64,
+    /// District list fetched for the picked city, shown before anything is
+    /// typed, keyed by `country-code|city` so a city change never shows the
+    /// previous city's districts.
+    pub(crate) weather_district_cache:
+        Option<(String, Vec<crate::widgets::telemetry::PlaceSuggestion>)>,
+    /// Bumped when a district fetch starts so stale replies never land.
+    pub(crate) weather_district_generation: u64,
+    /// Key of the district fetch currently in flight, if any.
+    pub(crate) weather_district_fetch_key: Option<String>,
     pub(crate) weather_location_detection: WeatherLocationDetection,
     pub(crate) weather_location_generation: u64,
     pub weather_reload_generation: u64,
@@ -1282,7 +1225,7 @@ pub(crate) fn widget_placement_choices(
             Some(format!(
                 "{}:{}",
                 dynamic_island::DOCK_DISPLAY_PLACEMENT_PREFIX,
-                mon.device_name
+                mon.settings_id()
             )),
             format!(
                 "{dock} — {}",
@@ -1296,7 +1239,7 @@ pub(crate) fn widget_placement_choices(
     )]);
     for (index, mon) in monitors.iter().enumerate() {
         choices.push((
-            Some(mon.device_name.clone()),
+            Some(mon.settings_id().to_owned()),
             format!(
                 "{island} — {}",
                 monitor_option_label(index, mon, friendly_names)
@@ -1306,7 +1249,7 @@ pub(crate) fn widget_placement_choices(
     choices.push((Some("both".to_owned()), format!("{both} — {all_displays}")));
     for (index, mon) in monitors.iter().enumerate() {
         choices.push((
-            Some(format!("both:{}", mon.device_name)),
+            Some(format!("both:{}", mon.settings_id())),
             format!(
                 "{both} — {}",
                 monitor_option_label(index, mon, friendly_names)
@@ -1335,10 +1278,14 @@ pub(crate) fn unavailable_widget_placement_label(current: &str) -> String {
     } else {
         (loc::t("DynamicIslandTitle"), current)
     };
-    format!(
-        "{scope} — {device} ({})",
-        loc::t("DynamicIslandDisplayDisconnected")
-    )
+    if device.starts_with("monitor-") {
+        format!("{scope} — {}", loc::t("DynamicIslandDisplayDisconnected"))
+    } else {
+        format!(
+            "{scope} — {device} ({})",
+            loc::t("DynamicIslandDisplayDisconnected")
+        )
+    }
 }
 
 pub(crate) fn widget_placement_matches(current: &str, choice: &str) -> bool {
@@ -1384,7 +1331,7 @@ pub(crate) fn monitor_option_label(
 }
 
 /// Returns the Windows CCD EDID friendly name for `mon` when available, falling back to
-/// `mon.display_label()` (`DISPLAY1`). Persistent identity always remains `mon.device_name`.
+/// `mon.display_label()` (`DISPLAY1`). The GDI name is used only to look up the live label.
 pub(crate) fn monitor_display_name(
     mon: &win32::MonitorInfo,
     friendly_names: &HashMap<String, String>,

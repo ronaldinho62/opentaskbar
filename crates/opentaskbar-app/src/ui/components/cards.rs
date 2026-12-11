@@ -108,11 +108,25 @@ pub fn setting_row_with_id_desc(
     .anchor_scroll(anchor)
 }
 
-/// Wraps a dependent control row to visually dim it when its parent toggle is turned off.
+/// Makes a disabled control inert: capture-phase handlers swallow mouse and
+/// keyboard events before they reach the control, so dimming alone never
+/// leaves dropdowns, inputs, toggles or sliders actionable.
+fn inert(element: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+        .capture_key_down(|_, _, cx| cx.stop_propagation())
+        .capture_key_up(|_, _, cx| cx.stop_propagation())
+        .child(element)
+}
+
+/// Wraps a dependent control row to visually dim it and make it inert when
+/// its parent toggle is turned off.
 pub fn dim_when(disabled: bool, element: impl IntoElement) -> Div {
     let wrap = div().w_full();
     if disabled {
-        wrap.opacity(0.46).child(element)
+        wrap.opacity(0.46).child(inert(element))
     } else {
         wrap.child(element)
     }
@@ -167,7 +181,7 @@ pub fn disabled_hint(
         return div().w_full().child(element);
     }
     let reasons = reasons.into();
-    let dimmed = div().flex_1().min_w_0().opacity(0.46).child(element);
+    let dimmed = div().flex_1().min_w_0().opacity(0.46).child(inert(element));
     if reasons.0.is_empty() {
         return div().w_full().min_w_0().child(dimmed);
     }
@@ -475,6 +489,18 @@ pub fn badge(theme: &UiTheme, text: impl Into<SharedString>, accent: bool) -> Di
     } else {
         (theme.surface_muted, theme.text_secondary)
     };
+    badge_pill(bg, fg, text)
+}
+
+/// Accent-tinted badge whose text uses the primary foreground instead of the
+/// accent colour itself. For text that must stay readable in every theme:
+/// the accent can be a pale/grey Windows accent, which made the About
+/// version badge render grey-on-grey (issue #416).
+pub fn badge_primary(theme: &UiTheme, text: impl Into<SharedString>) -> Div {
+    badge_pill(theme.accent_soft, theme.text_primary, text)
+}
+
+fn badge_pill(bg: u32, fg: u32, text: impl Into<SharedString>) -> Div {
     div()
         .px(px(7.0))
         .py(px(2.0))

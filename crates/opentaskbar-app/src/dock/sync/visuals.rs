@@ -445,20 +445,18 @@ impl DockState {
                 SPRING_PRESS_RELEASE
             },
         );
-        // The Recycle Bin moves with the app icon springs.
-        let (bin_k, bin_c) = layout::fisheye_spring_params(self.hovered_bin);
+        // The Recycle Bin is a trailing shell button: it gets the same gentle
+        // in-place lift as Start/Search/Task View (1.07, stock shell motion —
+        // no magnify-speed scaling), not app-icon fisheye magnification.
+        let bin_ht = bin_hover_target(self.hovered_bin);
         let (bin_scale, bin_velocity, bin_settled) = layout::step_spring_with(
             self.bin_hover_scale,
-            recycle_bin_target_scale_with_animations(
-                &self.settings,
-                &self.icon_animations,
-                self.hovered_bin,
-            ),
+            bin_ht,
             self.bin_hover_vel,
             dt,
-            profile_max_scale_with_animations(&self.settings, &self.icon_animations).max(1.0),
-            bin_k * speed * speed,
-            bin_c * speed,
+            1.10,
+            stiffness * 1.15,
+            damping * 1.1,
         );
         self.bin_hover_scale = bin_scale;
         self.bin_hover_vel = bin_velocity;

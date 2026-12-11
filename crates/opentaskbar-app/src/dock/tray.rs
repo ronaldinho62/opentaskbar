@@ -16,6 +16,8 @@ use opentaskbar_core::settings::DockSettings;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
@@ -30,7 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW,
     SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER,
     WS_EX_TOOLWINDOW,
 };
 
@@ -247,6 +249,24 @@ struct TrayFlyoutRow {
     path: String,
     app: Option<BackgroundApp>,
     key: Option<String>,
+}
+
+impl TrayFlyoutRow {
+    fn gesture_identity(&self) -> String {
+        let key = self
+            .key
+            .as_deref()
+            .map(tray_host::canonical_pin_key)
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| tray_host::canonical_pin_key(&self.path));
+        if let Some(app) = &self.app {
+            // A pin key alone can identify several icons from the same exe.
+            // Keep the process and notification registration in the gesture key.
+            format!("app:{}:{}:{:?}:{key}", app.pid, app.tray_hwnd, app.tray_uid)
+        } else {
+            format!("pin:{key}")
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1449,6 +1469,8 @@ fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Ve
 /// Title Qt (5 and 6) gives the hidden top-level window that receives its tray
 /// icon callbacks (`qwindowssystemtrayicon.cpp`).
 const QT_TRAY_WINDOW_TITLE: &str = "QTrayIconMessageWindow";
+/// WeChat (Weixin) uses its own tray receiver window instead of Qt's title.
+const WECHAT_TRAY_WINDOW_TITLE: &str = "WxTrayIconMessageWindow";
 /// Qt's `MYWM_NOTIFYICON` tray callback message.
 const QT_TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 101;
 /// `NIN_SELECT`: a primary click on a `NOTIFYICON_VERSION_4` tray icon.
@@ -1459,7 +1481,19 @@ const NIN_SELECT: u32 = WM_USER;
 /// shown with `ShowWindow` and leaves it unpainted (a blank white frame), so
 /// the app has to un-hide itself through its own tray handler.
 fn activate_qt_tray_icon(pid: u32) -> bool {
-    let title: Vec<u16> = QT_TRAY_WINDOW_TITLE.encode_utf16().chain(Some(0)).collect();
+    // Search both the stock Qt receiver title and WeChat's own receiver
+    // title; the process check below keeps either from firing on a
+    // foreign app's window.
+    for title_text in [QT_TRAY_WINDOW_TITLE, WECHAT_TRAY_WINDOW_TITLE] {
+        if try_activate_tray_receiver(pid, title_text) {
+            return true;
+        }
+    }
+    false
+}
+
+fn try_activate_tray_receiver(pid: u32, title_text: &str) -> bool {
+    let title: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
     let mut after: HWND = std::ptr::null_mut();
     loop {
         // SAFETY: `title` is NUL-terminated; a null parent searches top-level windows.
@@ -1490,70 +1524,432 @@ fn activate_qt_tray_icon(pid: u32) -> bool {
     }
 }
 
-fn activate_or_relaunch(app: &BackgroundApp) {
-    let same_process =
-        process_image_path(app.pid).is_some_and(|path| path.eq_ignore_ascii_case(&app.exe_path));
-    let mut identity_window = None;
-    if same_process {
-        let window = tracker::find_app_window(app.pid);
-        // SAFETY: read-only visibility query on a window of the matched process.
-        let has_visible_window = window.is_some_and(|w| unsafe { IsWindowVisible(w as HWND) } != 0);
-        if !has_visible_window && activate_qt_tray_icon(app.pid) {
-            return;
-        }
-        if let Some(window) = window {
-            let hwnd = window as HWND;
-            identity_window = Some(window);
-            // SAFETY: The window was selected from the application's current top-level windows.
-            let brought = unsafe {
-                let show = if IsIconic(hwnd) != 0 {
-                    SW_RESTORE
-                } else {
-                    SW_SHOW
-                };
-                ShowWindow(hwnd, show);
-                SetForegroundWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
-            };
-            if brought {
-                return;
-            }
+static TRAY_ACTIVATION_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+struct WindowActivation {
+    generation: usize,
+    owner: usize,
+    hwnd: usize,
+    pid: u32,
+    path: String,
+    result: mpsc::SyncSender<bool>,
+}
+
+static PENDING_WINDOW_ACTIVATION: Mutex<Option<WindowActivation>> = Mutex::new(None);
+
+fn try_window_activation(
+    owner: usize,
+    hwnd: usize,
+    pid: u32,
+    path: &str,
+    generation: usize,
+) -> bool {
+    if !verified_window(hwnd, pid, path) || !activation_is_current(generation) {
+        return false;
+    }
+    let mut pending = PENDING_WINDOW_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !activation_is_current(generation) {
+        return false;
+    }
+    let mut owner_pid = 0;
+    // SAFETY: validate the destination before posting a process-private message.
+    unsafe { GetWindowThreadProcessId(owner as HWND, &mut owner_pid) };
+    if owner_pid != std::process::id() {
+        return false;
+    }
+    let (result, receiver) = mpsc::sync_channel(1);
+    *pending = Some(WindowActivation {
+        generation,
+        owner,
+        hwnd,
+        pid,
+        path: path.to_owned(),
+        result,
+    });
+    // SAFETY: Only an integer generation is posted, never a borrowed pointer.
+    let posted =
+        unsafe { PostMessageW(owner as HWND, super::WM_APP_TRAY_ACTIVATE, generation, 0) != 0 };
+    if !posted {
+        *pending = None;
+        return false;
+    }
+    drop(pending);
+
+    // Only the worker waits. A successful message post does not establish
+    // that the dock was able to activate the foreign window.
+    if let Ok(activated) = receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+        return activated;
+    }
+    let mut pending = PENDING_WINDOW_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending
+        .as_ref()
+        .is_some_and(|request| request.generation == generation && request.owner == owner)
+    {
+        *pending = None;
+    }
+    drop(pending);
+    // If the dock completed the request just as the wait expired, honor its
+    // result before attempting another activation route.
+    receiver.try_recv().unwrap_or(false)
+}
+
+pub(super) fn finish_window_activation(owner: usize, generation: usize) {
+    let mut pending = PENDING_WINDOW_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending
+        .as_ref()
+        .is_none_or(|request| request.generation != generation || request.owner != owner)
+    {
+        return;
+    }
+    // Serialize completion with timeout cancellation so a worker cannot
+    // start a fallback while the dock is still activating this window.
+    if let Some(request) = pending.take() {
+        let activated =
+            restore_app_window(request.hwnd, request.pid, &request.path, request.generation);
+        let _ = request.result.send(activated);
+    }
+}
+
+fn next_activation_generation() -> usize {
+    TRAY_ACTIVATION_GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+}
+
+fn activation_is_current(generation: usize) -> bool {
+    TRAY_ACTIVATION_GENERATION.load(Ordering::Acquire) == generation
+}
+
+/// Discovery and cross-process activation can both block. Run them outside
+/// the dock's window procedure, and discard superseded requests.
+fn dispatch_tray_activation(generation: usize, action: impl FnOnce(usize, POINT) + Send + 'static) {
+    if !activation_is_current(generation) {
+        return;
+    }
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: point is a valid cursor position out parameter.
+    unsafe { GetCursorPos(&mut point) };
+    if let Err(error) = std::thread::Builder::new()
+        .name("opentaskbar-tray-activation".into())
+        .spawn(move || action(generation, point))
+    {
+        opentaskbar_core::log::warn(format!("Tray activation worker failed to start: {error}"));
+        show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+    }
+}
+
+fn verified_window(hwnd: usize, pid: u32, path: &str) -> bool {
+    if hwnd == 0 || pid == 0 {
+        return false;
+    }
+    let mut owner = 0;
+    // SAFETY: Windows validates the handle before returning its PID.
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut owner) };
+    owner == pid && process_image_path(pid).is_some_and(|image| image.eq_ignore_ascii_case(path))
+}
+
+fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> bool {
+    if !verified_window(hwnd, pid, path) || !activation_is_current(generation) {
+        return false;
+    }
+    let hwnd = hwnd as HWND;
+    // SAFETY: the handle was revalidated against the expected process. Async
+    // restoration does not wait for a foreign app's window procedure.
+    unsafe {
+        let show = if IsIconic(hwnd) != 0 {
+            SW_RESTORE
         } else {
-            let mut owner_pid = 0;
-            // SAFETY: Windows validates the stored handle before returning its owning process.
-            unsafe { GetWindowThreadProcessId(app.hwnd as HWND, &mut owner_pid) };
-            if owner_pid == app.pid {
-                identity_window = Some(app.hwnd);
+            SW_SHOW
+        };
+        request_window_foreground(
+            IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0,
+            || ShowWindowAsync(hwnd, show) != 0,
+            || SetForegroundWindow(hwnd) != 0,
+        )
+    }
+}
+
+fn request_window_foreground(
+    needs_show: bool,
+    show: impl FnOnce() -> bool,
+    set_foreground: impl FnOnce() -> bool,
+) -> bool {
+    if needs_show {
+        // ShowWindowAsync only acknowledges that restoration was requested.
+        show();
+    }
+    set_foreground()
+}
+
+fn activate_or_relaunch(
+    owner: usize,
+    app: &BackgroundApp,
+    generation: usize,
+    double_click: Option<bool>,
+    source_flyout: Option<flyout::LiveUpdateHandle>,
+) {
+    let app = app.clone();
+    dispatch_tray_activation(generation, move |generation, point| {
+        activate_background_app(owner, app, generation, point, double_click, source_flyout);
+    });
+}
+
+/// WeChat's customized Qt tray receiver restores the session on a native
+/// double-click, even when registered with the legacy notification protocol.
+fn uses_tray_double_click(icon: &LiveTrayIcon) -> bool {
+    if !file_lower(&icon.exe_path).eq_ignore_ascii_case("Weixin.exe") {
+        return false;
+    }
+    let mut class = [0u16; 256];
+    // SAFETY: Windows validates the tray owner HWND and writes into the buffer.
+    let len = unsafe { GetClassNameW(icon.hwnd as HWND, class.as_mut_ptr(), class.len() as i32) };
+    let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
+    class.starts_with("Qt") && class.ends_with("WxTrayIconMessageWindowClass")
+}
+
+fn activate_background_app(
+    owner: usize,
+    mut app: BackgroundApp,
+    generation: usize,
+    point: POINT,
+    double_click: Option<bool>,
+    source_flyout: Option<flyout::LiveUpdateHandle>,
+) {
+    if !activation_is_current(generation) {
+        return;
+    }
+    // The snapshot's visible HWND is the fast path. Recheck the owner/path
+    // before restoring, since windows and PIDs can be recycled.
+    let cached_window = (app.hwnd != 0 && unsafe { IsWindowVisible(app.hwnd as HWND) } != 0)
+        .then_some((app.hwnd, app.pid));
+    if let Some((window, pid)) = cached_window
+        && try_window_activation(owner, window, pid, &app.exe_path, generation)
+    {
+        return;
+    }
+
+    // A tray executable can have several processes (for example WeChat).
+    // Resolve all exact matches in this session instead of assuming that the
+    // first Toolhelp entry owns its actionable window or notification icon.
+    let session = process_session_id(std::process::id());
+    let verified_pid = app.pid != 0
+        && (session.is_none() || process_session_id(app.pid) == session)
+        && process_image_path(app.pid).is_some_and(|path| path.eq_ignore_ascii_case(&app.exe_path));
+    let mut processes = RunningProcessMap::capture();
+    let (resolved_pid, exact) = processes.resolve_live_pid(&app.exe_path);
+    if !verified_pid && resolved_pid == 0 && !processes.by_file.is_empty() {
+        if activation_is_current(generation) {
+            pins::launch_app(app.exe_path, None, false);
+        }
+        return;
+    }
+    if !verified_pid && !exact {
+        if activation_is_current(generation) {
+            show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+        }
+        return;
+    }
+    let candidates = processes
+        .by_file
+        .get(&file_lower(&app.exe_path))
+        .cloned()
+        .unwrap_or_default();
+    let wanted = exe_lower(&app.exe_path);
+    let mut pids: Vec<u32> = candidates
+        .into_iter()
+        .filter(|&pid| session.is_none() || process_session_id(pid) == session)
+        .filter(|&pid| processes.full_path_lower(pid) == Some(wanted.as_str()))
+        .collect();
+    if verified_pid && !pids.contains(&app.pid) {
+        pids.push(app.pid);
+    }
+    if let Some(index) = pids.iter().position(|&pid| pid == app.pid) {
+        pids.swap(0, index);
+    }
+    app.pid = pids.first().copied().unwrap_or(resolved_pid);
+
+    let mut hidden_window = None;
+    for &pid in &pids {
+        if let Some(window) = tracker::find_app_window(pid) {
+            // SAFETY: the window was just found for this verified process.
+            if unsafe { IsWindowVisible(window as HWND) } != 0 {
+                if cached_window != Some((window, pid))
+                    && try_window_activation(owner, window, pid, &app.exe_path, generation)
+                {
+                    return;
+                }
+            } else if hidden_window.is_none() {
+                hidden_window = Some((window, pid));
             }
         }
     }
-    pins::launch_app(app.exe_path.clone(), identity_window, false);
+    // The process is verified running with the matching image path. Normally,
+    // activation must reuse that instance (#425/#428).
+    if !activation_is_current(generation) {
+        return;
+    }
+
+    let target = ExplorerTrayTarget {
+        tooltip: app.tooltip.as_deref(),
+        name: &app.name,
+        exe_path: &app.exe_path,
+        pid: app.pid,
+    };
+    let icons = live_tray::snapshot();
+    let icon = matching_live_tray_icon(&app, &icons)
+        .or_else(|| {
+            let mut by_path = app.clone();
+            by_path.pid = 0;
+            matching_live_tray_icon(&by_path, &icons)
+        })
+        .filter(|icon| {
+            !icon.hidden
+                && icon.exe_path.eq_ignore_ascii_case(&app.exe_path)
+                && pids.contains(&icon.pid)
+        });
+    // Explicit row gestures mirror the native tray, including for WeChat.
+    // An Open command without a mouse gesture uses the receiver's default.
+    let use_double_click = double_click.unwrap_or_else(|| icon.is_some_and(uses_tray_double_click));
+    let multiple_icons = icons
+        .iter()
+        .filter(|icon| !icon.hidden && icon.exe_path.eq_ignore_ascii_case(&app.exe_path))
+        .take(2)
+        .count()
+        > 1;
+    // A known registration can receive the gesture immediately, without a
+    // potentially slow cross-process UIA search. Version zero is also the
+    // observer's default when it missed NIM_SETVERSION, so prefer Explorer for
+    // an unambiguous single activation when the version is unknown.
+    let registered_first =
+        use_double_click || multiple_icons || icon.is_some_and(|icon| icon.version != 0);
+    let post_registered = || {
+        icon.is_some_and(|icon| {
+            activation_is_current(generation)
+                && live_tray::post_tray_primary_activation(icon, point, use_double_click)
+                    == TrayContextMenuResult::Posted
+        })
+    };
+    if registered_first && post_registered() {
+        return;
+    }
+    if !use_double_click
+        && !multiple_icons
+        && activation_is_current(generation)
+        && explorer_tray::forward_explorer_tray_primary_activation(&target, move || {
+            activation_is_current(generation)
+        })
+        .is_forwarded()
+    {
+        return;
+    }
+    if !registered_first && post_registered() {
+        return;
+    }
+    if use_double_click {
+        if !multiple_icons && activation_is_current(generation) {
+            let forward = || {
+                let session = source_flyout.clone();
+                explorer_tray::forward_explorer_tray_double_click(&target, point, move || {
+                    activation_is_current(generation)
+                        && session.as_ref().is_none_or(|handle| !handle.is_closed())
+                })
+                .is_forwarded()
+            };
+            let forwarded = if let Some(session) = &source_flyout {
+                session.with_native_tray_layer(forward)
+            } else {
+                forward()
+            };
+            if forwarded {
+                return;
+            }
+        }
+        if activation_is_current(generation)
+            && source_flyout
+                .as_ref()
+                .is_none_or(|handle| !handle.is_closed())
+        {
+            show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+        }
+        return;
+    }
+    for &pid in &pids {
+        if activation_is_current(generation) && activate_qt_tray_icon(pid) {
+            return;
+        }
+    }
+    if let Some((window, pid)) = hidden_window
+        && try_window_activation(owner, window, pid, &app.exe_path, generation)
+    {
+        return;
+    }
+    // A verified running app may refuse or take time to restore. Starting a
+    // second instance is not a valid recovery from that failure.
+    if activation_is_current(generation) {
+        show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+    }
 }
 
 pub(super) fn open_pinned_app(owner_hwnd: usize, pin_key: &str) {
-    let path = tray_host::resolve_pin_path(pin_key).unwrap_or_else(|| pin_key.trim().to_owned());
-    if path.is_empty() {
+    open_pinned_app_for_generation(owner_hwnd, pin_key, next_activation_generation());
+}
+
+fn open_pinned_app_for_generation(owner_hwnd: usize, pin_key: &str, generation: usize) {
+    if !activation_is_current(generation) {
+        return;
+    }
+    if pin_key.trim().is_empty() {
         show_action_error(owner_hwnd, &loc::t("ErrorOpenBackgroundApp"));
         return;
     }
+    let pin_key = pin_key.to_owned();
+    dispatch_tray_activation(generation, move |generation, point| {
+        open_pinned_app_worker(owner_hwnd, &pin_key, generation, point);
+    });
+}
+
+fn open_pinned_app_worker(owner: usize, pin_key: &str, generation: usize, point: POINT) {
+    let path = tray_host::resolve_pin_path(pin_key).unwrap_or_else(|| pin_key.trim().to_owned());
     if let Some(window) = tracker::enumerate_windows()
         .into_iter()
         .find(|window| window.exe_path.eq_ignore_ascii_case(&path))
     {
-        activate_or_relaunch(&BackgroundApp {
-            name: window.title,
-            exe_path: window.exe_path,
-            hwnd: window.hwnd,
-            pid: window.pid,
-            ..Default::default()
-        });
-    } else if let Some(app) = enumerate_background_apps()
-        .into_iter()
-        .find(|app| tray_host::pin_key_matches_path(pin_key, &app.exe_path))
-    {
-        activate_or_relaunch(&app);
+        activate_background_app(
+            owner,
+            BackgroundApp {
+                name: window.title,
+                exe_path: window.exe_path,
+                hwnd: window.hwnd,
+                pid: window.pid,
+                ..Default::default()
+            },
+            generation,
+            point,
+            None,
+            None,
+        );
+    } else if let Some(app) = match_pinned_app(&enumerate_background_apps(), pin_key).cloned() {
+        activate_background_app(owner, app, generation, point, None, None);
     } else {
         // Also covers AppsFolder / packaged targets, which are not files.
-        pins::launch_app(path, None, false);
+        activate_background_app(
+            owner,
+            BackgroundApp {
+                name: friendly_name(&path),
+                exe_path: path,
+                ..Default::default()
+            },
+            generation,
+            point,
+            None,
+            None,
+        );
     }
 }
 
@@ -2434,6 +2830,7 @@ fn build_tray_flyout_spec(
             });
             blocks.push(FlyoutBlock::AppRow {
                 id: open_id,
+                identity: Some(row.gesture_identity()),
                 title: row
                     .app
                     .as_ref()
@@ -2478,6 +2875,8 @@ fn build_tray_flyout_spec(
 }
 
 /// Opens our shared `DockFlyout` for Background Apps with icons, scroll overflow, and right-click menu.
+/// Returns all pin/unpin mutations performed during the session; pin toggles update
+/// the flyout live without closing it so multiple items can be adjusted in one go.
 pub(super) fn open_background_apps_flyout(
     owner_hwnd: usize,
     is_dark: bool,
@@ -2486,22 +2885,26 @@ pub(super) fn open_background_apps_flyout(
     anchor_bottom_y_px: i32,
     edge: flyout::FlyoutEdge,
     pinned_paths: &[String],
-) -> Option<(String, bool)> {
-    let pinned_paths = pinned_paths.to_vec();
+) -> Vec<(String, bool)> {
+    let pinned_paths = Arc::new(Mutex::new(pinned_paths.to_vec()));
     let pins_in_flyout_only = tray_pins_in_flyout_only(settings);
-    let cached = cached_tray_snapshot(&pinned_paths, pins_in_flyout_only);
+    let initial_pins = pinned_paths
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let cached = cached_tray_snapshot(&initial_pins, pins_in_flyout_only);
     let live_rows = Arc::new(Mutex::new(
         cached
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
-    let initial_spec = build_tray_flyout_spec(None, &initial_state, &pinned_paths);
+    let initial_spec = build_tray_flyout_spec(None, &initial_state, &initial_pins);
     let state = Arc::new(Mutex::new(initial_state));
     let update = flyout::LiveUpdateHandle::new();
     flyout::set_next_live_update_handle(Some(update.clone()));
     if !request_tray_snapshot(TraySnapshotRequest {
-        pinned_paths: pinned_paths.clone(),
+        pinned_paths: initial_pins,
         pins_in_flyout_only,
         state: state.clone(),
         update: update.clone(),
@@ -2515,20 +2918,42 @@ pub(super) fn open_background_apps_flyout(
         drop(guard);
         update.notify();
     }
-    let pinned_spec_for = |rows: &[TrayFlyoutRow], index: usize, path: &str| -> Option<String> {
-        let key = rows.get(index).and_then(|row| row.key.as_deref());
-        pinned_paths
-            .iter()
-            .find(|pin| {
-                tray_host::pin_key_matches_path(pin, path)
-                    || key.is_some_and(|key| tray_host::pin_keys_equal(pin, key))
-            })
-            .cloned()
+    let pinned_spec_for =
+        |pins: &[String], rows: &[TrayFlyoutRow], index: usize, path: &str| -> Option<String> {
+            let key = rows.get(index).and_then(|row| row.key.as_deref());
+            pins.iter()
+                .find(|pin| {
+                    tray_host::pin_key_matches_path(pin, path)
+                        || key.is_some_and(|key| tray_host::pin_keys_equal(pin, key))
+                })
+                .cloned()
+        };
+    let toggle_pin_in_place = |pins: &mut Vec<String>,
+                               changes: &mut Vec<(String, bool)>,
+                               rows: &[TrayFlyoutRow],
+                               index: usize,
+                               app: Option<&BackgroundApp>,
+                               path: &str| {
+        let existing = pinned_spec_for(pins, rows, index, path);
+        let was_pinned = existing.is_some();
+        let pin_spec = existing.unwrap_or_else(|| canonical_row_pin_spec(app, path));
+        if was_pinned {
+            pins.retain(|p| {
+                !tray_host::pin_keys_equal(p, &pin_spec)
+                    && !tray_host::pin_key_matches_path(p, path)
+            });
+        } else if !pins.iter().any(|p| {
+            tray_host::pin_keys_equal(p, &pin_spec) || tray_host::pin_key_matches_path(p, path)
+        }) {
+            pins.push(pin_spec.clone());
+        }
+        changes.push((pin_spec, !was_pinned));
     };
 
-    // A Pin/Unpin chosen from the native right-click menu is reported back to
-    // the dock exactly like the row's pin button (same `(spec, add)` shape).
-    let mut right_click_pin: Option<(String, bool)> = None;
+    let pin_changes: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let rc_pins = pinned_paths.clone();
+    let rc_changes = pin_changes.clone();
+    let rc_update = update.clone();
     let mut handle_right_click = |id: u32| -> bool {
         let Some((index, _)) = decode_app_row_id(id) else {
             return false;
@@ -2554,7 +2979,12 @@ pub(super) fn open_background_apps_flyout(
             .map_or(row.path.as_str(), |app| app.exe_path.as_str());
         let live_app = row.app.as_ref();
         let live_hwnd = live_app.map_or(0, |app| app.hwnd);
-        let pinned = pinned_spec_for(&rows, index, exe_path).is_some();
+        let pinned = {
+            let pins = rc_pins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pinned_spec_for(&pins, &rows, index, exe_path).is_some()
+        };
 
         // 1) Real Windows notification-icon right-click protocol (exact owner
         // HWND, uID, uCallbackMessage, and version). Works natively for Steam,
@@ -2641,11 +3071,16 @@ pub(super) fn open_background_apps_flyout(
                 );
             }
             if outcome.toggle_pin {
-                let existing = pinned_spec_for(&rows, index, exe_path);
-                let was_pinned = existing.is_some();
-                let pin_spec =
-                    existing.unwrap_or_else(|| canonical_row_pin_spec(live_app, exe_path));
-                right_click_pin = Some((pin_spec, !was_pinned));
+                let mut pins = rc_pins
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut changes = rc_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                toggle_pin_in_place(&mut pins, &mut changes, &rows, index, live_app, exe_path);
+                drop(changes);
+                drop(pins);
+                rc_update.notify();
             }
             return false;
         }
@@ -2667,18 +3102,23 @@ pub(super) fn open_background_apps_flyout(
         match chosen {
             Some(1) => {
                 if let Some(app) = live_app.as_ref() {
-                    activate_or_relaunch(app);
+                    activate_or_relaunch(owner_hwnd, app, next_activation_generation(), None, None);
                 } else {
                     open_pinned_app(owner_hwnd, exe_path);
                 }
             }
             Some(2) => {
-                let existing = pinned_spec_for(&rows, index, exe_path);
-                let was_pinned = existing.is_some();
-                let pin_spec =
-                    existing.unwrap_or_else(|| canonical_row_pin_spec(live_app, exe_path));
-                right_click_pin = Some((pin_spec, !was_pinned));
-                return true;
+                let mut pins = rc_pins
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut changes = rc_changes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                toggle_pin_in_place(&mut pins, &mut changes, &rows, index, live_app, exe_path);
+                drop(changes);
+                drop(pins);
+                rc_update.notify();
+                return false;
             }
             Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, pid, exe_path) => {
                 show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
@@ -2703,14 +3143,101 @@ pub(super) fn open_background_apps_flyout(
     let live_state = state.clone();
     let live_rows_for_update = live_rows.clone();
     let live_pinned_paths = pinned_paths.clone();
+    let live_pin_changes = pin_changes.clone();
     let mut primary_action: Option<u32> = None;
     let mut handle_live_update = |ev| match ev {
-        flyout::LiveEvent::Click(id) => {
-            primary_action = Some(id);
-            flyout::LiveOutcome::Close
+        flyout::LiveEvent::Click(id) | flyout::LiveEvent::DoubleClick(id) => {
+            let double_click = matches!(ev, flyout::LiveEvent::DoubleClick(_));
+            if let Some((index, APP_ROW_PIN_OFFSET)) = decode_app_row_id(id) {
+                // Toggle pin in-place without closing the flyout so the user can
+                // pin/unpin multiple tray apps in one go, and keep the row in the
+                // list so an unpinned item can be pinned again immediately.
+                let rows = live_rows_for_update
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(row) = rows.get(index) {
+                    let mut pins = live_pinned_paths
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut changes = live_pin_changes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    toggle_pin_in_place(
+                        &mut pins,
+                        &mut changes,
+                        &rows,
+                        index,
+                        row.app.as_ref(),
+                        &row.path,
+                    );
+                    drop(changes);
+                    let state = live_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let spec = if let TrayDiscoveryState::Ready(snapshot) = &*state {
+                        build_tray_flyout_spec(Some(snapshot), &state, &pins)
+                    } else {
+                        build_tray_flyout_spec(None, &state, &pins)
+                    };
+                    drop(state);
+                    drop(pins);
+                    return flyout::LiveOutcome::Update(spec);
+                }
+            }
+            if let Some((index, APP_ROW_OPEN_OFFSET)) = decode_app_row_id(id) {
+                let row = live_rows_for_update
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(index)
+                    .cloned();
+                let Some(row) = row else {
+                    return flyout::LiveOutcome::KeepOpen;
+                };
+                // A non-running pin receives one launch request on the first
+                // release, even if the user immediately clicks it again.
+                if row.app.is_none() && double_click {
+                    return flyout::LiveOutcome::KeepOpen;
+                }
+                // Invalidate any earlier activation of this or another tray
+                // row before attempting the new request.
+                let generation = next_activation_generation();
+                // A visible cached window can be activated while the flyout
+                // still owns the user's foreground permission.
+                if let Some(app) = row.app.as_ref()
+                    && app.hwnd != 0
+                    && unsafe { IsWindowVisible(app.hwnd as HWND) } != 0
+                    && restore_app_window(app.hwnd, app.pid, &app.exe_path, generation)
+                {
+                    return flyout::LiveOutcome::KeepOpen;
+                }
+                // SAFETY: keep the foreground permission provided by the
+                // user's click for the activation worker.
+                unsafe { AllowSetForegroundWindow(std::process::id()) };
+                // Forward either gesture immediately and keep the notification
+                // overflow available until the user actually dismisses it.
+                if let Some(app) = row.app.as_ref() {
+                    activate_or_relaunch(
+                        owner_hwnd,
+                        app,
+                        generation,
+                        Some(double_click),
+                        Some(update.clone()),
+                    );
+                } else {
+                    open_pinned_app_for_generation(owner_hwnd, &row.path, generation);
+                }
+                flyout::LiveOutcome::KeepOpen
+            } else {
+                primary_action = Some(id);
+                flyout::LiveOutcome::Close
+            }
         }
         flyout::LiveEvent::Update => {
             let state = live_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pins = live_pinned_paths
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let TrayDiscoveryState::Ready(snapshot) = &*state {
@@ -2718,17 +3245,9 @@ pub(super) fn open_background_apps_flyout(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone_from(&snapshot.rows);
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(
-                    Some(snapshot),
-                    &state,
-                    &live_pinned_paths,
-                ))
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(Some(snapshot), &state, &pins))
             } else {
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(
-                    None,
-                    &state,
-                    &live_pinned_paths,
-                ))
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(None, &state, &pins))
             }
         }
         _ => flyout::LiveOutcome::Close,
@@ -2745,11 +3264,6 @@ pub(super) fn open_background_apps_flyout(
         FlyoutOptions::tray().with_edge(edge),
         &mut handle_live_update,
     );
-    // A Pin/Unpin from the row's native right-click menu takes precedence over
-    // the primary (left-click) action, matching the row pin button's outcome.
-    if let Some(pin) = right_click_pin {
-        return Some(pin);
-    }
     let primary = primary_action.or(match action {
         Some(FlyoutAction::Primary(id)) => Some(id),
         _ => None,
@@ -2758,43 +3272,56 @@ pub(super) fn open_background_apps_flyout(
         Some(1) => pins::launch("taskmgr.exe".to_owned()),
         Some(2) => opentaskbar_shell::taskbar::open_tray_overflow(),
         Some(id) if id >= APP_ROW_ID_BASE => {
-            let (index, action) = decode_app_row_id(id)?;
-            let rows = live_rows
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(row) = rows.get(index) {
-                let path = row.path.as_str();
-                let app = row.app.as_ref();
-                match action {
-                    APP_ROW_OPEN_OFFSET => {
-                        if let Some(app) = app {
-                            activate_or_relaunch(app);
-                        } else {
-                            open_pinned_app(owner_hwnd, path);
+            if let Some((index, action)) = decode_app_row_id(id) {
+                let rows = live_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(row) = rows.get(index) {
+                    let path = row.path.as_str();
+                    let app = row.app.as_ref();
+                    match action {
+                        APP_ROW_OPEN_OFFSET => {
+                            let generation = next_activation_generation();
+                            if let Some(app) = app {
+                                activate_or_relaunch(
+                                    owner_hwnd,
+                                    app,
+                                    generation,
+                                    Some(false),
+                                    None,
+                                );
+                            } else {
+                                open_pinned_app_for_generation(owner_hwnd, path, generation);
+                            }
                         }
-                    }
-                    APP_ROW_PIN_OFFSET => {
-                        let existing = pinned_spec_for(&rows, index, path);
-                        let was_pinned = existing.is_some();
-                        let pin_spec =
-                            existing.unwrap_or_else(|| canonical_row_pin_spec(app, path));
-                        return Some((pin_spec, !was_pinned));
-                    }
-                    APP_ROW_STOP_OFFSET => {
-                        // Force-terminate: the restored "stop" pill on each row
-                        // with a live process. Reuse the same error path as close.
-                        if let Some(app) = app {
-                            stop_background_app(owner_hwnd, app);
+                        APP_ROW_PIN_OFFSET => {
+                            let mut pins = pinned_paths
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let mut changes = pin_changes
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            toggle_pin_in_place(&mut pins, &mut changes, &rows, index, app, path);
                         }
+                        APP_ROW_STOP_OFFSET => {
+                            // Force-terminate: the restored "stop" pill on each row
+                            // with a live process. Reuse the same error path as close.
+                            if let Some(app) = app {
+                                stop_background_app(owner_hwnd, app);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
         _ => {}
     }
-    None
+    pin_changes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 #[cfg(test)]
@@ -2808,6 +3335,39 @@ mod tray_fix_tests {
         matching_live_tray_icon, sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
+
+    #[test]
+    fn deferred_open_cannot_supersede_a_newer_activation() {
+        let deferred = super::next_activation_generation();
+        let newer = super::next_activation_generation();
+        assert!(!super::activation_is_current(deferred));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::dispatch_tray_activation(deferred, move |_, _| {
+            let _ = sender.send(());
+        });
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        assert!(super::activation_is_current(newer));
+    }
+
+    #[test]
+    fn accepted_restore_does_not_complete_failed_foreground_activation() {
+        assert!(!super::request_window_foreground(true, || true, || false));
+        assert!(!super::request_window_foreground(true, || false, || false));
+        assert!(super::request_window_foreground(true, || true, || true));
+        assert!(super::request_window_foreground(
+            false,
+            || panic!("visible window"),
+            || true
+        ));
+        assert!(!super::request_window_foreground(
+            false,
+            || panic!("visible window"),
+            || false
+        ));
+    }
 
     /// The background-app row context menu: prefers the target's own native
     /// menu and provides a consistent fallback when no native menu exists.

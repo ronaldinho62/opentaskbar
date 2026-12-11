@@ -62,7 +62,7 @@ impl DisplaysSnapshot {
             .map(|mon| {
                 match dock_resolved
                     .iter()
-                    .find(|(candidate, _)| monitor_matches_target(candidate, &mon.device_name))
+                    .find(|(candidate, _)| monitor_matches_target(candidate, mon.settings_id()))
                 {
                     Some((_, true)) => MonitorDockRole::Main,
                     Some((_, false)) if settings.mirror_main_dock => MonitorDockRole::Mirrored,
@@ -86,7 +86,7 @@ impl DisplaysSnapshot {
             .map(|mon| {
                 island_resolved
                     .iter()
-                    .any(|(_, candidate, _)| monitor_matches_target(candidate, &mon.device_name))
+                    .any(|(_, candidate, _)| monitor_matches_target(candidate, mon.settings_id()))
             })
             .collect();
 
@@ -114,7 +114,7 @@ pub fn monitor_dock_role(
     let resolved = resolve_dock_monitors(all_monitors, settings);
     match resolved
         .iter()
-        .find(|(candidate, _)| monitor_matches_target(candidate, &monitor.device_name))
+        .find(|(candidate, _)| monitor_matches_target(candidate, monitor.settings_id()))
     {
         Some((_, true)) => MonitorDockRole::Main,
         Some((_, false)) if settings.mirror_main_dock => MonitorDockRole::Mirrored,
@@ -159,6 +159,9 @@ pub fn saved_target_disconnected(
         .any(|mon| monitor_matches_target(mon, saved))
     {
         return None;
+    }
+    if saved.starts_with("monitor-") {
+        return Some(loc::t("TargetDisplay"));
     }
     let short = saved.trim_start_matches(r"\\.\").trim();
     Some(if short.is_empty() {
@@ -243,11 +246,11 @@ pub fn compute_monitor_layout(
 /// on `monitor`, preserving legacy `dx_dips` offset compatibility when no ratio is stored.
 pub fn effective_island_horizontal_ratio(settings: &DockSettings, monitor: &MonitorInfo) -> f32 {
     settings
-        .dynamic_island_horizontal_ratio(&monitor.device_name)
+        .dynamic_island_horizontal_ratio(monitor.settings_id())
         .unwrap_or_else(|| {
             let monitor_width_dips = monitor.width() as f32 / monitor.dpi_scale.max(0.5);
             settings
-                .dynamic_island_custom_position(&monitor.device_name)
+                .dynamic_island_custom_position(monitor.settings_id())
                 .map_or(0.5, |(_, dx, _)| {
                     (dx / (monitor_width_dips * 0.75).max(1.0)).clamp(0.0, 1.0)
                 })
@@ -381,7 +384,10 @@ impl SettingsView {
             .bg(rgba(t.surface_muted))
             .overflow_hidden();
 
-        let monitor_devices: Vec<String> = monitors.iter().map(|m| m.device_name.clone()).collect();
+        let monitor_devices: Vec<String> = monitors
+            .iter()
+            .map(|m| m.settings_id().to_owned())
+            .collect();
         for rect in layout.rects {
             let mon = &monitors[rect.index];
             let is_selected = selected_idx == Some(rect.index);
@@ -402,7 +408,7 @@ impl SettingsView {
             let capsule_left = ISLAND_TRACK_INSET
                 + (rect.width - capsule_w - ISLAND_TRACK_INSET * 2.0).max(0.0) * ratio;
 
-            let device = mon.device_name.clone();
+            let device = mon.settings_id().to_owned();
             let select_device = device.clone();
             let prev_device = monitor_devices
                 .get(if rect.index == 0 {
@@ -817,7 +823,7 @@ impl SettingsView {
         if let Some(idx) = selected_idx
             && let Some(sel) = monitors.get(idx)
         {
-            let sel_device = sel.device_name.clone();
+            let sel_device = sel.settings_id().to_owned();
             let sel_friendly = monitor_display_name(sel, &self.display_friendly_names);
             let sel_dock_role = snapshot.dock_roles[idx];
             let sel_dpi = (sel.dpi_scale * 100.0).round() as i32;

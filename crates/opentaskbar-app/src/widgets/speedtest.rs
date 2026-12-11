@@ -348,6 +348,13 @@ pub struct RankedServer {
 /// unreachable ones go last. Each probe is a few TCP connects that are closed
 /// right away, so ranking the whole list costs a few kilobytes.
 pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
+    rank_by_ping_with(servers, ranking_ping)
+}
+
+fn rank_by_ping_with(
+    servers: Vec<SpeedTestServer>,
+    probe: impl Fn(&SpeedTestServer, &AtomicBool) -> Option<u32> + Sync,
+) -> Vec<RankedServer> {
     const MAX_PING_WORKERS: usize = 6;
     if servers.is_empty() {
         return Vec::new();
@@ -364,6 +371,7 @@ pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
             let next_index = &next_index;
             let servers = &servers;
             let results = &results;
+            let probe = &probe;
             scope.spawn(move || {
                 thread::sleep(RANKING_STAGGER * worker_idx as u32);
                 loop {
@@ -371,7 +379,7 @@ pub fn rank_by_ping(servers: Vec<SpeedTestServer>) -> Vec<RankedServer> {
                     if idx >= servers.len() {
                         break;
                     }
-                    let ping = ranking_ping(&servers[idx], cancel);
+                    let ping = probe(&servers[idx], cancel);
                     if let Ok(mut slot) = results[idx].lock() {
                         *slot = ping;
                     }

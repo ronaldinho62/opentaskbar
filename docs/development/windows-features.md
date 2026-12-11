@@ -24,7 +24,7 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 |---|---:|---:|---|
 | `opentaskbar-core` | 0 | 5 | Settings, paths, single-instance mutex, i18n |
 | `opentaskbar-shell` | 7 | 10 | AppBar, tracker, flyout reposition, UIA |
-| `opentaskbar-app` | 45 | 21 | Dock composition, design system, GPUI settings, window picker |
+| `opentaskbar-app` | 48 | 27 | Dock composition, design system, GPUI settings, window picker |
 | `opentaskbar-platform` | 23 | 22 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task |
 | `opentaskbar-widgets` | 10 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
 
@@ -40,15 +40,15 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 
 `Win32_Foundation`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_Threading`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
 
-### `opentaskbar-app` — `windows` (45)
+### `opentaskbar-app` — `windows` (48)
 
-`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Enumeration`, `Foundation`, `Graphics_Capture`, `Graphics_DirectX`, `Graphics_DirectX_Direct3D11`, `Graphics_Effects`, `Media_Control`, `Storage_Streams`, `System`, `UI`, `UI_Composition`, `UI_Composition_Desktop`, `UI_Composition_Effects`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_Direct3D_Fxc`, `Win32_Graphics_DirectComposition`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_Com_StructuredStorage`, `Win32_System_Variant`, `Win32_System_WinRT`, `Win32_System_WinRT_Composition`, `Win32_System_WinRT_Direct3D11`, `Win32_System_WinRT_Graphics_Capture`, `Win32_System_WinRT_Graphics_Direct2D`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Display_Core`, `Devices_Enumeration`, `Foundation`, `Foundation_Collections`, `Foundation_Numerics`, `Graphics_Capture`, `Graphics_DirectX`, `Graphics_DirectX_Direct3D11`, `Graphics_Effects`, `Media_Control`, `Storage_Streams`, `System`, `UI`, `UI_Composition`, `UI_Composition_Desktop`, `UI_Composition_Effects`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_Direct3D_Fxc`, `Win32_Graphics_DirectComposition`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_Com_StructuredStorage`, `Win32_System_Variant`, `Win32_System_WinRT`, `Win32_System_WinRT_Composition`, `Win32_System_WinRT_Direct3D11`, `Win32_System_WinRT_Graphics_Capture`, `Win32_System_WinRT_Graphics_Direct2D`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
 
 The app keeps its original list because the dock, design system and settings UI still consume these bindings directly.
 
-### `opentaskbar-app` — `windows-sys` (21)
+### `opentaskbar-app` — `windows-sys` (27)
 
-`Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_Networking_WinHttp`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_LibraryLoader`, `Win32_System_Power`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_SystemInformation`, `Win32_System_Threading`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
+`Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_Networking_WinHttp`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_DataExchange`, `Win32_System_IO`, `Win32_System_JobObjects`, `Win32_System_LibraryLoader`, `Win32_System_Memory`, `Win32_System_Power`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_Shutdown`, `Win32_System_SystemInformation`, `Win32_System_Threading`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Input_Touch`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
 
 ### `opentaskbar-platform` — `windows` (23)
 

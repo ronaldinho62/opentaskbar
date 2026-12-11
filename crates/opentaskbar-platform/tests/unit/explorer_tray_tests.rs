@@ -42,7 +42,25 @@ fn match_keys_normalize_and_drop_generic_or_duplicate_labels() {
     assert_eq!(keys.names, vec!["steam".to_owned()]);
 
     let generic = MatchKeys::new(&target(Some("ok"), "Go", r"C:\x\ab.exe"));
-    assert!(generic.is_empty(), "labels under three chars never match");
+    assert!(generic.is_empty(), "short generic Latin labels never match");
+}
+
+#[test]
+fn short_localized_tray_tooltip_matches_its_exact_label() {
+    let keys = MatchKeys::new(&target(Some("微信"), "Weixin", r"C:\Apps\Weixin.exe"));
+    assert_eq!(keys.rank(" 微信"), Some(MatchRank::Tooltip));
+    assert_eq!(keys.rank("微"), None);
+    assert_eq!(keys.rank("微信支付"), None);
+    // A two-character CJK name is already app-specific (火绒, 迅雷, 微信),
+    // so it matches as a name key too; ties are still rejected below.
+    assert_eq!(
+        MatchKeys::new(&target(None, "微信", "")).rank("微信"),
+        Some(MatchRank::Name)
+    );
+    assert_eq!(
+        select_unique_match(&[keys.rank("微信"), keys.rank("微信")]),
+        None
+    );
 }
 
 #[test]
@@ -60,6 +78,37 @@ fn rank_prefers_tooltip_then_name_then_word_prefix() {
     assert_eq!(keys.rank("Discordia Sync"), None);
     assert_eq!(keys.rank("Speakers: 50%"), None);
     assert_eq!(keys.rank(""), None);
+}
+
+#[test]
+fn rank_matches_cjk_two_char_names_and_whole_word_contains() {
+    let huorong = MatchKeys::new(&target(None, "火绒", r"C:\Huorong\HipsTray.exe"));
+    assert_eq!(huorong.rank("火绒安全软件"), Some(MatchRank::Prefix));
+    assert_eq!(huorong.rank("运行中 - 火绒安全"), Some(MatchRank::Contains));
+
+    let thunder = MatchKeys::new(&target(None, "迅雷", r"C:\Thunder\Thunder.exe"));
+    assert_eq!(thunder.rank("迅雷12"), Some(MatchRank::Prefix));
+
+    let powertoys = MatchKeys::new(&target(None, "PowerToys", r"C:\PowerToys\PowerToys.exe"));
+    assert_eq!(
+        powertoys.rank("Microsoft PowerToys"),
+        Some(MatchRank::Contains)
+    );
+    assert_eq!(powertoys.rank("PowerToys 0.86"), Some(MatchRank::Prefix));
+    // Substring inside a larger ASCII identifier must not match.
+    assert_eq!(powertoys.rank("MyPowerToysClone"), None);
+
+    let keepass = MatchKeys::new(&target(None, "KeePassXC", r"C:\KeePassXC\KeePassXC.exe"));
+    assert_eq!(
+        keepass.rank("Locked - KeePassXC"),
+        Some(MatchRank::Contains)
+    );
+
+    // Ambiguous contains ties are still rejected so an unrelated icon is never clicked.
+    assert_eq!(
+        select_unique_match(&[Some(MatchRank::Contains), Some(MatchRank::Contains)]),
+        None
+    );
 }
 
 #[test]
@@ -103,6 +152,26 @@ fn preferred_button_picks_xaml_even_when_classic_toolbar_duplicates_the_label() 
     );
     // Falls back to Classic when no XAML button matches.
     assert_eq!(select_preferred_button([&classic_dup], &keys), Some(0));
+    assert_eq!(
+        select_preferred_button([&xaml_hidden, &xaml_hidden, &classic_dup], &keys),
+        None,
+        "ambiguous XAML matches must not fall through to a legacy duplicate"
+    );
+}
+
+#[test]
+fn native_mouse_coordinates_cover_the_virtual_desktop() {
+    let desktop = rect(-1920, -100, 1920, 1080);
+    for point in [
+        POINT { x: -1920, y: -100 },
+        POINT { x: -1, y: 0 },
+        POINT { x: 1919, y: 1079 },
+    ] {
+        let (x, y) = absolute_mouse_position(point, desktop).unwrap();
+        assert_eq!(desktop.left + x * 3840 / 65_536, point.x);
+        assert_eq!(desktop.top + y * 1180 / 65_536, point.y);
+    }
+    assert!(absolute_mouse_position(POINT { x: 1921, y: 0 }, desktop).is_none());
 }
 
 #[test]

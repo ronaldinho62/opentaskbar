@@ -15,7 +15,7 @@ impl DcompEngine {
 
         let dwrite_factory: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let font_name = HSTRING::from(design::fonts::dwrite_ui_family().as_str());
+        let font_name = HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str());
         let locale = HSTRING::from(design::fonts::ui_locale().as_str());
         let tooltip_format = unsafe {
             let fmt = dwrite_factory.CreateTextFormat(
@@ -631,7 +631,10 @@ impl DcompEngine {
         }
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(design::fonts::dwrite_ui_family().as_str()),
+                &HSTRING::from(
+                    design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
+                        .as_str(),
+                ),
                 None,
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD

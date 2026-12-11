@@ -230,7 +230,7 @@ fn language_for_langid(id: u16) -> &'static str {
         0x16 => "pt",
         0x19 => "ru",
         0x1f => "tr",
-        0x17 => "uk",
+        0x22 => "uk",
         0x04 => "zh",
         _ => "en",
     };

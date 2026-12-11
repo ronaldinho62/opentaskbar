@@ -1019,7 +1019,6 @@ pub(crate) fn catalog() -> Vec<SettingsSearchEntry> {
             ),
         ],
     );
-    #[cfg(not(feature = "store"))]
     if crate::platform::uri_protocol::is_supported() {
         add(
             SettingsPage::Preferences,

@@ -676,6 +676,7 @@ pub(crate) fn clipboard_history_spec(
                 };
                 row_blocks.push(FlyoutBlock::AppRow {
                     id: CLIPBOARD_COPY_BASE + index as u32,
+                    identity: None,
                     title,
                     icon,
                     pin_id: CLIPBOARD_PIN_BASE + index as u32,

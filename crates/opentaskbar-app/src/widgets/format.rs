@@ -37,7 +37,12 @@ pub fn clock_weekday_is_redundant(date: &str, weekday: &str) -> bool {
     if wd.is_empty() {
         return true;
     }
-    date.to_lowercase().contains(&wd.to_lowercase())
+    let wd = wd.to_lowercase();
+    date.split_whitespace().any(|word| {
+        word.trim_matches(|ch: char| !ch.is_alphanumeric())
+            .to_lowercase()
+            == wd
+    })
 }
 
 /// Locale-aware percentage label for a `0.0..=1.0` day progress ratio.

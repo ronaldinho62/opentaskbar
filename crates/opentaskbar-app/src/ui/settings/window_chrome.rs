@@ -6,15 +6,12 @@
 #![allow(clippy::let_underscore_untyped)]
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::manual_midpoint)]
-use std::ffi::c_void;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use windows_sys::Win32::Foundation::{
-    FARPROC, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -22,7 +19,7 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -37,8 +34,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
     SetWindowPos, ShowWindow, WM_APP, WM_DISPLAYCHANGE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::platform::win32_helpers::{set_window_long_ptr, wide};
@@ -55,26 +52,6 @@ pub const WM_APP_REFRAME: u32 = WM_APP + 0x0A11;
 /// Application icon resource id embedded in `OpenTaskBar.exe` (`1 ICON "OpenTaskBar.ico"`).
 pub const APP_ICON_RESOURCE_ID: usize = 1;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
-pub const WCA_ACCENT_POLICY: i32 = 19;
-pub const ACCENT_DISABLED: u32 = 0;
-
-#[repr(C)]
-pub struct AccentPolicy {
-    state: u32,
-    flags: u32,
-    gradient_color: u32,
-    animation_id: u32,
-}
-
-#[repr(C)]
-pub struct WindowCompositionAttributeData {
-    attribute: i32,
-    data: *mut c_void,
-    size: u32,
-}
-
-pub type SetWindowCompositionAttributeFn =
-    unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
 
 // `windows-sys` gates `CreateMutexW` behind `Win32_Security` (not enabled), so bind it
 // directly; a null `SECURITY_ATTRIBUTES` pointer is all we ever pass.
@@ -88,63 +65,69 @@ unsafe extern "system" {
     ) -> isize;
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowChanges {
+    pub display: bool,
+    pub theme: bool,
+}
+
 #[derive(Default)]
-struct DisplayChangeState {
-    pending: bool,
+struct WindowChangeState {
+    pending: WindowChanges,
     closed: bool,
     waker: Option<Waker>,
 }
 
-/// Coalesced async signal woken by `WM_DISPLAYCHANGE` on the Settings HWND without
+/// Coalesced async signal woken by Windows broadcasts on the Settings HWND without
 /// blocking any GPUI executor worker thread.
-static DISPLAY_CHANGE_STATE: Mutex<DisplayChangeState> = Mutex::new(DisplayChangeState {
-    pending: false,
+static WINDOW_CHANGE_STATE: Mutex<WindowChangeState> = Mutex::new(WindowChangeState {
+    pending: WindowChanges {
+        display: false,
+        theme: false,
+    },
     closed: false,
     waker: None,
 });
 
 /// Resets the signal when a new Settings window opens.
-pub fn reset_display_change_signal() {
-    if let Ok(mut state) = DISPLAY_CHANGE_STATE.lock() {
-        state.pending = false;
-        state.closed = false;
-        state.waker = None;
+pub(crate) fn reset_window_change_signal() {
+    if let Ok(mut state) = WINDOW_CHANGE_STATE.lock() {
+        *state = WindowChangeState::default();
     }
 }
 
-/// Future resolving to `true` on the next `WM_DISPLAYCHANGE` event (coalescing bursts)
-/// or `false` once the Settings window closes (`WM_NCDESTROY`).
-pub fn next_display_change() -> impl Future<Output = bool> {
-    struct NextDisplayChange;
+/// Resolves with accumulated changes or None once the Settings window closes.
+pub(crate) fn next_window_change() -> impl Future<Output = Option<WindowChanges>> {
+    struct NextWindowChange;
 
-    impl Future for NextDisplayChange {
-        type Output = bool;
+    impl Future for NextWindowChange {
+        type Output = Option<WindowChanges>;
 
-        fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<bool> {
-            let Ok(mut state) = DISPLAY_CHANGE_STATE.lock() else {
-                return Poll::Ready(false);
+        fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+            let Ok(mut state) = WINDOW_CHANGE_STATE.lock() else {
+                return Poll::Ready(None);
             };
-            if state.pending {
-                state.pending = false;
-                return Poll::Ready(true);
-            }
             if state.closed {
-                return Poll::Ready(false);
+                return Poll::Ready(None);
+            }
+            if state.pending.display || state.pending.theme {
+                return Poll::Ready(Some(std::mem::take(&mut state.pending)));
             }
             state.waker = Some(cx.waker().clone());
             Poll::Pending
         }
     }
 
-    NextDisplayChange
+    NextWindowChange
 }
 
-pub(crate) fn notify_display_change() {
-    let waker = DISPLAY_CHANGE_STATE.lock().ok().and_then(|mut state| {
+pub(crate) fn notify_window_change(change: WindowChanges) {
+    let waker = WINDOW_CHANGE_STATE.lock().ok().and_then(|mut state| {
         if state.closed {
             return None;
         }
-        state.pending = true;
+        state.pending.display |= change.display;
+        state.pending.theme |= change.theme;
         state.waker.take()
     });
     if let Some(waker) = waker {
@@ -152,8 +135,8 @@ pub(crate) fn notify_display_change() {
     }
 }
 
-pub(crate) fn clear_display_change_subscriber() {
-    let waker = DISPLAY_CHANGE_STATE.lock().ok().and_then(|mut state| {
+pub(crate) fn clear_window_change_subscriber() {
+    let waker = WINDOW_CHANGE_STATE.lock().ok().and_then(|mut state| {
         state.closed = true;
         state.waker.take()
     });
@@ -185,40 +168,6 @@ pub fn ensure_roundable_style(hwnd: HWND) {
         | WS_MINIMIZEBOX;
     if updated != style {
         set_window_long_ptr(hwnd, GWL_STYLE, updated as isize);
-    }
-}
-
-/// Clears GPUI's `ACCENT_ENABLE_TRANSPARENTGRADIENT` (`gradient_color = 0x00000000`),
-/// which on Windows 11 paints opaque black behind transparent `WS_EX_NOREDIRECTIONBITMAP`
-/// swapchain pixels outside rounded corners when `HostBackdropBrush` is inactive.
-pub fn disable_accent_policy(hwnd: HWND) {
-    let module_name = wide("user32.dll");
-    // SAFETY: `user32.dll` is loaded in this process and `SetWindowCompositionAttribute`
-    // is an ASCII null-terminated export name.
-    let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
-    if module.is_null() {
-        return;
-    }
-    let address: FARPROC =
-        unsafe { GetProcAddress(module, c"SetWindowCompositionAttribute".as_ptr().cast()) };
-    let Some(address) = address else {
-        return;
-    };
-    // SAFETY: matches the undocumented `SetWindowCompositionAttribute` Win32 ABI.
-    let function: SetWindowCompositionAttributeFn = unsafe { std::mem::transmute(address) };
-    let mut policy = AccentPolicy {
-        state: ACCENT_DISABLED,
-        flags: 0,
-        gradient_color: 0,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttributeData {
-        attribute: WCA_ACCENT_POLICY,
-        data: (&mut policy as *mut AccentPolicy).cast(),
-        size: size_of::<AccentPolicy>() as u32,
-    };
-    unsafe {
-        let _ = function(hwnd, &mut data);
     }
 }
 
@@ -345,12 +294,24 @@ unsafe extern "system" fn nc_subclass_proc(
             0
         }
         WM_DISPLAYCHANGE => {
-            notify_display_change();
+            notify_window_change(WindowChanges {
+                display: true,
+                theme: false,
+            });
             // SAFETY: forwarding to GPUI's window proc so its own display metrics update.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            // GPUI tracks app appearance, which can differ from the taskbar mode.
+            notify_window_change(WindowChanges {
+                display: false,
+                theme: true,
+            });
+            // SAFETY: forwarding to GPUI's window proc for its own appearance handling.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
         WM_NCDESTROY => {
-            clear_display_change_subscriber();
+            clear_window_change_subscriber();
             let prop = wide(SETTINGS_WINDOW_PROP);
             // SAFETY: `hwnd` is still valid during WM_NCDESTROY; removing a missing
             // property / our own subclass is a harmless no-op.
@@ -391,7 +352,11 @@ pub fn apply_window_chrome(hwnd: usize) {
         return;
     }
     let hwnd = hwnd as HWND;
-    disable_accent_policy(hwnd);
+    // No accent-policy call here: the Settings window is created with
+    // `WindowBackgroundAppearance::Opaque`, so GPUI itself applies
+    // ACCENT_DISABLED (see `ui/settings.rs`). The previous explicit
+    // `SetWindowCompositionAttribute` override duplicated that documented
+    // GPUI path with an undocumented user32 export.
     ensure_roundable_style(hwnd);
     install_nc_subclass(hwnd);
     // Windows 10: square corners, no DWM border attribute; GPUI uses radius 0.

@@ -102,7 +102,22 @@ pub unsafe fn draw_chip_card(
         radiusY: (radius - inset).max(0.0),
     };
 
+    // An explicit Solid/TrueBlack widget surface wins over the Glass and
+    // FrostedPill shell chrome: those branches must not silently ignore it
+    // (white mode + Solid + full opacity still rendered a nearly invisible
+    // 6% white wash while the Quick Settings flyout, drawn through the
+    // surface materials, was correctly opaque). The Solid branch below
+    // handles it. `Bare` (Dynamic Island) is exempt on purpose — island
+    // widgets keep their own per-widget designs and backgrounds.
+    let solid_surface = matches!(
+        style.surface.background,
+        opentaskbar_core::settings::SurfaceBackground::Solid
+            | opentaskbar_core::settings::SurfaceBackground::TrueBlack
+    );
+
     // Dynamic Island: frameless chip, only a soft rounded hover/press pill.
+    // Island widgets keep their own per-widget designs/backgrounds, so the
+    // dock widget surface (Solid included) never draws a card here.
     if style.chrome == ChipChrome::Bare {
         let alpha = match interaction {
             WidgetInteraction::Idle => return Ok(()),
@@ -117,7 +132,7 @@ pub unsafe fn draw_chip_card(
         return Ok(());
     }
 
-    if style.chrome == ChipChrome::FrostedPill {
+    if style.chrome == ChipChrome::FrostedPill && !solid_surface {
         let ((r, g, b, a), (rr, rg, rb, ra)) = frosted_pill_colors(is_dark, interaction);
         let radius = width_dips.min(height_dips) * 0.5;
         // SAFETY: the caller supplies the live D2D context for the chip surface.
@@ -135,7 +150,7 @@ pub unsafe fn draw_chip_card(
         return Ok(());
     }
 
-    if style.chrome == ChipChrome::Glass {
+    if style.chrome == ChipChrome::Glass && !solid_surface {
         let alpha = if matches!(interaction, WidgetInteraction::Pressed(_)) {
             0.10
         } else {
@@ -195,6 +210,7 @@ pub unsafe fn draw_chip_card(
             } else {
                 border_rgb
             };
+            let user_border_drawn = border.is_some() && border_width_dips > 0.0;
             if let Some(rgb) = border
                 && border_width_dips > 0.0
             {
@@ -211,6 +227,20 @@ pub unsafe fn draw_chip_card(
                     border_width_dips,
                     None,
                 );
+            }
+            if !user_border_drawn {
+                // No user border: keep the stock hairline rim so the card
+                // edge still reads. A Solid white card on the near-white
+                // light pill (#FAFAFA) otherwise vanishes entirely, while
+                // chips that paint their own segments (Quick Settings)
+                // stay visible.
+                let rim_rgb = design::active_palette(is_dark).border_rgb;
+                let rim_alpha = if is_dark { 0.35 } else { 0.55 } * alpha;
+                let rim = dc.CreateSolidColorBrush(
+                    &color_rgba(rim_rgb.0, rim_rgb.1, rim_rgb.2, rim_alpha),
+                    None,
+                )?;
+                dc.DrawRoundedRectangle(&rounded(radius, 0.5), &rim, 1.0, None);
             }
         }
         return Ok(());

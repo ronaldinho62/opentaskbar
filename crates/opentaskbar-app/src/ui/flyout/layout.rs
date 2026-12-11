@@ -915,6 +915,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(52.0);
             }
             FlyoutBlock::CalendarGrid {
+                view,
                 prev_year_id,
                 prev_month_id,
                 title_id,
@@ -942,25 +943,49 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     targets.push(HitTarget::click(id, rect_i32(bl, y, br, y + nav_h)));
                 }
                 y += nav_h + s(8.0);
-                // Weekday labels row
-                y += s(20.0);
-                // 6 rows x 7 cols of 32px day cells
-                let cell_w = content_w / 7;
-                let cell_h = s(32.0);
-                for cell in 0..42i32 {
-                    let cx = pad + (cell % 7) * cell_w;
-                    let cy = y + (cell / 7) * cell_h;
-                    targets.push(HitTarget::click(
-                        day_id_base + cell as u32,
-                        rect_i32(
-                            cx + s(2.0),
-                            cy + s(2.0),
-                            cx + cell_w - s(2.0),
-                            cy + cell_h - s(2.0),
-                        ),
-                    ));
+                match view {
+                    CalendarView::Days => {
+                        // Weekday labels row
+                        y += s(20.0);
+                        // 6 rows x 7 cols of 32px day cells
+                        let cell_w = content_w / 7;
+                        let cell_h = s(32.0);
+                        for cell in 0..42i32 {
+                            let cx = pad + (cell % 7) * cell_w;
+                            let cy = y + (cell / 7) * cell_h;
+                            targets.push(HitTarget::click(
+                                day_id_base + cell as u32,
+                                rect_i32(
+                                    cx + s(2.0),
+                                    cy + s(2.0),
+                                    cx + cell_w - s(2.0),
+                                    cy + cell_h - s(2.0),
+                                ),
+                            ));
+                        }
+                        y += 6 * cell_h + s(6.0);
+                    }
+                    CalendarView::Months | CalendarView::Years => {
+                        // 3 rows x 4 cols occupying the exact same height as the Days grid
+                        let total_h = s(20.0) + 6 * s(32.0);
+                        let tile_w = content_w / 4;
+                        let tile_h = total_h / 3;
+                        for idx in 0..12i32 {
+                            let cx = pad + (idx % 4) * tile_w;
+                            let cy = y + (idx / 4) * tile_h;
+                            targets.push(HitTarget::click(
+                                day_id_base + idx as u32,
+                                rect_i32(
+                                    cx + s(4.0),
+                                    cy + s(4.0),
+                                    cx + tile_w - s(4.0),
+                                    cy + tile_h - s(4.0),
+                                ),
+                            ));
+                        }
+                        y += total_h + s(6.0);
+                    }
                 }
-                y += 6 * cell_h + s(6.0);
             }
             FlyoutBlock::AudioSliderSection {
                 mute_id,
@@ -1468,6 +1493,7 @@ mod height_parity_tests {
             },
             FlyoutBlock::AppRow {
                 id: 10,
+                identity: None,
                 title: "app".to_owned(),
                 icon: None,
                 pin_id: 11,

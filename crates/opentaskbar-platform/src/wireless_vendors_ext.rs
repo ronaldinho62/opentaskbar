@@ -26,6 +26,12 @@ pub const GLORIOUS_VID_PIXART: u16 = 0x093A;
 
 pub const ENDGAME_GEAR_VID: u16 = 0x3367;
 pub const FINALMOUSE_VID: u16 = 0x361D;
+pub const WLMOUSE_VID: u16 = 0x36A7;
+pub const PULSAR_VID: u16 = 0x3710;
+pub const LAMZU_VID_V2: u16 = 0x37B0;
+pub const MCHOSE_VID: u16 = 0x3837;
+pub const MCHOSE_REALTEK_VID: u16 = 0x5253;
+pub const NUPHY_VID: u16 = 0x19F5;
 pub const ZOWIE_BENQ_VID: u16 = 0x3057;
 pub const ZOWIE_ENHANCED_RX_VID: u16 = 0x1EA7;
 /// BenQ corporate VID used by the newer ZOWIE EC-CW / U2 / DW receivers.
@@ -1101,6 +1107,161 @@ pub fn parse_keychron_raw_hid_reply(
 }
 
 // ---------------------------------------------------------------------------
+// 6b. WLMouse Wireless Gaming Mice (VID 0x36A7: Beast X / Sword X / YING / Miao)
+// ---------------------------------------------------------------------------
+
+/// Maps known WLMouse (`0x36A7`) 8K/1K receiver & wired PIDs to display names.
+pub fn wlmouse_model_name(pid: u16) -> &'static str {
+    match pid {
+        0xA856 => "WLMouse Beast X V2 8K",
+        0xA860 | 0xA861 => "WLMouse Beast G",
+        0xA866 | 0xA867 => "WLMouse Miao 8K",
+        0xA874 | 0xA875 => "WLMouse YING 8K",
+        0xA880 | 0xA882 => "WLMouse Beast X Max",
+        0xA884 | 0xA887 => "WLMouse Beast X 8K",
+        0xA885 => "WLMouse Beast X Mini",
+        _ => "WLMouse Wireless Mouse",
+    }
+}
+
+/// WLMouse 65-byte feature-report battery query command (`0x83` at offset 6 / payload[5]).
+pub const WLMOUSE_CMD_BATTERY: u8 = 0x83;
+/// WLMouse status byte indicating the mouse is asleep / out of range.
+pub const WLMOUSE_ASLEEP: u8 = 0xA1;
+
+/// Builds the 64/65-byte WLMouse HID feature report querying battery status:
+/// `[report 00] 00 00 02 02 00 83 ...` (command `0x83` at byte 6 of a 65-byte report).
+pub fn build_wlmouse_request(report_len: usize) -> Vec<u8> {
+    let len = report_len.max(64);
+    let mut packet = vec![0u8; len];
+    let offset = usize::from(len >= 65);
+    packet[offset + 2] = 0x02;
+    packet[offset + 3] = 0x02;
+    packet[offset + 5] = WLMOUSE_CMD_BATTERY;
+    packet
+}
+
+/// Parses a 64/65-byte WLMouse (`0x36A7`) HID feature report reply.
+///
+/// Layout (after stripping optional leading `0x00` report ID):
+/// - `payload[0]`: operational status (`0xA1` asleep -> rejected; `0x00` / `0xA0` / `0xA2` active)
+/// - `payload[3..=5]`: `0x02, 0x00, 0x83` (command echo)
+/// - `payload[6]`: charging flag (`0` / `1`; `payload[0] == 0xA2` also denotes charging)
+/// - `payload[7]`: battery percentage (`0..=100`, index 8 in a 65-byte report)
+pub fn parse_wlmouse_reply(raw: &[u8], pid: u16, id: &str, name: &str) -> Option<BatteryReading> {
+    let payload = if raw.len() >= 65 && raw[0] == 0x00 {
+        &raw[1..]
+    } else {
+        raw
+    };
+    if payload.len() < 9 {
+        return None;
+    }
+    if payload[3] != 0x02 || payload[4] != 0x00 || payload[5] != WLMOUSE_CMD_BATTERY {
+        return None;
+    }
+    let status = payload[0];
+    if status == WLMOUSE_ASLEEP || !matches!(status, 0x00 | 0xA0 | 0xA2) {
+        return None;
+    }
+    let charge_byte = payload[6];
+    if charge_byte > 1 && status != 0xA2 {
+        return None;
+    }
+    let level = payload[7];
+    let charging = charge_byte == 1 || status == 0xA2;
+    // Guard against `0xA0` placeholder zero bytes while the receiver is idle.
+    if level > 100 || (level == 0 && !charging) {
+        return None;
+    }
+    let clean_name = if name.trim().is_empty() {
+        wlmouse_model_name(pid)
+    } else {
+        name.trim()
+    };
+    let mut reading = BatteryReading::new(
+        id,
+        clean_name,
+        u32::from(level),
+        charging,
+        BatterySource::CompxAtkVxe,
+    );
+    reading.device_kind = WirelessDeviceKind::Mouse;
+    Some(reading)
+}
+
+// ---------------------------------------------------------------------------
+// 6c. NuPhy 2.4G Wireless Keyboards (VID 0x19F5: Air75 V2 / Halo75 V2 / NuPhyIO)
+// ---------------------------------------------------------------------------
+
+pub fn nuphy_model_name(pid: u16) -> &'static str {
+    match pid {
+        0x3246 => "NuPhy Air75 V2",
+        0x3247 => "NuPhy Halo75 V2",
+        0x324A => "NuPhy Air Wireless Keyboard",
+        0xA011 => "NuPhyIO Wireless Keyboard",
+        _ => "NuPhy Wireless Keyboard",
+    }
+}
+
+/// Builds the 64/65-byte NuPhy `GetFunc` battery query (`55 05 00 21 01 20 00 00 ...`).
+pub fn build_nuphy_request(report_len: usize) -> Vec<u8> {
+    let len = report_len.max(64);
+    let mut packet = vec![0u8; len];
+    let offset = usize::from(len >= 65);
+    packet[offset] = 0x55;
+    packet[offset + 1] = 0x05;
+    packet[offset + 2] = 0x00;
+    packet[offset + 3] = 0x21;
+    packet[offset + 4] = 0x01;
+    packet[offset + 5] = 0x20;
+    packet
+}
+
+fn nuphy_payload(raw: &[u8]) -> &[u8] {
+    if raw.len() >= 10 && raw[0] == 0x00 && raw[1] == 0xAA {
+        &raw[1..]
+    } else {
+        raw
+    }
+}
+
+pub fn is_valid_nuphy_reply(raw: &[u8]) -> bool {
+    let payload = nuphy_payload(raw);
+    payload.len() >= 9 && payload[0] == 0xAA && payload[1] == 0x05
+}
+
+/// Parses a NuPhy `AA 05 ...` 64/65-byte battery reply.
+///
+/// Byte 8 encodes `level = byte & 0x7F` (0..=100) and `charging = (byte & 0x80) != 0`.
+pub fn parse_nuphy_reply(raw: &[u8], pid: u16, id: &str, name: &str) -> Option<BatteryReading> {
+    if !is_valid_nuphy_reply(raw) {
+        return None;
+    }
+    let payload = nuphy_payload(raw);
+    let packed = payload[8];
+    let level = packed & 0x7F;
+    let charging = (packed & 0x80) != 0;
+    if level > 100 || (level == 0 && !charging) {
+        return None;
+    }
+    let clean_name = if name.trim().is_empty() {
+        nuphy_model_name(pid)
+    } else {
+        name.trim()
+    };
+    let mut reading = BatteryReading::new(
+        id,
+        clean_name,
+        u32::from(level),
+        charging,
+        BatterySource::Keyboard24gHid,
+    );
+    reading.device_kind = WirelessDeviceKind::Keyboard;
+    Some(reading)
+}
+
+// ---------------------------------------------------------------------------
 // 7. Compx / ATK / VXE / MCHOSE / Lamzu / WLMouse / Scyrox model name lookup
 // ---------------------------------------------------------------------------
 
@@ -1112,10 +1273,18 @@ pub fn compx_default_model_name(vendor_id: u16, product_id: u16) -> &'static str
         (0x373B, 0x1108) => "ATK Z1 Ultra",
         (0x373B, 0x10F0) => "ATK 1K Wireless Mouse",
         (0x373B, _) => "ATK Wireless Mouse",
-        (0x36A7, _) => "MCHOSE Wireless Mouse",
+        (WLMOUSE_VID, pid) => wlmouse_model_name(pid),
+        (MCHOSE_VID, 0x100C) => "MCHOSE A5 Wireless",
+        (MCHOSE_VID, 0x1015) => "MCHOSE A7 Wireless",
+        (MCHOSE_VID, _) => "MCHOSE Wireless Mouse",
+        (MCHOSE_REALTEK_VID, 0x1020) => "MCHOSE L7 Pro",
+        (MCHOSE_REALTEK_VID, _) => "MCHOSE Wireless Mouse",
         (0x36B0, _) => "Scyrox Wireless Mouse",
-        (0x3710, _) => "WLMouse Beast X Wireless",
+        (PULSAR_VID, 0x1403) => "Pulsar X2H Wireless",
+        (PULSAR_VID, 0x3401) => "Pulsar Xlite V4 Wireless",
+        (PULSAR_VID, _) => "Pulsar Wireless Mouse",
         (0x372E, _) => "Lamzu Wireless Mouse",
+        (LAMZU_VID_V2, _) => "Lamzu 8K Wireless Mouse",
         (0x359B, _) => "Ninjutso Sora Wireless",
         (0x248A, _) => "Ajazz / Attack Shark Wireless Mouse",
         (0x3151, _) => "Darmoshark / Zaopin Wireless Mouse",
@@ -1123,6 +1292,11 @@ pub fn compx_default_model_name(vendor_id: u16, product_id: u16) -> &'static str
         (0x3434, _) => "Keychron Wireless Mouse",
         (0x260D, _) => "Dareu Wireless Mouse",
         (0x24AE, _) => "Rapoo Wireless Mouse",
+        (0x3554, 0xF507) => "Pulsar X2 V2 Wireless",
+        (0x3554, 0xF508) => "Pulsar X2H Wireless",
+        (0x3554, 0xF509) => "Pulsar Xlite V3 Wireless",
+        (0x3554, 0xF50D) => "Lamzu Atlantis Wireless",
+        (0x3554, 0xF50F | 0xF510) => "Lamzu Maya / Atlantis Wireless",
         (0x3554, 0xF58A) => "VXE Dragonfly R1 Pro",
         (0x3554, 0xF58B) => "VXE MAD R Major",
         (0x3554, 0xF505) => "VGN Dragonfly F1 MOBA",
@@ -1139,6 +1313,7 @@ pub fn keyboard_24g_default_name(vendor_id: u16, product_id: u16) -> &'static st
         (0x3554, 0xFA09) => "2.4G Wireless Mechanical Keyboard",
         (0x3151, 0x4011) => "MonsGeek Wireless Keyboard",
         (0x3151, 0x4015) => "Akko Wireless Keyboard",
+        (NUPHY_VID, _) => nuphy_model_name(product_id),
         (KEYCHRON_VID, _) => keychron_model_name(product_id, ""),
         (GLORIOUS_VID_GMMK, _) => {
             glorious_model_name(vendor_id, product_id).unwrap_or("Glorious GMMK Wireless")
@@ -1238,11 +1413,19 @@ pub fn classify_wireless_device_kind(
             | (GLORIOUS_VID_PIXART, 0x821A | 0x822A | 0x823A | 0x824A) => {
                 return WirelessDeviceKind::Mouse;
             }
-            // Endgame Gear, Finalmouse, Zowie
-            (ENDGAME_GEAR_VID, _) | (FINALMOUSE_VID, _) | (ZOWIE_BENQ_VID, _) => {
+            // Endgame Gear, Finalmouse, WLMouse, Pulsar, Lamzu, Zowie
+            (ENDGAME_GEAR_VID, _)
+            | (FINALMOUSE_VID, _)
+            | (WLMOUSE_VID, _)
+            | (PULSAR_VID, _)
+            | (0x372E | 0x373E | LAMZU_VID_V2, _)
+            | (MCHOSE_REALTEK_VID, _)
+            | (ZOWIE_BENQ_VID, _) => {
                 return WirelessDeviceKind::Mouse;
             }
             (ZOWIE_ENHANCED_RX_VID, 0x0907 | 0x0908) => return WirelessDeviceKind::Mouse,
+            // NuPhy wireless keyboards
+            (NUPHY_VID, _) => return WirelessDeviceKind::Keyboard,
             _ => {}
         }
     }
@@ -1411,7 +1594,50 @@ pub fn classify_wireless_device_kind(
         "rs7",
         "wooting",
         "nuphy",
+        "air75",
+        "air60",
+        "air96",
+        "halo75",
+        "halo96",
+        "field75",
+        "gem80",
+        "kick75",
         "rainy75",
+        "epomaker",
+        "th80",
+        "ek68",
+        "cidoo",
+        "drunkdeer",
+        "bridge75",
+        "crush80",
+        "evo80",
+        "neo65",
+        "neo75",
+        "neo80",
+        "zoom75",
+        "qk65",
+        "qk75",
+        "qk100",
+        "redragon",
+        "fantech",
+        "ak820",
+        "ak992",
+        "k86",
+        "rk s98",
+        "rk m75",
+        "rk r75",
+        "rk87",
+        "rk100",
+        "keychron b",
+        "keychron c",
+        "keychron he",
+        "pebble keys",
+        "wave keys",
+        "pop keys",
+        "mchose g75",
+        "mchose g87",
+        "mchose k99",
+        "mchose jet",
     ]) {
         return WirelessDeviceKind::Keyboard;
     }
@@ -1460,12 +1686,18 @@ pub fn classify_wireless_device_kind(
         "scyrox",
         "wlmouse",
         "beast x",
+        "beast g",
         "sword x",
+        "strider",
+        "ying ",
+        "miao",
         "lamzu",
         "atlantis",
         "maya",
         "thorn",
         "paro",
+        "inca",
+        "tachi",
         "ninjutso",
         "sora",
         "ajazz",
@@ -1476,9 +1708,23 @@ pub fn classify_wireless_device_kind(
         "dareu",
         "rapoo",
         "pulsar",
+        "crazylight",
+        "crazy light",
+        "feinmann",
         "x2v2",
+        "x2v3",
+        "x2a",
         "x2h",
         "xlite",
+        "g-wolves",
+        "gwolves",
+        "htx",
+        "hts",
+        "vancer",
+        "vaxee",
+        "waizowl",
+        "hitscan",
+        "hyperlight",
     ]) {
         return WirelessDeviceKind::Mouse;
     }
@@ -1516,14 +1762,16 @@ pub fn vendor_token_for_vid(vid: u16) -> Option<&'static str> {
         HP_HYPERX_VID | KINGSTON_HYPERX_VID => Some("hyperx"),
         0x3554 => Some("compx"),
         0x373B => Some("atk"),
-        0x36A7 => Some("mchose"),
+        WLMOUSE_VID => Some("wlmouse"),
+        MCHOSE_VID | MCHOSE_REALTEK_VID => Some("mchose"),
         0x36B0 => Some("scyrox"),
-        0x3710 => Some("wlmouse"),
-        0x372E | 0x373E => Some("lamzu"),
+        PULSAR_VID => Some("pulsar"),
+        0x372E | 0x373E | LAMZU_VID_V2 => Some("lamzu"),
         0x359B => Some("ninjutso"),
         0x248A => Some("ajazz"),
         0x3151 => Some("darmoshark"),
         KEYCHRON_VID => Some("keychron"),
+        NUPHY_VID => Some("nuphy"),
         0x260D => Some("dareu"),
         0x24AE => Some("rapoo"),
         GLORIOUS_VID_GMMK | GLORIOUS_VID_PIXART => Some("glorious"),

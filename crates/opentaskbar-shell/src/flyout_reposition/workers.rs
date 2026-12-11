@@ -29,14 +29,14 @@ use super::discovery::{
     window_rect, work_area,
 };
 use super::geometry::{
-    anchor_fits_edge, canvas_local_x, compute_flyout_target, compute_target,
+    anchor_fits_edge, canvas_local_x, compute_flyout_target, compute_search_target, compute_target,
     edge_implied_by_anchor, is_full_screen_canvas, visible_start_panel_target,
 };
 use super::model::{
     ANCHOR_ATTEMPT, ANCHOR_VALID, ANCHORED, ANCHORED_HWND, ATTEMPT_DELAY_MS, ATTEMPTS, Anchor,
     CONTROL_CENTER_ATTEMPTS, CONTROL_CENTER_DELAY_MS, CONTROL_CENTER_REASSERT_MS, FlyoutKind,
-    SEARCH_ATTEMPTS, SEARCH_DELAY_MS, SEARCH_REANCHOR_CHECK_INTERVAL,
-    SEARCH_REANCHOR_RETRY_INTERVAL, SEARCH_SETTLE_DELAY_MS, SEARCH_SETTLE_FRAMES,
+    SEARCH_ATTEMPTS, SEARCH_DELAY_MS, SEARCH_MONITOR_MAX_CORRECTIONS, SEARCH_MONITOR_POLL_MS,
+    SEARCH_MONITOR_TIMEOUT, SEARCH_SETTLE_DELAY_MS, SEARCH_SETTLE_FRAMES, SEARCH_SETTLE_RETRIES,
 };
 use super::state::{
     bump_generation, cancelled, clear_anchor_state, generation_for, is_enabled, mark_closed,
@@ -761,16 +761,23 @@ fn cached_clean_canvas_panel(
         .map(|entry| entry.panel)
 }
 
-/// Immediately repositions a previously measured full-screen Start canvas on
-/// reopen before the 40-150 ms settle/UIA loop runs, eliminating the visible
-/// jump from monitor center to the Start button.
-fn try_fast_reposition_cached_canvas(
+/// Cached-canvas target shared by the worker fast path (visible canvas)
+/// and the synchronous pre-position paths (still-cloaked canvas before an
+/// open, or the UNCLOAKED callback before queueing the worker).
+/// `allow_cloaked` relaxes liveness to window-exists (proven by the
+/// `window_rect` read below) plus pid match — all a still-cloaked Start
+/// host can offer. Work area, DPI, monitor-sized canvas and in-bounds
+/// target invariants are identical on both paths.
+fn cached_canvas_target(
     anchor: Anchor,
     edge: DockEdge,
     work: Anchor,
-) -> Option<(usize, u32, LockedCanvasPanel)> {
+    allow_cloaked: bool,
+) -> Option<(usize, u32, LockedCanvasPanel, (i32, i32))> {
     let entry = CLEAN_CANVAS_PANEL.lock().ok().and_then(|slot| *slot)?;
-    if entry.work != work || !is_valid_hwnd(entry.hwnd) || window_pid(entry.hwnd) != entry.pid {
+    let host_valid =
+        window_pid(entry.hwnd) == entry.pid && (allow_cloaked || is_valid_hwnd(entry.hwnd));
+    if entry.work != work || !host_valid {
         return None;
     }
     let dpi = dpi_for(entry.hwnd);
@@ -793,14 +800,73 @@ fn try_fast_reposition_cached_canvas(
         canvas: true,
     };
     let target = entry.panel.target_host_origin(placement, dpi);
-    if !panel_target_within_work_bounds(work, target, entry.panel) {
-        return None;
-    }
-    if apply_position(entry.hwnd, target.0, target.1) {
-        remember_moved_canvas(entry.hwnd, entry.pid, (work.left, work.top));
-        return Some((entry.hwnd, entry.pid, entry.panel));
+    panel_target_within_work_bounds(work, target, entry.panel).then_some((
+        entry.hwnd,
+        entry.pid,
+        entry.panel,
+        target,
+    ))
+}
+
+/// Immediately repositions a previously measured full-screen Start canvas on
+/// reopen before the 40-150 ms settle/UIA loop runs, eliminating the visible
+/// jump from monitor center to the Start button.
+fn try_fast_reposition_cached_canvas(
+    anchor: Anchor,
+    edge: DockEdge,
+    work: Anchor,
+) -> Option<(usize, u32, LockedCanvasPanel)> {
+    let (hwnd, pid, panel, target) = cached_canvas_target(anchor, edge, work, false)?;
+    if apply_position(hwnd, target.0, target.1) {
+        remember_moved_canvas(hwnd, pid, (work.left, work.top));
+        return Some((hwnd, pid, panel));
     }
     None
+}
+
+/// Moves a previously measured Start canvas to its anchored position
+/// synchronously, on the caller's thread. Two call sites, one purpose —
+/// never let the menu be *seen* at its resting (centered) origin:
+///
+/// - the dock's Start-button press, before the open syscommand is sent,
+///   while the canvas is still cloaked; and
+/// - the UNCLOAKED callback, before the reposition request is queued, for
+///   opens the dock did not initiate (Win key).
+///
+/// Queueing alone left a 40-250 ms window (hook dispatch, anchor lookup,
+/// previous monitor thread exit) where the centered panel was already
+/// visible. This is one bounded SetWindowPos on a validated cached HWND;
+/// it does not touch generations, so the queued worker still runs its
+/// verification/monitor pass afterwards. Returns false when no usable
+/// cached panel exists (first ever open, geometry changed) — callers then
+/// rely on the regular worker path unchanged.
+pub fn apply_cached_start_canvas(anchor: Anchor) -> bool {
+    // The synchronous paths must honor the same master switch as the queued
+    // worker (`reposition_flyout`): with native flyout repositioning off,
+    // the Start canvas must stay exactly where Windows put it.
+    if !is_enabled() || !anchor.is_valid() {
+        return false;
+    }
+    let work = work_area(anchor);
+    let cached_dpi = CLEAN_CANVAS_PANEL
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map_or(96, |entry| entry.dpi);
+    let configured_edge = load_from(&settings_path()).edge;
+    let edge = consistent_edge(configured_edge, anchor, work, cached_dpi);
+    let Some((hwnd, pid, _panel, target)) = cached_canvas_target(anchor, edge, work, true) else {
+        return false;
+    };
+    if !apply_position(hwnd, target.0, target.1) {
+        return false;
+    }
+    remember_moved_canvas(hwnd, pid, (work.left, work.top));
+    log::info(format!(
+        "StartAnchor pre-positioned hwnd={hwnd:#x} x={} y={}.",
+        target.0, target.1
+    ));
+    true
 }
 
 /// The cached-canvas fast path may only move a full-screen Start canvas; a
@@ -1042,7 +1108,7 @@ fn monitor_while_open(
 ) {
     let StartPlacement {
         anchor,
-        edge,
+        edge: _,
         mut work,
         original,
         pid,
@@ -1070,9 +1136,6 @@ fn monitor_while_open(
     let mut positioning = true;
     let mut first_tick = true;
     let mut misses = 0u8;
-    let mut last_search_hwnd = 0usize;
-    let mut last_search_reanchor = None;
-    let mut next_search_check = Instant::now();
     let mut next_panel_check = Instant::now();
     loop {
         if first_tick {
@@ -1163,15 +1226,15 @@ fn monitor_while_open(
                             locked_panel = observed_panel;
                             automation = None;
                         }
-                        let moved = {
+                        let can_move = {
                             let _queue = reposition_queue(FlyoutKind::Start);
-                            if cancelled(FlyoutKind::Start, token, writer_token)
-                                || !is_valid_hwnd(hwnd)
-                            {
-                                return;
-                            }
-                            apply_position(hwnd, x, y)
+                            !cancelled(FlyoutKind::Start, token, writer_token)
+                                && is_valid_hwnd(hwnd)
                         };
+                        if !can_move {
+                            return;
+                        }
+                        let moved = apply_position(hwnd, x, y);
                         if moved && canvas {
                             canvas_moved = true;
                             remember_moved_canvas(hwnd, pid, original);
@@ -1223,15 +1286,15 @@ fn monitor_while_open(
                             PlacementStep::RollbackAndRetry | PlacementStep::RollbackAndStop
                         );
                         if rolls_back {
-                            let rolled_back = {
+                            let can_rollback = {
                                 let _queue = reposition_queue(FlyoutKind::Start);
-                                if cancelled(FlyoutKind::Start, token, writer_token)
-                                    || !is_valid_hwnd(hwnd)
-                                {
-                                    return;
-                                }
-                                apply_position(hwnd, original.0, original.1)
+                                !cancelled(FlyoutKind::Start, token, writer_token)
+                                    && is_valid_hwnd(hwnd)
                             };
+                            if !can_rollback {
+                                return;
+                            }
+                            let rolled_back = apply_position(hwnd, original.0, original.1);
                             if !rolled_back {
                                 log::info("StartAnchor rollback SetWindowPos failed.");
                             }
@@ -1274,15 +1337,15 @@ fn monitor_while_open(
                     let target =
                         regrouped.target_host_origin(StartPlacement { work, ..placement }, dpi);
                     if panel_target_within_work_bounds(work, target, regrouped) {
-                        let moved = {
+                        let can_move = {
                             let _queue = reposition_queue(FlyoutKind::Start);
-                            if cancelled(FlyoutKind::Start, token, writer_token)
-                                || !is_valid_hwnd(hwnd)
-                            {
-                                return;
-                            }
-                            apply_position(hwnd, target.0, target.1)
+                            !cancelled(FlyoutKind::Start, token, writer_token)
+                                && is_valid_hwnd(hwnd)
                         };
+                        if !can_move {
+                            return;
+                        }
+                        let moved = apply_position(hwnd, target.0, target.1);
                         if moved {
                             locked_panel = Some(regrouped);
                             canvas_moved = true;
@@ -1304,45 +1367,10 @@ fn monitor_while_open(
                 }
             }
 
-            if now >= next_search_check {
-                next_search_check = now + SEARCH_REANCHOR_CHECK_INTERVAL;
-                let search_hwnd = largest_window(find_search_windows()).unwrap_or(0);
-                if search_hwnd == 0 {
-                    last_search_hwnd = 0;
-                    last_search_reanchor = None;
-                    continue;
-                }
-
-                let Some(rect) = window_rect(search_hwnd) else {
-                    continue;
-                };
-                let width = rect.right - rect.left;
-                let height = rect.bottom - rect.top;
-                if width < 100 || height < 100 {
-                    continue;
-                }
-                let target = compute_flyout_target(
-                    FlyoutKind::Search,
-                    anchor,
-                    width,
-                    height,
-                    work,
-                    edge,
-                    dpi_for(search_hwnd),
-                );
-                let moved_from_target = (rect.left, rect.top) != target;
-                let newly_opened = search_hwnd != last_search_hwnd;
-                last_search_hwnd = search_hwnd;
-                let retry_due = last_search_reanchor.is_none_or(|at: Instant| {
-                    now.saturating_duration_since(at) >= SEARCH_REANCHOR_RETRY_INTERVAL
-                });
-                if moved_from_target
-                    && (newly_opened || retry_due)
-                    && reposition_flyout(FlyoutKind::Search, anchor, search_hwnd)
-                {
-                    last_search_reanchor = Some(now);
-                }
-            }
+            // Search is deliberately not handled here: its own worker/monitor
+            // owns it with the Search button's anchor. Re-anchoring it from
+            // this loop used the Start anchor and bounced Search between the
+            // Start-aligned and Search-aligned positions.
         } else {
             misses += 1;
             if misses >= 2 {
@@ -1362,10 +1390,68 @@ fn monitor_while_open(
         }
     }
 }
+/// A Search rect counts as the real panel only once it clears the entrance
+/// animation size gate *and* is not the monitor-sized canvas a cold
+/// SearchHost creates for its first frame before shrinking to the panel.
+/// Moving that canvas clamped it to the work-area corner (8, 8) and left the
+/// shrunken panel stranded there.
+pub(crate) fn search_rect_is_panel(width: i32, height: i32, work_width: i32) -> bool {
+    width >= 100 && height >= 100 && !is_full_screen_canvas(width, work_width)
+}
+
+/// Requires two consecutive identical rects from the same HWND before Search
+/// is placed, mirroring the Start worker's `previous_rect` gate. A canvas
+/// rect never stabilizes as a panel, and a changed HWND resets the sample.
+#[derive(Default)]
+pub(crate) struct SearchStability {
+    hwnd: usize,
+    previous: Option<(i32, i32, i32, i32)>,
+}
+
+impl SearchStability {
+    pub(crate) fn observe(
+        &mut self,
+        hwnd: usize,
+        rect: (i32, i32, i32, i32),
+        work_width: i32,
+    ) -> bool {
+        let stable = self.hwnd == hwnd && self.previous == Some(rect);
+        self.hwnd = hwnd;
+        self.previous = Some(rect);
+        stable
+            && search_rect_is_panel(
+                rect.2.saturating_sub(rect.0),
+                rect.3.saturating_sub(rect.1),
+                work_width,
+            )
+    }
+}
+
+/// Where Search must move from `rect`, recomputed from the rect's *current*
+/// size on every call. `None` means wait (canvas/too small) or already
+/// aligned, so settle/monitor frames never re-apply a frozen target computed
+/// from a stale size.
+pub(crate) fn search_monitor_action(
+    rect: (i32, i32, i32, i32),
+    anchor: Anchor,
+    work: Anchor,
+    edge: DockEdge,
+    dpi: u32,
+) -> Option<Position> {
+    let width = rect.2.saturating_sub(rect.0);
+    let height = rect.3.saturating_sub(rect.1);
+    if !search_rect_is_panel(width, height, work.width()) {
+        return None;
+    }
+    let target = compute_search_target(anchor, width, height, work, edge, dpi);
+    (!positions_near((rect.0, rect.1), target)).then_some(target)
+}
+
 /// `RepositionSearchAsync` parity: bounded discovery, journal the original
 /// rect, re-assert across settle frames. Search uses its own generation, so it
 /// never cancels a Start worker running at the same time.
 fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, work: Anchor) {
+    let mut stability = SearchStability::default();
     for _ in 0..SEARCH_ATTEMPTS {
         thread::sleep(Duration::from_millis(SEARCH_DELAY_MS));
         if cancelled(FlyoutKind::Search, token, writer_token) {
@@ -1377,12 +1463,12 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         let Some(rect) = window_rect(hwnd) else {
             continue;
         };
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        // A search flyout smaller than this is an entrance animation frame.
-        if width < 100 || height < 100 {
+        let sampled = (rect.left, rect.top, rect.right, rect.bottom);
+        if !stability.observe(hwnd, sampled, work.width()) {
             continue;
         }
+        // Only a stabilized panel rect may journal the restore record or be
+        // measured for placement; a cold full-screen canvas is neither.
         journal_original(
             FlyoutKind::Search,
             token,
@@ -1392,6 +1478,8 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
             false,
         );
         let dpi = dpi_for(hwnd);
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
         let (x, y) =
             compute_flyout_target(FlyoutKind::Search, anchor, width, height, work, edge, dpi);
         if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
@@ -1400,12 +1488,56 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         if !apply_position(hwnd, x, y) {
             continue;
         }
+        // Settle frames recompute the target from the fresh rect each time: if
+        // SearchHost shrinks (or grows) during the entrance animation, the
+        // frozen first-frame target would strand it at the clamped corner.
+        let mut target = (x, y);
+        let mut aborted = false;
         for _ in 0..SEARCH_SETTLE_FRAMES {
+            thread::sleep(Duration::from_millis(SEARCH_SETTLE_DELAY_MS));
+            if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+                aborted = true;
+                break;
+            }
+            if let Some(rect) = window_rect(hwnd)
+                && let Some(next) = search_monitor_action(
+                    (rect.left, rect.top, rect.right, rect.bottom),
+                    anchor,
+                    work,
+                    edge,
+                    dpi,
+                )
+            {
+                apply_position(hwnd, next.0, next.1);
+                target = next;
+            }
+        }
+        if aborted {
+            return;
+        }
+        // Bounded retry: if Search still sits away from the target recomputed
+        // from its settled size, move it there instead of reporting success.
+        for _ in 0..SEARCH_SETTLE_RETRIES {
             thread::sleep(Duration::from_millis(SEARCH_SETTLE_DELAY_MS));
             if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
                 return;
             }
-            apply_position(hwnd, x, y);
+            let Some(rect) = window_rect(hwnd) else {
+                break;
+            };
+            let Some(next) = search_monitor_action(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                anchor,
+                work,
+                edge,
+                dpi,
+            ) else {
+                break;
+            };
+            if !apply_position(hwnd, next.0, next.1) {
+                break;
+            }
+            target = next;
         }
         log::result(
             "SearchAnchor",
@@ -1414,13 +1546,77 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
             true,
             &[
                 ("hwnd", format!("{hwnd:#x}")),
-                ("x", x.to_string()),
-                ("y", y.to_string()),
+                ("x", target.0.to_string()),
+                ("y", target.1.to_string()),
             ],
         );
+        monitor_search_while_open(hwnd, anchor, edge, token, writer_token);
         return;
     }
     log::result("SearchAnchor", "window-not-found", false, false, &[]);
+}
+
+/// Bounded Search-only monitor: while Search stays open, correct any drift
+/// from the target recomputed with Search's own anchor (never Start's). It
+/// exits on cancellation, on the window closing, at the timeout, or once its
+/// correction budget is spent, so it cannot chase the shell indefinitely.
+fn monitor_search_while_open(
+    hwnd: usize,
+    anchor: Anchor,
+    edge: DockEdge,
+    token: u64,
+    writer_token: u64,
+) {
+    let deadline = Instant::now() + SEARCH_MONITOR_TIMEOUT;
+    let mut misses = 0u8;
+    let mut corrections = 0u8;
+    loop {
+        thread::sleep(Duration::from_millis(SEARCH_MONITOR_POLL_MS));
+        if cancelled(FlyoutKind::Search, token, writer_token) {
+            return;
+        }
+        if Instant::now() >= deadline || corrections >= SEARCH_MONITOR_MAX_CORRECTIONS {
+            return;
+        }
+        if !is_window_live(hwnd) {
+            misses += 1;
+            if misses >= 2 {
+                return;
+            }
+            continue;
+        }
+        misses = 0;
+        let Some(rect) = window_rect(hwnd) else {
+            continue;
+        };
+        let work = work_area(anchor);
+        if let Some(target) = search_monitor_action(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            anchor,
+            work,
+            edge,
+            dpi_for(hwnd),
+        ) {
+            if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+                return;
+            }
+            if apply_position(hwnd, target.0, target.1) {
+                corrections += 1;
+                log::result(
+                    "SearchAnchor",
+                    "monitor-move",
+                    true,
+                    true,
+                    &[
+                        ("hwnd", format!("{hwnd:#x}")),
+                        ("x", target.0.to_string()),
+                        ("y", target.1.to_string()),
+                        ("corrections", corrections.to_string()),
+                    ],
+                );
+            }
+        }
+    }
 }
 /// `RepositionControlCenterAsync` parity: class + PID discovery, one
 /// re-assert after the shell finishes its entrance animation, and the same

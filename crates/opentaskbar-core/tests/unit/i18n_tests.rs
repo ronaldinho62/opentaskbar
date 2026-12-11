@@ -28,6 +28,13 @@ fn taiwan_uses_a_traditional_chinese_catalog_and_windows_language_id() {
 }
 
 #[test]
+fn ukrainian_windows_language_id_picks_the_ukrainian_catalog() {
+    // LANG_UKRAINIAN is 0x22 (uk-UA is 0x0422); 0x17 is LANG_ROMANSH.
+    assert_eq!(language_for_langid(0x0422), "uk-UA");
+    assert_eq!(language_for_langid(0x0417), DEFAULT_LANGUAGE);
+}
+
+#[test]
 fn english_catalog_covers_more_than_a_thousand_keys() {
     assert!(key_count(DEFAULT_LANGUAGE) > 1000);
 }
@@ -113,9 +120,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "WindowPickerPage",
         "MagnificationExpandsDock",
         "MagnificationExpandsDockDescription",
-        "GettingStartedExplorerRunning",
-        "GettingStartedBothAppsTerminalRunning",
-        "GettingStartedSwitchExplorer",
         // Settings, focus and widget labels.
         "SearchNoResults",
         "ContentAlignStart",

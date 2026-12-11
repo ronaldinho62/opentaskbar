@@ -24,7 +24,7 @@ use crate::design::spatial_glass::{
 };
 use crate::design::{self, gdi_rgb};
 use crate::platform::win32_helpers::{
-    pt_in_rect, read_hkcu_dword, set_dwm_u32, set_window_long_ptr,
+    close_window_via_uia, pt_in_rect, read_hkcu_dword, set_dwm_u32, set_window_long_ptr,
 };
 use crate::ui::register_popup_class;
 use opentaskbar_core::wide;
@@ -887,7 +887,32 @@ impl PreviewPopup {
     /// (and its DWM thumbnail) on screen.
     fn close_card_and_reflow(&mut self, idx: usize) {
         let target = &self.cards[idx].item;
-        tracker::close_window_verified(target.hwnd, target.pid);
+        if !tracker::close_window_verified(target.hwnd, target.pid) {
+            let target = target.clone();
+            self.hide();
+            // Some windows expose a standard accessibility close action even
+            // when posting WM_CLOSE fails. Keep provider calls off the UI thread.
+            if target.is_current() {
+                let error_message = opentaskbar_core::i18n::t("ErrorAppGracefulClose");
+                if let Err(error) = std::thread::Builder::new()
+                    .name("preview-window-close".into())
+                    .spawn(move || {
+                        if !close_window_via_uia(target.hwnd, target.pid) && target.is_current() {
+                            super::tray::show_action_error(0, &error_message);
+                        }
+                    })
+                {
+                    opentaskbar_core::log::warn(format!(
+                        "Could not start preview window close worker: {error}"
+                    ));
+                    super::tray::show_action_error(
+                        0,
+                        &opentaskbar_core::i18n::t("ErrorAppGracefulClose"),
+                    );
+                }
+            }
+            return;
+        }
         self.hovered_card = None;
         self.hovered_close = None;
         if self.cards.len() <= 1 {

@@ -1195,10 +1195,7 @@ impl WidgetRuntime {
 
         // Keep dynamic settings-driven chip widths current even between 1 Hz sensor polls.
         self.clock_width = clock_width_dips(settings);
-        let weather_compact = setting_bool(settings, "WeatherCompactMode", false)
-            || opentaskbar_core::settings::resolve_widget_density(settings, "weather")
-                == WidgetDensityMode::Compact;
-        self.weather_width = weather_width_dips(weather_compact);
+        self.weather_width = weather_width_dips_for(settings);
         let prayer_compact = setting_bool(settings, "PrayerCompactMode", false)
             || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                 == WidgetDensityMode::Compact;
@@ -1838,7 +1835,7 @@ impl WidgetRuntime {
         };
         match canonical {
             "clock" => clock_width_dips(settings),
-            "weather" => weather_width_dips(weather_compact(settings)),
+            "weather" => weather_width_dips_for(settings),
             "prayer" => {
                 let compact = setting_bool(settings, "PrayerCompactMode", false)
                     || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")

@@ -168,3 +168,40 @@ fn argument_bearing_shortcuts_launch_through_the_shortcut() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn chrome_profile_shortcut_round_trips_identity_and_launch_arguments() {
+    use super::super::{
+        create_chrome_shortcut, find_chrome_shortcut, pin_from_path, spec_matches_pin,
+    };
+
+    let _com = crate::com::ComApartment::sta().expect("COM apartment");
+    let dir = std::env::temp_dir().join(format!("opentaskbar-chrome-pin-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let target = dir.join("chrome.exe");
+    fs::write(&target, b"").expect("fake target");
+    let exe = target.to_str().expect("target path");
+    let id = "Chrome.UserData.Profile6";
+    let args = r#"--profile-directory="Profile 6""#;
+    let path = create_chrome_shortcut(&dir, id, exe, args).expect("profile shortcut");
+    let other = create_chrome_shortcut(
+        &dir,
+        "Chrome.UserData.Profile7",
+        exe,
+        r#"--profile-directory="Profile 7""#,
+    )
+    .expect("second profile shortcut");
+    assert_ne!(path, other);
+    let pin = pin_from_path(&path).expect("reload profile pin");
+    assert_eq!(pin.aumid.as_deref(), Some(id));
+    assert!(!spec_matches_pin(exe, &pin));
+    assert!(spec_matches_pin(&path, &pin));
+    assert_eq!(
+        find_chrome_shortcut(&dir, exe, id, 0).as_deref(),
+        Some(path.as_str())
+    );
+    assert_eq!(resolve_app_target(path.clone(), None), path);
+    assert!(resolve_shortcut(&path).has_arguments);
+    assert!(find_chrome_shortcut(&dir, exe, "Chrome.UserData.Profile8", 0).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}

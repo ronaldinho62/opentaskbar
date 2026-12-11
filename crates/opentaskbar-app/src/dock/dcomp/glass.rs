@@ -1,6 +1,36 @@
 // Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 use crate::dock::dcomp::*;
+use windows::Win32::Graphics::DirectComposition::{
+    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE_HARD,
+};
+
+/// Contrast halo drawn behind a single-colour glyph icon, as its own surface
+/// on a visual behind the glyph visual. Sized and positioned exactly like the
+/// glyph surface, so it inherits the glyph node's transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlyphHalo {
+    /// Slate silhouette behind a light glyph that sits on a light pill.
+    Dark,
+    /// White silhouette behind a dark glyph that sits on a dark pill.
+    Light,
+}
+
+/// Picks the halo a glyph tone needs against the current pill tone. A glyph
+/// that already contrasts with the pill gets none, so dark pills show white
+/// logos bare and light pills show black glyphs bare.
+#[must_use]
+pub fn glyph_halo(
+    tone: opentaskbar_platform::icon_cache::GlyphTone,
+    pill_is_dark: bool,
+) -> Option<GlyphHalo> {
+    use opentaskbar_platform::icon_cache::GlyphTone;
+    match (tone, pill_is_dark) {
+        (GlyphTone::Light, false) => Some(GlyphHalo::Dark),
+        (GlyphTone::Dark, true) => Some(GlyphHalo::Light),
+        _ => None,
+    }
+}
 
 impl DcompEngine {
     pub(crate) fn draw_surface(
@@ -171,6 +201,19 @@ impl DcompEngine {
         let left = self.create_node()?;
         let center = self.create_node()?;
         let right = self.create_node()?;
+        // The rounded outline already has Direct2D antialiasing in the textures.
+        // Antialiasing the visual edges independently can expose the desktop at
+        // the cap/center joins. The center has only one texel along the stretch
+        // axis, so it does not need linear interpolation either.
+        // SAFETY: These visuals were created on this UI thread above.
+        unsafe {
+            for node in [&left, &center, &right] {
+                node.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            }
+            center.visual.SetBitmapInterpolationMode(
+                DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            )?;
+        }
         left.set_content(Some(&left_surf));
         center.set_content(Some(&center_surf));
         right.set_content(Some(&right_surf));
@@ -542,6 +585,11 @@ impl DcompEngine {
         })
     }
 
+    /// Pure artwork surface for an extracted icon: no disc, no halo baked in.
+    /// Contrast help for single-colour glyphs lives on the separate
+    /// [`Self::create_glyph_backdrop_surface`] layer behind this surface, so
+    /// pictorial artwork (folders, Recycle Bin, document icons) can never
+    /// pick up a square behind it.
     pub fn create_app_icon_surface(&self, raw: &RawIcon) -> Result<IDCompositionSurface> {
         self.create_scaled_icon_surface(raw, raw.width, raw.height)
     }
@@ -567,9 +615,57 @@ impl DcompEngine {
                 px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
             }
         }
+        self.create_premultiplied_bitmap_surface(
+            &premul,
+            raw.width.max(1),
+            raw.height.max(1),
+            out_w.max(1),
+            out_h.max(1),
+        )
+    }
 
-        let w = raw.width.max(1);
-        let h = raw.height.max(1);
+    /// Silhouette halo surface for a glyph icon: the icon's alpha shape
+    /// dilated by ~3% of its edge, filled with the halo colour. Same pixel
+    /// size as the glyph surface so both visuals share one transform; the
+    /// dock composites this behind the glyph, never baked into it.
+    pub fn create_glyph_backdrop_surface(
+        &self,
+        raw: &RawIcon,
+        halo: GlyphHalo,
+    ) -> Result<IDCompositionSurface> {
+        let (w, h) = (raw.width.max(1), raw.height.max(1));
+        let radius = (w.min(h) / 32).clamp(1, 4);
+        let silhouette =
+            opentaskbar_platform::icon_cache::dilated_alpha_silhouette(&raw.pixels, w, h, radius);
+        // Halo colour in straight BGRA plus its straight-alpha scale.
+        let (hb, hg, hr, scale) = match halo {
+            GlyphHalo::Dark => (0x55u16, 0x41u16, 0x33u16, 0.92f64),
+            GlyphHalo::Light => (0xffu16, 0xffu16, 0xffu16, 0.95f64),
+        };
+        let mut premul = vec![0u8; silhouette.len() * 4];
+        for (px, alpha) in premul
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(silhouette.iter())
+        {
+            let a = (f64::from(*alpha) * scale).round() as u16;
+            px[0] = ((hb * a + 127) / 255) as u8;
+            px[1] = ((hg * a + 127) / 255) as u8;
+            px[2] = ((hr * a + 127) / 255) as u8;
+            px[3] = a as u8;
+        }
+        self.create_premultiplied_bitmap_surface(&premul, w, h, w, h)
+    }
+
+    fn create_premultiplied_bitmap_surface(
+        &self,
+        premul: &[u8],
+        w: u32,
+        h: u32,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<IDCompositionSurface> {
         self.draw_surface(out_w.max(1), out_h.max(1), |dc, fw, fh| unsafe {
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -731,5 +827,24 @@ impl DcompEngine {
         })?;
 
         Ok((surface, w_dips, h_dips))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentaskbar_platform::icon_cache::GlyphTone;
+
+    #[test]
+    fn glyph_halo_only_when_glyph_fights_the_pill_tone() {
+        // White glyph: dark halo on a light pill, bare on a dark pill.
+        assert_eq!(glyph_halo(GlyphTone::Light, false), Some(GlyphHalo::Dark));
+        assert_eq!(glyph_halo(GlyphTone::Light, true), None);
+        // Black glyph: light halo on a dark pill, bare on a light pill.
+        assert_eq!(glyph_halo(GlyphTone::Dark, true), Some(GlyphHalo::Light));
+        assert_eq!(glyph_halo(GlyphTone::Dark, false), None);
+        // Pictorial / mid-tone icons never get a halo on either pill.
+        assert_eq!(glyph_halo(GlyphTone::None, true), None);
+        assert_eq!(glyph_halo(GlyphTone::None, false), None);
     }
 }

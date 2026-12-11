@@ -791,7 +791,145 @@ fn search_and_control_center_workers_match_reference_timing() {
     assert_eq!(SEARCH_DELAY_MS, 20);
     assert_eq!(SEARCH_SETTLE_FRAMES, 5);
     assert_eq!(SEARCH_SETTLE_DELAY_MS, 30);
+    assert_eq!(SEARCH_SETTLE_RETRIES, 3);
+    assert_eq!(SEARCH_MONITOR_TIMEOUT, Duration::from_secs(3));
+    assert_eq!(SEARCH_MONITOR_MAX_CORRECTIONS, 10);
     assert_eq!(CONTROL_CENTER_ATTEMPTS, 24);
     assert_eq!(CONTROL_CENTER_DELAY_MS, 25);
     assert_eq!(CONTROL_CENTER_REASSERT_MS, 75);
+}
+
+#[test]
+fn cached_canvas_fast_apply_honors_the_master_switch() {
+    // Regression: the synchronous pre-position paths (dock press and the
+    // UNCLOAKED callback) moved the Start canvas even with native flyout
+    // repositioning disabled, because only the queued worker checked
+    // `is_enabled()`. The fast apply must refuse before any window work.
+    let _serial = serial();
+    set_enabled(Some(false));
+    assert!(!apply_cached_start_canvas(Anchor {
+        left: 900,
+        top: 1000,
+        right: 960,
+        bottom: 1040,
+    }));
+    set_enabled(None);
+    let src = include_str!("../../src/flyout_reposition/workers.rs");
+    let start = src
+        .find("pub fn apply_cached_start_canvas")
+        .expect("fast apply entry point");
+    let body = &src[start..start + 400];
+    assert!(
+        body.contains("if !is_enabled()"),
+        "fast apply must check the master switch before touching any window"
+    );
+}
+
+#[test]
+fn cold_search_canvas_is_not_a_panel_and_does_not_stabilize_as_one() {
+    // Reboot-cold SearchHost first reports a work-area-sized canvas, then
+    // shrinks to the panel. Measured at the canvas size, placement clamps to
+    // the (8, 8) corner; the worker must wait for the panel instead.
+    assert!(!search_rect_is_panel(1920, 1080, work().width()));
+    assert!(!search_rect_is_panel(99, 700, work().width()));
+    assert!(!search_rect_is_panel(640, 99, work().width()));
+    assert!(search_rect_is_panel(100, 100, work().width()));
+    assert!(search_rect_is_panel(640, 724, work().width()));
+
+    let hwnd = 0x1111;
+    let canvas = (0, 0, 1920, 1080);
+    let panel = (8, 8, 648, 732);
+    let mut stability = SearchStability::default();
+    // Even two identical canvas samples must not be treated as the panel.
+    assert!(!stability.observe(hwnd, canvas, work().width()));
+    assert!(!stability.observe(hwnd, canvas, work().width()));
+    // First panel sample: size changed, so not yet stable.
+    assert!(!stability.observe(hwnd, panel, work().width()));
+    // Second consecutive identical panel sample: ready to place/journal.
+    assert!(stability.observe(hwnd, panel, work().width()));
+}
+
+#[test]
+fn search_placement_uses_panel_size_not_the_cold_canvas_size() {
+    let anchor = Anchor {
+        left: 711,
+        top: 1000,
+        right: 767,
+        bottom: 1040,
+    };
+    // The bug: measuring the first (canvas) frame clamped Search to (8, 8).
+    assert_eq!(
+        compute_search_target(anchor, 1920, 1080, work(), DockEdge::Bottom, 96),
+        (8, 8)
+    );
+    // After the shrink, the target comes from the panel size and differs.
+    let panel_target = compute_search_target(anchor, 640, 724, work(), DockEdge::Bottom, 96);
+    assert_eq!(panel_target, (703, 268));
+    assert_ne!(panel_target, (8, 8));
+}
+
+#[test]
+fn unstable_search_rects_never_become_ready_and_new_hwnd_resets_the_sample() {
+    let hwnd = 0x2222;
+    let mut stability = SearchStability::default();
+    let a = (100, 300, 740, 1024);
+    let b = (100, 300, 800, 1024);
+    for _ in 0..3 {
+        assert!(!stability.observe(hwnd, a, work().width()));
+        assert!(!stability.observe(hwnd, b, work().width()));
+    }
+    assert!(stability.observe(hwnd, b, work().width()));
+    // A different window (even with the same rect) needs its own pair.
+    assert!(!stability.observe(0x3333, b, work().width()));
+    assert!(stability.observe(0x3333, b, work().width()));
+}
+
+#[test]
+fn search_monitor_action_recomputes_from_current_size_and_waits_on_canvas() {
+    let anchor = Anchor {
+        left: 711,
+        top: 1000,
+        right: 767,
+        bottom: 1040,
+    };
+    let panel_target = compute_search_target(anchor, 640, 724, work(), DockEdge::Bottom, 96);
+    // Canvas: wait, never move (this is what stranded Search at (8, 8)).
+    assert_eq!(
+        search_monitor_action((0, 0, 1920, 1080), anchor, work(), DockEdge::Bottom, 96),
+        None
+    );
+    // Animation-sized rect: wait.
+    assert_eq!(
+        search_monitor_action((0, 0, 50, 50), anchor, work(), DockEdge::Bottom, 96),
+        None
+    );
+    // Panel stranded at the clamped corner: move to the panel-size target.
+    assert_eq!(
+        search_monitor_action((8, 8, 648, 732), anchor, work(), DockEdge::Bottom, 96),
+        Some(panel_target)
+    );
+    // Panel already at its target: no move (no Start-anchor bounce).
+    assert_eq!(
+        search_monitor_action(
+            (
+                panel_target.0,
+                panel_target.1,
+                panel_target.0 + 640,
+                panel_target.1 + 724
+            ),
+            anchor,
+            work(),
+            DockEdge::Bottom,
+            96
+        ),
+        None
+    );
+    // A late resize changes the recomputed target rather than re-applying the
+    // frozen one: settle/monitor frames must follow the current size.
+    let resized_target = compute_search_target(anchor, 1400, 724, work(), DockEdge::Bottom, 96);
+    assert_ne!(resized_target, panel_target);
+    assert_eq!(
+        search_monitor_action((8, 8, 1408, 732), anchor, work(), DockEdge::Bottom, 96),
+        Some(resized_target)
+    );
 }

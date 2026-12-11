@@ -3,6 +3,8 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::checked_conversions)]
 use crate::dock::dynamic_island::*;
+use crate::touch::win32::DecodedTouch;
+use crate::touch::{TouchEvent, TouchGesture};
 
 /// Timeline ratio from a physical-pixel x offset on a bar of `width_px`, using a
 /// DIP thumb `radius_dip` scaled to pointer pixels so 0 px and the bar end map to
@@ -22,6 +24,44 @@ impl DynamicIslandWindow {
         let dpi = self.dpi();
         let (ox, oy) = self.origin_dips();
         (mx_px / dpi - ox, my_px / dpi - oy)
+    }
+
+    /// Feeds one decoded `WM_TOUCH` contact into the recognizer and dispatches
+    /// the gesture. The island's handlers take client pixels, so DIP positions
+    /// are scaled back; the recognizer itself works in DIPs.
+    pub(crate) fn handle_touch(&mut self, decoded: DecodedTouch) {
+        let DecodedTouch { event, at, .. } = decoded;
+        let gesture = self.touch.feed(event, at);
+        let dpi = self.dpi();
+        match event {
+            TouchEvent::Down { x, y, .. } => {
+                if self.touch.contact_count() == 1 {
+                    self.handle_lbutton_down(x * dpi, y * dpi);
+                } else {
+                    // A second finger enters pan mode: cancel any single-finger
+                    // press so its visual cannot linger through the gesture.
+                    self.handle_capture_changed();
+                }
+            }
+            TouchEvent::Move { x, y, .. } => {
+                // Two-finger pan is unused on the island (it pages with a
+                // single-finger swipe); only single-contact moves drive input.
+                if matches!(gesture, Some(TouchGesture::PanMoved { .. })) {
+                    return;
+                }
+                self.handle_mouse_move(x * dpi, y * dpi);
+            }
+            TouchEvent::Up { .. } => match gesture {
+                Some(TouchGesture::Tap { x, y } | TouchGesture::DragEnded { x, y }) => {
+                    self.handle_lbutton_up(x * dpi, y * dpi);
+                }
+                // Long-press and two-finger tap are both the right-click path.
+                Some(TouchGesture::LongPress { .. } | TouchGesture::TwoFingerTap { .. }) => {
+                    self.handle_rbutton_up();
+                }
+                _ => {}
+            },
+        }
     }
 
     pub(crate) fn hit_button(&self, mx: f32, my: f32) -> Option<IslandButton> {
@@ -70,8 +110,7 @@ impl DynamicIslandWindow {
         if mx < header.content_left || mx > header.content_right {
             return None;
         }
-        let widths = self.widget_widths();
-        self.group_chip_rects(self.current_page, &widths, &header)
+        self.group_chip_rects(self.current_page, &header)
             .into_iter()
             .find(|(_, rect)| rect_contains(*rect, mx, my))
     }
@@ -487,8 +526,10 @@ impl DynamicIslandWindow {
             self.hovered_chip = next_chip;
             self.hovered_widget_sub = next_sub;
             self.hovered_media_bar = next_media_bar;
-            // Strip: the expanded card follows the hovered widget.
-            if let Some(idx) = next_chip
+            // Strip: while compact, focus follows the hovered chip for hover-expand and
+            // the context menu; once expanded, focus stays locked until clicked.
+            if !self.island.expanded
+                && let Some(idx) = next_chip
                 && let Some(slot) = self
                     .groups
                     .get(self.current_page)
@@ -701,6 +742,23 @@ impl DynamicIslandWindow {
             return;
         }
 
+        // Unified detail cards (Media/Clock/Weather/Prayer) draw their own
+        // header and hide the compact chip, so `hit_chip` is disabled while
+        // expanded and re-clicking the widget could never collapse. Treat a
+        // click on the detail header's chip band as clicking the chip again:
+        // collapse back to compact (buttons/scrub already handled above).
+        if self.unified_detail_expanded() {
+            let header = self.header_layout();
+            let in_chip_band = my >= header.chip_top
+                && my <= header.chip_top + header.chip_h
+                && mx >= header.content_left
+                && mx <= header.content_right;
+            if in_chip_band {
+                self.set_expanded(false);
+                return;
+            }
+        }
+
         if self.page_ids.is_empty() {
             settings_ui::spawn_settings_window();
             return;
@@ -734,6 +792,25 @@ impl DynamicIslandWindow {
                 "focus" | "stopwatch" | "countdown"
             ) || zone == 1
         });
+        // Clicking the already-expanded slot collapses first, before any
+        // direct-click side effect (transport toggles stay reachable via
+        // their sub-zones, which set `on_control` above).
+        if !on_control && self.island.expanded {
+            let same_slot = self
+                .groups
+                .get(self.current_page)
+                .and_then(|group| group.iter().position(|&i| i == idx))
+                .is_some_and(|clicked| {
+                    clicked
+                        == self
+                            .focus_slot
+                            .min(self.groups[self.current_page].len().saturating_sub(1))
+                });
+            if same_slot {
+                self.set_expanded(false);
+                return;
+            }
+        }
         let outcome =
             self.runtime
                 .get()
@@ -743,27 +820,68 @@ impl DynamicIslandWindow {
                 self.save_and_broadcast();
             }
             widgets::DirectClickOutcome::Handled => {
-                // AI chips and a few others return Handled even when a full widget
-                // flyout exists; a click on the chip body still opens it (the island
-                // never dead-ends), while inline controls stay inline.
+                // Inline sub-controls (Media transport, Timer play/pause, QuickSettings
+                // direct toggles) and explicit app-launch overrides stay inline; clicking
+                // a widget chip body expands the Dynamic Island inline instead of popping
+                // a separate flyout window.
                 self.render_all();
                 self.update_fast_tick();
-                if !on_control && has_real_widget_flyout(&wid) {
-                    self.open_flyout_for(&wid);
+                if !on_control
+                    && has_real_widget_flyout(&wid)
+                    && !widgets::telemetry::chip_click_opens_claude(&wid, &self.settings)
+                {
+                    self.expand_or_toggle_chip(idx);
                 }
             }
             widgets::DirectClickOutcome::Failed => {
                 self.render_all();
                 self.update_fast_tick();
             }
-            widgets::DirectClickOutcome::OpenFlyout => {
-                self.open_flyout_for(&wid);
+            widgets::DirectClickOutcome::OpenFlyout
+            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                self.expand_or_toggle_chip(idx);
             }
-            widgets::DirectClickOutcome::OpenNetworkFlyout(focus) => {
-                self.open_flyout_for(match focus {
-                    widgets::NetworkPickerFocus::Wifi => "quicknetworkwifi",
-                    widgets::NetworkPickerFocus::Bluetooth => "quicknetworkbt",
-                });
+        }
+    }
+
+    /// Expands the Dynamic Island inline on the clicked chip, switches the active
+    /// inline detail card when clicking another chip in Strip mode, or collapses
+    /// when clicking the chip that is already expanded.
+    pub(crate) fn expand_or_toggle_chip(&mut self, idx: usize) {
+        let Some(group) = self.groups.get(self.current_page) else {
+            return;
+        };
+        let Some(clicked_slot) = group.iter().position(|&i| i == idx) else {
+            return;
+        };
+        let current_slot = self.focus_slot.min(group.len().saturating_sub(1));
+        match island_chip_expand_action(self.island.expanded, current_slot, clicked_slot) {
+            IslandChipExpandAction::ExpandSlot(slot) => {
+                self.focus_slot = slot;
+                self.set_expanded(true);
+            }
+            IslandChipExpandAction::Collapse => {
+                self.set_expanded(false);
+            }
+            IslandChipExpandAction::SwitchSlot(slot) => {
+                self.focus_slot = slot;
+                self.expanded_focus_id = self.page_ids.get(idx).cloned();
+                self.detail_scroll_offset = 0.0;
+                self.hovered_action = None;
+                self.pressed_action = None;
+                self.media_scrub_ratio = None;
+                self.hovered_media_bar = false;
+                self.detail_key.clear();
+                self.chrome_key.clear();
+                self.apply_glass_config();
+                self.relayout();
+                self.position_window();
+                self.start_detail_transition((slot as i32 - current_slot as i32).signum());
+                if !self.unified_detail_expanded() {
+                    self.viewport_node.set_opacity(1.0);
+                }
+                self.render_all();
+                self.update_fast_tick();
             }
         }
     }
@@ -840,7 +958,7 @@ impl DynamicIslandWindow {
             &wid,
             secondary_label,
             &self.all_monitors,
-            true,
+            Some(self.island.expanded),
             can_earlier,
             can_later,
             &self.settings,
@@ -858,7 +976,7 @@ impl DynamicIslandWindow {
             }
             WidgetContextAction::PlaceOnDisplay(idx) => {
                 if let Some(mon) = self.all_monitors.get(idx) {
-                    let device = mon.device_name.clone();
+                    let device = mon.settings_id().to_owned();
                     self.settings
                         .dynamic_island_placements
                         .retain(|k, _| !island_widget_matches(k, &wid));
@@ -876,6 +994,8 @@ impl DynamicIslandWindow {
             }
             WidgetContextAction::MoveEarlier => self.move_widget_order(&wid, -1),
             WidgetContextAction::MoveLater => self.move_widget_order(&wid, 1),
+            WidgetContextAction::ToggleIslandDetails => self.set_expanded(!self.island.expanded),
+            WidgetContextAction::ToggleIslandPin => self.toggle_pin(),
             WidgetContextAction::Remove => {
                 self.settings.set_widget_enabled(&wid, false);
                 self.save_and_broadcast();

@@ -192,6 +192,32 @@ pub fn dwrite_ui_family() -> String {
     system_menu_face().to_owned()
 }
 
+/// [`dwrite_ui_family`] resolved for a specific weight.
+///
+/// The bundled Inter statics split their legacy family names by weight:
+/// Regular/Bold register as `Inter`, but Medium is `Inter Medium` (500)
+/// and SemiBold is `Inter SemiBold` (600). Where the system collection
+/// groups faces by legacy family (notably Windows 10), requesting weight
+/// 500 under plain `Inter` finds no face and DirectWrite's fallback
+/// renders symbol-like glyphs (issue #424), while 400/600 still resolve.
+/// Map those weights to their legacy family names when installed.
+pub fn dwrite_ui_family_for_weight(weight: u16) -> String {
+    let base = dwrite_ui_family();
+    if !base.eq_ignore_ascii_case(INTER_FAMILY) {
+        return base;
+    }
+    let legacy = match weight {
+        500 => "Inter Medium",
+        600 => "Inter SemiBold",
+        _ => return base,
+    };
+    installed_fonts()
+        .iter()
+        .find(|f| f.eq_ignore_ascii_case(legacy))
+        .cloned()
+        .unwrap_or(base)
+}
+
 fn family_list_with(primary: &str) -> String {
     let mut families = vec![primary.to_owned()];
     for fallback in [

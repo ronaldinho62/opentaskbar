@@ -7,39 +7,42 @@
 /// `CreateProcess` flag that suppresses the console window for child processes.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Returns `true` on Windows 11 or newer (`RtlGetVersion` build >= 22000), cached per process.
+/// Returns `true` on Windows 11 or newer (version >= 10.0.22000), cached per process.
+///
+/// Uses the documented `VerifyVersionInfoW` check instead of the undocumented
+/// `ntdll!RtlGetVersion`. The embedded application manifest declares the
+/// Windows 10/11 supported-OS GUID, so version lying does not apply.
 pub fn is_windows_11() -> bool {
     static IS_WIN11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_WIN11.get_or_init(|| os_build_number() >= 22000)
+    *IS_WIN11.get_or_init(is_at_least_windows_10_build_22000)
 }
 
-/// Manifest-independent Windows build number from `ntdll!RtlGetVersion` (`0` on failure).
-pub fn os_build_number() -> u32 {
-    #[repr(C)]
-    struct RtlOsVersionInfoW {
-        size: u32,
-        major: u32,
-        minor: u32,
-        build: u32,
-        platform: u32,
-        csd_version: [u16; 128],
-    }
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn RtlGetVersion(info: *mut RtlOsVersionInfoW) -> i32;
-    }
-    let mut info = RtlOsVersionInfoW {
-        size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
-        major: 0,
-        minor: 0,
-        build: 0,
-        platform: 0,
-        csd_version: [0; 128],
+fn is_at_least_windows_10_build_22000() -> bool {
+    use windows_sys::Win32::System::SystemInformation::{
+        OSVERSIONINFOEXW, VER_BUILDNUMBER, VER_MAJORVERSION, VER_MINORVERSION, VerSetConditionMask,
+        VerifyVersionInfoW,
     };
-    if unsafe { RtlGetVersion(&mut info) } == 0 {
-        info.build
-    } else {
-        0
+    /// `VER_GREATER_EQUAL` condition code for `VerSetConditionMask` (the
+    /// condition constants are plain `u8` values in the SDK).
+    const VER_GREATER_EQUAL: u8 = 3;
+    let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    info.dwMajorVersion = 10;
+    info.dwMinorVersion = 0;
+    info.dwBuildNumber = 22000;
+    // SAFETY: pure bit packing of the condition mask; no pointers involved.
+    let mut mask: u64 = unsafe { VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL) };
+    // SAFETY: same pure bit packing as above.
+    mask = unsafe { VerSetConditionMask(mask, VER_MINORVERSION, VER_GREATER_EQUAL) };
+    // SAFETY: same pure bit packing as above.
+    mask = unsafe { VerSetConditionMask(mask, VER_BUILDNUMBER, VER_GREATER_EQUAL) };
+    // SAFETY: `info` is a fully initialised OSVERSIONINFOEXW that outlives the call.
+    unsafe {
+        VerifyVersionInfoW(
+            &raw mut info,
+            VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER,
+            mask,
+        ) != 0
     }
 }
 
@@ -111,6 +114,67 @@ pub fn set_window_long_ptr(
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongW(hwnd, index, value as i32)
             as isize
+    }
+}
+
+/// Requests a window's standard accessibility close action. Call from a worker
+/// thread, since an out-of-process UI Automation provider can take time to respond.
+pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {
+    use windows::Win32::Foundation::HWND as WinHwnd;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationWindowPattern,
+        UIA_WindowPatternId,
+    };
+    use windows::core::Interface;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let matches_window = || {
+        let mut current_pid = 0;
+        // SAFETY: the handle is queried only and current_pid is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd as _, &mut current_pid) };
+        current_pid == pid
+    };
+    if hwnd == 0 || pid == 0 || pid == std::process::id() || !matches_window() {
+        return false;
+    }
+    let Some(_apartment) = crate::com::ComApartment::mta() else {
+        return false;
+    };
+    // SAFETY: COM is initialized on this thread and all interface references
+    // remain on it, with the target HWND and PID checked before dispatch.
+    unsafe {
+        let Ok(automation) =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        let Ok(automation2) = automation.cast::<IUIAutomation2>() else {
+            return false;
+        };
+        if automation2.SetConnectionTimeout(1_500).is_err()
+            || automation2.SetTransactionTimeout(1_500).is_err()
+        {
+            return false;
+        }
+        let Ok(element) = automation.ElementFromHandle(WinHwnd(hwnd as *mut _)) else {
+            return false;
+        };
+        if element
+            .CurrentProcessId()
+            .ok()
+            .and_then(|id| u32::try_from(id).ok())
+            != Some(pid)
+        {
+            return false;
+        }
+        let Ok(pattern) = element
+            .GetCurrentPattern(UIA_WindowPatternId)
+            .and_then(|pattern| pattern.cast::<IUIAutomationWindowPattern>())
+        else {
+            return false;
+        };
+        matches_window() && pattern.Close().is_ok()
     }
 }
 

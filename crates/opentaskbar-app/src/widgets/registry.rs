@@ -1200,29 +1200,33 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
     };
     match settings.clock_date_layout {
         ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
-        ClockDateLayout::Beside => (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0),
+        ClockDateLayout::Beside | ClockDateLayout::DateFirst => {
+            (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+        }
     }
 }
 
-/// Dynamic Weather chip width (`196` full with Hi/Lo range, `84` compact: icon and
-/// temperature only).
+/// Dynamic Weather chip width (`196` full with Hi/Lo range, `120` compact).
 pub fn weather_width_dips(compact: bool) -> f32 {
-    if compact { 84.0 } else { 196.0 }
+    if compact { 120.0 } else { 196.0 }
 }
 
-/// Whether the Weather chip uses its compact 84 DIP layout. The per-widget switch
-/// and the shared density setting both feed this one decision, matching the dock.
+/// The dedicated weather switch hides the place, condition and daily range.
 #[must_use]
-pub fn weather_compact(settings: &DockSettings) -> bool {
+pub fn weather_icon_only(settings: &DockSettings) -> bool {
     setting_bool(settings, "WeatherCompactMode", false)
-        || opentaskbar_core::settings::resolve_widget_density(settings, "weather")
-            == opentaskbar_core::settings::WidgetDensityMode::Compact
 }
 
-/// Compact Weather chips (well under the full layout) show only the icon and temperature.
-#[must_use]
-pub fn weather_icon_only(width_dips: f32) -> bool {
-    width_dips < 120.0
+/// Resolve the icon-only switch independently of the shared widget density.
+pub fn weather_width_dips_for(settings: &DockSettings) -> f32 {
+    if weather_icon_only(settings) {
+        90.0
+    } else {
+        weather_width_dips(
+            opentaskbar_core::settings::resolve_widget_density(settings, "weather")
+                == opentaskbar_core::settings::WidgetDensityMode::Compact,
+        )
+    }
 }
 
 /// Weather chips only have room for the Hi/Lo range at the full 196 DIP layout.
@@ -1240,9 +1244,9 @@ pub fn netspeed_compact(settings: &DockSettings) -> bool {
             == opentaskbar_core::settings::WidgetDensityMode::Compact
 }
 
-/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `96` compact speeds only).
+/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `88` compact speeds only).
 pub fn netspeed_width_dips(compact: bool) -> f32 {
-    if compact { 96.0 } else { 156.0 }
+    if compact { 88.0 } else { 156.0 }
 }
 
 /// Dynamic Brightness chip width (`84` with percentage readout, `48` icon-only sun pill).
@@ -1351,13 +1355,14 @@ pub fn storage_width_dips_for(
     }
 }
 
-/// Dynamic BluetoothBattery chip width excluding ignored devices (`68` DIP tiles).
+/// Dynamic BluetoothBattery chip width excluding ignored devices (`74` DIP tiles
+/// so three-digit `%100` / `100%` labels and a charging bolt fit without ellipsis).
 pub fn bluetooth_width_dips(visible_device_count: usize) -> f32 {
     let n = visible_device_count.min(3);
     if n == 0 {
         72.0
     } else {
-        (n as f32 * 68.0 + 14.0).max(82.0)
+        (n as f32 * 74.0 + 14.0).max(88.0)
     }
 }
 
@@ -1411,10 +1416,12 @@ pub struct StatsColumnLayout {
     pub pad_x: f32,
     pub gap: f32,
     pub column_width: f32,
+    pub text_width: f32,
 }
 
 /// Fits `count` stat columns into `chip_width`. Full-width chips keep the reference
-/// 10 DIP inset/gap; compact density shrinks the gutters before it clips a column.
+/// 10 DIP inset/gap. Compact chips reserve balanced gutters around their bars,
+/// while text can use the space up to the divider when needed.
 #[must_use]
 pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnLayout {
     let count = column_count.clamp(1, STATS_MAX_COLUMNS) as f32;
@@ -1423,17 +1430,17 @@ pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnL
     } else {
         1.0
     };
-    let reference = (width - 20.0 - 10.0 * (count - 1.0)).max(0.0) / count;
-    let (pad_x, gap) = if reference >= STATS_MIN_COLUMN_DIPS {
-        (10.0, 10.0)
-    } else {
-        (4.0, 4.0)
-    };
-    let column_width = ((width - pad_x * 2.0 - gap * (count - 1.0)).max(count)) / count;
+    let gutter = ((width - STATS_MIN_COLUMN_DIPS * count) / (count + 1.0))
+        .clamp(6.0, 10.0)
+        .min(width / (2.0 * (count + 1.0)));
+    let column_width = (width - gutter * (count + 1.0)) / count;
+    let text_width =
+        column_width.max(STATS_MIN_COLUMN_DIPS.min(column_width + (gutter - 1.0).max(0.0) * 0.5));
     StatsColumnLayout {
-        pad_x,
-        gap,
+        pad_x: gutter,
+        gap: gutter,
         column_width,
+        text_width,
     }
 }
 
@@ -1450,10 +1457,11 @@ pub struct StatsRowLayout {
     pub value_bottom: f32,
     pub bar_y: f32,
     pub bar_h: f32,
+    pub divider_h: f32,
 }
 
-/// Lays out a Stats row from the bottom (bar) up so headings and values keep their
-/// full line height instead of being clipped by fixed height fractions.
+/// Fits and centers the three rows as a group, leaving extra room below the
+/// bars because text has its own internal leading and the card corners curve in.
 #[must_use]
 pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
     let height = if height_dips.is_finite() {
@@ -1472,7 +1480,7 @@ pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
         8.0
     } else if height < 33.0 {
         8.5
-    } else if compact {
+    } else if height < 40.0 {
         9.0
     } else {
         10.0
@@ -1486,37 +1494,38 @@ pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
     } else {
         12.0
     };
-    let label_size = label_base * scale;
-    let preferred_value = value_base * scale;
-    let bar_h = if tiny {
+    let bar_h: f32 = if tiny {
         1.5
     } else if compact {
         2.0
     } else {
         2.5
     };
-    let bottom_pad = if tiny {
-        1.0
-    } else if compact {
-        1.5
-    } else {
+    let bar_h = bar_h.min(height * 0.1);
+    let bottom_pad: f32 = if tiny {
         2.0
-    };
-    let bar_y = (height - bottom_pad - bar_h).max(0.0);
-    let label_top = if tiny {
-        1.0
     } else if compact {
-        1.5
+        3.5
     } else {
-        2.5
+        5.0
     };
-    let label_bottom =
-        (label_top + label_size * STATS_LINE_HEIGHT).min((bar_y - 0.5).max(label_top));
-    let value_top = label_bottom + 0.5;
-    let value_bottom = (bar_y - 0.5).max(value_top);
-    let value_size = preferred_value
-        .min((value_bottom - value_top).max(0.0) / STATS_LINE_HEIGHT)
-        .max(0.0);
+    let bottom_pad = bottom_pad.min(height * 0.15);
+    let top_pad = (height * 0.05).min(2.0);
+    let label_gap = 0.5_f32.min(height * 0.03);
+    let bar_gap = 1.0_f32.min(height * 0.05);
+    let available_text_height = height - top_pad - bottom_pad - bar_h - label_gap - bar_gap;
+    let fitted_scale =
+        scale.min(available_text_height / ((label_base + value_base) * STATS_LINE_HEIGHT));
+    let label_size = label_base * fitted_scale;
+    let value_size = value_base * fitted_scale;
+    let label_height = label_size * STATS_LINE_HEIGHT;
+    let value_height = value_size * STATS_LINE_HEIGHT;
+    let extra_space = (available_text_height - label_height - value_height).max(0.0);
+    let label_top = top_pad + extra_space * 0.5;
+    let label_bottom = label_top + label_height;
+    let value_top = label_bottom + label_gap;
+    let value_bottom = value_top + value_height;
+    let bar_y = value_bottom + bar_gap;
     StatsRowLayout {
         label_size,
         value_size,
@@ -1526,6 +1535,7 @@ pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
         value_bottom,
         bar_y,
         bar_h,
+        divider_h: (height - 12.0).clamp(14.0, 20.0).min(height),
     }
 }
 

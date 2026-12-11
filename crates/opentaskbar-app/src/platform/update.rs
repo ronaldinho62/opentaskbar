@@ -722,10 +722,23 @@ pub fn get_executable_path() -> Option<PathBuf> {
         })
 }
 
+/// True when `lower` ends with `marker` followed by a numeric pid suffix
+/// (the native updater's `<exe>.new.<pid>` / `<exe>.bak.<pid>` siblings).
+fn has_numeric_pid_suffix(lower: &str, marker: &str) -> bool {
+    lower.rsplit_once(marker).is_some_and(|(_, suffix)| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 /// True for a zero-byte leftover beside the running executable: a previous
-/// release asset file (`OpenTaskbar-<tag>-win-<arch>.exe`) or one of the
+/// release asset file (`OpenTaskbar-<tag>-win-<arch>.exe`), one of the
 /// native updater's sibling artifacts (`<exe>.new.<pid>`, `<exe>.bak.<pid>`,
-/// `<exe>.update-lock`). Never matches the running executable itself.
+/// `<exe>.update-lock`), or the updater's writability probe file
+/// (`.opentaskbar-update-<nonce>.tmp`). The updater-sibling patterns match
+/// any `opentaskbar*` stem, not just the current exe name: a still-running
+/// instance launched under the previous (renamed-away) name resolves its
+/// update target to that original path and leaves its siblings beside the
+/// renamed executable (issue #405). Never matches the running executable.
 #[must_use]
 pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_name: &str) -> bool {
     if len != 0 || file_name.eq_ignore_ascii_case(current_exe_name) {
@@ -733,12 +746,23 @@ pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_na
     }
     let lower = file_name.to_ascii_lowercase();
     let current_lower = current_exe_name.to_ascii_lowercase();
-    (lower.starts_with("opentaskbar-")
+    let release_asset = lower.starts_with("opentaskbar-")
         && std::path::Path::new(&lower)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
-        || lower.starts_with(&format!("{current_lower}.new."))
-        || lower.starts_with(&format!("{current_lower}.bak."))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let updater_sibling = lower.starts_with("opentaskbar")
+        && (lower.ends_with(".update-lock")
+            || has_numeric_pid_suffix(&lower, ".new.")
+            || has_numeric_pid_suffix(&lower, ".bak."));
+    let writability_probe = lower.starts_with(".opentaskbar-update-")
+        && std::path::Path::new(&lower)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"));
+    release_asset
+        || updater_sibling
+        || writability_probe
+        || has_numeric_pid_suffix(&lower, &format!("{current_lower}.new."))
+        || has_numeric_pid_suffix(&lower, &format!("{current_lower}.bak."))
         || lower == format!("{current_lower}.update-lock")
 }
 
@@ -798,6 +822,43 @@ mod stray_artifact_tests {
         assert!(is_stray_empty_release_artifact(
             "OpenTaskbar.exe.update-lock",
             0,
+            "OpenTaskbar.exe"
+        ));
+        // Siblings left by a still-running instance under the previous name
+        // (renamed away): matched by stem, not by the current exe name.
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.new.4321",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.bak.4321",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.update-lock",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            ".opentaskbar-update-1f2e3d.tmp",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.new.backup",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "something.new.1234",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.new.4321",
+            7_342_080,
             "OpenTaskbar.exe"
         ));
         assert!(!is_stray_empty_release_artifact(

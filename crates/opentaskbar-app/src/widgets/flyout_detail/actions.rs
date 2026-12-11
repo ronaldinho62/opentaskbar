@@ -2095,51 +2095,114 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Update(self.live_spec("privacy", settings, is_dark)),
                 });
             }
-            // Exact `ClockWidget.BuildCalendar` (live interactive month/year nav & day selection)
+            // Interactive Calendar flyout with Days/Months/Years drill-up + day notes & reminders
             "clock" => {
                 let info = telemetry::local_clock_info();
                 let (mut shown_y, mut shown_m) = (info.year, info.month);
-                let mut selected: Option<(i32, u32, u32)> = None;
+                let mut selected: Option<(i32, u32, u32)> = Some((info.year, info.month, info.day));
+                let mut view = flyout::CalendarView::Days;
                 let mut panel = reminders::ReminderPanel::default();
-                let init =
-                    self.calendar_spec(shown_y, shown_m, selected, &panel, settings, is_dark);
+                let init = self.calendar_spec(
+                    (shown_y, shown_m),
+                    selected,
+                    view,
+                    &panel,
+                    settings,
+                    is_dark,
+                );
                 show_live!("clock", init, |ev| {
                     match ev {
-                        LiveEvent::Click(11) => {
-                            pins::launch("ms-settings:dateandtime".to_owned());
-                            return LiveOutcome::Close;
-                        }
-                        LiveEvent::Click(btn @ (1..=5 | 10 | 100..=141)) => match btn {
-                            1 => shown_y = (shown_y - 1).max(1970),
-                            2 if shown_m == 1 => {
-                                shown_m = 12;
-                                shown_y = (shown_y - 1).max(1970);
+                        LiveEvent::Click(btn @ (1..=5 | 100..=141)) => match btn {
+                            1 => {
+                                let step = match view {
+                                    flyout::CalendarView::Days => 1,
+                                    flyout::CalendarView::Months => 10,
+                                    flyout::CalendarView::Years => 100,
+                                };
+                                shown_y = (shown_y - step).max(1970);
                             }
-                            2 => shown_m -= 1,
-                            3 | 10 => {
-                                let now = telemetry::local_clock_info();
-                                shown_y = now.year;
-                                shown_m = now.month;
-                                selected = Some((now.year, now.month, now.day));
-                                panel.reset();
+                            2 => match view {
+                                flyout::CalendarView::Days => {
+                                    if shown_m == 1 {
+                                        shown_m = 12;
+                                        shown_y = (shown_y - 1).max(1970);
+                                    } else {
+                                        shown_m -= 1;
+                                    }
+                                }
+                                flyout::CalendarView::Months => {
+                                    shown_y = (shown_y - 1).max(1970);
+                                }
+                                flyout::CalendarView::Years => {
+                                    shown_y = (shown_y - 10).max(1970);
+                                }
+                            },
+                            3 => match view {
+                                flyout::CalendarView::Days => {
+                                    view = flyout::CalendarView::Months;
+                                }
+                                flyout::CalendarView::Months => {
+                                    view = flyout::CalendarView::Years;
+                                }
+                                flyout::CalendarView::Years => {
+                                    let now = telemetry::local_clock_info();
+                                    shown_y = now.year;
+                                    shown_m = now.month;
+                                    selected = Some((now.year, now.month, now.day));
+                                    view = flyout::CalendarView::Days;
+                                    panel.reset();
+                                }
+                            },
+                            4 => match view {
+                                flyout::CalendarView::Days => {
+                                    if shown_m == 12 {
+                                        shown_m = 1;
+                                        shown_y = (shown_y + 1).min(2100);
+                                    } else {
+                                        shown_m += 1;
+                                    }
+                                }
+                                flyout::CalendarView::Months => {
+                                    shown_y = (shown_y + 1).min(2100);
+                                }
+                                flyout::CalendarView::Years => {
+                                    shown_y = (shown_y + 10).min(2100);
+                                }
+                            },
+                            5 => {
+                                let step = match view {
+                                    flyout::CalendarView::Days => 1,
+                                    flyout::CalendarView::Months => 10,
+                                    flyout::CalendarView::Years => 100,
+                                };
+                                shown_y = (shown_y + step).min(2100);
                             }
-                            4 if shown_m == 12 => {
-                                shown_m = 1;
-                                shown_y = (shown_y + 1).min(2100);
-                            }
-                            4 => shown_m += 1,
-                            5 => shown_y = (shown_y + 1).min(2100),
                             cell_id => {
-                                let picked = Self::calendar_cell_date(
-                                    shown_y,
-                                    shown_m,
-                                    (cell_id - 100) as i32,
-                                    telemetry::first_day_of_week(),
-                                );
-                                selected = Some(picked);
-                                shown_y = picked.0;
-                                shown_m = picked.1;
-                                panel.reset();
+                                let idx = (cell_id - 100) as i32;
+                                match view {
+                                    flyout::CalendarView::Days => {
+                                        let picked = Self::calendar_cell_date(
+                                            shown_y,
+                                            shown_m,
+                                            idx,
+                                            telemetry::first_day_of_week(),
+                                        );
+                                        selected = Some(picked);
+                                        shown_y = picked.0;
+                                        shown_m = picked.1;
+                                        panel.reset();
+                                    }
+                                    flyout::CalendarView::Months if (0..12).contains(&idx) => {
+                                        shown_m = (idx + 1) as u32;
+                                        view = flyout::CalendarView::Days;
+                                    }
+                                    flyout::CalendarView::Years if (0..12).contains(&idx) => {
+                                        let decade_start = (shown_y / 10) * 10;
+                                        shown_y = (decade_start - 1 + idx).clamp(1970, 2100);
+                                        view = flyout::CalendarView::Months;
+                                    }
+                                    _ => {}
+                                }
                             }
                         },
                         LiveEvent::Click(id) if reminders::owns(id) => {
@@ -2158,9 +2221,14 @@ impl WidgetRuntime {
                             refresh_chip(&self.chip_spec("clock", settings, is_dark));
                         }
                     }
-                    LiveOutcome::Update(
-                        self.calendar_spec(shown_y, shown_m, selected, &panel, settings, is_dark),
-                    )
+                    LiveOutcome::Update(self.calendar_spec(
+                        (shown_y, shown_m),
+                        selected,
+                        view,
+                        &panel,
+                        settings,
+                        is_dark,
+                    ))
                 });
             }
             // Multi-monitor Brightness flyout (Monitorian-style per-monitor sliders + Unison toggle)
@@ -3870,7 +3938,11 @@ impl WidgetRuntime {
                                 );
                             }
                         }
-                        if qs_settings.quick_power_actions_enabled() {
+                        if qs_settings.quick_power_actions_enabled()
+                            && runtime
+                                .shutdown_timer
+                                .show_in_quick_settings(Instant::now())
+                        {
                             blocks.push(FlyoutBlock::Separator);
                             blocks.extend(runtime.shutdown_timer.blocks(
                                 telemetry::local_seconds_of_day(),

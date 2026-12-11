@@ -966,10 +966,8 @@ fn identity_matches(hwnd_val: usize, pid: u32) -> bool {
 }
 
 /// Requests a graceful close only when the HWND still belongs to the captured process.
-pub fn close_window_verified(hwnd_val: usize, pid: u32) {
-    if identity_matches(hwnd_val, pid) {
-        close_window(hwnd_val);
-    }
+pub fn close_window_verified(hwnd_val: usize, pid: u32) -> bool {
+    identity_matches(hwnd_val, pid) && close_window(hwnd_val)
 }
 
 /// Terminates the captured process only when the HWND still belongs to it and its image path
@@ -994,17 +992,13 @@ pub fn terminate_window_process_verified(hwnd_val: usize, pid: u32, expected_exe
 }
 
 /// Requests a graceful close (`WM_CLOSE`) for a specific window.
-pub fn close_window(hwnd_val: usize) {
+pub fn close_window(hwnd_val: usize) -> bool {
     if hwnd_val == 0 {
-        return;
+        return false;
     }
     let hwnd = hwnd_val as HWND;
     // SAFETY: asynchronous `WM_CLOSE` message to a live window.
-    unsafe {
-        if IsWindow(hwnd) != 0 {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        }
-    }
+    unsafe { IsWindow(hwnd) != 0 && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 }
 }
 
 /// Forcefully terminates the process owning `hwnd_val`.

@@ -740,7 +740,7 @@ impl DynamicIslandWindow {
                 SetTimer(self.hwnd as HWND, TIMER_HOVER_EXPAND, delay, None);
             }
         }
-        // The pin toggle appears on hover.
+        // Page indicators appear on hover.
         self.chrome_key.clear();
         self.render_all();
         self.update_waveform_timer();
@@ -926,8 +926,10 @@ impl DynamicIslandWindow {
                         ty,
                         alpha,
                     } => {
-                        self.details_node.set_transform(sx, sy, tx, ty);
-                        self.details_node.set_opacity(alpha);
+                        let (shift_x, fade) =
+                            self.detail_transition_effect(std::time::Instant::now());
+                        self.details_node.set_transform(sx, sy, tx + shift_x, ty);
+                        self.details_node.set_opacity(alpha * fade);
                     }
                     DetailsMorph::Park => {
                         self.details_node.set_opacity(0.0);
@@ -972,14 +974,59 @@ impl DynamicIslandWindow {
         {
             self.morph_anim = None;
             self.entrance = None;
+            self.detail_transition = None;
             self.apply_capsule_transform(1.0, 1.0, 1.0, true);
         }
+    }
+
+    /// `(extra x offset px, opacity factor)` for the active detail transition
+    /// at `now`: the card slides in from the navigation direction over
+    /// `SLIDE_DURATION_SECS` while fading from transparent to opaque.
+    pub(crate) fn detail_transition_effect(&self, now: std::time::Instant) -> (f32, f32) {
+        let Some((start, direction)) = self.detail_transition else {
+            return (0.0, 1.0);
+        };
+        let t = (now.saturating_duration_since(start).as_secs_f32() / SLIDE_DURATION_SECS)
+            .clamp(0.0, 1.0);
+        let ease = cubic_ease_out(t);
+        ((1.0 - ease) * direction as f32 * 28.0 * self.dpi(), ease)
+    }
+
+    /// Arms a slide-in/fade transition for the expanded detail card after a
+    /// page or slot switch. No-ops when animations are disabled.
+    pub(crate) fn start_detail_transition(&mut self, direction: i32) {
+        if direction == 0
+            || !crate::dock::layout::effective_animations_enabled(
+                self.settings.animations_enabled,
+                self.settings.focus_mode,
+            )
+        {
+            return;
+        }
+        self.detail_transition = Some((std::time::Instant::now(), direction.signum()));
+        self.arm_transition_timer();
+        self.step_transition();
+    }
+
+    pub(crate) fn step_detail_transition(&mut self) {
+        if self.detail_transition.is_none() {
+            return;
+        }
+        let done = self
+            .detail_transition
+            .is_some_and(|(start, _)| start.elapsed().as_secs_f32() >= SLIDE_DURATION_SECS);
+        if done {
+            self.detail_transition = None;
+        }
+        self.apply_capsule_transform(1.0, 1.0, 1.0, true);
     }
 
     pub(crate) fn step_transition(&mut self) {
         self.step_morph_animation();
         self.step_entrance();
-        if self.morph_anim.is_none() && self.entrance.is_none() {
+        self.step_detail_transition();
+        if self.morph_anim.is_none() && self.entrance.is_none() && self.detail_transition.is_none()
+        {
             unsafe {
                 KillTimer(self.hwnd as HWND, TIMER_TRANSITION);
             }

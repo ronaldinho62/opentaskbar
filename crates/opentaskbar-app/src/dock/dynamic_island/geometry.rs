@@ -17,10 +17,9 @@ pub const MAX_WIDTH_DIPS: f32 = island_geo::MAX_WIDTH_DIPS;
 pub const CHIP_H_DIPS: f32 = 38.0;
 /// Chip height when the bottom of the header carries the page dots.
 pub const PAGED_CHIP_H_DIPS: f32 = 34.0;
-/// Narrowest compact island: a single small chip plus symmetric padding.
+/// Minimum width used for monitor width limits and the edge-reveal target.
 pub const MIN_COMPACT_WIDTH_DIPS: f32 = 150.0;
-/// Fixed capsule width shared by compact (minimized) and expanded states so only
-/// the height morphs between views.
+/// Full-size details width and upper bound for the compact header.
 pub const FIXED_WIDTH_DIPS: f32 = 440.0;
 /// Tighter expanded height for the unified Media card (header chip is hidden).
 pub const MEDIA_EXPANDED_HEIGHT_DIPS: f32 = 208.0;
@@ -400,9 +399,9 @@ pub fn is_widget_placed_on_connected_display(
     let names: Vec<&str> = monitors
         .iter()
         .filter(|m| {
-            follow_mouse || settings.dynamic_island_display_override(&m.device_name) != Some(false)
+            follow_mouse || settings.dynamic_island_display_override(m.settings_id()) != Some(false)
         })
-        .map(|m| m.device_name.as_str())
+        .map(MonitorInfo::settings_id)
         .collect();
     policy::is_assigned_to_any_display(&settings.dynamic_island_placements, widget_id, &names)
 }
@@ -415,12 +414,16 @@ pub fn is_widget_visible_on_dock(
     monitors: &[MonitorInfo],
     dock_device: &str,
 ) -> bool {
+    let dock_device = monitors
+        .iter()
+        .find(|monitor| super::super::monitors::monitor_matches_target(monitor, dock_device))
+        .map_or(dock_device, MonitorInfo::settings_id);
     if let Some(target) =
         policy::dock_display_target(&settings.dynamic_island_placements, widget_id)
     {
         let target_is_connected = monitors
             .iter()
-            .any(|monitor| monitor.device_name.eq_ignore_ascii_case(target));
+            .any(|monitor| monitor.settings_id().eq_ignore_ascii_case(target));
         let dock_is_allowed = if target_is_connected {
             policy::dock_display_allows_widget(
                 &settings.dynamic_island_placements,
@@ -432,7 +435,7 @@ pub fn is_widget_visible_on_dock(
                 .iter()
                 .find(|monitor| monitor.is_primary)
                 .or_else(|| monitors.first())
-                .map(|monitor| monitor.device_name.as_str());
+                .map(MonitorInfo::settings_id);
             fallback_device.is_none_or(|device| device.eq_ignore_ascii_case(dock_device))
         };
         if !dock_is_allowed {

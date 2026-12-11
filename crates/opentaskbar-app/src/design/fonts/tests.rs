@@ -75,6 +75,31 @@ fn installed_fonts_contains_system_face() {
 }
 
 #[test]
+fn dwrite_ui_family_for_weight_resolves_installed_legacy_inter_families() {
+    let regular = dwrite_ui_family_for_weight(400);
+    assert_eq!(regular, dwrite_ui_family());
+    for (weight, legacy) in [(500, "Inter Medium"), (600, "Inter SemiBold")] {
+        let resolved = dwrite_ui_family_for_weight(weight);
+        assert!(
+            installed_fonts()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&resolved)),
+            "weight {weight} resolved to uninstalled family {resolved:?}"
+        );
+        if installed_fonts()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(legacy))
+            && dwrite_ui_family().eq_ignore_ascii_case(INTER_FAMILY)
+        {
+            assert!(
+                resolved.eq_ignore_ascii_case(legacy),
+                "weight {weight} must use legacy family {legacy:?}, got {resolved:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn dwrite_ui_family_is_single_installed_family_without_commas() {
     let family = dwrite_ui_family();
     assert_ne!(family, "");

@@ -13,7 +13,9 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 
-use super::model::{days_in_month, month_key, short_name, weekday_of, weekday_short_name};
+use super::model::{
+    days_in_month, format_month_day, format_short_date_with_weekday, weekday_of, weekday_short_name,
+};
 
 /// One offline city entry in the built-in World Clock catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,9 +269,10 @@ impl WorldCityTime {
     /// Localized short date like `"Sun 6 Dec"`.
     #[must_use]
     pub fn short_date(&self) -> String {
+        let culture = loc::language();
         let wd = weekday_short_name(self.weekday);
-        let mon = short_name(loc::t(month_key(self.month)));
-        format!("{wd} {} {mon}", self.day)
+        let date = format_month_day(culture, self.month, self.day, true);
+        format_short_date_with_weekday(culture, &date, &wd)
     }
 }
 

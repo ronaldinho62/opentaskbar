@@ -1168,8 +1168,11 @@ impl Drop for DockUiComGuard {
     }
 }
 
-pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
+pub fn run(mut settings: DockSettings) {
     let _com_guard = DockUiComGuard::init();
+    let mut all_monitors = win32::enumerate_display_monitors();
+    monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
+    monitors::migrate_monitor_bindings(&mut settings, &all_monitors);
 
     let class_name = wide("OpenTaskBarDock");
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -1202,7 +1205,7 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
     // as blocked, so the recoverable original is never replaced.
     let startup_load = settings::load_with_recovery(&settings::settings_path());
     let settings_unreadable = startup_load.unreadable;
-    let settings_baseline = if settings_unreadable.is_some() {
+    let mut settings_baseline = if settings_unreadable.is_some() {
         startup_load.settings
     } else {
         settings::try_load_from(&settings::settings_path()).unwrap_or_else(|_| settings.clone())
@@ -1275,7 +1278,6 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
         let initial_slots = build_slots_for(&initial_pins, &initial_running, &[], &settings);
         let t_pins_ms = startup_t0.elapsed().as_millis();
 
-        let all_monitors = win32::enumerate_monitors();
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
@@ -1331,6 +1333,16 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
             }
             let hwnd_val = hwnd as usize;
             win32::configure_native_dock_hwnd(hwnd_val);
+            // Own touch input: WM_TOUCH replaces the OS touch->mouse emulation
+            // for this window, and TWF_FINETOUCH enables multi-contact gestures.
+            // Failure is non-fatal: the window keeps the OS emulation fallback.
+            // SAFETY: hwnd belongs to this thread.
+            unsafe {
+                windows_sys::Win32::UI::Input::Touch::RegisterTouchWindow(
+                    hwnd,
+                    windows_sys::Win32::UI::Input::Touch::TWF_FINETOUCH,
+                );
+            }
             // Show without activating so startup never steals focus from the
             // user's active window now that activation is gated in WM_MOUSEACTIVATE.
             unsafe {
@@ -1362,6 +1374,7 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
             match DockState::new(
                 hwnd_val,
                 monitor,
+                all_monitors.clone(),
                 reload_msg,
                 settings.clone(),
                 initial_pins.clone(),
@@ -1587,10 +1600,6 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
             break;
         }
 
-        if let Some(step) = getting_started_step.take() {
-            settings_ui::spawn_getting_started_window(step);
-        }
-
         win32::trim_working_set();
 
         DOCK_HWNDS.with(|list| {
@@ -1698,7 +1707,10 @@ pub fn run(mut settings: DockSettings, mut getting_started_step: Option<u8>) {
             break;
         }
         opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
+        all_monitors = win32::enumerate_display_monitors();
+        monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
         settings = settings::load_from(&settings::settings_path());
+        settings_baseline = settings.clone();
         loc::set_language(&settings.language);
         design::fonts::apply_settings(&settings);
     }

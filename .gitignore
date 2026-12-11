@@ -17,3 +17,6 @@ tmp/
 .research/
 **/*.rs.bk
 *.pdb
+
+# Maintainer-only documents (kept locally under .local/private/, never committed)
+.local/private/

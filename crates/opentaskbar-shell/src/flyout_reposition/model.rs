@@ -16,8 +16,15 @@ pub(crate) const SEARCH_ATTEMPTS: usize = 35;
 pub(crate) const SEARCH_DELAY_MS: u64 = 20;
 pub(crate) const SEARCH_SETTLE_FRAMES: usize = 5;
 pub(crate) const SEARCH_SETTLE_DELAY_MS: u64 = 30;
-pub(crate) const SEARCH_REANCHOR_CHECK_INTERVAL: Duration = Duration::from_millis(250);
-pub(crate) const SEARCH_REANCHOR_RETRY_INTERVAL: Duration = Duration::from_millis(900);
+/// Bounded retries after the settle frames if the window still sits away from
+/// the target recomputed from its current size.
+pub(crate) const SEARCH_SETTLE_RETRIES: usize = 3;
+/// Search's own post-placement monitor: bounded in time and in corrections so
+/// a cold SearchHost that shrinks late still lands on its anchor without a
+/// monitor thread living for the whole open session.
+pub(crate) const SEARCH_MONITOR_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const SEARCH_MONITOR_POLL_MS: u64 = 100;
+pub(crate) const SEARCH_MONITOR_MAX_CORRECTIONS: u8 = 10;
 /// `RepositionControlCenterAsync`: 24 attempts x 25 ms and one 75 ms re-assert.
 pub(crate) const CONTROL_CENTER_ATTEMPTS: usize = 24;
 pub(crate) const CONTROL_CENTER_DELAY_MS: u64 = 25;

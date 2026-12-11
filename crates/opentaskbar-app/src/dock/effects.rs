@@ -362,3 +362,10 @@ pub fn tap_impulse(press_depth: i32) -> (f32, f32) {
 pub fn press_scale_for(press_depth: i32) -> f32 {
     1.0 - press_depth.clamp(0, 25) as f32 / 100.0
 }
+
+/// Hover target scale of the Recycle Bin. As a trailing shell button it
+/// shares Start/Search/Task View's gentle in-place lift (1.07) instead of
+/// app-icon fisheye magnification.
+pub fn bin_hover_target(hovered: bool) -> f32 {
+    if hovered { 1.07 } else { 1.0 }
+}

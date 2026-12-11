@@ -5,6 +5,13 @@
 //! taskbar visible and runs the dock alongside it. The decision is frozen for
 //! the process lifetime so a dock rebuild can never start (or abandon) a
 //! taskbar replacement halfway through a session.
+//!
+//! The same dialog is the consent point for shell-flyout repositioning: its
+//! message explains that Start/Search/Quick Settings surfaces will move next
+//! to the dock, and accepting the taskbar replacement also records flyout
+//! anchoring as opted-in (`native_flyout_reposition = true`). Declining (or
+//! an explicit stored `false`) keeps flyouts in their native positions.
+//! Existing users who already stored a flyout preference keep it untouched.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -52,6 +59,12 @@ pub(crate) const fn answer_from_message_box(result: i32) -> ConsentAnswer {
 /// whether this session may hide the Windows taskbar. An unavailable answer
 /// never hides the taskbar and is not saved, so the next interactive launch
 /// still asks.
+///
+/// Accepting also records the flyout-anchoring opt-in (the dialog text
+/// describes it), but only when the user has not stored an explicit flyout
+/// preference already — an existing explicit choice always wins.
+/// `DockSettings::extra` is a JSON map, so this runs in the non-const path
+/// below via a small helper in `resolve_at_startup`.
 pub(crate) const fn apply_consent_answer(
     settings: &mut DockSettings,
     answer: ConsentAnswer,
@@ -115,6 +128,21 @@ fn prompt() -> ConsentAnswer {
     answer_from_message_box(result)
 }
 
+/// Records the flyout-anchoring opt-in granted by accepting the consent
+/// dialog, unless the user already stored an explicit flyout preference.
+fn record_flyout_opt_in(settings: &mut DockSettings) {
+    let has_explicit = settings
+        .extra
+        .get("native_flyout_reposition")
+        .or_else(|| settings.extra.get("NativeFlyoutReposition"))
+        .is_some_and(serde_json::Value::is_boolean);
+    if !has_explicit {
+        settings
+            .extra
+            .insert("native_flyout_reposition".to_owned(), true.into());
+    }
+}
+
 /// Resolves the session's taskbar-replacement decision before the dock starts,
 /// asking the user on a brand-new install. `settings` is updated in place so
 /// the dock runs with the recorded answer.
@@ -126,6 +154,9 @@ pub(crate) fn resolve_at_startup(settings: &mut DockSettings) {
         } else {
             prompt()
         };
+        if matches!(answer, ConsentAnswer::Accepted) {
+            record_flyout_opt_in(settings);
+        }
         let outcome = apply_consent_answer(settings, answer);
         opentaskbar_core::log::info(format!(
             "Taskbar replacement consent: {answer:?} (replace={}).",

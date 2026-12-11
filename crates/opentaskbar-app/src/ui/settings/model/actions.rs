@@ -573,7 +573,10 @@ impl SettingsView {
                                 this.sync_settings_glass(win);
                             }
                             if changed {
-                                this.auto_save(cx);
+                                // Live surface: the dock reads the file, and
+                                // the debounced auto_save would leave it on
+                                // the old value until the drag settles.
+                                this.live_save(cx);
                             } else {
                                 cx.notify();
                             }

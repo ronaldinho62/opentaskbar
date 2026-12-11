@@ -4,9 +4,10 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap6="http://schemas.microsoft.com/appx/manifest/uap/windows10/6"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
-  IgnorableNamespaces="uap uap3 rescap desktop">
+  IgnorableNamespaces="uap uap3 uap6 rescap desktop">
 
   <Identity
     Name="Alicanztrk.OpenTaskbar.Rust"
@@ -60,6 +61,9 @@
         <desktop:Extension Category="windows.startupTask" Executable="OpenTaskBar.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="OpenTaskbarStartup" Enabled="false" DisplayName="OpenTaskbar" />
         </desktop:Extension>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="opentaskbar" />
+        </uap:Extension>
       </Extensions>
     </Application>
   </Applications>
@@ -67,6 +71,7 @@
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
     <uap3:Capability Name="userNotificationListener" />
+    <uap6:Capability Name="graphicsCapture" />
     <DeviceCapability Name="radios" />
     <DeviceCapability Name="location" />
   </Capabilities>

@@ -202,7 +202,7 @@ pub fn app_strip_width(settings: &DockSettings, slot_count: usize) -> f32 {
 }
 
 /// Room for the trailing group's leading divider plus breathing space.
-pub const TRAIL_DIVIDER_ROOM_DIPS: f32 = 13.0;
+pub const TRAIL_DIVIDER_ROOM_DIPS: f32 = 7.0;
 
 pub fn base_trail_width_for(settings: &DockSettings) -> f32 {
     let mut w = 0.0;

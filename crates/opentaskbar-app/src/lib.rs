@@ -57,6 +57,8 @@ mod platform;
 #[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
+mod touch;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod uninstall_cleanup;
@@ -239,9 +241,11 @@ pub(crate) fn on_shell_flyout_opened(
 
 /// Single switch for native Start-flyout repositioning. PascalCase is the
 /// legacy settings key; the snake_case key is canonical. When neither key is
-/// set, portable builds default to on while packaged (MSIX / Store) builds
-/// default to off, so a Store install never moves the Windows shell flyout
-/// hosts without an explicit opt-in.
+/// set, the feature defaults to on in **both** channels (portable and
+/// packaged): feature parity is a product requirement, and an explicitly
+/// stored user preference (`false`) is always honoured. The dock only
+/// repositions flyouts while it replaces the taskbar, which itself is a
+/// user-visible Settings toggle (`ReplaceWindowsTaskbar`).
 #[cfg(windows)]
 pub(crate) fn native_flyout_reposition_enabled(
     settings: &opentaskbar_core::settings::DockSettings,
@@ -252,18 +256,20 @@ pub(crate) fn native_flyout_reposition_enabled(
     )
 }
 
-/// Pure form of [`native_flyout_reposition_enabled`] for an explicit package state.
+/// Pure form of [`native_flyout_reposition_enabled`]: stored preference wins,
+/// otherwise the shared default (`true`) applies regardless of channel.
+/// The `packaged` argument is retained for call-site symmetry and ignored.
 #[cfg(windows)]
 pub(crate) fn native_flyout_reposition_enabled_for(
     settings: &opentaskbar_core::settings::DockSettings,
-    packaged: bool,
+    _packaged: bool,
 ) -> bool {
     settings
         .extra
         .get("native_flyout_reposition")
         .or_else(|| settings.extra.get("NativeFlyoutReposition"))
         .and_then(serde_json::Value::as_bool)
-        .unwrap_or(!packaged)
+        .unwrap_or(true)
 }
 
 /// Applies the same value to both shell writers so a disabled setting cannot
@@ -277,13 +283,9 @@ pub(crate) fn apply_native_flyout_reposition(settings: &opentaskbar_core::settin
 
 /// Shared startup wiring for the Settings process and the dock process.
 #[cfg(windows)]
-#[must_use]
-fn apply_startup_context(
-    settings: &opentaskbar_core::settings::DockSettings,
-) -> design::windows_palette::PaletteListener {
+fn apply_startup_context(settings: &opentaskbar_core::settings::DockSettings) {
     let _ = platform::theme_packs::install_bundled();
     crate::design::theme::sync_from_settings(settings);
-    design::windows_palette::install_listener()
 }
 
 #[cfg(windows)]
@@ -327,6 +329,17 @@ fn run_net_monitor_mode(args: &[String]) -> Option<i32> {
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // Initialize the shared log before every exit path — worker modes,
+    // `--restore`, Settings and the dock — so a spawned helper or test
+    // binary always leaves a SessionStart record (pid/parent/args) in the
+    // shared file instead of acting invisibly. Later init calls with the
+    // same path are silent no-ops.
+    opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+
+    // Remove zero-byte release/updater leftovers beside the exe on every
+    // entry path (issue #405), not just the main dock launch below.
+    platform::update::cleanup_stray_empty_release_artifacts();
+
     #[cfg(windows)]
     if let Some(code) = run_net_monitor_mode(&args) {
         std::process::exit(code);
@@ -342,6 +355,19 @@ pub fn run() {
                 return;
             }
             opentaskbar_core::external_command::CliAction::Command(Ok(cmd)) => {
+                // `opentaskbar://` deep links honour the shared enablement
+                // setting in every channel, identically to the portable
+                // build. `--command` CLI invocations (typed by the user in
+                // a terminal or script) are intentional local actions and
+                // are not gated by it.
+                if crate::platform::uri_protocol::is_uri_argument(&args)
+                    && !crate::platform::uri_protocol::uri_enabled_from_settings()
+                {
+                    opentaskbar_core::log::info(
+                        "Ignoring opentaskbar:// deep link: URI protocol is disabled in Settings.",
+                    );
+                    return;
+                }
                 if platform::command_bridge::send_command_to_running_dock(&cmd) {
                     return;
                 }
@@ -417,7 +443,7 @@ pub fn run() {
                 opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
             opentaskbar_core::i18n::init(Some(&settings.language));
             design::fonts::apply_settings(&settings);
-            let _palette_listener = apply_startup_context(&settings);
+            apply_startup_context(&settings);
             ui::settings::run_settings_window();
             return;
         }
@@ -469,26 +495,10 @@ pub fn run() {
 
         let settings_path = opentaskbar_core::paths::settings_path();
         let loaded = opentaskbar_core::settings::load_with_recovery(&settings_path);
-        let first_profile = !settings_path.exists() && loaded.unreadable.is_none();
         let mut settings = loaded.settings;
-        let getting_started_step = match settings.getting_started_state() {
-            opentaskbar_core::settings::GettingStartedState::InProgress { step } => Some(step),
-            opentaskbar_core::settings::GettingStartedState::NotStarted if first_profile => {
-                settings.set_getting_started_state(
-                    opentaskbar_core::settings::GettingStartedState::InProgress { step: 0 },
-                );
-                if let Err(error) = opentaskbar_core::settings::save_to(&settings_path, &settings) {
-                    opentaskbar_core::log::error(format!(
-                        "Could not persist first-run tutorial progress: {error}"
-                    ));
-                }
-                Some(0)
-            }
-            _ => None,
-        };
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
-        let _palette_listener = apply_startup_context(&settings);
+        apply_startup_context(&settings);
         // Ask before the Windows taskbar is ever hidden (fresh installs only),
         // and before the watchdog is armed so a slow answer cannot look like a
         // hung dock.
@@ -514,6 +524,12 @@ pub fn run() {
                 right,
                 bottom,
             };
+            // Synchronous fast apply on this (UNCLOAKED) callback turn, before
+            // queueing the worker: the canvas uncloaked at its centered
+            // resting origin, and the queue+monitor-exit latency used to
+            // leave that centered panel visible for up to ~250 ms. The
+            // queued worker still verifies and monitors afterwards.
+            let _ = opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(anchor);
             opentaskbar_shell::flyout_reposition::reposition_start(anchor, hwnd)
         });
         // Wake hidden docks the instant Start opens/closes (WS-D): registered
@@ -533,11 +549,13 @@ pub fn run() {
         // showing an Action Center toast otherwise.
         platform::update::start_background_watcher();
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
-        let panicked =
-            std::panic::catch_unwind(|| dock::run(settings, getting_started_step)).is_err();
+        let panicked = std::panic::catch_unwind(|| dock::run(settings)).is_err();
         // `end_replacement` restores the native taskbar first and only then
         // publishes the verified clean-exit signal to the watchdog.
         opentaskbar_shell::taskbar::end_replacement();
+        // Sweep again at shutdown: the background watcher may have applied
+        // (or attempted) an update after the startup scan (issue #405).
+        platform::update::cleanup_stray_empty_release_artifacts();
         if panicked {
             opentaskbar_core::log::error(
                 "Dock panicked on the UI thread; restoring taskbar from journal.",
@@ -546,7 +564,6 @@ pub fn run() {
         }
         platform::start_menu_state::uninstall_hook();
         platform::taskbar_pin_monitor::stop_watch();
-        drop(_palette_listener);
         drop(_lock);
         std::process::exit(if panicked { 1 } else { 0 });
     }
@@ -558,9 +575,9 @@ mod native_flyout_default_tests {
     use opentaskbar_core::settings::DockSettings;
 
     #[test]
-    fn packaged_builds_default_native_flyout_reposition_off() {
+    fn native_flyout_reposition_defaults_on_in_every_channel() {
         let settings = DockSettings::default();
-        assert!(!native_flyout_reposition_enabled_for(&settings, true));
+        assert!(native_flyout_reposition_enabled_for(&settings, true));
         assert!(native_flyout_reposition_enabled_for(&settings, false));
     }
 

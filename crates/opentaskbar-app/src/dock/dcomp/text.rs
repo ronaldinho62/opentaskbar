@@ -29,7 +29,7 @@ impl DcompEngine {
         };
         let sec_fmt = unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(design::fonts::dwrite_ui_family().as_str()),
+                &HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str()),
                 None,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -182,6 +182,26 @@ pub unsafe fn draw_fluent_str_d2d(
     let glyph: Vec<u16> = glyph_str.encode_utf16().collect();
     let col = color_rgba(color.0, color.1, color.2, alpha);
     unsafe {
+        let fmt = fluent_glyph_format(engine, font_size)?;
+        let brush = dc.CreateSolidColorBrush(&col, None)?;
+        dc.DrawText(
+            &glyph,
+            &fmt,
+            &dest,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn fluent_glyph_format(
+    engine: &DcompEngine,
+    font_size: f32,
+) -> Result<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+    // SAFETY: the engine owns the live DirectWrite factory and text formats.
+    unsafe {
         let key = font_size.to_bits();
         let cached = engine.glyph_formats.borrow().get(&key).cloned();
         let fmt = if let Some(cached) = cached {
@@ -205,17 +225,21 @@ pub unsafe fn draw_fluent_str_d2d(
             formats.insert(key, fmt.clone());
             fmt
         };
-        let brush = dc.CreateSolidColorBrush(&col, None)?;
-        dc.DrawText(
-            &glyph,
-            &fmt,
-            &dest,
-            &brush,
-            D2D1_DRAW_TEXT_OPTIONS_NONE,
-            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-        );
+        Ok(fmt)
     }
-    Ok(())
+}
+
+/// Center visible glyph ink within a vertically centered DirectWrite layout.
+/// Signed overhangs account for whitespace at both vertical edges.
+pub(crate) fn text_ink_center_offset(
+    layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+) -> f32 {
+    // SAFETY: layout is a live DirectWrite object.
+    if let Ok(overhangs) = unsafe { layout.GetOverhangMetrics() } {
+        (overhangs.top - overhangs.bottom) * 0.5
+    } else {
+        0.0
+    }
 }
 
 pub unsafe fn draw_fluent_glyph_d2d(

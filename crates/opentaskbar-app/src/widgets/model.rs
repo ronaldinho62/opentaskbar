@@ -414,7 +414,7 @@ impl WidgetRuntime {
             gpu_thermal_exit: 0,
             stats_col_count: 2,
             clock_width: 148.0,
-            weather_width: 196.0,
+            weather_width: crate::widgets::weather_width_dips_for(settings),
             netspeed_width: 156.0,
             storage_width: 124.0,
             bt_width: 78.0,

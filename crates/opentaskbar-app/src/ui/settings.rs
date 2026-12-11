@@ -78,7 +78,6 @@ use crate::widgets::telemetry::AiAuthSource;
 use opentaskbar_core::civil_from_days;
 
 mod backup;
-mod getting_started;
 mod model;
 mod pages;
 mod render;
@@ -87,7 +86,6 @@ mod widget_cards;
 pub mod window_chrome;
 
 pub use self::backup::*;
-pub(crate) use self::getting_started::*;
 pub use self::model::*;
 pub use self::theme_editor::*;
 pub use self::widget_cards::*;
@@ -99,14 +97,6 @@ fn settings_window_options(window_bounds: Option<WindowBounds>) -> WindowOptions
         window_bounds,
         size(px(WIN_W), px(WIN_H)),
         loc::t("SettingsTitle"),
-    )
-}
-
-fn getting_started_window_options(window_bounds: Option<WindowBounds>) -> WindowOptions {
-    settings_window_options_for(
-        window_bounds,
-        size(px(GETTING_STARTED_W), px(GETTING_STARTED_H)),
-        loc::t("GettingStarted"),
     )
 }
 
@@ -150,24 +140,13 @@ pub fn run_settings_window() {
         opentaskbar_core::log::info("Settings: instance acquisition declined");
         return;
     };
+    crate::dock::migrate_saved_monitor_bindings(
+        &settings::settings_path(),
+        &crate::platform::win32::enumerate_display_monitors(),
+    );
     let startup = settings::load_with_recovery(&settings::settings_path());
-    let mut loaded = startup.settings;
+    let loaded = startup.settings;
     let settings_unreadable = startup.unreadable;
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let tutorial_start = getting_started_session_from_args(&arguments);
-    if let Some(session) = tutorial_start
-        && !session.replay
-        && settings_unreadable.is_none()
-    {
-        loaded.set_getting_started_state(
-            opentaskbar_core::settings::GettingStartedState::InProgress { step: session.step },
-        );
-        if let Err(error) = settings::save_to(&settings::settings_path(), &loaded) {
-            opentaskbar_core::log::error(format!(
-                "Could not persist Getting started progress: {error}"
-            ));
-        }
-    }
     opentaskbar_core::log::info("Settings: configuration loaded");
     Application::new()
         .with_assets(fonts::EmbeddedAssets)
@@ -185,29 +164,18 @@ pub fn run_settings_window() {
                 .primary_display()
                 .and_then(|display| window_chrome::primary_work_area(display.bounds()));
             let settings_window_size = fit_settings_size(work.map(|w| w.size));
-            let getting_started_window_size = fit_getting_started_size(work.map(|w| w.size));
-            let win_size = if tutorial_start.is_some() {
-                getting_started_window_size
-            } else {
-                settings_window_size
-            };
+            let win_size = settings_window_size;
             let bounds = match work {
                 Some(work) => Bounds::centered_at(work.center(), win_size),
                 None => Bounds::centered(None, win_size, cx),
             };
-            let window_options = if tutorial_start.is_some() {
-                getting_started_window_options(Some(WindowBounds::Windowed(bounds)))
-            } else {
-                settings_window_options(Some(WindowBounds::Windowed(bounds)))
-            };
+            let window_options = settings_window_options(Some(WindowBounds::Windowed(bounds)));
             let opened = cx.open_window(window_options, |window, cx| {
                 let view = cx.new(|cx| {
                     SettingsView::new_with_recovery(
                         loaded.clone(),
                         settings_unreadable,
-                        tutorial_start,
                         settings_window_size,
-                        getting_started_window_size,
                         window,
                         cx,
                     )

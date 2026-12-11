@@ -48,8 +48,11 @@ pub use input::{
 pub use model::{Anchor, CORE_WINDOW_CLASS, EscDelivery, FlyoutKind, START_MENU_EXE};
 pub use state::{anchor_pending, is_anchored, is_enabled, mark_closed, mark_opened, set_enabled};
 #[cfg(test)]
-pub(crate) use workers::{consistent_edge, fast_canvas_eligible};
-pub use workers::{reposition_flyout, reposition_start};
+pub(crate) use workers::{
+    SearchStability, consistent_edge, fast_canvas_eligible, search_monitor_action,
+    search_rect_is_panel,
+};
+pub use workers::{apply_cached_start_canvas, reposition_flyout, reposition_start};
 
 // Test-only aliases: the relocated unit module uses `use super::*` and must see
 // the same private helpers it saw before the split.
@@ -60,8 +63,8 @@ use discovery::{cache_entry_fresh, cached_process_exe_with, is_window_live, pid_
 #[cfg(test)]
 use model::{
     CONTROL_CENTER_ATTEMPTS, CONTROL_CENTER_DELAY_MS, CONTROL_CENTER_REASSERT_MS,
-    PID_EXE_CACHE_TTL, SEARCH_ATTEMPTS, SEARCH_DELAY_MS, SEARCH_SETTLE_DELAY_MS,
-    SEARCH_SETTLE_FRAMES,
+    PID_EXE_CACHE_TTL, SEARCH_ATTEMPTS, SEARCH_DELAY_MS, SEARCH_MONITOR_MAX_CORRECTIONS,
+    SEARCH_MONITOR_TIMEOUT, SEARCH_SETTLE_DELAY_MS, SEARCH_SETTLE_FRAMES, SEARCH_SETTLE_RETRIES,
 };
 #[cfg(test)]
 use opentaskbar_core::settings::DockEdge;

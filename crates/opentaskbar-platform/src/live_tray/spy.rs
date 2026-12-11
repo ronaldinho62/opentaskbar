@@ -31,10 +31,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
     HWND_BROADCAST, HWND_TOPMOST, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, RemovePropW, SMTO_ABORTIFHUNG, SMTO_NORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW, SetPropW,
-    SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY, WM_TIMER,
-    WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST, SMTO_ABORTIFHUNG,
+    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
+    SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY,
+    WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::{
@@ -435,6 +436,23 @@ unsafe extern "system" fn spy_wnd_proc(
                 // register their icons through our spy.
                 unsafe {
                     SendNotifyMessageW(HWND_BROADCAST, taskbar_created, SELF_BROADCAST_WPARAM, 0);
+                }
+            }
+            0
+        }
+        WM_SYSCOMMAND => {
+            // `DefWindowProcW` handles `SC_TASKLIST` by posting `WM_SYSCOMMAND(SC_TASKLIST)`
+            // to `FindWindowW("Shell_TrayWnd", NULL)` — which resolves to this spy window
+            // when it sits above Explorer in Z-order, creating a 100% 1-core infinite spin
+            // loop whenever Start is triggered. Forward asynchronously to Explorer's real
+            // `Shell_TrayWnd` (never back to `hwnd`) and consume the message.
+            if (wparam & 0xFFF0) == SC_TASKLIST as usize
+                && let Some(explorer) = native_tray::find()
+                && explorer.hwnd != hwnd as usize
+            {
+                // SAFETY: asynchronous post to Explorer's validated `Shell_TrayWnd`.
+                unsafe {
+                    let _ = PostMessageW(explorer.hwnd as HWND, WM_SYSCOMMAND, wparam, lparam);
                 }
             }
             0

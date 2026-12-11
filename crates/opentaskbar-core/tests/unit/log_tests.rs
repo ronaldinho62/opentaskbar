@@ -48,6 +48,63 @@ fn former_rust_only_log_is_migrated_to_the_shared_path_once() {
 }
 
 #[test]
+fn timestamp_prefix_carries_millisecond_resolution() {
+    // Same-second event bursts (clear -> remove -> register -> degrade)
+    // must stay orderable, so the prefix is seconds.millis, not bare seconds.
+    assert_eq!(
+        format_timestamp(std::time::Duration::from_millis(1_700_000_000_123)),
+        "1700000000.123"
+    );
+    assert_eq!(
+        format_timestamp(std::time::Duration::from_millis(5)),
+        "0.005"
+    );
+}
+
+#[test]
+fn session_args_are_bounded_and_delimiter_safe() {
+    let args = vec![
+        "--extract-icons".to_owned(),
+        "x".repeat(100),
+        "a|b".to_owned(),
+    ];
+    let rendered = sanitized_args(&args);
+    let parts: Vec<&str> = rendered.split('|').collect();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0], "--extract-icons");
+    assert_eq!(parts[1].chars().count(), 48);
+    assert_eq!(parts[2], "a/b", "embedded delimiters must not split fields");
+    // At most eight arguments are rendered, however many were passed.
+    let many: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+    assert_eq!(sanitized_args(&many).split('|').count(), 8);
+    assert_eq!(sanitized_args(&[]), "");
+}
+
+#[test]
+fn structured_events_always_carry_seq_and_writing_process() {
+    let bare = event_fields(&[], 41, 8048);
+    assert_eq!(bare[0], ("seq".to_owned(), "41".to_owned()));
+    assert_eq!(bare[1], ("proc".to_owned(), "8048".to_owned()));
+
+    // Callers that already supply seq (AppBarMessage) keep theirs exactly
+    // once; proc is still added beside it.
+    let with_seq = event_fields(&[("seq", "7".to_owned())], 41, 8048);
+    assert_eq!(
+        with_seq
+            .iter()
+            .filter(|(key, _)| key == "seq")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["7"]
+    );
+    assert!(
+        with_seq
+            .iter()
+            .any(|(key, value)| key == "proc" && value == "8048")
+    );
+}
+
+#[test]
 fn telemetry_sequence_never_starts_at_zero() {
     assert!(next_sequence() > 0);
     assert!(next_sequence() > 0);

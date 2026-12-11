@@ -53,3 +53,57 @@ fn background_pin_removes_stale_ordinary_pin_with_same_identity() {
             .is_some_and(|order| order.is_empty())
     );
 }
+
+#[test]
+fn chromium_browser_and_pwa_stay_separate_even_when_aggregating_by_exe() {
+    let vivaldi = RunningWindow {
+        hwnd: 101,
+        pid: 1001,
+        title: "Vivaldi".to_owned(),
+        exe_path: r"C:\Users\u\AppData\Local\Vivaldi\Application\vivaldi.exe".to_owned(),
+        aumid: "Vivaldi".to_owned(),
+        is_foreground: false,
+    };
+    let muse_pwa = RunningWindow {
+        hwnd: 102,
+        pid: 1001,
+        title: "Muse".to_owned(),
+        exe_path: r"C:\Users\u\AppData\Local\Vivaldi\Application\vivaldi.exe".to_owned(),
+        aumid: "Vivaldi._crx_abcdef123456".to_owned(),
+        is_foreground: false,
+    };
+    let key_browser = running_group_key(&vivaldi, true);
+    let key_pwa = running_group_key(&muse_pwa, true);
+    assert_ne!(
+        key_browser, key_pwa,
+        "Vivaldi browser and its PWA must keep separate group keys"
+    );
+    assert_eq!(key_browser, "aumid:vivaldi");
+    assert_eq!(key_pwa, "aumid:vivaldi._crx_abcdef123456");
+
+    // Even an unlisted browser fork's `_crx_` PWA stays separated by AUMID.
+    let custom_pwa = RunningWindow {
+        hwnd: 103,
+        pid: 1002,
+        title: "Custom PWA".to_owned(),
+        exe_path: r"C:\Apps\MyBrowser\mybrowser.exe".to_owned(),
+        aumid: "MyBrowser._crx_deadbeef".to_owned(),
+        is_foreground: false,
+    };
+    assert_eq!(
+        running_group_key(&custom_pwa, true),
+        "aumid:mybrowser._crx_deadbeef"
+    );
+
+    // Executable-only Vivaldi pin matches Vivaldi's browser AUMID but never absorbs its PWA.
+    assert!(browser_pin_matches_aumid(
+        r"C:\Users\u\AppData\Local\Vivaldi\Application\vivaldi.exe",
+        None,
+        "vivaldi"
+    ));
+    assert!(!browser_pin_matches_aumid(
+        r"C:\Users\u\AppData\Local\Vivaldi\Application\vivaldi.exe",
+        None,
+        "vivaldi._crx_abcdef123456"
+    ));
+}

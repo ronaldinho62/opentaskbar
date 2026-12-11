@@ -44,6 +44,18 @@ impl Drop for HiddenWindow {
     }
 }
 
+#[test]
+fn close_request_reports_whether_the_message_was_posted() {
+    let window = HiddenWindow::new(0, w!("Close request"));
+    assert!(!close_window(0));
+    assert!(!close_window_verified(
+        window.0 as usize,
+        std::process::id()
+    ));
+    assert!(!close_window_verified(window.0 as usize, 0));
+    assert!(close_window(window.0 as usize));
+}
+
 /// Steam's real VGUI frame: a titled popup with a system menu, kept hidden.
 fn steam_vgui_frame() -> HiddenWindow {
     unsafe extern "system" fn wndproc(

@@ -350,6 +350,50 @@ pub fn month_name(month: u32) -> String {
     loc::t(month_key(month))
 }
 
+/// Localized month and day, optionally using an abbreviated month name.
+pub fn format_month_day(culture: &str, month: u32, day: u32, short_month: bool) -> String {
+    let month = loc::tr(culture, month_key(month));
+    let month = if short_month {
+        short_name(month)
+    } else {
+        month
+    };
+    loc::t_fmt_culture(
+        culture,
+        "CalendarMonthDayFormat",
+        &[&day.to_string(), &month],
+    )
+}
+
+pub fn format_month_year(culture: &str, year: i32, month: u32) -> String {
+    loc::t_fmt_culture(
+        culture,
+        "CalendarMonthYearFormat",
+        &[&loc::tr(culture, month_key(month)), &year.to_string()],
+    )
+}
+
+pub fn format_long_date(culture: &str, year: i32, month: u32, day: u32) -> String {
+    loc::t_fmt_culture(
+        culture,
+        "CalendarLongDateFormat",
+        &[
+            &day.to_string(),
+            &loc::tr(culture, month_key(month)),
+            &year.to_string(),
+        ],
+    )
+}
+
+pub fn format_full_date(culture: &str, year: i32, month: u32, day: u32, weekday: &str) -> String {
+    let date = format_long_date(culture, year, month, day);
+    loc::t_fmt_culture(culture, "CalendarFullDateFormat", &[weekday, &date])
+}
+
+pub fn format_short_date_with_weekday(culture: &str, date: &str, weekday: &str) -> String {
+    loc::t_fmt_culture(culture, "ClockDayAndShortDateFormat", &[weekday, date])
+}
+
 /// Localized weekday name. `index` is 0 = Sunday .. 6 = Saturday (Win32 convention).
 pub fn weekday_name(index: u32) -> String {
     match index {
@@ -444,8 +488,10 @@ pub fn local_clock_info() -> LocalClockInfo {
     }
     let dow_s = weekday_short_name(u32::from(lt.wDayOfWeek));
     let dow_f = weekday_name(u32::from(lt.wDayOfWeek));
-    let mon_s = short_name(loc::t(month_key(u32::from(lt.wMonth))));
-    let mon_f = loc::t(month_key(u32::from(lt.wMonth)));
+    let culture = loc::language();
+    let year = i32::from(lt.wYear);
+    let month = u32::from(lt.wMonth);
+    let day = u32::from(lt.wDay);
 
     // Derive UTC offset directly from `GetLocalTime` vs `GetSystemTime`.
     let l_mins = i32::from(lt.wHour) * 60 + i32::from(lt.wMinute);
@@ -469,15 +515,15 @@ pub fn local_clock_info() -> LocalClockInfo {
         hour: u32::from(lt.wHour),
         minute: u32::from(lt.wMinute),
         second: u32::from(lt.wSecond),
-        short_date: format!("{} {mon_s}", lt.wDay),
+        short_date: format_month_day(culture, month, day, true),
         weekday_short: dow_s,
-        full_date: format!("{dow_f}, {} {mon_f} {}", lt.wDay, lt.wYear),
+        full_date: format_full_date(culture, year, month, day, &dow_f),
         tz_label,
         tz_name: timezone_display_name(),
         first_day_of_week: first_day_of_week(),
-        year: i32::from(lt.wYear),
-        month: u32::from(lt.wMonth),
-        day: u32::from(lt.wDay),
+        year,
+        month,
+        day,
     }
 }
 
@@ -510,7 +556,9 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
     let date = match settings.date_style {
         ClockDateStyle::Hidden => String::new(),
         ClockDateStyle::ShortDateOnly => info.short_date.clone(),
-        ClockDateStyle::DayAndShortDate => format!("{} {}", info.weekday_short, info.short_date),
+        ClockDateStyle::DayAndShortDate => {
+            format_short_date_with_weekday(loc::language(), &info.short_date, &info.weekday_short)
+        }
         ClockDateStyle::NumericDate => {
             format_date_parts(info.year, info.month, info.day, settings.date_format)
         }

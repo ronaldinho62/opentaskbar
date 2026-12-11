@@ -327,5 +327,36 @@ fn panel_ids_do_not_overlap_the_calendar() {
     for calendar_id in [1, 2, 3, 4, 5, 10, 11].into_iter().chain(100..=141) {
         assert!(!owns(calendar_id), "{calendar_id}");
     }
-    assert!(owns(CREATE_ID) && owns(DELETE_ID) && owns(ROW_BASE));
+    assert!(owns(CREATE_NOTE_ID) && owns(CREATE_ID) && owns(DELETE_ID) && owns(ROW_BASE));
+}
+
+#[test]
+fn day_notes_work_on_any_date_persist_and_never_fire_toasts() {
+    let path = temp_file("day_notes");
+    let past_day = (2025, 1, 15);
+    let now = at(DAY, 12, 0);
+    let mut service = ReminderService::with_path(path.clone());
+    let mut panel = ReminderPanel::default();
+
+    panel.click(CREATE_NOTE_ID, past_day, &mut service, now);
+    assert!(matches!(panel.mode, Mode::CreatingNote { .. }));
+    panel.commit(TEXT_ID, "  Release checklist  ");
+    panel.click(SAVE_ID, past_day, &mut service, now);
+    assert_eq!(panel.mode, Mode::Viewing);
+    assert_eq!(panel.notice, Notice::None);
+    assert!(service.book().has_note_on(past_day));
+    assert!(!service.book().has_reminder_on(past_day));
+    assert_eq!(service.book().next_due(), None);
+
+    // Notes survive JSON round-trip and never produce due toasts.
+    let mut restarted = ReminderService::with_path(path.clone());
+    assert!(restarted.book().has_note_on(past_day));
+    let entry = restarted.book().on_day(past_day).next().unwrap();
+    assert_eq!(entry.kind, EntryKind::Note);
+    assert_eq!(entry.text, "Release checklist");
+    assert_eq!(
+        restarted.poll(UNIX_EPOCH + Duration::from_secs(1_000_000), || (now, 0)),
+        NOTHING
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }

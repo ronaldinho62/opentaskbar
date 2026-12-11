@@ -416,6 +416,7 @@ fn negative_x_secondary_monitor_positions_correctly() {
     let left_monitor = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: -2560,
         top: 0,
         right: 0,
@@ -438,6 +439,7 @@ fn mixed_dpi_monitor_scales_window_bounds() {
     let hidpi = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 3840,
@@ -461,6 +463,7 @@ fn side_dock_gaps_change_the_available_window_geometry() {
     let monitor = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: -1600,
         top: -100,
         right: 0,
@@ -496,6 +499,7 @@ fn full_height_side_dock_respects_top_and_bottom_gaps() {
     let monitor = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: -1600,
         top: -100,
         right: 0,
@@ -524,6 +528,7 @@ fn full_width_modes_span_the_signed_monitor_bounds() {
     let monitor = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: -1920,
         top: -120,
         right: 0,
@@ -1198,6 +1203,35 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
     let arm = &src[hotkey..hotkey + 320];
     assert!(arm.contains("start_keyboard_navigation()"));
     assert!(!arm.contains("focus_mode = !"));
+}
+
+#[test]
+fn keyboard_navigation_exits_on_pointer_foreground_activation_and_hide() {
+    let wndproc = include_str!("messages/wndproc.rs");
+    let input = include_str!("messages/input.rs");
+    let hooks = include_str!("messages/hooks.rs");
+    let autohide = include_str!("autohide.rs");
+
+    assert!(
+        wndproc.contains("pub(crate) fn clear_keyboard_navigation"),
+        "shared keyboard-navigation exit path must exist"
+    );
+    assert!(
+        input.contains("self.clear_keyboard_navigation(true)"),
+        "pointer movement over the dock must clear keyboard navigation while preserving pointer hover"
+    );
+    assert!(
+        wndproc.contains("state.clear_keyboard_navigation(true)"),
+        "pointer button presses must clear keyboard navigation"
+    );
+    assert!(
+        hooks.contains("self.clear_keyboard_navigation(false)"),
+        "external foreground changes must clear keyboard navigation"
+    );
+    assert!(
+        autohide.contains("self.clear_keyboard_navigation(false)"),
+        "hiding the dock must clear keyboard navigation"
+    );
 }
 
 #[test]
@@ -2345,20 +2379,20 @@ fn burn_in_shift_cycles_one_pixel_steps_only_when_enabled() {
 #[test]
 fn shrink_priority_compacts_lowest_priority_widgets_first() {
     let widths = [("clock", 120.0), ("media", 314.0), ("weather", 168.0)];
-    assert!(widget_shrink_factors(&widths, 0.0, 0).is_empty());
-    assert!(widget_shrink_factors(&widths, f32::NAN, 0).is_empty());
+    assert!(widget_shrink_factors(&widths, 0.0, 0, 1.0, 0.0).is_empty());
+    assert!(widget_shrink_factors(&widths, f32::NAN, 0, 1.0, 0.0).is_empty());
     // A small overflow compacts only Media (priority 10) at the 0.84 scale.
-    let small = widget_shrink_factors(&widths, 20.0, 0);
+    let small = widget_shrink_factors(&widths, 20.0, 0, 1.0, 0.0);
     assert_eq!(small.len(), 1);
     assert!((small["media"] - 0.84).abs() < 0.001);
     // A larger overflow continues with Weather (15) before Clock (80).
-    let large = widget_shrink_factors(&widths, 70.0, 0);
+    let large = widget_shrink_factors(&widths, 70.0, 0, 1.0, 0.0);
     assert!(large.contains_key("media") && large.contains_key("weather"));
     assert!(!large.contains_key("clock"));
     // Positive bias compacts harder; negative bias is gentler and protects Clock.
-    let hard = widget_shrink_factors(&widths, 20.0, 5);
+    let hard = widget_shrink_factors(&widths, 20.0, 5, 1.0, 0.0);
     assert!(hard["media"] < 0.84);
-    let gentle = widget_shrink_factors(&widths, 10_000.0, -3);
+    let gentle = widget_shrink_factors(&widths, 10_000.0, -3, 1.0, 0.0);
     assert!(gentle.values().all(|scale| *scale > 0.84));
     assert!(!gentle.contains_key("clock"), "priority 80 > ceiling 76");
 }
@@ -2378,7 +2412,7 @@ fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
 
     let candidates = widget_shrink_candidates(&settings, &widths);
     assert_eq!(candidates, [("media", 314.0)]);
-    let factors = widget_shrink_factors(&candidates, 40.0, 0);
+    let factors = widget_shrink_factors(&candidates, 40.0, 0, 1.0, 0.0);
     assert!(factors.contains_key("media"));
     assert!(!factors.contains_key("clock"));
     assert!(!factors.contains_key("weather"));
@@ -2452,8 +2486,8 @@ fn aumid_first_grouping_separates_hosted_uwp_apps_and_upgrades_identity() {
         format!(r"shell:AppsFolder\{calc_aumid}")
     );
     assert_eq!(
-        slot_pin_target(&slots[1]),
-        format!(r"shell:AppsFolder\{calc_aumid}")
+        slot_pin_target(&slots[1], |_, _, _, _| None),
+        Some(format!(r"shell:AppsFolder\{calc_aumid}"))
     );
 
     // Identity upgrade: an unattached ApplicationFrameHost window starts with empty AUMID,
@@ -2686,6 +2720,165 @@ fn folder_snapshot_cache_caches_failures_and_drops_stale_generations() {
     let current = cache.get(path).expect("fresh snapshot preserved");
     assert_eq!(current.total_count, Some(1));
     assert_eq!(current.entries.as_ref().map(Vec::len), Some(1));
+}
+
+#[test]
+fn chrome_profiles_and_web_apps_keep_distinct_slots_with_default_settings() {
+    let exe = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    let default_window = RunningWindow {
+        hwnd: 101,
+        pid: 4001,
+        title: "Default profile".into(),
+        exe_path: exe.into(),
+        aumid: "Chrome".into(),
+        is_foreground: false,
+    };
+    let profile_window = RunningWindow {
+        hwnd: 102,
+        aumid: "Chrome.UserData.Profile6".into(),
+        is_foreground: true,
+        ..default_window.clone()
+    };
+    let second_profile_window = RunningWindow {
+        hwnd: 103,
+        is_foreground: false,
+        ..profile_window.clone()
+    };
+    let web_app_window = RunningWindow {
+        hwnd: 104,
+        aumid: "Chrome._crx_example.UserData.Profile6".into(),
+        ..default_window.clone()
+    };
+    let windows = vec![
+        default_window,
+        profile_window,
+        second_profile_window,
+        web_app_window,
+    ];
+    let settings = DockSettings::default();
+    let slots = build_slots_for(&[], &windows, &[], &settings);
+    assert_eq!(slots.len(), 3);
+    assert_eq!(slots[0].hwnds(), vec![101]);
+    assert_eq!(slots[1].hwnds(), vec![102, 103]);
+    assert!(slots[1].is_foreground);
+    assert_eq!(slots[2].hwnds(), vec![104]);
+    let profile_target = r"C:\Users\Test\Profile 6 - Chrome.lnk";
+    assert_eq!(
+        slot_pin_target(&slots[1], |path, id, hwnd, pid| {
+            assert_eq!(path, exe);
+            assert_eq!(id, "Chrome.UserData.Profile6");
+            assert_eq!((hwnd, pid), (102, 4001));
+            Some(profile_target.to_owned())
+        })
+        .as_deref(),
+        Some(profile_target)
+    );
+    assert_eq!(slot_pin_target(&slots[1], |_, _, _, _| None), None);
+    assert_eq!(
+        slot_pin_target(&slots[0], |_, _, _, _| None).as_deref(),
+        Some(slots[0].launch_path.as_str())
+    );
+    assert_eq!(
+        slot_pin_target(&slots[2], |_, id, _, _| {
+            assert_eq!(id, "Chrome._crx_example.UserData.Profile6");
+            Some(r"C:\Users\Test\Chrome app.lnk".to_owned())
+        })
+        .as_deref(),
+        Some(r"C:\Users\Test\Chrome app.lnk")
+    );
+    let icon_keys: Vec<_> = slots
+        .iter()
+        .map(|slot| slot_icon_key(slot).unwrap())
+        .collect();
+    assert_eq!(icon_keys[0], "hwnd:101:chrome");
+    assert_eq!(icon_keys[1], "hwnd:102:chrome.userdata.profile6");
+    assert_eq!(
+        icon_keys[2],
+        "hwnd:104:chrome._crx_example.userdata.profile6"
+    );
+
+    // The runtime avatar overlay must cover the avatar already embedded in
+    // each live profile icon, even when the artwork is scaled or animated.
+    let icon_rect = (20.0, 40.0, 60.0, 48.0);
+    for slot in &slots {
+        assert_eq!(
+            chrome_profile_overlay_rect(slot, icon_rect, true),
+            Some((50.0, 40.0, 30.0, 24.0))
+        );
+        assert_eq!(
+            chrome_profile_overlay_rect(slot, icon_rect, false),
+            Some((50.0, 64.0, 30.0, 24.0))
+        );
+    }
+    let mut other_app = slots[0].clone();
+    other_app.icon_candidates = vec![r"C:\Apps\other.exe".into()];
+    assert_eq!(
+        chrome_profile_overlay_rect(&other_app, icon_rect, true),
+        None
+    );
+    let mut grouped = slots[0].clone();
+    grouped.group_index = Some(0);
+    assert_eq!(chrome_profile_overlay_rect(&grouped, icon_rect, true), None);
+
+    let mut switched = windows.clone();
+    switched[0].is_foreground = true;
+    switched[1].is_foreground = false;
+    switched.reverse();
+    let rebuilt = build_slots_for(&[], &switched, &slots, &settings);
+    assert!(rebuilt[0].is_foreground);
+    assert!(!rebuilt[1].is_foreground);
+    assert_eq!(
+        rebuilt
+            .iter()
+            .map(|slot| slot_icon_key(slot).unwrap())
+            .collect::<Vec<_>>(),
+        icon_keys
+    );
+
+    let default_pin = PinnedApp {
+        name: "Google Chrome".into(),
+        launch_path: exe.into(),
+        target_exe: Some(exe.into()),
+        aumid: None,
+        icon_source: exe.into(),
+    };
+    let profile_pin = PinnedApp {
+        name: "Profile 6".into(),
+        launch_path: r"C:\Users\Test\Profile 6 - Chrome.lnk".into(),
+        aumid: Some("Chrome.UserData.Profile6".into()),
+        ..default_pin.clone()
+    };
+    let slots = build_slots_for(
+        &[default_pin.clone(), profile_pin.clone()],
+        &windows,
+        &[],
+        &settings,
+    );
+    assert_eq!(slots.len(), 3);
+    assert_eq!(slots[0].hwnds(), vec![101]);
+    assert_eq!(slots[1].hwnds(), vec![102, 103]);
+    assert_eq!(slots[2].hwnds(), vec![104]);
+    assert!(!slots[2].pinned);
+
+    // The profile pin must stay idle when only the other identities are running.
+    let slots = build_slots_for(
+        &[profile_pin],
+        &[windows[0].clone(), windows[3].clone()],
+        &[],
+        &settings,
+    );
+    assert_eq!(slots.len(), 3);
+    assert!(slots[0].pinned);
+    assert!(slots[0].windows.is_empty());
+    assert_eq!(slots[1].hwnds(), vec![101]);
+    assert_eq!(slots[2].hwnds(), vec![104]);
+
+    // A legacy executable-only pin must not claim a different profile or PWA.
+    let slots = build_slots_for(&[default_pin], &windows[1..], &[], &settings);
+    assert_eq!(slots.len(), 3);
+    assert!(slots[0].windows.is_empty());
+    assert_eq!(slots[1].hwnds(), vec![102, 103]);
+    assert_eq!(slots[2].hwnds(), vec![104]);
 }
 
 #[test]
@@ -3103,6 +3296,69 @@ fn merge_user_pins_deduplicates_legacy_packaged_exe_by_aumid() {
 }
 
 #[test]
+fn merge_user_pins_pinned_exe_wins_over_stale_unpinned_lnk() {
+    // Regression: pinning a running app stores the exe path, while the
+    // unpinned list still holds the native taskbar `.lnk` for the same app.
+    // The user pin must survive the merge instead of deduplicating against
+    // the native pin and then being removed with it.
+    let exe = r"C:\Program Files\LibreWolf\librewolf.exe";
+    let lnk = r"C:\Users\u\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\LibreWolf.lnk";
+    let mut items = vec![PinnedApp {
+        name: "LibreWolf".into(),
+        launch_path: lnk.to_owned(),
+        target_exe: Some(exe.into()),
+        // Native taskbar shortcuts commonly carry an AUMID; with one present
+        // the exe pin deduplicates against the `.lnk` pin by target exe.
+        aumid: Some("LibreWolf".into()),
+        icon_source: exe.into(),
+    }];
+    let settings = DockSettings {
+        user_pinned_apps: vec![exe.into()],
+        user_unpinned_apps: vec![lnk.into()],
+        ..DockSettings::default()
+    };
+
+    merge_user_pins(&mut items, &settings, |raw| {
+        (raw == exe).then(|| PinnedApp {
+            name: "LibreWolf".into(),
+            launch_path: exe.into(),
+            target_exe: Some(exe.into()),
+            aumid: None,
+            icon_source: exe.into(),
+        })
+    });
+    assert_eq!(
+        items.len(),
+        1,
+        "user pin in exe form must win over stale unpinned `.lnk` entry"
+    );
+    assert_eq!(items[0].launch_path, exe);
+}
+
+#[test]
+fn merge_user_pins_unpinned_lnk_still_removes_native_pin_without_user_pin() {
+    let exe = r"C:\Program Files\Microsoft VS Code\Code.exe";
+    let lnk = r"C:\Users\u\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Code.lnk";
+    let mut items = vec![PinnedApp {
+        name: "Code".into(),
+        launch_path: lnk.to_owned(),
+        target_exe: Some(exe.into()),
+        aumid: None,
+        icon_source: exe.into(),
+    }];
+    let settings = DockSettings {
+        user_unpinned_apps: vec![lnk.into()],
+        ..DockSettings::default()
+    };
+
+    merge_user_pins(&mut items, &settings, |_| None);
+    assert!(
+        items.is_empty(),
+        "unpinned `.lnk` entry must still hide the native pin when no user pin exists"
+    );
+}
+
+#[test]
 fn unread_badge_title_parser_handles_counts_dots_and_merge() {
     assert_eq!(parse_unread_badge_from_title("(3) Discord"), 3);
     assert_eq!(parse_unread_badge_from_title("[12] WhatsApp"), 12);
@@ -3210,6 +3466,7 @@ fn test_monitor(handle: usize, device_name: &str, left: i32, is_primary: bool) -
     MonitorInfo {
         handle,
         device_name: device_name.to_owned(),
+        stable_id: None,
         left,
         top: 0,
         right: left + 1920,
@@ -3217,6 +3474,180 @@ fn test_monitor(handle: usize, device_name: &str, left: i32, is_primary: bool) -
         dpi_scale: 1.0,
         is_primary,
     }
+}
+
+#[test]
+fn monitor_bindings_survive_gdi_renumbering_and_disconnect() {
+    use crate::dock::dynamic_island::{
+        is_widget_visible_on_dock, resolve_effective_dynamic_island_displays,
+    };
+
+    let mut main = test_monitor(1, r"\\.\DISPLAY1", 0, true);
+    let mut secondary = test_monitor(2, r"\\.\DISPLAY2", 1920, false);
+    let main_id = format!("monitor-{}", "ab".repeat(40));
+    let secondary_id = format!("monitor-{}", "cd".repeat(40));
+    main.stable_id = Some(main_id.clone());
+    secondary.stable_id = Some(secondary_id.clone());
+
+    let mut settings = DockSettings {
+        target_display: Some(main.device_name.clone()),
+        dynamic_island_enable: true,
+        ..Default::default()
+    };
+    settings.set_widget_enabled("clock", true);
+    settings.set_widget_enabled("systemstats", true);
+    settings
+        .dynamic_island_placements
+        .insert("Clock".to_owned(), main.device_name.clone());
+    settings.dynamic_island_placements.insert(
+        "SystemStats".to_owned(),
+        format!("dock:{}", main.device_name),
+    );
+    settings
+        .dynamic_island_widget_orders
+        .insert(main.device_name.clone(), vec!["Clock".to_owned()]);
+    settings.set_dynamic_island_display_enabled(&secondary.device_name, false);
+    settings.set_dynamic_island_horizontal_ratio(&main.device_name, &main.device_name, 0.75);
+    settings.set_display_dock_scale(&main.device_name, 1.25);
+    assert!(monitors::migrate_monitor_bindings(
+        &mut settings,
+        &[main.clone(), secondary.clone()]
+    ));
+    assert!(settings.validate().is_empty(), "{:?}", settings.validate());
+    assert_eq!(settings.target_display.as_deref(), Some(main_id.as_str()));
+    assert_eq!(
+        settings.dynamic_island_placements["SystemStats"],
+        format!("dock:{main_id}")
+    );
+    assert_eq!(
+        settings.dynamic_island_widget_orders[&main_id],
+        vec!["Clock"]
+    );
+    assert_eq!(
+        settings.dynamic_island_display_override(&secondary_id),
+        Some(false)
+    );
+    assert_eq!(
+        settings.dynamic_island_horizontal_ratio(&main_id),
+        Some(0.75)
+    );
+
+    // Simulate reboot: both GDI aliases and handles changed, even the primary flag.
+    std::mem::swap(&mut main.device_name, &mut secondary.device_name);
+    main.handle = 10;
+    secondary.handle = 11;
+    main.is_primary = false;
+    secondary.is_primary = true;
+    let monitors = [secondary.clone(), main.clone()];
+    let persisted = serde_json::to_string(&settings).unwrap();
+    let mut settings: DockSettings = serde_json::from_str(&persisted).unwrap();
+    assert!(!crate::dock::monitors::migrate_monitor_bindings(
+        &mut settings,
+        &monitors
+    ));
+    assert_eq!(
+        crate::dock::monitors::main_dock_monitor_index(&monitors, &settings),
+        Some(1)
+    );
+    assert_eq!(
+        crate::dock::monitors::display_dock_dpi_scale(&main, &settings),
+        1.25
+    );
+    let islands =
+        resolve_effective_dynamic_island_displays(&monitors, &settings, &["clock".to_owned()]);
+    assert_eq!(islands.len(), 1);
+    assert_eq!(islands[0].1.handle, main.handle);
+    assert_eq!(islands[0].0, main_id);
+    assert!(is_widget_visible_on_dock(
+        &settings,
+        "systemstats",
+        &monitors,
+        &main.device_name
+    ));
+    assert!(!is_widget_visible_on_dock(
+        &settings,
+        "systemstats",
+        &monitors,
+        &secondary.device_name
+    ));
+
+    let disconnected = [secondary];
+    assert_eq!(
+        crate::dock::monitors::main_dock_monitor_index(&disconnected, &settings),
+        Some(0)
+    );
+    assert!(is_widget_visible_on_dock(
+        &settings,
+        "systemstats",
+        &disconnected,
+        &disconnected[0].device_name
+    ));
+    assert!(!crate::dock::monitors::migrate_monitor_bindings(
+        &mut settings,
+        &disconnected
+    ));
+    assert_eq!(settings.target_display.as_deref(), Some(main_id.as_str()));
+}
+
+#[test]
+fn reload_migrates_only_resolvable_legacy_monitor_bindings() -> std::io::Result<()> {
+    use opentaskbar_core::settings::{save_to, try_load_from};
+
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-monitor-reload-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let path = dir.join("settings.json");
+    let mut monitor = test_monitor(1, r"\\.\DISPLAY1", 0, true);
+    monitor.stable_id = Some("monitor-aabb".to_owned());
+    let monitors = [monitor];
+
+    // Repeated live slider reloads with stable references must not touch the
+    // settings write lock. Unresolved legacy targets must not trigger it either.
+    let mut loaded = DockSettings {
+        target_display: Some("monitor-aabb".to_owned()),
+        ..Default::default()
+    };
+    loaded
+        .dynamic_island_placements
+        .insert("Clock".to_owned(), r"dock:\\.\DISPLAY2".to_owned());
+    for step in 0..20 {
+        loaded.dock_scale = 1.0 + f64::from(step) / 100.0;
+        assert!(!monitors::migrate_reloaded_monitor_bindings(
+            &path,
+            &mut loaded,
+            &monitors
+        ));
+    }
+    assert!(!dir.exists(), "no-op reloads must not open a write lock");
+
+    // A newly introduced connected legacy reference still migrates, using the
+    // current file rather than the previously loaded snapshot.
+    loaded.target_display = Some(monitors[0].device_name.clone());
+    let mut latest = loaded.clone();
+    latest.weather_city = "New city".to_owned();
+    save_to(&path, &latest)?;
+    assert!(monitors::migrate_reloaded_monitor_bindings(
+        &path,
+        &mut loaded,
+        &monitors
+    ));
+    let mut saved = try_load_from(&path)?;
+    assert_eq!(saved.target_display.as_deref(), Some("monitor-aabb"));
+    assert_eq!(saved.weather_city, "New city");
+    assert_eq!(
+        saved.dynamic_island_placements["Clock"],
+        r"dock:\\.\DISPLAY2"
+    );
+    assert!(!monitors::migrate_reloaded_monitor_bindings(
+        &path, &mut saved, &monitors
+    ));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[test]
@@ -3717,6 +4148,7 @@ fn collapsed_ai_chip_reports_the_five_hour_limit() {
     assert_eq!(caption, "30d");
 
     let clock = dcomp::WidgetChipSpec::Clock {
+        layout: opentaskbar_core::settings::ClockDateLayout::Beside,
         sky_time: crate::dock::dynamic_island::SkyTime::default(),
         time: String::new(),
         date: String::new(),
@@ -4232,22 +4664,71 @@ fn recycle_bin_surface_px_keeps_dcomp_downscale_in_alias_free_range() {
 }
 
 #[test]
-fn recycle_bin_magnifies_like_an_app_icon() {
-    let mut settings = DockSettings {
-        animations_enabled: true,
-        focus_mode: false,
-        magnification_enabled: true,
-        ..DockSettings::default()
-    };
-    assert_eq!(
-        recycle_bin_target_scale(&settings, true),
-        profile_max_scale(&settings)
-    );
-    assert_eq!(recycle_bin_target_scale(&settings, false), 1.0);
+fn recycle_bin_uses_shell_button_lift() {
+    // The bin is a trailing shell button: hover lifts it to the same 1.07 as
+    // Start/Search/Task View, rest sits at 1.0 — no fisheye magnification, so
+    // pointer proximity to the bin center is irrelevant.
+    assert_eq!(bin_hover_target(true), 1.07);
+    assert_eq!(bin_hover_target(false), 1.0);
 
-    // With magnification off, app icons keep their size, and so does the bin.
-    settings.magnification_enabled = false;
-    assert_eq!(recycle_bin_target_scale(&settings, true), 1.0);
+    // The bin's hover spring shares the shell buttons' stock motion
+    // (stiffness * 1.15, damping * 1.1, ceiling 1.10): stepping it from rest
+    // must settle at the 1.07 target without overshooting the ceiling.
+    let (k, c) = layout::fisheye_spring_params(true);
+    let dt = 1.0 / 120.0;
+    let (mut scale, mut vel) = (1.0_f32, 0.0_f32);
+    let mut settled = false;
+    for _ in 0..480 {
+        let (next, next_vel, done) = layout::step_spring_with(
+            scale,
+            bin_hover_target(true),
+            vel,
+            dt,
+            1.10,
+            k * 1.15,
+            c * 1.1,
+        );
+        scale = next;
+        vel = next_vel;
+        assert!(
+            scale <= 1.10,
+            "bin scale must not exceed the shell-spring ceiling, got {scale}"
+        );
+        settled = done;
+        if done {
+            break;
+        }
+    }
+    assert!(settled, "bin hover spring must settle");
+    assert!(
+        (scale - 1.07).abs() < 0.005,
+        "bin must settle at the 1.07 shell-button lift, got {scale}"
+    );
+
+    // Releasing hover returns the bin to rest.
+    let mut settled = false;
+    for _ in 0..480 {
+        let (next, next_vel, done) = layout::step_spring_with(
+            scale,
+            bin_hover_target(false),
+            vel,
+            dt,
+            1.10,
+            k * 1.15,
+            c * 1.1,
+        );
+        scale = next;
+        vel = next_vel;
+        settled = done;
+        if done {
+            break;
+        }
+    }
+    assert!(settled, "bin release spring must settle");
+    assert!(
+        (scale - 1.0).abs() < 0.005,
+        "bin must return to rest scale 1.0, got {scale}"
+    );
 }
 
 #[test]
@@ -4266,8 +4747,9 @@ fn shell_button_colors_are_independent_and_fall_back_to_the_theme() {
 #[test]
 fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently() {
     use crate::dock::dynamic_island::SkyTime;
-    let key = |minutes, time: &str| {
+    let key = |minutes, time: &str, layout| {
         let spec = dcomp::WidgetChipSpec::Clock {
+            layout,
             sky_time: SkyTime::from_minutes(minutes),
             time: time.to_owned(),
             date: String::new(),
@@ -4278,9 +4760,12 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
         spec.write_cache_key(&mut key);
         key
     };
-    assert_eq!(key(600, "10:00"), key(614, "10:00"));
-    assert_ne!(key(614, "10:00"), key(615, "10:00"));
-    assert_ne!(key(600, "10:00:00"), key(600, "10:00:01"));
+    use opentaskbar_core::settings::ClockDateLayout::{Below, Beside, DateFirst};
+    assert_eq!(key(600, "10:00", Beside), key(614, "10:00", Beside));
+    assert_ne!(key(614, "10:00", Beside), key(615, "10:00", Beside));
+    assert_ne!(key(600, "10:00:00", Beside), key(600, "10:00:01", Beside));
+    assert_ne!(key(600, "10:00", Beside), key(600, "10:00", DateFirst));
+    assert_ne!(key(600, "10:00", Beside), key(600, "10:00", Below));
 }
 
 #[test]

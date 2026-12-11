@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse (external-location) package identity for the *portable* build.
+  Registered per user with Add-AppxPackage -Register against an extracted
+  folder next to OpenTaskBar.exe; it grants the portable process a package
+  identity (enabling UserNotificationListener parity with the Store build)
+  without changing how the app is installed or updated. The Publisher
+  value below MUST be replaced with the certificate subject used to sign
+  the sparse package — see register-sparse.ps1. Background and limits:
+  tmp/store-audit/FINAL-READINESS-REPORT.md (sparse package section).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap6="http://schemas.microsoft.com/appx/manifest/uap/windows10/6"
+  IgnorableNamespaces="uap uap3 uap6 rescap">
+
+  <Identity
+    Name="Alicanztrk.OpenTaskbar.Sparse"
+    Publisher="CN=REPLACE-WITH-SPARSE-SIGNING-CERTIFICATE-SUBJECT"
+    Version="0.3.5.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>OpenTaskbar</DisplayName>
+    <PublisherDisplayName>Alican Öztürk</PublisherDisplayName>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="OpenTaskbarSparse"
+      Executable="OpenTaskBar.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="OpenTaskbar"
+        Description="Customizable floating dock and widget shell for Windows."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <uap3:Capability Name="userNotificationListener" />
+    <uap6:Capability Name="graphicsCapture" />
+  </Capabilities>
+</Package>

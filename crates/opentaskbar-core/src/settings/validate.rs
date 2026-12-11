@@ -802,7 +802,7 @@ impl DockSettings {
         let typed_placements_invalid = self.dynamic_island_placements.len() > MAX_ISLAND_PLACEMENTS
             || has_duplicate_keys_ignore_case(self.dynamic_island_placements.keys())
             || self.dynamic_island_placements.iter().any(|(id, display)| {
-                !is_supported_widget_id(id) || display.trim().is_empty() || display.len() > 32
+                !is_supported_widget_id(id) || !valid_monitor_reference(display, 32)
             });
         let extra_placements_invalid = match self.extra.get("DynamicIslandPlacements") {
             Some(Value::Object(placements)) => {
@@ -812,7 +812,7 @@ impl DockSettings {
                         !is_supported_widget_id(id)
                             || !display
                                 .as_str()
-                                .is_some_and(|value| !value.trim().is_empty() && value.len() <= 32)
+                                .is_some_and(|value| valid_monitor_reference(value, 32))
                     })
             }
             _ => false,
@@ -829,15 +829,14 @@ impl DockSettings {
                 Some(Value::Object(positions)) => {
                     positions.len() > 16
                         || positions.iter().any(|(key, value)| {
-                            key.trim().is_empty()
-                                || key.len() > 64
+                            !valid_monitor_reference(key, 64)
                                 || !value.as_object().is_some_and(|item| {
-                                    item.get("device").and_then(Value::as_str).is_some_and(
-                                        |device| !device.trim().is_empty() && device.len() <= 64,
-                                    ) && item
-                                        .get("dx")
-                                        .and_then(Value::as_f64)
-                                        .is_some_and(|dx| dx.is_finite() && dx.abs() <= 100_000.0)
+                                    item.get("device")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|device| valid_monitor_reference(device, 64))
+                                        && item.get("dx").and_then(Value::as_f64).is_some_and(
+                                            |dx| dx.is_finite() && dx.abs() <= 100_000.0,
+                                        )
                                         && item.get("dy").and_then(Value::as_f64).is_some_and(
                                             |dy| dy.is_finite() && dy.abs() <= 100_000.0,
                                         )
@@ -860,7 +859,7 @@ impl DockSettings {
             Some(Value::Object(map)) => {
                 map.len() > 16
                     || map.iter().any(|(key, value)| {
-                        key.trim().is_empty() || key.len() > 64 || !value.is_boolean()
+                        !valid_monitor_reference(key, 64) || !value.is_boolean()
                     })
             }
             Some(_) => true,
@@ -873,8 +872,7 @@ impl DockSettings {
         let typed_orders_invalid = self.dynamic_island_widget_orders.len()
             > MAX_ISLAND_MONITOR_ORDERS
             || self.dynamic_island_widget_orders.iter().any(|(key, ids)| {
-                key.trim().is_empty()
-                    || key.len() > 32
+                !valid_monitor_reference(key, 32)
                     || ids.len() > MAX_ISLAND_ORDER_IDS
                     || ids.iter().any(|id| !is_supported_widget_id(id))
                     || has_duplicates_ignore_case(ids)
@@ -883,8 +881,7 @@ impl DockSettings {
             Some(Value::Object(orders)) => {
                 orders.len() > MAX_ISLAND_MONITOR_ORDERS
                     || orders.iter().any(|(key, value)| {
-                        key.trim().is_empty()
-                            || key.len() > 32
+                        !valid_monitor_reference(key, 32)
                             || !value.as_array().is_some_and(|ids| {
                                 ids.len() <= MAX_ISLAND_ORDER_IDS
                                     && ids

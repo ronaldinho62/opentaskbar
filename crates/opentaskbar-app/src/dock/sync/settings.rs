@@ -87,7 +87,22 @@ impl DockState {
         // A settings change may disable previews or reorder the dock: close any
         // modal picker instead of leaving a stale snapshot on screen.
         window_picker::request_close_all();
-        let loaded = settings::load_with_recovery(&settings::settings_path());
+        // Display/DPI changes rebuild the docks with a fresh monitor snapshot.
+        // Ordinary live edits can arrive every 33 ms; reuse that snapshot here.
+        let path = settings::settings_path();
+        let mut loaded = settings::load_with_recovery(&path);
+        if self.settings_unreadable.is_none()
+            && loaded.unreadable.is_none()
+            && crate::dock::monitors::migrate_reloaded_monitor_bindings(
+                &path,
+                &mut loaded.settings,
+                &self.all_monitors,
+            )
+        {
+            // The migration re-read the file under the write lock. Use the latest
+            // persisted snapshot, including any concurrently saved Settings edits.
+            loaded = settings::load_with_recovery(&path);
+        }
         // Keep the protection session-wide: once the file was rejected, this dock
         // must never replace it with the defaults it is running on.
         self.settings_unreadable = self.settings_unreadable.or(loaded.unreadable);
@@ -113,16 +128,17 @@ impl DockState {
         }
         // A dragged slider reloads many times a second. Redraw only what depends
         // on size, and ignore a queued broadcast for a value already applied.
-        if is_animation_only_change(&self.settings, &next) {
+        let theme_changed = self.is_dark != resolve_is_dark(next.theme);
+        if !theme_changed && is_animation_only_change(&self.settings, &next) {
             self.apply_animations_live(next);
             return;
         }
-        if is_sizing_only_change(&self.settings, &next) {
+        if !theme_changed && is_sizing_only_change(&self.settings, &next) {
             self.apply_sizing_live(next);
             return;
         }
         if self.size_settle_pending {
-            if self.settings == next {
+            if !theme_changed && self.settings == next {
                 return;
             }
             self.cancel_size_settle();
@@ -181,7 +197,6 @@ impl DockState {
         }
         self.hovered_tray_pin = None;
         self.pressed_tray_pin = None;
-        self.all_monitors = win32::enumerate_monitors();
         let updated_fps = Self::compute_target_fps(&self.settings, &self.monitor.device_name);
         self.target_fps.store(updated_fps, Ordering::Relaxed);
         crate::ui::flyout::set_motion_prefs(self.animations_effective(), updated_fps);

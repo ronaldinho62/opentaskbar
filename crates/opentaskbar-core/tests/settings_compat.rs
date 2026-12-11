@@ -695,6 +695,24 @@ fn old_settings_with_retired_provider_data_are_migrated() {
 }
 
 #[test]
+fn removed_onboarding_progress_is_discarded_when_loading_settings() {
+    let (dir, path) = temp_settings("removed-onboarding-progress");
+    fs::write(
+        &path,
+        r#"{"OpenTaskbarGettingStarted":{"state":"completed"}}"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    assert!(!loaded.extra.contains_key("OpenTaskbarGettingStarted"));
+
+    save_to(&path, &loaded).unwrap();
+    let serialized = fs::read_to_string(&path).unwrap();
+    assert!(!serialized.contains("OpenTaskbarGettingStarted"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn struct_migration_drops_retired_provider_data() {
     let retired_widget = format!("AiUsage{}", "Anti".to_owned() + "Gravity");
     let raw = format!(r#"{{"Widgets":["Clock","{retired_widget}"],"AiUsageProviders":255}}"#);
@@ -1227,6 +1245,52 @@ fn shell_button_colors_are_saved_only_once_chosen() {
     assert_eq!(chosen.start_button_color, None);
     let saved = serde_json::to_value(chosen).unwrap();
     assert_eq!(saved["TaskViewButtonColor"], "#10B981");
+}
+
+#[test]
+fn settings_update_serializes_read_modify_write_across_handles() {
+    use opentaskbar_core::settings::update_settings;
+
+    let (dir, path) = temp_settings("locked-update");
+    save_to(&path, &DockSettings::default()).unwrap();
+
+    // Check the OS lock using an independent handle while a transaction is
+    // between reading and writing. A separate writer must wait for commit.
+    update_settings(&path, |latest| {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join(".settings.json.lock"))?;
+        assert!(lock.try_lock().is_err());
+        let mut next = latest?;
+        next.user_pinned_apps.push("first.exe".to_owned());
+        Ok(Some(next))
+    })
+    .unwrap();
+
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for index in 0..8 {
+            let start = &start;
+            let path = &path;
+            scope.spawn(move || {
+                start.wait();
+                update_settings(path, |latest| {
+                    let mut next = latest?;
+                    next.user_pinned_apps.push(format!("app-{index}.exe"));
+                    Ok(Some(next))
+                })
+                .unwrap();
+            });
+        }
+    });
+    let saved = load_from(&path);
+    assert_eq!(saved.user_pinned_apps.len(), 9);
+    for index in 0..8 {
+        assert!(saved.user_pinned_apps.contains(&format!("app-{index}.exe")));
+    }
+    assert!(saved.user_pinned_apps.contains(&"first.exe".to_owned()));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

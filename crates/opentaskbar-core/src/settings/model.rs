@@ -171,6 +171,7 @@ pub enum ClockDateLayout {
     #[default]
     Beside,
     Below,
+    DateFirst,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

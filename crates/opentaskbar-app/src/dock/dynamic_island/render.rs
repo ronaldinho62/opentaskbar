@@ -11,7 +11,10 @@ use crate::dock::dcomp::{
     IslandWeatherForecastRow,
 };
 use crate::dock::dynamic_island::*;
-use opentaskbar_core::settings::SurfaceBackground;
+use opentaskbar_core::settings::{
+    ClockDateLayout, SurfaceBackground, WidgetDensityMode, resolve_widget_density,
+    widget_density_for,
+};
 
 impl DynamicIslandWindow {
     #[allow(clippy::too_many_arguments)] // explicit construction inputs keep the Win32 setup readable
@@ -57,6 +60,15 @@ impl DynamicIslandWindow {
         }
         let hwnd_val = hwnd as usize;
         win32::configure_native_dock_hwnd(hwnd_val);
+        // Own touch input: WM_TOUCH replaces the OS touch->mouse emulation and
+        // TWF_FINETOUCH enables multi-contact gestures. Failure is non-fatal.
+        // SAFETY: hwnd belongs to this thread.
+        unsafe {
+            windows_sys::Win32::UI::Input::Touch::RegisterTouchWindow(
+                hwnd,
+                windows_sys::Win32::UI::Input::Touch::TWF_FINETOUCH,
+            );
+        }
 
         let dcomp = match DcompEngine::new(hwnd_val) {
             Ok(engine) => engine,
@@ -154,6 +166,7 @@ impl DynamicIslandWindow {
             viewport_clip,
             page_nodes: Vec::new(),
             page_ids: Vec::new(),
+            chip_widths: Vec::new(),
             groups: Vec::new(),
             current_page: 0,
             focus_slot: 0,
@@ -177,6 +190,7 @@ impl DynamicIslandWindow {
             hovered_action: None,
             pressed_action: None,
             tracking_mouse: false,
+            touch: crate::touch::TouchRecognizer::default(),
             is_visible: false,
             target_hidden: true,
             hide_progress: 1.0,
@@ -224,6 +238,7 @@ impl DynamicIslandWindow {
             minimal_is_lyric: false,
             gulp_start: None,
             morph_anim: None,
+            detail_transition: None,
         });
 
         let ptr = (&mut *boxed as *mut Self) as isize;
@@ -292,7 +307,7 @@ impl DynamicIslandWindow {
         let display_order = settings
             .dynamic_island_widget_orders
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&self.monitor.device_name))
+            .find(|(k, _)| k.eq_ignore_ascii_case(self.monitor.settings_id()))
             .map(|(_, v)| v.as_slice());
         // reference passes displayOrder, widgetOrder, defaultOrder and timedOrder. The
         // timed widgets are already part of DEFAULT_WIDGET_ORDER; adding the
@@ -545,14 +560,13 @@ impl DynamicIslandWindow {
         }
     }
 
-    /// Pin toggle is drawn and clickable while hovered, expanded or pinned (Full only).
+    /// Pin toggle is drawn and clickable in expanded details only.
     pub(crate) fn pin_visible(&self) -> bool {
-        self.controls_visible()
+        self.island.expanded && self.controls_visible()
     }
 
-    /// Navigation chevrons, page dots, expand and pin controls are hidden at
-    /// rest so the widget chips own the whole capsule. The expanded detail
-    /// card and a pinned island keep their controls reachable without hover.
+    /// Page indicators are hidden at rest. Expanded and pinned islands keep
+    /// page navigation reachable without hover.
     pub(crate) fn controls_visible(&self) -> bool {
         self.current_presentation() == Presentation::Full
             && (self.pointer_inside || self.island.expanded || self.pinned)
@@ -575,12 +589,49 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn widget_widths(&self) -> Vec<f32> {
+    fn compact_widget(&self, id: &str) -> bool {
+        resolve_widget_density(&self.settings, id) == WidgetDensityMode::Compact
+    }
+
+    fn compact_layout(&self) -> bool {
+        self.page_ids.iter().any(|id| self.compact_widget(id))
+    }
+
+    fn strip_gap_dips(&self) -> f32 {
+        if self.compact_layout() {
+            10.0
+        } else {
+            STRIP_GAP_DIPS
+        }
+    }
+
+    fn measure_widget_widths(&self) -> Vec<f32> {
         let mut runtime = self.runtime;
         let rt = runtime.get();
         self.page_ids
             .iter()
-            .map(|id| sanitize_width(rt.widget_width_dips_with_settings(id, &self.settings)))
+            .map(|id| {
+                let width = if self.compact_widget(id) {
+                    let canonical = registry::canonical_widget_id(id);
+                    if matches!(canonical, "clock" | "dayprogress") {
+                        let spec = rt.chip_spec(id, &self.settings, self.is_dark);
+                        self.dcomp
+                            .compact_island_chip_width(&spec)
+                            .unwrap_or_else(|| {
+                                rt.widget_width_dips_with_settings(id, &self.settings)
+                            })
+                    } else {
+                        rt.widget_width_dips_for_density(
+                            id,
+                            &self.settings,
+                            widget_density_for(&self.settings, id),
+                        )
+                    }
+                } else {
+                    rt.widget_width_dips_with_settings(id, &self.settings)
+                };
+                sanitize_width(width)
+            })
             .collect()
     }
 
@@ -614,16 +665,17 @@ impl DynamicIslandWindow {
     /// Re-packs pages (Strip widths can change at runtime) and resizes the window
     /// when the island width changed. Returns `true` when the geometry changed.
     pub(crate) fn relayout(&mut self) -> bool {
-        let widths = self.widget_widths();
+        let widths = self.measure_widget_widths();
         let groups = match self.layout_mode() {
             DynamicIslandLayout::Paged => paged_groups(widths.len()),
             DynamicIslandLayout::Strip => {
+                // Keep the same pages when expanded detail controls take up header space.
                 let overhead = island_width_for_content(0.0, true, true) - sanitize_width(0.0);
                 let budget = (self.fixed_width_dips() - overhead).max(80.0);
-                pack_strip_pages(&widths, budget, STRIP_GAP_DIPS)
+                pack_strip_pages(&widths, budget, self.strip_gap_dips())
             }
         };
-        let mut changed = false;
+        let mut changed = self.chip_widths != widths;
         if groups != self.groups {
             let selected = self.current_widget_index();
             self.groups = groups;
@@ -642,6 +694,7 @@ impl DynamicIslandWindow {
             changed = true;
         }
         let width = self.width_for_current_page(&widths);
+        self.chip_widths = widths;
         if (width - self.width_dips).abs() > 0.5 {
             self.width_dips = width;
             changed = true;
@@ -656,9 +709,7 @@ impl DynamicIslandWindow {
         changed
     }
 
-    /// Fixed capsule width clamped only when the monitor itself is narrower.
-    /// Compact (minimized) and expanded states share the exact same width so
-    /// only the height changes when expanding or collapsing.
+    /// Width limit for the compact header and the full-size expanded details.
     pub(crate) fn fixed_width_dips(&self) -> f32 {
         let monitor_dips = self.monitor_width_dips();
         let effective_inset = island_geo::EDGE_INSET_DIPS.max(self.origin_dips().0);
@@ -671,8 +722,12 @@ impl DynamicIslandWindow {
         )
     }
 
-    pub(crate) fn width_for_current_page(&self, _widths: &[f32]) -> f32 {
-        self.fixed_width_dips()
+    pub(crate) fn width_for_current_page(&self, widths: &[f32]) -> f32 {
+        let limit = self.fixed_width_dips();
+        if self.island.expanded || !self.compact_layout() {
+            return limit;
+        }
+        compact_capsule_width(widths, &self.groups, self.strip_gap_dips(), limit)
     }
 
     pub(crate) fn header_layout(&self) -> IslandHeaderLayout {
@@ -689,7 +744,8 @@ impl DynamicIslandWindow {
             self.height_dips(),
             self.groups.len(),
             self.current_page,
-            has_expandable_content(self.page_ids.first().map(String::as_str)),
+            self.island.expanded
+                && has_expandable_content(self.page_ids.first().map(String::as_str)),
             self.controls_visible(),
         );
         if self.waveform_timer
@@ -1199,8 +1255,7 @@ impl DynamicIslandWindow {
         }
         let presentation = self.current_presentation();
         self.sync_presentation_nodes(presentation);
-        // Hover / expanded / pinned change the content viewport width; keep the
-        // clip and page offsets in lockstep with the layout used for drawing.
+        // Keep the clip and page offsets in lockstep with the layout used for drawing.
         self.update_viewport_clip();
         if self.slide_anim.is_none() && !self.is_dragging {
             self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
@@ -1234,8 +1289,7 @@ impl DynamicIslandWindow {
         let dividers: Vec<f32> = if animating || self.layout_mode() != DynamicIslandLayout::Strip {
             Vec::new()
         } else {
-            let widths = self.widget_widths();
-            let rects = self.group_chip_rects(self.current_page, &widths, &header);
+            let rects = self.group_chip_rects(self.current_page, &header);
             rects
                 .windows(2)
                 .map(|pair| {
@@ -1369,7 +1423,6 @@ impl DynamicIslandWindow {
     pub(crate) fn group_chip_rects(
         &self,
         page: usize,
-        widths: &[f32],
         header: &IslandHeaderLayout,
     ) -> Vec<(usize, DipRect)> {
         let Some(group) = self.groups.get(page) else {
@@ -1378,12 +1431,10 @@ impl DynamicIslandWindow {
         let vp_w = header.content_width();
         if group.len() == 1
             && let Some(&idx) = group.first()
-            && self.page_ids.get(idx).is_some_and(|id| {
-                matches!(
-                    registry::canonical_widget_id(id),
-                    "media" | "clock" | "weather"
-                )
-            })
+            && self
+                .page_ids
+                .get(idx)
+                .is_some_and(|id| matches!(registry::canonical_widget_id(id), "media" | "weather"))
         {
             return vec![(
                 idx,
@@ -1395,19 +1446,21 @@ impl DynamicIslandWindow {
                 ),
             )];
         }
-        let content_w = group_content_width(widths, group, STRIP_GAP_DIPS);
+        let gap = self.strip_gap_dips();
+        let content_w = group_content_width(&self.chip_widths, group, gap);
         let mut x = header.content_left + ((vp_w - content_w) * 0.5).max(0.0);
         let top = header.chip_top;
         group
             .iter()
             .map(|idx| {
-                let w = widths
+                let w = self
+                    .chip_widths
                     .get(*idx)
                     .copied()
                     .map_or(96.0, sanitize_width)
                     .min(vp_w);
                 let rect = (x, top, x + w, top + header.chip_h);
-                x += w + STRIP_GAP_DIPS;
+                x += w + gap;
                 (*idx, rect)
             })
             .collect()
@@ -1421,7 +1474,6 @@ impl DynamicIslandWindow {
         }
         let dpi = self.dpi();
         let header = self.header_layout();
-        let widths = self.widget_widths();
         let vp_w_px = header.content_width() * dpi;
         let animating = self.slide_anim.is_some() || self.is_dragging;
         let border_rgb = self
@@ -1433,7 +1485,7 @@ impl DynamicIslandWindow {
         let mut dirty = false;
         let mut key = String::with_capacity(256);
         for page in 0..self.groups.len() {
-            let rects = self.group_chip_rects(page, &widths, &header);
+            let rects = self.group_chip_rects(page, &header);
             let near =
                 page == self.current_page || (animating && page.abs_diff(self.current_page) <= 1);
             let page_base_px = (page as f32) * vp_w_px;
@@ -1466,13 +1518,11 @@ impl DynamicIslandWindow {
                         .runtime
                         .get()
                         .chip_spec(id, &self.settings, self.is_dark);
-                    let interaction = if self.pressed_chip == Some(idx) {
-                        WidgetInteraction::Pressed(self.hovered_widget_sub)
-                    } else if self.hovered_chip == Some(idx) {
-                        WidgetInteraction::Hovered(self.hovered_widget_sub)
-                    } else {
-                        WidgetInteraction::Idle
-                    };
+                    // No hover or press background effect on island chips
+                    // (maintainer call): hover and press stay tracked in
+                    // pointer handling for cursor feedback and click/swipe
+                    // dispatch, but the chip surface always renders idle.
+                    let interaction = WidgetInteraction::Idle;
                     spec.write_cache_key(&mut key);
                     let (w, h) = (r - l, b - t);
                     let _ = write!(key, "|{w:.1}|{h:.1}|{dpi}|{}|{interaction:?}", self.is_dark);
@@ -1637,9 +1687,11 @@ impl DynamicIslandWindow {
                 let weekday_text = widgets::telemetry::weekday_name(
                     widgets::telemetry::weekday_of(info.year, info.month, info.day),
                 );
-                let month_full = loc::t(widgets::telemetry::month_key(info.month));
-                let date_text = format!("{} {} {}", info.day, month_full, info.year);
-                let month_year_label = format!("{} {}", month_full, info.year);
+                let culture = loc::language();
+                let date_text =
+                    widgets::telemetry::format_long_date(culture, info.year, info.month, info.day);
+                let month_year_label =
+                    widgets::telemetry::format_month_year(culture, info.year, info.month);
                 let (day_ratio, _, _, left_hrs) = widgets::telemetry::day_progress_metrics();
                 let day_progress_text = format!(
                     "{} · {}",
@@ -1924,11 +1976,13 @@ impl DynamicIslandWindow {
                         if self.details_node.try_set_content(Some(&surf)).is_err() {
                             return false;
                         }
-                        self.details_node.set_opacity(1.0);
+                        let (shift_x, fade) =
+                            self.detail_transition_effect(std::time::Instant::now());
+                        self.details_node.set_opacity(fade);
                         self.details_node.set_transform(
                             1.0,
                             1.0,
-                            (layout.panel.0 * dpi).round(),
+                            (layout.panel.0 * dpi).round() + shift_x,
                             (layout.panel.1 * dpi).round(),
                         );
                         self.details_visible = true;

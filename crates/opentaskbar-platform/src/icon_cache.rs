@@ -79,7 +79,9 @@ pub const ICON_PX: u32 = 64;
 /// surface by this value instead of [`ICON_PX`].
 pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 
-const CACHE_MAGIC: &[u8; 8] = b"OTICON09";
+// OTICON10: opaque square art is optically padded during normalization, so
+// every previously cached icon must be re-extracted under the new sizing.
+const CACHE_MAGIC: &[u8; 8] = b"OTICON10";
 const CACHE_HEADER_LEN: usize = 24;
 const MAX_DIM: u32 = 256;
 const MEMORY_CACHE_CAPACITY: usize = 256;
@@ -422,6 +424,170 @@ fn has_visible_pixels(pixels: &[u8], width: u32, height: u32) -> bool {
     pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
 }
 
+/// Tonal kind of a transparency-backed, single-colour glyph icon.
+///
+/// Only icons whose visible pixels are overwhelmingly one extreme-luminance
+/// colour (a white or black logo) qualify. Multi-colour pictorial artwork
+/// (folders, the Recycle Bin, document/image glyphs) is always [`Self::None`]:
+/// its mean luminance can sit near either extreme while no single colour
+/// dominates, and reframing it behind a disc reads as a dirty square.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlyphTone {
+    /// Opaque art, mid-tone art, or multi-colour pictorial icon; draw bare.
+    #[default]
+    None,
+    /// Predominantly white glyph on transparency. Needs a dark halo only
+    /// on a light pill; on a dark pill it already reads.
+    Light,
+    /// Predominantly black glyph on transparency. Needs a light halo only
+    /// on a dark pill; on a light pill it already reads.
+    Dark,
+}
+
+/// Maximum visible-pixel coverage for a glyph: at or above this the icon is
+/// opaque-style art carrying its own background and is never reframed.
+const GLYPH_MAX_COVERAGE: f64 = 0.85;
+/// Minimum alpha-weighted share of the dominant extreme-luminance cluster.
+/// Measured false positives sit well below this: folders average luminance
+/// 0.66-0.75 spread across yellow/blue/white, the Recycle Bin 0.59-0.69
+/// across blue/grey, and page/image icons near 0.68 dominated by a white
+/// sheet plus coloured marks — none puts >=80% of its visible weight in a
+/// single extreme cluster. Genuine white/black logos (e.g. mean luminance
+/// 1.00 at 0.47 coverage) put essentially all of theirs there; the 20%
+/// slack absorbs anti-aliased edges and resampling noise.
+const GLYPH_MIN_DOMINANT_SHARE: f64 = 0.80;
+/// Relative-luminance floor for the white cluster.
+const GLYPH_WHITE_LUMINANCE: f64 = 0.85;
+/// Relative-luminance ceiling for the black cluster.
+const GLYPH_BLACK_LUMINANCE: f64 = 0.12;
+
+fn srgb_channel_luminance(channel: u8) -> f64 {
+    let s = f64::from(channel) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Classifies a straight-BGRA icon from its pixels alone, once at load time.
+/// The answer describes the glyph, not a baked disc, so the dock can pick a
+/// silhouette halo per current pill tone without rescanning pixels per frame.
+#[must_use]
+pub fn icon_glyph_tone(pixels: &[u8], width: u32, height: u32) -> GlyphTone {
+    let Some(expected) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return GlyphTone::None;
+    };
+    if expected == 0 || pixels.len() != expected {
+        return GlyphTone::None;
+    }
+    let total = (width as usize) * (height as usize);
+    let mut visible = 0usize;
+    let mut alpha_sum = 0.0f64;
+    let mut white_sum = 0.0f64;
+    let mut black_sum = 0.0f64;
+    for pixel in pixels.as_chunks::<4>().0 {
+        let alpha = pixel[3];
+        if alpha == 0 {
+            continue;
+        }
+        visible += 1;
+        let weight = f64::from(alpha) / 255.0;
+        alpha_sum += weight;
+        // Straight BGRA: B, G, R, A. Anti-aliased edge pixels keep the
+        // glyph's straight-RGB colour, so they stay in the extreme cluster.
+        let luminance = 0.2126 * srgb_channel_luminance(pixel[2])
+            + 0.7152 * srgb_channel_luminance(pixel[1])
+            + 0.0722 * srgb_channel_luminance(pixel[0]);
+        if luminance > GLYPH_WHITE_LUMINANCE {
+            white_sum += weight;
+        } else if luminance < GLYPH_BLACK_LUMINANCE {
+            black_sum += weight;
+        }
+    }
+    if visible == 0 || alpha_sum == 0.0 {
+        return GlyphTone::None;
+    }
+    // Opaque (or near-opaque) art carries its own background; never reframe it.
+    if visible as f64 / total as f64 >= GLYPH_MAX_COVERAGE {
+        return GlyphTone::None;
+    }
+    let white_share = white_sum / alpha_sum;
+    let black_share = black_sum / alpha_sum;
+    if white_share >= GLYPH_MIN_DOMINANT_SHARE && white_share >= black_share {
+        GlyphTone::Light
+    } else if black_share >= GLYPH_MIN_DOMINANT_SHARE {
+        GlyphTone::Dark
+    } else {
+        GlyphTone::None
+    }
+}
+
+impl RawIcon {
+    /// [`icon_glyph_tone`] for this icon's pixels.
+    #[must_use]
+    pub fn glyph_tone(&self) -> GlyphTone {
+        icon_glyph_tone(&self.pixels, self.width, self.height)
+    }
+}
+
+/// Alpha silhouette of a straight-BGRA icon dilated by `radius` px on every
+/// side (separable max filter, so cost is linear in the radius). Returns one
+/// alpha byte per pixel, or an empty vec for a malformed buffer. Callers
+/// render this shape behind the glyph itself, so a contrast halo hugs the
+/// artwork instead of filling the whole surface.
+#[must_use]
+pub fn dilated_alpha_silhouette(pixels: &[u8], width: u32, height: u32, radius: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let Some(expected) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if expected == 0 || pixels.len() != expected {
+        return Vec::new();
+    }
+    let r = radius.min(width.max(height));
+    let alpha_at = |x: usize, y: usize| pixels[(y * w + x) * 4 + 3];
+    // Horizontal max pass.
+    let mut pass = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let lo = x.saturating_sub(r as usize);
+            let hi = (x + r as usize).min(w - 1);
+            pass[y * w + x] = (lo..=hi).map(|nx| alpha_at(nx, y)).max().unwrap_or(0);
+        }
+    }
+    // Vertical max pass over the horizontal result.
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        let lo = y.saturating_sub(r as usize);
+        let hi = (y + r as usize).min(h - 1);
+        for x in 0..w {
+            out[y * w + x] = (lo..=hi).map(|ny| pass[ny * w + x]).max().unwrap_or(0);
+        }
+    }
+    out
+}
+
+/// Cropped-bounding-box coverage at or above which an icon counts as
+/// near-opaque square art (sharp tile 1.00, rounded tile ~0.96) and gets
+/// optically padded during normalization. Transparent glyphs measure well
+/// below this (inscribed circle 0.79, folders ~0.73, Recycle Bin ~0.87).
+const OPAQUE_SQUARE_MIN_COVERAGE: f64 = 0.92;
+/// Rendered size, as a percentage of the canvas, for opaque square art.
+const OPAQUE_SQUARE_SCALE_PERCENT: u32 = 86;
+
+/// Pure optical-size policy for [`normalize_to_square_with_upscale`].
+fn opaque_square_scale_percent(coverage: f64) -> u32 {
+    if coverage >= OPAQUE_SQUARE_MIN_COVERAGE {
+        OPAQUE_SQUARE_SCALE_PERCENT
+    } else {
+        100
+    }
+}
+
 /// Normalizes a validated straight-BGRA icon onto a `target_size x target_size` square canvas,
 /// cropping transparent outer padding, preserving aspect ratio and rejecting blank outputs.
 fn normalize_to_square(icon: RawIcon, target_size: u32) -> Option<RawIcon> {
@@ -448,8 +614,10 @@ fn normalize_to_square_with_upscale(
     let mut top = icon.height;
     let mut right = 0;
     let mut bottom = 0;
+    let mut visible = 0u64;
     for (index, pixel) in icon.pixels.as_chunks::<4>().0.iter().enumerate() {
         if pixel[3] != 0 {
+            visible += 1;
             let x = index as u32 % icon.width;
             let y = index as u32 / icon.width;
             left = left.min(x);
@@ -460,12 +628,28 @@ fn normalize_to_square_with_upscale(
     }
     let width = right - left;
     let height = bottom - top;
+    // Optical-size normalization (general, source-agnostic): near-opaque
+    // square art (plated/MSIX tiles from any extraction tier, full-bleed
+    // app icons) renders at a much larger visual weight than the
+    // transparent glyphs around it, whose cropped bounding boxes are
+    // mostly empty corners (circle ~0.79 coverage, pictorial icons less).
+    // Shrink only near-full squares (rounded tiles measure ~0.96) into the
+    // canvas with transparent padding so every dock icon lands at a
+    // comparable optical size. The Recycle Bin (cropped coverage ~0.87)
+    // and folder art (~0.73) stay below the threshold and are untouched.
+    let coverage = visible as f64 / f64::from(width.max(1) * height.max(1));
+    let square_scale = opaque_square_scale_percent(coverage);
     let out_size = if allow_upscale {
         target_size
     } else {
         target_size.min(width.max(height)).max(1)
     };
-    if width == out_size && height == out_size && icon.width == width && icon.height == height {
+    if square_scale == 100
+        && width == out_size
+        && height == out_size
+        && icon.width == width
+        && icon.height == height
+    {
         return Some(icon);
     }
 
@@ -478,6 +662,10 @@ fn normalize_to_square_with_upscale(
             .clamp(1, out_size);
         (w, out_size)
     };
+    let (scaled_w, scaled_h) = (
+        (u64::from(scaled_w) * u64::from(square_scale) / 100).max(1) as u32,
+        (u64::from(scaled_h) * u64::from(square_scale) / 100).max(1) as u32,
+    );
 
     // Convert straight BGRA to premultiplied RGBA so resampling does not create dark edge halos.
     let mut premul_rgba = Vec::with_capacity(icon.pixels.len());
@@ -548,7 +736,7 @@ fn normalize_to_square_with_upscale(
 }
 
 // ============================================================================================
-// Disk cache (`OTICON09`)
+// Disk cache (`OTICON10`)
 // ============================================================================================
 
 fn cache_dir() -> PathBuf {
@@ -1562,8 +1750,13 @@ fn manifest_executable_path(xml: &str, app_id: &str, package_root: &Path) -> Opt
     (is_exe && candidate.is_file()).then_some(candidate)
 }
 
-/// Detects Windows 10 plated Start-menu tiles: a fully opaque, solid single-color
-/// square border surrounding a small centered glyph.
+/// Detects plated square tiles (Windows 10 Start tiles and modern MRT tile
+/// assets): near-opaque square art whose border ring is one solid colour
+/// around a centered glyph. Modern assets draw the tile with rounded
+/// corners (transparent corner cut-outs), so the ring is sampled at a
+/// small inset from the edges instead of on the outermost pixel row —
+/// sampling the literal corners missed every rounded tile and let the
+/// MRT pipeline return the plated asset as if it were unplated art.
 fn is_plated_square_tile(icon: &RawIcon) -> bool {
     let w = icon.width as usize;
     let h = icon.height as usize;
@@ -1579,36 +1772,68 @@ fn is_plated_square_tile(icon: &RawIcon) -> bool {
             icon.pixels[idx + 3],
         ]
     };
-    let corner = pixel(0, 0);
-    if corner[3] < 250 {
+    // Near-opaque overall: a rounded tile still covers ~96% of its box,
+    // while pictorial art with transparent corners/edges does not.
+    let visible = icon
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] != 0)
+        .count();
+    if (visible as f64) < OPAQUE_SQUARE_MIN_COVERAGE * (w * h) as f64 {
         return false;
     }
-    let matches_corner = |p: [u8; 4]| -> bool {
+    // Reference border colour from the top-middle of the inset ring, where
+    // rounded corners cannot reach.
+    let inset = (w.min(h) / 16).max(1);
+    let reference = pixel(w / 2, inset);
+    if reference[3] < 250 {
+        return false;
+    }
+    let matches_border = |p: [u8; 4]| -> bool {
         p[3] >= 250
-            && p[0].abs_diff(corner[0]) <= 10
-            && p[1].abs_diff(corner[1]) <= 10
-            && p[2].abs_diff(corner[2]) <= 10
+            && p[0].abs_diff(reference[0]) <= 10
+            && p[1].abs_diff(reference[1]) <= 10
+            && p[2].abs_diff(reference[2]) <= 10
     };
+    // Every outer edge midpoint must carry the border colour. This keeps a
+    // tile whose whole outer border was stripped (the classic unplated
+    // glyph) out, while rounded corners — which never reach the midpoints —
+    // do not disqualify a real plated tile.
+    for midpoint in [
+        pixel(w / 2, 0),
+        pixel(w / 2, h - 1),
+        pixel(0, h / 2),
+        pixel(w - 1, h / 2),
+    ] {
+        if !matches_border(midpoint) {
+            return false;
+        }
+    }
 
-    let mut total = 0usize;
+    // Ring agreement is measured over visible (opaque) ring pixels only:
+    // rounded-corner cut-outs are transparent by design and must not count
+    // against the tile, while any visible non-border colour must be rare.
+    let mut visible_ring = 0usize;
     let mut matching = 0usize;
-    for x in 0..w {
-        for y in [0, h - 1] {
-            total += 1;
-            if matches_corner(pixel(x, y)) {
+    let mut visit = |p: [u8; 4]| {
+        if p[3] >= 250 {
+            visible_ring += 1;
+            if matches_border(p) {
                 matching += 1;
             }
         }
+    };
+    for x in inset..w - inset {
+        visit(pixel(x, inset));
+        visit(pixel(x, h - 1 - inset));
     }
-    for y in 1..h - 1 {
-        for x in [0, w - 1] {
-            total += 1;
-            if matches_corner(pixel(x, y)) {
-                matching += 1;
-            }
-        }
+    for y in inset..h - inset {
+        visit(pixel(inset, y));
+        visit(pixel(w - 1 - inset, y));
     }
-    total > 0 && matching * 100 >= total * 95
+    visible_ring > 0 && matching * 100 >= visible_ring * 95
 }
 
 fn rank_mrt_asset_candidates_scored(

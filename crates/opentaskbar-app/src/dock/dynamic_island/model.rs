@@ -46,7 +46,7 @@ pub fn resolve_dynamic_island_displays(
             policy::widgets_for_display(
                 selected_widgets,
                 &settings.dynamic_island_placements,
-                &mon.device_name,
+                mon.settings_id(),
             )
         })
         .collect();
@@ -63,7 +63,7 @@ pub fn resolve_dynamic_island_displays(
         } else {
             main_idx == Some(idx)
         };
-        let effective = match settings.dynamic_island_display_override(&mon.device_name) {
+        let effective = match settings.dynamic_island_display_override(mon.settings_id()) {
             Some(explicit) => explicit,
             None => auto_active,
         };
@@ -91,12 +91,12 @@ pub fn resolve_island_target_monitor(
             .find(|m| super::super::monitors::monitor_matches_target(m, &device))
     {
         let same_monitor =
-            super::super::monitors::monitor_matches_target(saved, &default_mon.device_name);
+            super::super::monitors::monitor_matches_target(saved, default_mon.settings_id());
         if same_monitor {
             return saved.clone();
         }
-        let saved_key = saved.device_name.to_ascii_lowercase();
-        let saved_disabled = settings.dynamic_island_display_override(&saved.device_name)
+        let saved_key = saved.settings_id().to_ascii_lowercase();
+        let saved_disabled = settings.dynamic_island_display_override(saved.settings_id())
             == Some(false)
             && !settings.dynamic_island_follow_mouse();
         if !saved_disabled && !claimed_devices.contains(&saved_key) {
@@ -118,13 +118,13 @@ pub fn resolve_effective_dynamic_island_displays(
     let base = resolve_dynamic_island_displays(monitors, settings, selected_widgets);
     let mut claimed: std::collections::HashSet<String> = base
         .iter()
-        .map(|(mon, _)| mon.device_name.to_ascii_lowercase())
+        .map(|(mon, _)| mon.settings_id().to_ascii_lowercase())
         .collect();
     let mut resolved = Vec::with_capacity(base.len());
     for (default_mon, widget_ids) in base {
-        let key = default_mon.device_name.to_ascii_lowercase();
+        let key = default_mon.settings_id().to_ascii_lowercase();
         let target = resolve_island_target_monitor(&key, default_mon, monitors, settings, &claimed);
-        claimed.insert(target.device_name.to_ascii_lowercase());
+        claimed.insert(target.settings_id().to_ascii_lowercase());
         resolved.push((key, target, widget_ids));
     }
     resolved
@@ -190,7 +190,7 @@ impl DynamicIslandManager {
                     for id in policy::widgets_for_display(
                         &selected,
                         &settings.dynamic_island_placements,
-                        &mon.device_name,
+                        mon.settings_id(),
                     ) {
                         if !merged.iter().any(|m| island_widget_matches(m, &id)) {
                             merged.push(id);
@@ -231,7 +231,7 @@ impl DynamicIslandManager {
         // Per-monitor entries already ran `resolve_island_target_monitor` above.
         let claimed_devices: std::collections::HashSet<String> = desired
             .values()
-            .map(|(mon, _)| mon.device_name.to_ascii_lowercase())
+            .map(|(mon, _)| mon.settings_id().to_ascii_lowercase())
             .collect();
         for (key, (default_mon, widget_ids)) in desired {
             let mon = if key == FOLLOW_MOUSE_KEY {
@@ -263,7 +263,7 @@ impl DynamicIslandManager {
             }
         }
         let preferred_owner =
-            main_dock_monitor(monitors, settings).map(|m| m.device_name.to_ascii_lowercase());
+            main_dock_monitor(monitors, settings).map(|m| m.settings_id().to_ascii_lowercase());
         self.assign_owner(preferred_owner.as_deref());
     }
 
@@ -484,6 +484,8 @@ pub struct DynamicIslandWindow {
     /// One visual per widget (`page_ids`), positioned by its page group.
     pub(crate) page_nodes: Vec<VisualNode>,
     pub(crate) page_ids: Vec<String>,
+    /// Widths computed together with the page groups, shared by drawing and hit testing.
+    pub(crate) chip_widths: Vec<f32>,
     /// Pages: `Paged` = one widget each, `Strip` = packed widget indices.
     pub(crate) groups: Vec<Vec<usize>>,
     pub(crate) current_page: usize,
@@ -516,6 +518,9 @@ pub struct DynamicIslandWindow {
     pub(crate) hovered_action: Option<usize>,
     pub(crate) pressed_action: Option<usize>,
     pub(crate) tracking_mouse: bool,
+    /// Pure touch gesture state machine fed by this island's `WM_TOUCH`
+    /// contacts. One instance per island; the UI thread owns it, no locking.
+    pub(crate) touch: crate::touch::TouchRecognizer,
     pub(crate) is_visible: bool,
     pub(crate) target_hidden: bool,
     pub(crate) hide_progress: f32,
@@ -582,6 +587,9 @@ pub struct DynamicIslandWindow {
     pub(crate) gulp_start: Option<Instant>,
     /// Active expand/collapse (maximize/minimize) morph animation `(start, expanding)`.
     pub(crate) morph_anim: Option<(Instant, bool)>,
+    /// Active expanded page/slot transition `(start, direction)`: the detail
+    /// card slides in from the navigation direction while fading in.
+    pub(crate) detail_transition: Option<(Instant, i32)>,
 }
 
 /// A parked details visual must stay parked for the whole morph: `hide()`

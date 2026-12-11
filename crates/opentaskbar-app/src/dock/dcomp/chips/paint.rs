@@ -146,16 +146,26 @@ fn vertical_widget_summary(
         WidgetChipSpec::Clock { time, date, .. } => (time.clone(), date.clone(), None),
         WidgetChipSpec::Weather {
             available,
+            icon_only,
             temp,
             place,
             condition,
             ..
         } => {
-            if *available {
-                (temp.clone(), condition.clone(), None)
+            let (primary, secondary) = if *available {
+                (temp, condition)
             } else {
-                (condition.clone(), place.clone(), None)
-            }
+                (condition, place)
+            };
+            (
+                primary.clone(),
+                if *icon_only {
+                    String::new()
+                } else {
+                    secondary.clone()
+                },
+                None,
+            )
         }
         WidgetChipSpec::Currency { rate, status, .. } => (
             rate.clone().unwrap_or_else(|| status.clone()),
@@ -394,7 +404,174 @@ fn vertical_widget_summary(
     (icon, color, primary, secondary, ratio)
 }
 
+const ISLAND_CLOCK_CONTENT_LEFT: f32 = 26.0;
+const ISLAND_CLOCK_COLUMN_GAP: f32 = 10.0;
+const ISLAND_CLOCK_RIGHT_PAD: f32 = 6.0;
+
+fn island_clock_date_label(date: &str, weekday: &str) -> String {
+    if date.is_empty()
+        || weekday.is_empty()
+        || crate::widgets::clock_weekday_is_redundant(date, weekday)
+    {
+        date.to_owned()
+    } else {
+        loc::t_fmt_culture(loc::language(), "CalendarFullDateFormat", &[weekday, date])
+    }
+}
+
+fn stable_clock_time(time: &str) -> String {
+    time.chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect()
+}
+
+const DOCK_CLOCK_RIGHT_PAD: f32 = 8.0;
+
+fn dock_clock_beside_columns(first_width: f32) -> (f32, f32, f32) {
+    let first_right = 28.0 + first_width + 2.0;
+    let divider = first_right + 5.0;
+    (first_right, divider, divider + 7.0)
+}
+
+fn dock_clock_beside_min_width(time_w: f32, date_w: f32) -> f32 {
+    let (_, _, date_left) = dock_clock_beside_columns(time_w.max(40.0));
+    (date_left + date_w + DOCK_CLOCK_RIGHT_PAD + 2.0).max(126.0)
+}
+
+fn clock_stacked_date_label(date: &str, weekday: &str) -> String {
+    if crate::widgets::clock_weekday_is_redundant(date, weekday) {
+        date.to_owned()
+    } else {
+        format!("{date} · {weekday}")
+    }
+}
+
+fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
+    let date_column = if date_w > 0.0 {
+        ISLAND_CLOCK_COLUMN_GAP + date_w
+    } else {
+        0.0
+    };
+    ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD + 2.0
+}
+
 impl DcompEngine {
+    /// The same tabular DirectWrite metrics are used for chip sizing and drawing.
+    fn measure_chip_text(&self, text: &str, fmt: &IDWriteTextFormat, height: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let wtxt: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: the factory and typography are live COM objects owned by this engine.
+        unsafe {
+            if let Ok(layout) =
+                self.dwrite_factory
+                    .CreateTextLayout(&wtxt, fmt, 400.0, height.max(16.0))
+            {
+                let _ = layout.SetTypography(
+                    &self.tnum_typo,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: wtxt.len() as u32,
+                    },
+                );
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut metrics).is_ok() {
+                    return metrics.widthIncludingTrailingWhitespace.ceil();
+                }
+            }
+        }
+        text.chars().count() as f32 * 7.5
+    }
+
+    /// Keep at least enough width for the fonts and columns used by the dock clock.
+    pub(crate) fn dock_clock_min_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
+        let WidgetChipSpec::Clock {
+            layout,
+            time,
+            date,
+            weekday,
+            ..
+        } = spec
+        else {
+            return None;
+        };
+        let measure = |text: &str, size: f32, bold: bool| {
+            let fmt = self.cached_text_format(size, bold, 1).ok()?;
+            Some(self.measure_chip_text(text, &fmt, 38.0))
+        };
+        let steady_time = stable_clock_time(time);
+        if date.is_empty() {
+            let time_w = measure(&steady_time, design::fonts::scaled_size(15.0), true)?;
+            return Some(34.0 + time_w);
+        }
+        if *layout == opentaskbar_core::settings::ClockDateLayout::Below {
+            let label = clock_stacked_date_label(date, weekday);
+            let time_w = measure(
+                &steady_time,
+                design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+                true,
+            )?;
+            let date_w = measure(&label, design::fonts::scaled_size(10.0), false)?;
+            return Some((39.0 + time_w.max(date_w)).max(106.0));
+        }
+        let time_w = measure(
+            &steady_time,
+            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+            true,
+        )?;
+        let date_w = measure(date, design::fonts::scaled_size(12.0), true)?;
+        let weekday_w = if crate::widgets::clock_weekday_is_redundant(date, weekday) {
+            0.0
+        } else {
+            measure(weekday, design::fonts::scaled_size(10.0), false)?
+        };
+        Some(dock_clock_beside_min_width(time_w, date_w.max(weekday_w)))
+    }
+
+    pub(crate) fn compact_island_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
+        let measure = |text: &str, size: f32, bold: bool| {
+            let fmt = self
+                .cached_text_format(design::fonts::scaled_size(size), bold, 1)
+                .ok()?;
+            Some(self.measure_chip_text(text, &fmt, 38.0))
+        };
+        match spec {
+            WidgetChipSpec::Clock {
+                layout,
+                time,
+                date,
+                weekday,
+                ..
+            } => {
+                let steady_time = stable_clock_time(time);
+                if *layout == opentaskbar_core::settings::ClockDateLayout::Below && !date.is_empty()
+                {
+                    let label = clock_stacked_date_label(date, weekday);
+                    let fmt = self
+                        .cached_text_format(
+                            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+                            true,
+                            1,
+                        )
+                        .ok()?;
+                    let time_w = self.measure_chip_text(&steady_time, &fmt, 38.0);
+                    return Some((37.0 + time_w.max(measure(&label, 10.0, false)?)).max(106.0));
+                }
+                let date_label = island_clock_date_label(date, weekday);
+                let time_size = if date.is_empty() { 15.0 } else { 14.0 };
+                let time_w = measure(&steady_time, time_size, true)?;
+                let date_w = measure(&date_label, 12.0, false)?;
+                Some(island_clock_row_width(time_w, date_w))
+            }
+            WidgetChipSpec::DayProgress { percent, unit, .. } => {
+                let percent_w = measure(percent, 12.0, true)?.max(measure("100%", 12.0, true)?);
+                Some(44.0 + percent_w.max(measure(unit, 10.0, false)?))
+            }
+            _ => None,
+        }
+    }
+
     /// Renders the narrow portrait card used by the left and right dock strips.
     #[allow(clippy::too_many_arguments)]
     pub fn create_vertical_widget_chip_surface(
@@ -797,36 +974,15 @@ impl DcompEngine {
             let draw_brand = |id: &str, r: D2D_RECT_F, col: Rgb| {
                 design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, 0.98)
             };
-            let measure_text_w = |text: &str, fmt: &IDWriteTextFormat| -> f32 {
-                if text.is_empty() {
-                    return 0.0;
-                }
-                let wtxt: Vec<u16> = text.encode_utf16().collect();
-                if let Ok(layout) = self
-                    .dwrite_factory
-                    .CreateTextLayout(&wtxt, fmt, 400.0, height_dips.max(16.0))
-                {
-                    let _ = layout.SetTypography(
-                        &tnum_typo,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
-                            startPosition: 0,
-                            length: wtxt.len() as u32,
-                        },
-                    );
-                    let mut m = DWRITE_TEXT_METRICS::default();
-                    if layout.GetMetrics(&mut m).is_ok() {
-                        return m.widthIncludingTrailingWhitespace.ceil();
-                    }
-                }
-                // Fallback only when DirectWrite cannot build a layout: count scalar
-                // values, not UTF-8 bytes, so non-ASCII text is not overestimated.
-                text.chars().count() as f32 * 7.5
+            let measure_text_w = |text: &str, fmt: &IDWriteTextFormat| {
+                self.measure_chip_text(text, fmt, height_dips)
             };
-            let draw_text =
+            let draw_text_layout =
                 |text: &str,
                  fmt: &IDWriteTextFormat,
                  rect: D2D_RECT_F,
-                 brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
+                 brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+                 center_ink: bool| {
                     if text.is_empty() {
                         return;
                     }
@@ -852,10 +1008,15 @@ impl DcompEngine {
                                 length: wtxt.len() as u32,
                             },
                         );
+                        let y = if center_ink {
+                            rect.top + crate::dock::dcomp::text::text_ink_center_offset(&layout)
+                        } else {
+                            rect.top
+                        };
                         dc.DrawTextLayout(
                             Vector2 {
                                 X: rect.left,
-                                Y: rect.top,
+                                Y: y,
                             },
                             &layout,
                             brush,
@@ -863,6 +1024,12 @@ impl DcompEngine {
                         );
                     }
                 };
+            let draw_text = |text: &str, fmt: &IDWriteTextFormat, rect, brush: &_| {
+                draw_text_layout(text, fmt, rect, brush, false);
+            };
+            let draw_centered_text = |text: &str, fmt: &IDWriteTextFormat, rect, brush: &_| {
+                draw_text_layout(text, fmt, rect, brush, true);
+            };
             let draw_vdiv = |x: f32, h: f32| {
                 let top = cy - h * 0.5;
                 dc.FillRectangle(&rect(x, top, x + 1.0, top + h), &div_brush);
@@ -1191,10 +1358,11 @@ impl DcompEngine {
                     } else {
                         // Glass and frosted shell chrome can be translucent even when the
                         // widget requests a solid surface. Keep its ink readable on wallpaper.
+                        // A fully opaque Solid widget surface (any chrome) draws its own
+                        // card fill via draw_chip_card, so no glass tint goes over it.
                         match card_style.surface.background {
                             SurfaceBackground::Solid
-                                if chrome == ChipChrome::Card
-                                    && card_style.surface.opacity >= 1.0 =>
+                                if card_style.surface.opacity >= 1.0 =>
                             {
                                 None
                             }
@@ -1322,23 +1490,21 @@ impl DcompEngine {
                     }
                 }
                 WidgetChipSpec::Clock {
+                    layout,
                     time,
                     date,
                     weekday,
                     special_day,
                     ..
                 } => {
-                    let is_island_bare = chrome == ChipChrome::Bare && width_dips >= 180.0;
-
+                    use opentaskbar_core::settings::ClockDateLayout;
+                    let date_first = *layout == ClockDateLayout::DateFirst;
                     let show_wd = !crate::widgets::clock_weekday_is_redundant(date, weekday);
                     // Layout is measured on the time with every digit as '0', so a
                     // ticking seconds clock keeps one width: otherwise narrow digits
                     // ("11") made room for the sky motif and wide ones took it away,
                     // and the motif blinked in and out from one second to the next.
-                    let steady_time: String = time
-                        .chars()
-                        .map(|c| if c.is_ascii_digit() { '0' } else { c })
-                        .collect();
+                    let steady_time = stable_clock_time(time);
                     // A kandil swaps the clock face for a gold crescent.
                     let kandil = *special_day == Some(crate::dock::dynamic_island::SpecialDayMotif::Kandil);
                     let clock_glyph = if kandil {
@@ -1347,64 +1513,80 @@ impl DcompEngine {
                         icons::named_glyph("Clock").unwrap_or("\u{E823}")
                     };
                     let kandil_gold = kandil.then_some(KANDIL_GOLD);
-                    if is_island_bare {
-                        // Minimized Dynamic Island single-row layout: bold time on the left,
-                        // right-aligned date on the opposite end so the 440 DIP capsule stays
-                        // balanced and leaves clear vertical room above the page dots.
-                        draw_glyph(
-                            clock_glyph,
-                            rect(6.0, cy - 7.5, 21.0, cy + 7.5),
+                    let draw_clock_glyph = |r: D2D_RECT_F, size: f32, col: Rgb, alpha: f32| -> Result<()> {
+                        use crate::dock::dcomp::text::{fluent_glyph_format, text_ink_center_offset};
+                        let (col, alpha) = system_colors.map_or((col, alpha), |(ink, _)| (ink, 1.0));
+                        let fmt = fluent_glyph_format(self, size)?;
+                        let glyph: Vec<u16> = clock_glyph.encode_utf16().collect();
+                        let layout = self.dwrite_factory.CreateTextLayout(
+                            &glyph, &fmt, r.right - r.left, r.bottom - r.top,
+                        )?;
+                        let brush = dc.CreateSolidColorBrush(&color_rgba(col.0, col.1, col.2, alpha), None)?;
+                        dc.DrawTextLayout(
+                            Vector2 { X: r.left, Y: r.top + text_ink_center_offset(&layout) },
+                            &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                        Ok(())
+                    };
+                    let bare_row = if chrome == ChipChrome::Bare
+                        && (date.is_empty() || *layout != ClockDateLayout::Below)
+                    {
+                        let date_label = island_clock_date_label(date, weekday);
+                        let fmt_date = self.cached_text_format(
+                            design::fonts::scaled_size(12.0), false, 1,
+                        )?;
+                        let time_fmt = if date.is_empty() { &fmt_15_b_l } else { &fmt_14_b_l };
+                        let time_w = measure_text_w(&steady_time, time_fmt);
+                        let date_w = measure_text_w(&date_label, &fmt_date);
+                        let row_w = island_clock_row_width(time_w, date_w);
+                        (date.is_empty() || row_w <= width_dips)
+                            .then_some((date_label, fmt_date, time_fmt, time_w, date_w, row_w))
+                    } else {
+                        None
+                    };
+                    if let Some((date_label, fmt_date, time_fmt, time_w, date_w, row_w)) = bare_row {
+                        // Center the measured single row, keeping the date adjacent to the time.
+                        let start = ((width_dips - row_w) * 0.5).max(0.0);
+                        draw_clock_glyph(
+                            rect(start + 6.0, cy - 7.5, start + 21.0, cy + 7.5),
                             13.5,
                             kandil_gold.unwrap_or(pal.text_secondary),
                             if kandil_gold.is_some() { 1.0 } else { 0.78 },
                         )?;
-                        let time_r = if date.is_empty() {
-                            width_dips - 6.0
+                        let first = start + ISLAND_CLOCK_CONTENT_LEFT;
+                        let (time_l, date_left) = if date_first && !date_label.is_empty() {
+                            (first + date_w + ISLAND_CLOCK_COLUMN_GAP, first)
                         } else {
-                            (width_dips * 0.52).max(96.0)
+                            (first, first + time_w + ISLAND_CLOCK_COLUMN_GAP)
                         };
-                        draw_text(
-                            time,
-                            &fmt_15_b_l,
-                            rect(26.0, 0.0, time_r, height_dips),
-                            &p_brush,
-                        );
-                        if !date.is_empty() {
-                            let fmt_date_r = self.cached_text_format(
-                                design::fonts::scaled_size(11.5),
-                                false,
-                                2,
-                            )?;
-                            let date_label = if show_wd && !weekday.is_empty() {
-                                format!("{weekday}, {date}")
-                            } else {
-                                date.clone()
-                            };
-                            draw_text(
+                        let right = width_dips - ISLAND_CLOCK_RIGHT_PAD;
+                        let time_r = (time_l + time_w + 2.0).min(right);
+                        draw_centered_text(time, time_fmt, rect(time_l, 0.0, time_r, height_dips), &p_brush);
+                        if !date_label.is_empty() && date_left < right {
+                            draw_centered_text(
                                 &date_label,
-                                &fmt_date_r,
-                                rect((width_dips * 0.45).max(80.0), 0.0, width_dips - 6.0, height_dips),
+                                &fmt_date,
+                                rect(date_left, 0.0, (date_left + date_w + 2.0).min(right), height_dips),
                                 &s_brush,
                             );
                         }
                     } else {
                     let clock_icon_col =
                         kandil_gold.unwrap_or(surface_ink.unwrap_or(pal.text_secondary));
-                    let below = crate::widgets::chip_clock_below()
-                        || (!date.is_empty() && width_dips < 126.0);
+                    let below = *layout == ClockDateLayout::Below
+                        || (!date.is_empty() && (width_dips < 126.0 || chrome == ChipChrome::Bare));
                     if date.is_empty() {
                         // Hidden date style: centered clock icon + crisp tabular time.
                         let time_w = measure_text_w(&steady_time, &fmt_15_b_l);
                         let width_dips = reserve_motif(26.0 + time_w)?;
                         let start_x = ((width_dips - (18.0 + time_w)) * 0.5).max(8.0);
-                        draw_glyph(
-                            clock_glyph,
+                        draw_clock_glyph(
                             rect(start_x, cy - 8.0, start_x + 15.0, cy + 8.0),
                             14.0,
                             clock_icon_col,
                             0.90,
                         )?;
-                        draw_text(
+                        draw_centered_text(
                             time,
                             &fmt_15_b_l,
                             rect(start_x + 18.0, 0.0, width_dips - 6.0, height_dips),
@@ -1413,18 +1595,13 @@ impl DcompEngine {
                     } else if below {
                         // Stacked Below layout (explicit setting or narrow compact chip).
                         let mid = height_dips * 0.54;
-                        let sub_line = if show_wd {
-                            format!("{date} · {weekday}")
-                        } else {
-                            date.clone()
-                        };
+                        let sub_line = clock_stacked_date_label(date, weekday);
                         let show_icon = width_dips >= 106.0;
                         let text_width = measure_text_w(&steady_time, &fmt_14_b_l)
                             .max(measure_text_w(&sub_line, &fmt_10_l));
                         let width_dips = reserve_motif(29.0 + text_width)?;
                         let (l, r, t_fmt, s_fmt) = if show_icon {
-                            draw_glyph(
-                                clock_glyph,
+                            draw_clock_glyph(
                                 rect(9.0, cy - 8.0, 24.0, cy + 8.0),
                                 14.0,
                                 clock_icon_col,
@@ -1442,55 +1619,50 @@ impl DcompEngine {
                             &s_brush,
                         );
                     } else {
-                        // Beside layout: dynamically measured time column + 1px divider + date/weekday.
-                        draw_glyph(
-                            clock_glyph,
+                        // Both horizontal orders share the measured columns and divider.
+                        draw_clock_glyph(
                             rect(9.0, cy - 8.0, 24.0, cy + 8.0),
                             14.0,
                             clock_icon_col,
                             0.90,
                         )?;
-                        // Prefer the larger face whenever the measured time still fits the
-                        // space left for the date column.
-                        let time_room = (width_dips - 86.0).max(46.0);
-                        let time_fmt = if measure_text_w(&steady_time, &fmt_15_b_l) <= time_room {
-                            &fmt_15_b_l
-                        } else {
-                            &fmt_13_b_l
-                        };
-                        let measured = measure_text_w(&steady_time, time_fmt).clamp(40.0, time_room);
-                        let time_r = 28.0 + measured + 2.0;
-                        draw_text(time, time_fmt, rect(28.0, 0.0, time_r, height_dips), &p_brush);
-                        let div_x = time_r + 5.0;
-                        draw_vdiv(div_x, 18.0);
-                        let dx = div_x + 7.0;
                         let weekday_width = if show_wd { measure_text_w(weekday, &fmt_10_l) } else { 0.0 };
-                        let label_w = measure_text_w(date, &fmt_11_b_l).max(weekday_width);
-                        let width_dips = reserve_motif(dx + label_w)?;
+                        let date_w = measure_text_w(date, &fmt_12_b_l).max(weekday_width);
+                        let time_w = measure_text_w(&steady_time, &fmt_14_b_l).max(40.0);
+                        let (first_w, second_w) = if date_first { (date_w, time_w) } else { (time_w, date_w) };
+                        let (first_right, div_x, second_left) = dock_clock_beside_columns(first_w);
+                        let right = reserve_motif(second_left + second_w)? - DOCK_CLOCK_RIGHT_PAD;
+                        let (time_l, time_r, date_l, date_r) = if date_first {
+                            (second_left, right, 28.0, first_right)
+                        } else {
+                            (28.0, first_right, second_left, right)
+                        };
+                        draw_centered_text(time, &fmt_14_b_l, rect(time_l, 0.0, time_r, height_dips), &p_brush);
+                        draw_vdiv(div_x, 18.0);
                         let mid = height_dips * 0.51;
                         if show_wd {
                             draw_text(
                                 date,
-                                &fmt_11_b_l,
-                                rect(dx, (mid - 13.5).max(2.0), width_dips - 8.0, mid + 1.0),
+                                &fmt_12_b_l,
+                                rect(date_l, (mid - 14.5).max(2.0), date_r, mid + 1.0),
                                 &p_brush,
                             );
                             draw_text(
                                 weekday,
                                 &fmt_10_l,
                                 rect(
-                                    dx,
+                                    date_l,
                                     mid - 0.5,
-                                    width_dips - 8.0,
+                                    date_r,
                                     (mid + 13.0).min(height_dips - 2.0),
                                 ),
                                 &s_brush,
                             );
                         } else {
-                            draw_text(
+                            draw_centered_text(
                                 date,
-                                &fmt_11_b_l,
-                                rect(dx, 0.0, width_dips - 8.0, height_dips),
+                                &fmt_12_b_l,
+                                rect(date_l, 0.0, date_r, height_dips),
                                 &p_brush,
                             );
                         }
@@ -1499,6 +1671,7 @@ impl DcompEngine {
                 }
                 WidgetChipSpec::Weather {
                     available,
+                    icon_only,
                     icon_color,
                     kind,
                     temp,
@@ -1534,7 +1707,7 @@ impl DcompEngine {
                             crate::widgets::WeatherKind::Clear if sky.is_some_and(SurfaceAtmosphere::is_clear_night) && chrome != ChipChrome::Bare => "\u{E708}",
                             crate::widgets::WeatherKind::Clear => "\u{E706}",
                         };
-                        if chrome == ChipChrome::Bare && width_dips >= 180.0 {
+                        if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
                             // Minimized Dynamic Island single-row layout: colored icon + bold temp
                             // + single-line city/condition on the left, Hi/Lo range right-aligned.
                             draw_glyph(
@@ -1604,8 +1777,19 @@ impl DcompEngine {
                         } else {
                             *icon_color
                         };
+                        let full_layout = !*icon_only && weather_show_range(width_dips);
+                        let temp_fmt = if full_layout {
+                            &fmt_18_b_l
+                        } else {
+                            &fmt_15_b_l
+                        };
+                        let temp_w = measure_text_w(temp, temp_fmt).clamp(32.0, 50.0);
                         let well_sz = 26.0_f32.min(height_dips - 8.0).max(20.0);
-                        let well_l = 8.0;
+                        let well_l = if *icon_only {
+                            ((width_dips - well_sz - 6.0 - temp_w) * 0.5).max(8.0)
+                        } else {
+                            8.0
+                        };
                         let well_t = cy - well_sz * 0.5;
                         let well_rect = rect(well_l, well_t, well_l + well_sz, well_t + well_sz);
                         let well_b = dc.CreateSolidColorBrush(
@@ -1626,37 +1810,29 @@ impl DcompEngine {
                             &well_b,
                         );
                         draw_glyph(glyph, well_rect, 15.0, weather_col, 0.98)?;
-                        let temp_fmt = if weather_show_range(width_dips) {
-                            &fmt_18_b_l
-                        } else {
-                            &fmt_15_b_l
-                        };
                         let temp_l = well_l + well_sz + 6.0;
-                        let temp_w = measure_text_w(temp, temp_fmt).clamp(32.0, 50.0);
+                        let temp_r = if *icon_only { width_dips - 8.0 } else { temp_l + temp_w + 2.0 };
                         draw_text(
                             temp,
                             temp_fmt,
-                            rect(temp_l, 0.0, temp_l + temp_w + 2.0, height_dips),
+                            rect(temp_l, 0.0, temp_r, height_dips),
                             &p_brush,
                         );
                         let px = temp_l + temp_w + 5.0;
-                        let show_range = today_range.is_some() && weather_show_range(width_dips);
-                        // The compact chip keeps only the icon and temperature; the city and
-                        // condition stay in the tooltip and flyout.
-                        let show_labels = !weather_icon_only(width_dips);
-                        let label_w = if show_labels {
-                            measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l))
+                        let show_range = today_range.is_some() && full_layout;
+                        let width_dips = if full_layout {
+                            let label_w = measure_text_w(place, &fmt_11_b_l).max(measure_text_w(condition, &fmt_10_l));
+                            reserve_motif(px + label_w + if show_range { 58.0 } else { 0.0 })?
                         } else {
-                            0.0
+                            width_dips
                         };
-                        let width_dips = reserve_motif(px + label_w + if show_range { 58.0 } else { 0.0 })?;
                         let pr = if show_range {
                             width_dips - 58.0
                         } else {
                             width_dips - 8.0
                         };
                         let mid = height_dips * 0.50;
-                        if show_labels && pr > px + 18.0 {
+                        if !*icon_only && pr > px + 18.0 {
                             draw_text(
                                 place,
                                 &fmt_11_b_l,
@@ -2155,12 +2331,11 @@ impl DcompEngine {
                             &color_rgba(warm_col.0, warm_col.1, warm_col.2, 0.98),
                             None,
                         )?;
-                        let vdiv_h = (height_dips - 12.0).clamp(14.0, 20.0);
                         for (i, col) in columns.iter().take(shown).enumerate() {
                             let cx_l = layout.pad_x
                                 + i as f32 * (layout.column_width + layout.gap);
-                            if i > 0 {
-                                draw_vdiv(cx_l - layout.gap * 0.5, vdiv_h);
+                            if i > 0 && layout.gap >= 1.0 {
+                                draw_vdiv(cx_l - (layout.gap + 1.0) * 0.5, row.divider_h);
                             }
                             draw_text(
                                 &col.label,
@@ -2168,7 +2343,7 @@ impl DcompEngine {
                                 rect(
                                     cx_l,
                                     row.label_top,
-                                    cx_l + layout.column_width,
+                                    cx_l + layout.text_width,
                                     row.label_bottom,
                                 ),
                                 &s_brush,
@@ -2179,7 +2354,7 @@ impl DcompEngine {
                                 rect(
                                     cx_l,
                                     row.value_top,
-                                    cx_l + layout.column_width,
+                                    cx_l + layout.text_width,
                                     row.value_bottom,
                                 ),
                                 if col.warm_text { &warm_b } else { &p_brush },
@@ -2318,24 +2493,32 @@ impl DcompEngine {
                         draw_vdiv(sx + sw + 5.5, (height_dips - 12.0).max(16.0));
                         sx + sw + 11.5
                     } else {
-                        10.0
+                        8.0
                     };
 
                     let mid = height_dips * 0.5;
-                    // The unit column is as wide as the widest measured unit (localised
-                    // unit strings differ), never a fixed 34 DIP.
-                    let unit_w = [down.as_str(), up.as_str()]
-                        .iter()
-                        .map(|t| t.rsplit_once(' ').map_or(0.0, |(_, unit)| measure_text_w(unit, &fmt_10_l)))
-                        .fold(0.0_f32, f32::max);
-                    let unit_x = (width_dips - 7.0 - unit_w).max(rx + 36.0);
+                    let num_x = rx + 12.5;
+                    let (unit_x, num_fmt) = if *compact {
+                        // Reserve space for the longest supported unit even when both
+                        // current readings use shorter units, so unit positions never jump.
+                        let unit_w = measure_text_w("Mbit/s", &fmt_10_l)
+                            .max(design::fonts::scaled_size(30.0));
+                        let num_w = compact_netspeed_number_width(width_dips, unit_w);
+                        (num_x + num_w + 2.0, &fmt_11_b_r)
+                    } else {
+                        let unit_w = [down.as_str(), up.as_str()]
+                            .iter()
+                            .map(|t| t.rsplit_once(' ').map_or(0.0, |(_, unit)| measure_text_w(unit, &fmt_10_l)))
+                            .fold(0.0_f32, f32::max);
+                        ((width_dips - 7.0 - unit_w).max(rx + 36.0), &fmt_11_b_l)
+                    };
                     for (glyph, col, text, y_top, y_bot, num_top, num_bot) in [
                         ("\u{E74A}", up_col, up.as_str(), (mid - 14.0).max(2.0), mid, (mid - 15.0).max(2.0), mid + 1.0),
                         ("\u{E74B}", down_col, down.as_str(), mid, (mid + 14.0).min(height_dips - 2.0), mid - 1.0, (mid + 15.0).min(height_dips - 2.0)),
                     ] {
                         let (num, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
                         draw_glyph(glyph, rect(rx, y_top, rx + 11.0, y_bot), 9.5, col, 0.98)?;
-                        draw_text(num, &fmt_11_b_l, rect(rx + 12.5, num_top, unit_x - 2.0, num_bot), &p_brush);
+                        draw_text(num, num_fmt, rect(num_x, num_top, unit_x - 2.0, num_bot), &p_brush);
                         draw_text(unit, &fmt_10_l, rect(unit_x, y_top, width_dips - 5.0, num_bot.min(y_bot + 1.0)), &s_brush);
                     }
                 }
@@ -2637,7 +2820,7 @@ impl DcompEngine {
                             let bar_col = if *low { pal.warning } else if *charging { em } else { pal.accent };
                             draw_glyph(
                                 kind.fluent_glyph(),
-                                rect(tx + 3.0, cy - 9.0, tx + 18.0, cy + 6.0),
+                                rect(tx + 2.0, cy - 9.0, tx + 17.0, cy + 6.0),
                                 13.5,
                                 if *low { pal.warning } else { pal.text_secondary },
                                 0.94,
@@ -2645,10 +2828,20 @@ impl DcompEngine {
                             let val_col = if *low { pal.warning } else if *charging { em } else { pal.text_primary };
                             let vb = dc.CreateSolidColorBrush(&color_rgba(val_col.0, val_col.1, val_col.2, 0.98), None)?;
                             let pct_str = crate::widgets::format_percent(*pct);
-                            let pct_r = if *charging && tile_w >= 58.0 { tx + tile_w - 13.0 } else { tx + tile_w - 3.0 };
-                            draw_text(&pct_str, &fmt_11_b_l, rect(tx + 20.0, 0.0, pct_r, bar_y), &vb);
-                            if *charging && tile_w >= 58.0 {
-                                draw_glyph("\u{E945}", rect(tx + tile_w - 13.0, cy - 7.5, tx + tile_w - 2.0, cy + 4.5), 9.5, em, 0.96)?;
+                            let show_bolt = *charging && tile_w >= 62.0;
+                            let pct_l = tx + 18.0;
+                            let pct_r = if show_bolt { tx + tile_w - 13.0 } else { tx + tile_w - 2.0 };
+                            let avail_w = (pct_r - pct_l).max(1.0);
+                            let pct_fmt = if measure_text_w(&pct_str, &fmt_11_b_l) <= avail_w {
+                                &fmt_11_b_l
+                            } else if measure_text_w(&pct_str, &fmt_10_b_l) <= avail_w {
+                                &fmt_10_b_l
+                            } else {
+                                &fmt_9_l
+                            };
+                            draw_text(&pct_str, pct_fmt, rect(pct_l, 0.0, pct_r, bar_y), &vb);
+                            if show_bolt {
+                                draw_glyph("\u{E945}", rect(tx + tile_w - 12.0, cy - 7.5, tx + tile_w - 1.0, cy + 4.5), 9.5, em, 0.96)?;
                             }
                             draw_bar(
                                 dc,
@@ -4991,6 +5184,7 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
     progress: f32,
 ) -> Result<()> {
     use crate::widgets::{WeatherKind, telemetry::PrayerPeriod};
+    use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
     // SAFETY: all brushes and geometry are used on the caller's live render target.
     unsafe {
         let body_a = if is_dark { 0.55 } else { 0.45 };
@@ -5027,48 +5221,45 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
             },
             &halo_brush,
         );
-        // Miniature photometric solar core (limb-darkened radial gradient).
-        let draw_mini_sun = |cx: f32, cy: f32, r: f32, limb: (u8, u8, u8)| -> Result<()> {
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: color_rgba(0xff, 0xfd, 0xf2, body_a),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.72,
-                    color: color_rgba(limb.0, limb.1, limb.2, body_a * 0.62),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: color_rgba(limb.0, limb.1, limb.2, 0.0),
-                },
-            ];
-            let col = dc.CreateGradientStopCollection(
-                &stops,
-                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = dc.CreateRadialGradientBrush(
-                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: Vector2 { X: cx, Y: cy },
-                    gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                    radiusX: r,
-                    radiusY: r,
-                },
-                None,
-                &col,
-            )?;
+        // Use a crisp solar disc inside the soft halo, even at chip size.
+        let draw_mini_sun = |cx: f32, cy: f32, r: f32, brush: &ID2D1SolidColorBrush| {
             dc.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: Vector2 { X: cx, Y: cy },
                     radiusX: r,
                     radiusY: r,
                 },
-                &brush,
+                brush,
             );
-            Ok(())
         };
-        // Flat miniature glow for horizon bands and reflections.
+        let draw_sun_with_rays = |brush: &ID2D1SolidColorBrush| {
+            draw_mini_sun(cx, cy, 3.4, brush);
+            for (dx, dy) in [
+                (1.0, 0.0),
+                (0.0, 1.0),
+                (-1.0, 0.0),
+                (0.0, -1.0),
+                (0.707, 0.707),
+                (-0.707, 0.707),
+                (-0.707, -0.707),
+                (0.707, -0.707),
+            ] {
+                dc.DrawLine(
+                    Vector2 {
+                        X: cx + dx * 5.0,
+                        Y: cy + dy * 5.0,
+                    },
+                    Vector2 {
+                        X: cx + dx * 7.5,
+                        Y: cy + dy * 7.5,
+                    },
+                    brush,
+                    0.9,
+                    None,
+                );
+            }
+        };
+        // Flat miniature glow behind the market equilibrium line.
         let draw_mini_band = |cx: f32, cy: f32, rx: f32, ry: f32| -> Result<()> {
             let col = dc.CreateGradientStopCollection(
                 &[
@@ -5564,12 +5755,10 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
                 1200..1290 => PrayerPeriod::Fajr,
                 _ => PrayerPeriod::Isha,
             },
-            SurfaceAtmosphere::Weather(WeatherKind::Clear, time) => {
-                if crate::dock::dynamic_island::clear_weather_is_night(time.minutes()) {
-                    PrayerPeriod::Isha
-                } else {
-                    PrayerPeriod::Dhuhr
-                }
+            SurfaceAtmosphere::Weather(WeatherKind::Clear, time)
+                if crate::dock::dynamic_island::clear_weather_is_night(time.minutes()) =>
+            {
+                PrayerPeriod::Isha
             }
             SurfaceAtmosphere::WorldClock {
                 active_is_night, ..
@@ -5836,20 +6025,40 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
                 let line = |x, y, x2, y2, brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
                     dc.DrawLine(Vector2 { X: cx + x, Y: cy + y }, Vector2 { X: cx + x2, Y: cy + y2 }, brush, 0.9, None);
                 };
-                if kind == WeatherKind::Snow {
+                if kind == WeatherKind::Clear {
+                    // Match the crisp cloud silhouette with a solid solar disc and short rays.
+                    draw_sun_with_rays(&ink);
+                } else if kind == WeatherKind::Snow {
                     for (x, y, r) in [(-3.0, -2.0, 3.2), (3.5, 3.0, 2.3)] {
                         for (dx, dy) in [(0.0, r), (0.866 * r, 0.5 * r), (0.866 * r, -0.5 * r)] {
                             line(x - dx, y - dy, x + dx, y + dy, &ink);
                         }
                     }
                 } else {
-                    for (x, y, rx, ry) in [
-                        (-3.5, -0.5, 4.0, 3.1),
-                        (0.0, -2.3, 4.8, 4.3),
-                        (4.0, -0.7, 3.8, 2.8),
+                    // Keep the halo soft, but give the small cloud a distinct silhouette.
+                    let cloud = factory.CreatePathGeometry()?;
+                    let sink = cloud.Open()?;
+                    let point = |x: f32, y: f32| Vector2 {
+                        X: cx + x,
+                        Y: cy + y,
+                    };
+                    sink.BeginFigure(point(-4.5, 2.0), D2D1_FIGURE_BEGIN_FILLED);
+                    for (x1, y1, x2, y2, x3, y3) in [
+                        (-9.0, 2.0, -8.5, -4.0, -4.5, -3.5),
+                        (-3.5, -7.5, 2.0, -8.0, 3.5, -3.5),
+                        (8.5, -4.5, 9.5, 2.0, 5.0, 2.0),
                     ] {
-                        draw_mini_band(cx + x, cy + y, rx, ry)?;
+                        sink.AddBezier(
+                            &windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                                point1: point(x1, y1),
+                                point2: point(x2, y2),
+                                point3: point(x3, y3),
+                            },
+                        );
                     }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.Close()?;
+                    dc.FillGeometry(&cloud, &ink, None);
                     if matches!(kind, WeatherKind::Rain | WeatherKind::Storm) {
                         for x in [-4.0, 0.0, 4.0] {
                             line(x, 2.2, x - 1.5, 5.5, &ink);
@@ -5883,28 +6092,55 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
             SurfaceAtmosphere::Analytics(_) => return Ok(()),
             _ => return Ok(()),
         };
+        let celestial_alpha = if is_dark { 0.9 } else { 0.8 };
+        let horizon = dc.CreateSolidColorBrush(
+            &color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, celestial_alpha),
+            None,
+        )?;
+        let draw_horizon = |y: f32, half_width: f32| {
+            dc.DrawLine(
+                Vector2 {
+                    X: cx - half_width,
+                    Y: y,
+                },
+                Vector2 {
+                    X: cx + half_width,
+                    Y: y,
+                },
+                &horizon,
+                0.9,
+                None,
+            );
+        };
+        let solar_rgb = if is_dark {
+            (0xfb, 0xbf, 0x24)
+        } else {
+            (0xb4, 0x53, 0x09)
+        };
+        let solar = dc.CreateSolidColorBrush(
+            &color_rgba(solar_rgb.0, solar_rgb.1, solar_rgb.2, celestial_alpha),
+            None,
+        )?;
         match period {
             PrayerPeriod::Fajr => {
-                draw_chip_crescent(factory, dc, cx, cy, 3.6, pal.accent, body_a)?;
-                draw_mini_band(cx, cy + 6.5, 7.0, 0.8)?;
+                draw_chip_crescent(factory, dc, cx, cy, 3.6, pal.accent, celestial_alpha)?;
+                draw_horizon(cy + 6.5, 7.0);
             }
             PrayerPeriod::Sunrise => {
                 dc.PushAxisAlignedClip(
                     &rect(cx - 24.0, cy - 24.0, cx + 24.0, cy),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
-                let sun = draw_mini_sun(cx, cy, 4.0, (0xff, 0x9b, 0x42));
+                draw_mini_sun(cx, cy, 4.0, &solar);
                 dc.PopAxisAlignedClip();
-                sun?;
-                draw_mini_band(cx, cy + 1.0, 8.0, 1.0)?;
+                draw_horizon(cy + 1.0, 8.0);
             }
             PrayerPeriod::Dhuhr => {
-                draw_mini_sun(cx, cy - 0.5, 3.4, (0xff, 0xd5, 0x7a))?;
-                draw_mini_band(cx, cy, 5.5, 2.4)?;
+                draw_sun_with_rays(&solar);
             }
             PrayerPeriod::Asr => {
-                draw_mini_sun(cx, cy - 1.5, 3.8, (0xff, 0xd5, 0x7a))?;
-                draw_mini_band(cx, cy + 4.0, 5.0, 1.0)?;
+                draw_mini_sun(cx, cy - 1.5, 3.8, &solar);
+                draw_horizon(cy + 4.0, 5.0);
             }
             PrayerPeriod::Maghrib => {
                 let horizon = cy - 0.8;
@@ -5912,14 +6148,12 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
                     &rect(cx - 24.0, cy - 24.0, cx + 24.0, horizon),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
-                let sun = draw_mini_sun(cx, cy + 2.0, 4.2, (0xff, 0x9b, 0x42));
+                draw_mini_sun(cx, cy + 2.0, 4.2, &solar);
                 dc.PopAxisAlignedClip();
-                sun?;
-                draw_mini_band(cx, horizon, 7.0, 1.1)?;
+                draw_horizon(horizon, 7.0);
             }
             PrayerPeriod::Isha => {
-                draw_chip_crescent(factory, dc, cx, cy, 3.8, pal.accent, body_a)?;
-                let star = dc.CreateSolidColorBrush(&color_rgba(0xf4, 0xf7, 0xff, body_a), None)?;
+                draw_chip_crescent(factory, dc, cx, cy, 3.8, pal.accent, celestial_alpha)?;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: Vector2 {
@@ -5929,7 +6163,7 @@ pub(crate) unsafe fn draw_atmosphere_motif_with_progress(
                         radiusX: 0.9,
                         radiusY: 0.9,
                     },
-                    &star,
+                    &horizon,
                 );
             }
         }
@@ -6725,6 +6959,21 @@ unsafe fn draw_privacy_leading_icon(
             PrivacyMood::ReadyStandby => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dock_clock_beside_width_accommodates_localized_date_and_time() {
+    for (time_w, date_w) in [(32.0, 28.0), (44.0, 76.0), (100.0, 125.0)] {
+        let width = dock_clock_beside_min_width(time_w, date_w);
+        let time_w = time_w.max(40.0);
+        for (first, second) in [(time_w, date_w), (date_w, time_w)] {
+            let (first_right, divider, second_left) = dock_clock_beside_columns(first);
+            assert!(first_right - 28.0 >= first);
+            assert!(first_right < divider && divider < second_left);
+            assert!(width - DOCK_CLOCK_RIGHT_PAD - second_left >= second);
+        }
     }
 }
 

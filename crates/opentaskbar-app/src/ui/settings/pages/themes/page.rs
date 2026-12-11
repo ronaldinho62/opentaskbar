@@ -742,7 +742,7 @@ impl SettingsView {
                         let next = (0.10 + (i as f64) * 0.05).clamp(0.10, 1.0);
                         if (this.settings.dynamic_island_opacity - next).abs() > 0.001 {
                             this.settings.dynamic_island_opacity = next;
-                            this.auto_save(cx);
+                            this.live_save(cx);
                         }
                     },
                     cx,

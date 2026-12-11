@@ -188,6 +188,55 @@ fn store_updates_tooltip_in_place_without_duplicating_and_keeps_distinct_uids() 
 }
 
 #[test]
+fn registration_version_is_preserved_on_modify_and_reset_on_add() {
+    let mut store = LiveTrayStore::default();
+    let apply = |store: &mut LiveTrayStore, message, version| {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE,
+            callback_message: 0x8001,
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+    };
+    apply(&mut store, NIM_ADD, None);
+    apply(&mut store, NIM_SETVERSION, Some(NOTIFYICON_VERSION_4));
+    apply(&mut store, NIM_MODIFY, None);
+    assert_eq!(store.visible_icons()[0].version, NOTIFYICON_VERSION_4);
+    apply(&mut store, NIM_ADD, None);
+    assert_eq!(store.visible_icons()[0].version, 0);
+}
+
+#[test]
+fn primary_activation_uses_registered_icon_id_and_protocol() {
+    let point = POINT { x: -120, y: 840 };
+    assert_eq!(
+        primary_activation_messages(42, 0, point, false),
+        vec![(42, WM_LBUTTONDOWN as isize), (42, WM_LBUTTONUP as isize)],
+    );
+    assert_eq!(
+        primary_activation_messages(42, 0, point, true),
+        vec![(42, WM_LBUTTONDBLCLK as isize), (42, WM_LBUTTONUP as isize)],
+    );
+    let packed = pack_point_wparam(point);
+    assert_eq!(
+        primary_activation_messages(42, NOTIFYICON_VERSION_4, point, false),
+        vec![(packed, pack_v4_lparam(WM_USER, 42))], // NIN_SELECT
+    );
+    assert_eq!(
+        primary_activation_messages(42, NOTIFYICON_VERSION_4, point, true),
+        vec![
+            (packed, pack_v4_lparam(WM_LBUTTONDBLCLK, 42)),
+            (packed, pack_v4_lparam(WM_LBUTTONUP, 42)),
+        ],
+    );
+}
+
+#[test]
 fn context_menu_messages_follow_legacy_and_v4_protocols() {
     let pt = POINT { x: -120, y: 840 };
 

@@ -111,8 +111,8 @@ fn supabase_metrics_sum_buckets_and_respect_analytics_permissions() {
 #[test]
 fn github_pr_issues_extracts_open_counts_and_clickable_items() {
     let payload = json!({
-        "viewer": {
-            "login": "octocat",
+        "viewer": { "login": "octocat" },
+        "repository": {
             "pullRequests": {
                 "totalCount": 3,
                 "nodes": [
@@ -227,52 +227,23 @@ fn github_activity_computes_periods_streak_and_heatmap_grids() {
 fn github_stars_computes_growth_windows_series_and_top_repos() {
     let now = parse_utc_timestamp("2026-12-06T12:00:00Z").unwrap();
     let first = json!({
-        "viewer": {
-            "login": "octocat",
-            "repositories": {
-                "nodes": [
-                    {
-                        "nameWithOwner": "octocat/steady",
-                        "url": "https://github.com/octocat/steady",
-                        "stargazerCount": 50,
-                        "stargazers": {
-                            "edges": [
-                                { "starredAt": "2026-06-01T10:00:00Z" }
-                            ]
-                        }
-                    },
-                    {
-                        "nameWithOwner": "octocat/rising",
-                        "url": "https://github.com/octocat/rising",
-                        "stargazerCount": 25,
-                        "stargazers": {
-                            "edges": [
-                                { "starredAt": "2026-11-20T12:00:00Z" },
-                                { "starredAt": "2026-12-04T12:00:00Z" },
-                                { "starredAt": "2026-12-06T08:00:00Z" },
-                                { "starredAt": "2026-12-06T11:30:00Z" }
-                            ]
-                        }
-                    }
-                ],
-                "pageInfo": { "hasNextPage": true, "endCursor": "next" }
-            }
-        }
-    });
-    let second = json!({
-        "viewer": {
-            "repositories": {
-                "nodes": [ { "stargazerCount": 15 } ],
-                "pageInfo": page_info()
+        "viewer": { "login": "octocat" },
+        "repository": {
+            "nameWithOwner": "octocat/rising",
+            "url": "https://github.com/octocat/rising",
+            "stargazerCount": 25,
+            "stargazers": {
+                "edges": [
+                    { "starredAt": "2026-11-20T12:00:00Z" },
+                    { "starredAt": "2026-12-04T12:00:00Z" },
+                    { "starredAt": "2026-12-06T08:00:00Z" },
+                    { "starredAt": "2026-12-06T11:30:00Z" }
+                ]
             }
         }
     });
     let mut acc = StarsAccumulator::default();
-    assert_eq!(
-        acc.add_first_page(&first, now).unwrap().as_deref(),
-        Some("next")
-    );
-    assert_eq!(acc.add_count_page(&second), Ok(None));
+    acc.add_repo(&first, now).unwrap();
     let DeveloperData::GitHubOverview {
         login,
         stars,
@@ -290,19 +261,18 @@ fn github_stars_computes_growth_windows_series_and_top_repos() {
         panic!("Wrong variant");
     };
     assert_eq!(login, "octocat");
-    assert_eq!(stars, 90);
+    assert_eq!(stars, 25);
     assert_eq!(
         (day_growth, week_growth, month_growth, year_growth),
-        (2, 3, 4, 5)
+        (2, 3, 4, 4)
     );
     assert_eq!(day_series.last().copied(), Some(2));
     assert_eq!(week_series.last().copied(), Some(3));
     assert_eq!(month_series.last().copied(), Some(4));
-    assert_eq!(year_series.last().copied(), Some(5));
-    // Rising repo sorts ahead of higher-total steady repo because recent_growth is higher.
+    assert_eq!(year_series.last().copied(), Some(4));
+    assert_eq!(top_repos.len(), 1);
     assert_eq!(top_repos[0].name, "octocat/rising");
     assert_eq!(top_repos[0].recent_growth, 4);
-    assert_eq!(top_repos[1].name, "octocat/steady");
 }
 
 #[test]

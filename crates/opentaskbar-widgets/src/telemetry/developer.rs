@@ -237,9 +237,17 @@ const LINEAR_QUERY: &str = r#"query($after: String) {
   } }
 }"#;
 
-const GITHUB_PR_ISSUES_QUERY: &str = r"{
+const ACTIVITY_TOTAL_QUERY: &str = r"query($from: DateTime!, $to: DateTime!) {
   viewer {
-    login
+    contributionsCollection(from: $from, to: $to) {
+      contributionCalendar { totalContributions }
+    }
+  }
+}";
+
+const GITHUB_PR_ISSUES_QUERY: &str = r"query($owner: String!, $name: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 8, orderBy: { field: UPDATED_AT, direction: DESC }) {
       totalCount
       nodes {
@@ -263,41 +271,41 @@ const GITHUB_PR_ISSUES_QUERY: &str = r"{
   }
 }";
 
-const ACTIVITY_QUERY: &str = "{ viewer { login contributionsCollection { contributionCalendar {
-    totalContributions weeks { contributionDays { date contributionCount contributionLevel } }
-} } } }";
-
-const STARS_FIRST_QUERY: &str = r"{
+const ACTIVITY_QUERY: &str = r"query($from: DateTime!, $to: DateTime!) {
   viewer {
     login
-    repositories(
-      ownerAffiliations: OWNER
-      first: 30
-      orderBy: { field: STARGAZERS, direction: DESC }
-    ) {
-      nodes {
-        nameWithOwner
-        url
-        stargazerCount
-        stargazers(last: 50) {
-          edges { starredAt }
-        }
+    contributionsCollection(from: $from, to: $to) {
+      contributionCalendar {
+        totalContributions
+        weeks { contributionDays { date contributionCount contributionLevel } }
       }
-      pageInfo { hasNextPage endCursor }
     }
   }
 }";
 
-const STARS_NEXT_QUERY: &str = r"query($after: String) {
-  viewer {
-    repositories(
-      ownerAffiliations: OWNER
-      first: 100
-      after: $after
-      orderBy: { field: STARGAZERS, direction: DESC }
-    ) {
-      nodes { stargazerCount }
-      pageInfo { hasNextPage endCursor }
+/// Contribution window fetched per refresh: the 112-day heatmap plus a
+/// streak buffer. `totalContributions` still covers the requested range
+/// only, so the year total comes from `ACTIVITY_TOTAL_QUERY` instead of
+/// asking GitHub to build a full year of calendar data every refresh
+/// (that full-year collection is what took ~20 s per poll).
+const ACTIVITY_WINDOW_DAYS: i64 = HEATMAP_FLYOUT_DAYS as i64 + 62;
+
+/// Owned (owner, repo) pair for the repo-scoped queries, from the
+/// normalized `owner/repo` setting. `None` when unconfigured/invalid.
+fn repository_parts(repository: &str) -> Option<(String, String)> {
+    let normalized = opentaskbar_core::settings::normalized_github_repository(repository)?;
+    let (owner, repo) = normalized.split_once('/')?;
+    Some((owner.to_owned(), repo.to_owned()))
+}
+
+const STARS_REPO_QUERY: &str = r"query($owner: String!, $name: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    url
+    stargazerCount
+    stargazers(last: 100) {
+      edges { starredAt }
     }
   }
 }";
@@ -389,6 +397,12 @@ fn parse_day(date: &str) -> Option<i64> {
         month as i64,
         day as i64,
     ))
+}
+
+/// `YYYY-MM-DDT00:00:00Z` for the contributions window edges.
+fn rfc3339_day(day_number: i64) -> String {
+    let (year, month, day) = opentaskbar_core::civil_from_days(day_number);
+    format!("{year:04}-{month:02}-{day:02}T00:00:00Z")
 }
 
 fn parse_utc_timestamp(timestamp: &str) -> Option<i64> {
@@ -717,8 +731,12 @@ fn parse_github_items(conn: &Value) -> Result<(u64, Vec<GitHubItem>)> {
 fn github_pr_issues(data: &Value) -> Result<DeveloperData> {
     let viewer = &data["viewer"];
     let login: String = parse(&viewer["login"])?;
-    let (open_prs, prs) = parse_github_items(&viewer["pullRequests"])?;
-    let (open_issues, issues) = parse_github_items(&viewer["issues"])?;
+    let repository = &data["repository"];
+    if repository.is_null() {
+        return Err(Error::NotFound);
+    }
+    let (open_prs, prs) = parse_github_items(&repository["pullRequests"])?;
+    let (open_issues, issues) = parse_github_items(&repository["issues"])?;
     Ok(DeveloperData::GitHubNotifications {
         login,
         open_prs,
@@ -828,12 +846,6 @@ struct StarredRepoNode {
     stargazers: Option<StargazerEdges>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CountOnlyRepo {
-    stargazer_count: u64,
-}
-
 fn cumulative_growth_series(
     timestamps: &[i64],
     now: i64,
@@ -872,45 +884,37 @@ struct StarsAccumulator {
 }
 
 impl StarsAccumulator {
-    fn add_first_page(&mut self, data: &Value, now: i64) -> Result<Option<String>> {
+    /// Folds the single selected repository into the accumulator: its total
+    /// star count plus the recent starred-at edges for the growth series.
+    fn add_repo(&mut self, data: &Value, now: i64) -> Result<()> {
         let viewer = &data["viewer"];
         self.login = parse(&viewer["login"])?;
-        let page: Connection<Option<StarredRepoNode>> = parse(&viewer["repositories"])?;
+        let node: Option<StarredRepoNode> = parse(&data["repository"])?;
+        let Some(node) = node else {
+            return Err(Error::NotFound);
+        };
         let month_cutoff = now - 30 * SECONDS_PER_DAY;
-        for node in page.nodes.into_iter().flatten() {
-            self.stars += node.stargazer_count;
-            let mut recent_growth = 0u64;
-            if let Some(stargazers) = node.stargazers {
-                for edge in stargazers.edges {
-                    if let Some(ts) = parse_utc_timestamp(&edge.starred_at)
-                        && ts <= now
-                    {
-                        self.timestamps.push(ts);
-                        if ts > month_cutoff {
-                            recent_growth += 1;
-                        }
+        self.stars = node.stargazer_count;
+        let mut recent_growth = 0u64;
+        if let Some(stargazers) = node.stargazers {
+            for edge in stargazers.edges {
+                if let Some(ts) = parse_utc_timestamp(&edge.starred_at)
+                    && ts <= now
+                {
+                    self.timestamps.push(ts);
+                    if ts > month_cutoff {
+                        recent_growth += 1;
                     }
                 }
             }
-            self.repos.push(StarredRepo {
-                name: node.name_with_owner,
-                url: node.url,
-                stars: node.stargazer_count,
-                recent_growth,
-            });
         }
-        page.page_info.next()
-    }
-
-    fn add_count_page(&mut self, data: &Value) -> Result<Option<String>> {
-        let page: Connection<Option<CountOnlyRepo>> = parse(&data["viewer"]["repositories"])?;
-        self.stars += page
-            .nodes
-            .into_iter()
-            .flatten()
-            .map(|repo| repo.stargazer_count)
-            .sum::<u64>();
-        page.page_info.next()
+        self.repos = vec![StarredRepo {
+            name: node.name_with_owner,
+            url: node.url,
+            stars: node.stargazer_count,
+            recent_growth,
+        }];
+        Ok(())
     }
 
     fn finish(mut self, now: i64) -> DeveloperData {
@@ -945,22 +949,16 @@ impl StarsAccumulator {
     }
 }
 
-fn fetch_github_stars(client: &Client<'_>, now: i64) -> Result<DeveloperData> {
+fn fetch_github_stars(client: &Client<'_>, repository: &str, now: i64) -> Result<DeveloperData> {
+    let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
+    let data = client.graphql(
+        GITHUB,
+        STARS_REPO_QUERY,
+        json!({ "owner": owner, "name": name }),
+    )?;
     let mut acc = StarsAccumulator::default();
-    let first = client.graphql(GITHUB, STARS_FIRST_QUERY, json!({}))?;
-    let mut after = acc.add_first_page(&first, now)?;
-    for _ in 1..MAX_PAGES {
-        let Some(cursor) = after else {
-            return Ok(acc.finish(now));
-        };
-        let data = client.graphql(GITHUB, STARS_NEXT_QUERY, json!({ "after": cursor }))?;
-        after = acc.add_count_page(&data)?;
-    }
-    if after.is_none() {
-        Ok(acc.finish(now))
-    } else {
-        Err(Error::Unavailable)
-    }
+    acc.add_repo(&data, now)?;
+    Ok(acc.finish(now))
 }
 
 fn parse_submission_calendar(value: &Value) -> BTreeMap<i64, u64> {
@@ -1091,45 +1089,33 @@ pub fn github_cli_token_cached() -> Option<String> {
         .and_then(|probe| probe.token.clone())
 }
 
-/// Fresh GitHub CLI token, or `None` when no CLI login is available. Store builds never
-/// spawn the CLI.
+/// Fresh GitHub CLI token, or `None` when no CLI login is available.
+/// Identical in every channel (feature parity): the probe resolves `gh` to
+/// an absolute PATH executable, is timeout-bounded, and its result is cached
+/// for [`GH_CLI_TTL`] so the CLI is spawned at most once per TTL window.
 fn github_cli_token() -> Option<String> {
     if let Some(cached) = github_cli_token_cached() {
         return Some(cached);
     }
-    #[cfg(feature = "store")]
-    {
-        None
+    let token = super::ai::gh_cli_token();
+    if let Ok(mut probe) = gh_cli_probe().lock() {
+        *probe = Some(GhCliProbe {
+            at: Instant::now(),
+            token: token.clone(),
+        });
     }
-    #[cfg(not(feature = "store"))]
-    {
-        let token = super::ai::gh_cli_token();
-        if let Ok(mut probe) = gh_cli_probe().lock() {
-            *probe = Some(GhCliProbe {
-                at: Instant::now(),
-                token: token.clone(),
-            });
-        }
-        token
-    }
+    token
 }
 
 /// True when a recent `gh auth token` probe inside [`GH_CLI_TTL`] already confirmed no CLI
 /// login is available, so the UI thread can skip spawning a background refresh until TTL expiry.
 #[must_use]
 pub fn github_cli_probe_is_fresh_miss() -> bool {
-    #[cfg(feature = "store")]
-    {
-        true
-    }
-    #[cfg(not(feature = "store"))]
-    {
-        gh_cli_probe().lock().is_ok_and(|probe| {
-            probe
-                .as_ref()
-                .is_some_and(|p| p.at.elapsed() < GH_CLI_TTL && p.token.is_none())
-        })
-    }
+    gh_cli_probe().lock().is_ok_and(|probe| {
+        probe
+            .as_ref()
+            .is_some_and(|p| p.at.elapsed() < GH_CLI_TTL && p.token.is_none())
+    })
 }
 
 /// True when the GitHub widgets authenticate through the GitHub CLI instead of a saved PAT.
@@ -1177,6 +1163,7 @@ pub fn developer_configured(widget: DeveloperWidget) -> bool {
 pub fn fetch_developer_group(
     widgets: &[DeveloperWidget],
     account: &str,
+    repository: &str,
     active: &dyn Fn() -> bool,
 ) -> Vec<(DeveloperWidget, Result<DeveloperData>)> {
     use DeveloperWidget as Widget;
@@ -1218,13 +1205,49 @@ pub fn fetch_developer_group(
                 Widget::Resend => fetch_resend(&client, now),
                 Widget::Linear => fetch_linear(&client),
                 Widget::Supabase => fetch_supabase(&client, account),
-                Widget::GitHubNotifications => client
-                    .graphql(GITHUB, GITHUB_PR_ISSUES_QUERY, json!({}))
-                    .and_then(|data| github_pr_issues(&data)),
-                Widget::GitHubActivity => client
-                    .graphql(GITHUB, ACTIVITY_QUERY, json!({}))
-                    .and_then(|data| activity(&data, current_day)),
-                Widget::GitHubOverview => fetch_github_stars(&client, now),
+                Widget::GitHubNotifications => match repository_parts(repository) {
+                    Some((owner, name)) => client
+                        .graphql(
+                            GITHUB,
+                            GITHUB_PR_ISSUES_QUERY,
+                            json!({ "owner": owner, "name": name }),
+                        )
+                        .and_then(|data| github_pr_issues(&data)),
+                    None => Err(Error::Unconfigured),
+                },
+                Widget::GitHubActivity => match client.graphql(
+                    GITHUB,
+                    ACTIVITY_QUERY,
+                    json!({
+                        "from": rfc3339_day(current_day - (ACTIVITY_WINDOW_DAYS - 1)),
+                        "to": rfc3339_day(current_day + 1),
+                    }),
+                ) {
+                    Err(error) => Err(error),
+                    Ok(window) => {
+                        match client.graphql(
+                        GITHUB,
+                        ACTIVITY_TOTAL_QUERY,
+                        json!({
+                            "from": rfc3339_day(current_day - 364),
+                            "to": rfc3339_day(current_day + 1),
+                        }),
+                    ) {
+                        Ok(total_data) => activity(&window, current_day).map(|mut data| {
+                            if let DeveloperData::GitHubActivity { year, .. } = &mut data
+                                && let Some(total) = total_data
+                                    .pointer("/viewer/contributionsCollection/contributionCalendar/totalContributions")
+                                    .and_then(Value::as_u64)
+                            {
+                                *year = total;
+                            }
+                            data
+                        }),
+                            Err(_) => activity(&window, current_day),
+                    }
+                    }
+                },
+                Widget::GitHubOverview => fetch_github_stars(&client, repository, now),
                 Widget::LeetCode => client
                     .graphql(
                         "leetcode.com",

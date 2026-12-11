@@ -186,6 +186,12 @@ impl DockState {
                 // external focus changes instead of waiting for `TIMER_POLL`.
                 self.note_external_foreground();
                 let mut changed = self.sync_slots(true);
+                if target_hwnd != 0
+                    && target_hwnd != self.hwnd
+                    && self.clear_keyboard_navigation(false)
+                {
+                    changed = true;
+                }
                 // A queued activation can be stale by the time it is handled.
                 // SAFETY: GetForegroundWindow only reads the live foreground HWND.
                 if target_hwnd != unsafe { GetForegroundWindow() } as usize {
@@ -443,8 +449,11 @@ impl DockState {
         } else {
             (&mut next.user_unpinned_apps, &mut next.user_pinned_apps)
         };
-        remove.retain(|entry| !entry.eq_ignore_ascii_case(path));
-        if !add.iter().any(|entry| entry.eq_ignore_ascii_case(path)) {
+        // Identity, not string, matching: the opposite list may hold the same
+        // app in another form (`.lnk` vs resolved exe vs AppsFolder target),
+        // and a stale entry there must not silently undo this toggle.
+        remove.retain(|entry| !pin_specs_match(entry, path));
+        if !add.iter().any(|entry| pin_specs_match(entry, path)) {
             add.push(path.to_owned());
         }
         self.save_pin_change(&next);
@@ -640,8 +649,13 @@ impl DockState {
                     .settings
                     .user_pinned_apps
                     .iter()
-                    .any(|p| p.eq_ignore_ascii_case(&path))
+                    .any(|p| pin_specs_match(p, &path))
             {
+                // Same identity rule as the context-menu toggle: a dropped
+                // exe must cancel a stale `.lnk` unpinned entry for the app.
+                self.settings
+                    .user_unpinned_apps
+                    .retain(|p| !pin_specs_match(p, &path));
                 self.settings.user_pinned_apps.push(path);
                 added = true;
             }

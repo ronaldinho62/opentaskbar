@@ -50,11 +50,104 @@ pub fn init(path: PathBuf) {
     if let Some(legacy) = migration_source(&path) {
         let _ = fs::rename(legacy, &path);
     }
-    if LOG_PATH.set(path).is_err() {
-        // `eprintln!` rather than `warn!`: the logger is already initialized and writing a
-        // warning through it would obscure the fact that this call was ignored.
-        eprintln!("log: init called more than once; keeping the first log path");
+    match LOG_PATH.set(path.clone()) {
+        Ok(()) => write_session_start(),
+        Err(_) => {
+            // Re-init with the same path is a no-op: every binary entry path
+            // now inits up front, and later call sites keep their own init
+            // calls without spamming stderr. A *different* path after the
+            // first set is a programming error worth surfacing.
+            if LOG_PATH.get() != Some(&path) {
+                eprintln!("log: init called more than once; keeping the first log path");
+            }
+        }
     }
+}
+
+/// One `SessionStart` record per process. The shared log file is written by
+/// the dock, Settings, worker helpers and watchdog-adjacent paths, so every
+/// line that follows is attributable to the process (and, via `parent_pid`
+/// and `args`, to whatever spawned it) instead of being an anonymous mix.
+fn write_session_start() {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "?".to_owned());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    event(
+        "SessionStart",
+        &[
+            ("parent_pid", parent_pid().to_string()),
+            ("exe", exe),
+            ("version", env!("CARGO_PKG_VERSION").to_owned()),
+            ("args", sanitized_args(&args)),
+        ],
+    );
+}
+
+/// Parent process id on Windows (0 when unavailable or off-Windows). A
+/// test-harness or launcher spawn is distinguishable from a logon launch by
+/// its parent, which is exactly the ambiguity that made one incident's
+/// broadcast sender unidentifiable from the shared log.
+#[cfg(windows)]
+fn parent_pid() -> u32 {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let own = std::process::id();
+    // SAFETY: snapshot handle is closed on every path; the entry struct is
+    // fully initialized with dwSize set before each fill call.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut parent = 0;
+        if Process32FirstW(snapshot, std::ptr::from_mut(&mut entry)) != 0 {
+            loop {
+                if entry.th32ProcessID == own {
+                    parent = entry.th32ParentProcessID;
+                    break;
+                }
+                if Process32NextW(snapshot, std::ptr::from_mut(&mut entry)) == 0 {
+                    break;
+                }
+            }
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snapshot);
+        parent
+    }
+}
+
+#[cfg(not(windows))]
+fn parent_pid() -> u32 {
+    0
+}
+
+/// Bounded, delimiter-safe rendering of a process's arguments for the
+/// SessionStart record: at most the first 8 arguments, each truncated to 48
+/// characters, joined with `|` so embedded spaces stay inside one field.
+fn sanitized_args(args: &[String]) -> String {
+    args.iter()
+        .take(8)
+        .map(|arg| arg.chars().take(48).collect::<String>().replace('|', "/"))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// `[seconds.millis]` prefix payload. Millisecond resolution matters: the
+/// shell-event bursts that precede failures (clear → remove → register →
+/// degrade) all land inside a single wall-clock second.
+fn format_timestamp(elapsed: std::time::Duration) -> String {
+    format!("{}.{:03}", elapsed.as_secs(), elapsed.subsec_millis())
 }
 
 /// Rotation destination. The shared `log.txt` always rotates to `log.old.txt`;
@@ -84,9 +177,11 @@ fn write_line(level: &str, message: &str) {
         let backup = rotated_log_path(path);
         let _ = fs::rename(path, backup);
     }
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let ts = format_timestamp(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    );
     let line = format!("[{ts}] [{level}] {message}\n");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
@@ -120,14 +215,33 @@ pub fn next_sequence() -> u64 {
     SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Field list for [`event`]: every structured event carries a per-process
+/// monotonic `seq` and the writing process's `proc` id unless the caller
+/// already supplied them (AppBarMessage passes its own `seq` and uses `pid`
+/// for Explorer's pid, so `proc` stays unambiguous beside it). Without this,
+/// events from the several processes sharing one log file interleave with
+/// no ordering or attribution.
+fn event_fields(fields: &[(&str, String)], seq: u64, proc_pid: u64) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(fields.len() + 2);
+    if !fields.iter().any(|(key, _)| *key == "seq") {
+        out.push(("seq".to_owned(), seq.to_string()));
+    }
+    if !fields.iter().any(|(key, _)| *key == "proc") {
+        out.push(("proc".to_owned(), proc_pid.to_string()));
+    }
+    out.extend(
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone())),
+    );
+    out
+}
+
 /// Writes a shell event with named fields in `key=value` form.
 /// Use the `shell_event!` macro for the reference-style `EVENT name key=value` sugar.
 pub fn event(name: &str, fields: &[(&str, String)]) {
-    if fields.is_empty() {
-        info(format!("EVENT {name}"));
-        return;
-    }
-    let parts: Vec<String> = fields
+    let owned = event_fields(fields, next_sequence(), u64::from(std::process::id()));
+    let parts: Vec<String> = owned
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();

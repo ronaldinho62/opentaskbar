@@ -1,4 +1,4 @@
-//! "Schedule shutdown" in Quick Settings. Windows' `shutdown.exe` holds the
+//! "Schedule shutdown" from the Start context menu. Windows' `shutdown.exe` holds the
 //! countdown, so the PC still shuts down when OpenTaskbar exits or crashes;
 //! the dock only remembers what it asked for, to show it and to cancel it.
 
@@ -93,6 +93,32 @@ impl ShutdownTimer {
         match self.schedule {
             Schedule::At { deadline, .. } if now >= deadline + EXPIRY_GRACE => Schedule::None,
             schedule => schedule,
+        }
+    }
+
+    /// Unfolds the time field (used by the Start menu entry that replaced the
+    /// always-visible Quick Settings row).
+    pub fn open_section(&mut self) {
+        self.open = true;
+        self.notice = Notice::None;
+    }
+
+    /// Whether the Quick Settings flyout should show the shutdown section:
+    /// only while it was opened from the Start menu or a shutdown is pending.
+    pub fn show_in_quick_settings(&self, now: Instant) -> bool {
+        self.open || self.current(now) != Schedule::None
+    }
+
+    /// `ShutdownAt <time>` label while a shutdown is pending, for the Start
+    /// menu entry; `None` when nothing is scheduled by us.
+    pub fn pending_label(&self, now: Instant, use_24_hour: bool) -> Option<String> {
+        match self.current(now) {
+            Schedule::At { minute, .. } => Some(loc::t_fmt(
+                "ShutdownAt",
+                &[&time_of_day_text(minute, use_24_hour)],
+            )),
+            Schedule::Elsewhere => Some(loc::t("ShutdownElsewhere")),
+            Schedule::None => None,
         }
     }
 

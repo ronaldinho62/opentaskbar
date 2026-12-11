@@ -54,6 +54,8 @@ fn plan_for(arch: &str, base_version: &str) -> MsixPlan {
             "OpenTaskbarWatchdog.exe",
             "AppxManifest.xml",
             "README.md",
+            "LICENSE",
+            "NOTICE",
             "Assets",
         ],
     }
@@ -139,7 +141,15 @@ fn stage_package(
     }
     fs::copy(app_exe, staging.join("OpenTaskBar.exe")).map_err(|e| e.to_string())?;
     fs::copy(watchdog_exe, staging.join("OpenTaskbarWatchdog.exe")).map_err(|e| e.to_string())?;
-    fs::copy(root.join("README.md"), staging.join("README.md")).map_err(|e| e.to_string())?;
+    // Store-flavoured README (no GitHub install instructions in the package)
+    // plus the license texts reviewers and users can inspect in place.
+    fs::copy(
+        root.join("packaging/msix/README.md"),
+        staging.join("README.md"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::copy(root.join("LICENSE"), staging.join("LICENSE")).map_err(|e| e.to_string())?;
+    fs::copy(root.join("NOTICE"), staging.join("NOTICE")).map_err(|e| e.to_string())?;
     copy_tree(&root.join("packaging/msix/Assets"), &staging.join("Assets"))
         .map_err(|e| e.to_string())?;
     let xml = fs::read_to_string(root.join("packaging/msix/AppxManifest.Rust.xml"))

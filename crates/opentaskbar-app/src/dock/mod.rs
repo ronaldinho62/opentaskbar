@@ -79,7 +79,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_CREATE, WM_DESTROY, WM_DROPFILES, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCHITTEST, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WM_SYSKEYUP, WM_TIMER, WM_TOUCH, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
@@ -272,6 +272,9 @@ const WM_APP_RECYCLE_BIN_REFRESH: u32 = WM_APP + 0x25;
 /// `MA_NOACTIVATE`), so this is the only reliable Escape delivery mid-drag.
 /// `0x26` is the next free private slot (`0x20..=0x25` are taken).
 const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
+const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
+/// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
+const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
 /// Folder snapshot cache TTL for stack hover tooltips and instant stack flyout opens.
 const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).

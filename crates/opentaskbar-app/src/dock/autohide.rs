@@ -777,13 +777,25 @@ pub(crate) unsafe fn apply_hwnd_hidden(hwnd: HWND, hide: bool) -> bool {
 impl DockState {
     pub(crate) fn desired_native_visibility(&self) -> NativeDockVisibility {
         let interaction_locked = self.interaction_locked();
-        native_dock_visibility(
+        let base = native_dock_visibility(
             self.target_hidden,
             self.fullscreen_on_own_monitor,
             self.hide_progress,
             interaction_locked,
             self.cached_fullscreen_any_monitor && !interaction_locked,
-        )
+        );
+        // While a screen-capture overlay (Win+Shift+S / Snipping Tool) owns
+        // the foreground, the visible dock must not swallow the selection
+        // drag: stay visible for the capture but pass pointer input through,
+        // mirroring the Dynamic Island's capture passthrough. The probe is
+        // cached per foreground window, so this stays cheap on the tick.
+        if base == NativeDockVisibility::Interactive
+            && !interaction_locked
+            && crate::platform::win32::capture_overlay_present(&self.monitor)
+        {
+            return NativeDockVisibility::Passthrough;
+        }
+        base
     }
 
     pub(crate) fn desired_show_desktop_visible(&self) -> bool {
@@ -844,6 +856,7 @@ impl DockState {
 
         let want_hidden = desired == NativeDockVisibility::Hidden;
         let was_hidden = self.native_window.visibility == NativeDockVisibility::Hidden;
+        let was_passthrough = self.native_window.visibility == NativeDockVisibility::Passthrough;
         if want_hidden && !was_hidden {
             self.clear_transient_input_for_hide(hwnd);
         }
@@ -873,6 +886,17 @@ impl DockState {
             // or the Start menu: re-assert the topmost band right away so the
             // dock lands on top of the Z-order without stealing keyboard focus.
             self.raise_dock_topmost();
+        } else if was_passthrough
+            && self.native_window.visibility == NativeDockVisibility::Interactive
+        {
+            // Capture passthrough ended (or a tuck finished): re-promote into
+            // the topmost band the demotion in raise_dock_topmost left.
+            self.raise_dock_topmost();
+        }
+        if !now_hidden && crate::platform::win32::capture_overlay_present(&self.monitor) {
+            // Yield the top of the topmost band to the capture overlay for
+            // as long as it is up; raise_dock_topmost demotes instead.
+            self.raise_dock_topmost();
         }
     }
 
@@ -894,10 +918,25 @@ impl DockState {
     /// fullscreen-suppressed HWND must stay out of Z-order (PR #243).
     pub(crate) fn raise_dock_topmost(&self) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-            SetWindowPos,
+            GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
         };
         if self.hwnd == 0 || self.target_hidden {
+            return;
+        }
+        // Screen capture (Win+Shift+S): the overlay owns the top of the
+        // topmost band. Demote the dock out of the band instead of fighting
+        // for HWND_TOP — otherwise the dock stays visibly and hit-testably
+        // above the snip surface even with input passthrough applied.
+        if crate::platform::win32::capture_overlay_present(&self.monitor) {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            // SAFETY: live dock HWND on this thread; demotion only when still topmost.
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd as HWND, GWL_EXSTYLE) as u32;
+                if ex & WS_EX_TOPMOST != 0 {
+                    SetWindowPos(self.hwnd as HWND, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+            }
             return;
         }
         if crate::platform::launcher_compat::should_yield_topmost(
@@ -929,6 +968,9 @@ impl DockState {
             return false;
         }
         self.target_hidden = hidden;
+        if hidden {
+            self.clear_keyboard_navigation(false);
+        }
         // Native visibility is reconciled by `evaluate_auto_hide_inner`, which
         // every caller invokes immediately after this setter. Keeping the sync
         // here as well would issue duplicate Win32 calls on the same transition.
@@ -1195,6 +1237,7 @@ mod tests {
         MonitorInfo {
             handle,
             device_name: "DISPLAY".to_owned(),
+            stable_id: None,
             left,
             top,
             right,

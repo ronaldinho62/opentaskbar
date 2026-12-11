@@ -660,7 +660,7 @@ fn place_search_lists_each_place_with_the_areas_it_belongs_to() {
 }
 
 #[test]
-fn place_search_puts_the_selected_citys_district_ahead_of_bigger_villages() {
+fn place_search_keeps_only_the_selected_citys_places_when_any_match() {
     // Open-Meteo's own order for "Kadıköy": villages first, İstanbul's district 26th.
     let body = r#"{"results":[
         {"name":"Kadıköy","latitude":40.62,"longitude":29.22,"feature_code":"PPL","admin1":"Yalova","admin2":"Yalova","population":2741},
@@ -668,18 +668,94 @@ fn place_search_puts_the_selected_citys_district_ahead_of_bigger_villages() {
         {"name":"Kadıköy Burnu","latitude":40.99,"longitude":29.02,"feature_code":"CAPE","admin1":"İstanbul","admin2":"Kadıköy"},
         {"name":"Kadıköy","latitude":40.98,"longitude":29.08,"feature_code":"PPL","admin1":"İstanbul","admin2":"Kadıköy"}
     ]}"#;
+    // İstanbul is picked above the district picker, so the bigger same-named
+    // village in Yalova is dropped instead of merely ranked lower. The
+    // same-named village inside Silivri is dropped too: the district seat
+    // (Kadıköy the district) is the place meant here.
     let labels: Vec<String> = parse_place_suggestions(body, "Istanbul")
+        .iter()
+        .map(PlaceSuggestion::label)
+        .collect();
+    assert_eq!(labels, ["Kadıköy — İstanbul"]);
+    // No place matches the picked city (its name equals no admin area):
+    // keep every place, ranked by seat then population.
+    let labels: Vec<String> = parse_place_suggestions(body, "Nowhere")
+        .iter()
+        .map(PlaceSuggestion::label)
+        .collect();
+    assert_eq!(labels, ["Kadıköy — İstanbul"]);
+    let elsewhere = r#"{"results":[
+        {"name":"Moda","latitude":40.98,"longitude":29.03,"admin1":"İstanbul","admin2":"Kadıköy"},
+        {"name":"Bostancı","latitude":40.95,"longitude":29.10,"admin1":"İstanbul","admin2":"Kadıköy"}
+    ]}"#;
+    let labels: Vec<String> = parse_place_suggestions(elsewhere, "Nowhere")
         .iter()
         .map(PlaceSuggestion::label)
         .collect();
     assert_eq!(
         labels,
-        [
-            "Kadıköy — İstanbul",
-            "Kadıköy — Silivri, İstanbul",
-            "Kadıköy — Yalova"
-        ]
+        ["Moda — Kadıköy, İstanbul", "Bostancı — Kadıköy, İstanbul"]
     );
+}
+
+#[test]
+fn city_district_parsers_read_subareas_and_lookup_payloads() {
+    let xml = r#"<osm><relation id="223474" visible="true">
+        <member type="way" ref="11" role="outer"/>
+        <member type="relation" ref="963209" role="subarea"/>
+        <member type="relation" ref="7786498" role="subarea"/>
+        <member type="relation" ref="963209" role="subarea"/>
+        <member type="node" ref="1882099475" role="label"/>
+    </relation></osm>"#;
+    assert_eq!(parse_subarea_relation_refs(xml), vec![963_209, 7_786_498]);
+    assert_eq!(parse_subarea_relation_refs("not xml"), Vec::<i64>::new());
+
+    let search_body = r#"[
+        {"osm_type":"node","osm_id":1882099475,"name":"İstanbul"},
+        {"osm_type":"relation","osm_id":1,"name":"Ankara"},
+        {"osm_type":"relation","osm_id":223474,"name":"İstanbul"}
+    ]"#;
+    assert_eq!(
+        parse_city_relation_id(search_body, "Istanbul"),
+        Some(223_474)
+    );
+    assert_eq!(parse_city_relation_id(search_body, "İzmir"), Some(1));
+    assert_eq!(parse_city_relation_id("not json", "İstanbul"), None);
+
+    let lookup_body = r#"[
+        {"name":"Kadıköy","lat":"40.9912955","lon":"29.0245631","type":"administrative"},
+        {"name":"Kadıköy","lat":"40.9912955","lon":"29.0245631","type":"administrative"},
+        {"name":"Beşiktaş","lat":41.0428465,"lon":29.0075283},
+        {"name":"Nowhere","lat":"bad","lon":"0","type":"administrative"},
+        {"name":"CityCentre","lat":"41.0","lon":"29.0","type":"city"}
+    ]"#;
+    let labels: Vec<String> = parse_nominatim_districts(lookup_body, "İstanbul")
+        .iter()
+        .map(PlaceSuggestion::label)
+        .collect();
+    assert_eq!(labels, ["Beşiktaş — İstanbul", "Kadıköy — İstanbul"]);
+    assert_eq!(parse_nominatim_districts("not json", "İstanbul"), []);
+}
+
+#[test]
+fn place_labels_drop_the_already_picked_city() {
+    let kadikoy = PlaceSuggestion {
+        name: "Kadıköy".to_owned(),
+        area: "İstanbul".to_owned(),
+        latitude: 40.99,
+        longitude: 29.02,
+    };
+    assert_eq!(kadikoy.label_for_city("İstanbul"), "Kadıköy");
+    assert_eq!(kadikoy.label_for_city("Ankara"), "Kadıköy — İstanbul");
+    assert_eq!(kadikoy.label_for_city(""), "Kadıköy — İstanbul");
+    let moda = PlaceSuggestion {
+        name: "Moda".to_owned(),
+        area: "Kadıköy, İstanbul".to_owned(),
+        latitude: 40.98,
+        longitude: 29.03,
+    };
+    assert_eq!(moda.label_for_city("İstanbul"), "Moda — Kadıköy");
+    assert_eq!(moda.label_for_city(""), "Moda — Kadıköy, İstanbul");
 }
 
 #[test]
@@ -719,6 +795,7 @@ fn a_district_request_is_tracked_under_its_own_key() {
     assert_eq!(g.requested_city, key);
     assert!(!is_current_weather_request(&mut g, "İstanbul, Turkey"));
     assert!(is_current_weather_request(&mut g, &key));
+    drop(g);
 }
 
 #[test]

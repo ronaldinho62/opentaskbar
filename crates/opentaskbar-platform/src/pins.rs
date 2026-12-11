@@ -16,21 +16,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
 };
-use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SLGP_RAWPATH,
-    ShellLink,
+    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
+    IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath,
+    SIGDN_NORMALDISPLAY, SLGP_RAWPATH, ShellLink,
 };
 use windows::core::{GUID, HSTRING, Interface};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, REG_BINARY, REG_SZ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use opentaskbar_core::i18n as loc;
 
@@ -1056,6 +1060,7 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
             && !target_exe.is_empty()
             && !is_frame_host_spec(target_exe)
             && target_exe.eq_ignore_ascii_case(spec)
+            && !(is_chrome_launcher(target_exe) && pin_aumid != "chrome")
         {
             return true;
         }
@@ -1067,6 +1072,169 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
         }
     }
     false
+}
+
+fn is_chrome_launcher(exe: &str) -> bool {
+    Path::new(exe)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("chrome.exe") || name.eq_ignore_ascii_case("chrome_proxy.exe")
+        })
+}
+
+fn chrome_target_matches(exe: &str, target: &str) -> bool {
+    if !is_chrome_launcher(target) || !Path::new(target).is_file() {
+        return false;
+    }
+    Path::new(exe)
+        .parent()
+        .zip(Path::new(target).parent())
+        .is_some_and(|(left, right)| {
+            left.to_string_lossy()
+                .eq_ignore_ascii_case(&right.to_string_lossy())
+                || fs::canonicalize(left)
+                    .ok()
+                    .zip(fs::canonicalize(right).ok())
+                    .is_some_and(|(left, right)| left == right)
+        })
+}
+
+fn find_chrome_shortcut(directory: &Path, exe: &str, id: &str, depth: usize) -> Option<String> {
+    for entry in fs::read_dir(directory).ok()?.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() && depth > 0 {
+            if let Some(found) = find_chrome_shortcut(&path, exe, id, depth - 1) {
+                return Some(found);
+            }
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            && let Some(path) = path.to_str()
+        {
+            let meta = resolve_shortcut(path);
+            if meta.has_arguments
+                && meta
+                    .aumid
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(id))
+                && meta
+                    .target_exe
+                    .as_deref()
+                    .is_some_and(|target| chrome_target_matches(exe, target))
+            {
+                return Some(path.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a split Chrome slot to a shortcut carrying its exact app identity
+/// and relaunch arguments. Never substitutes the generic browser executable.
+pub fn chrome_pin_target(exe: &str, id: &str, hwnd: usize, pid: u32) -> Option<String> {
+    let _com = super::com::ComApartment::sta()?;
+    let taskbar = pins_dir();
+    if let Some(path) = find_chrome_shortcut(&taskbar, exe, id, 0) {
+        return Some(path);
+    }
+    if let Some(quick_launch) = taskbar.parent().and_then(Path::parent)
+        && let Some(path) =
+            find_chrome_shortcut(&quick_launch.join("ImplicitAppShortcuts"), exe, id, 2)
+    {
+        return Some(path);
+    }
+    // Chrome may already have created an identity-bearing desktop or Start-menu shortcut.
+    for (folder, depth) in [
+        (FOLDERID_Desktop, 0),
+        (FOLDERID_PublicDesktop, 0),
+        (FOLDERID_Programs, 4),
+        (FOLDERID_CommonPrograms, 4),
+    ] {
+        // SAFETY: the shell allocates the known-folder string with CoTaskMemAlloc.
+        let directory = unsafe {
+            let Ok(path) = SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None) else {
+                continue;
+            };
+            let directory = path.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(path.0.cast()));
+            directory
+        };
+        if let Some(path) = directory.and_then(|dir| find_chrome_shortcut(&dir, exe, id, depth)) {
+            return Some(path);
+        }
+    }
+    // SAFETY: verify the window's owner and property identity before using its
+    // relaunch command. The COM guard outlives the window property store.
+    let command = unsafe {
+        let mut owner = 0;
+        GetWindowThreadProcessId(hwnd as _, &mut owner);
+        if owner == 0 || owner != pid {
+            return None;
+        }
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(HWND(hwnd as *mut _)).ok()?;
+        let window_id = read_prop_string(&store, &PKEY_APPUSERMODEL_ID)?;
+        if !window_id.eq_ignore_ascii_case(id) {
+            return None;
+        }
+        let key = PROPERTYKEY {
+            fmtid: PKEY_APPUSERMODEL_ID.fmtid,
+            pid: 2,
+        };
+        read_prop_string(&store, &key)?
+    };
+    let (target, arguments) = super::startup_registration::parse_run_command(&command);
+    let target = target?;
+    if arguments.is_empty() || !chrome_target_matches(exe, &target) {
+        return None;
+    }
+    let directory = opentaskbar_core::paths::shared_app_data_dir().join("PinnedShortcuts");
+    create_chrome_shortcut(&directory, id, &target, &arguments)
+}
+
+fn create_chrome_shortcut(
+    directory: &Path,
+    id: &str,
+    target: &str,
+    arguments: &str,
+) -> Option<String> {
+    // Chrome's AUMIDs are filename-safe. Refuse unexpected IDs rather than
+    // deriving a path outside our own shortcut directory.
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return None;
+    }
+    fs::create_dir_all(directory).ok()?;
+    let path = directory.join(format!("Chrome-{id}.lnk"));
+    let path = path.to_str()?;
+    // SAFETY: the caller holds a COM apartment; all COM interfaces and the
+    // owned property value are released before leaving this function.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.SetPath(&HSTRING::from(target)).ok()?;
+        link.SetArguments(&HSTRING::from(arguments)).ok()?;
+        if let Some(parent) = Path::new(target).parent() {
+            link.SetWorkingDirectory(&HSTRING::from(parent.as_os_str()))
+                .ok()?;
+        }
+        let store = link.cast::<IPropertyStore>().ok()?;
+        let value = PROPVARIANT::from(id);
+        store.SetValue(&PKEY_APPUSERMODEL_ID, &value).ok()?;
+        store.Commit().ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Save(&HSTRING::from(path), true)
+            .ok()?;
+    }
+    Some(path.to_owned())
 }
 
 fn pin_from_shortcut(name: String, launch_path: &str) -> PinnedApp {

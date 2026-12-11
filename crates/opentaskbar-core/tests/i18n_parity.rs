@@ -400,6 +400,13 @@ const C3_NEW_KEYS: &[&str] = &[
     "UriProtocolUnregistered",
     "UriProtocolWriteError",
     "UriProtocolStoreManaged",
+    // Localized clock and calendar date patterns.
+    "CalendarMonthDayFormat",
+    "CalendarMonthYearFormat",
+    "CalendarLongDateFormat",
+    "CalendarFullDateFormat",
+    "ClockDayAndShortDateFormat",
+    "ClockDateLayoutDateFirst",
 ];
 
 #[test]
@@ -622,18 +629,19 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
 /// feature labels) are intentionally unchanged here. A mass overwrite with English text raises
 /// the count and fails the gate; adding a real translation only lowers it.
 const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
-    ("de-DE", 175),
-    ("es-ES", 213),
-    ("fr-FR", 234),
-    ("it-IT", 225),
-    ("ja-JP", 199),
-    ("ko-KR", 198),
-    ("nl-NL", 248),
-    ("pl-PL", 211),
-    ("pt-BR", 222),
-    ("ru-RU", 86),
-    ("tr-TR", 71),
-    ("uk-UA", 188),
+    // Five new format-only date patterns intentionally match en-US in these locales.
+    ("de-DE", 175 + 5),
+    ("es-ES", 213 + 5),
+    ("fr-FR", 234 + 5),
+    ("it-IT", 225 + 5),
+    ("ja-JP", 199 + 5),
+    ("ko-KR", 198 + 5),
+    ("nl-NL", 248 + 5),
+    ("pl-PL", 211 + 5),
+    ("pt-BR", 222 + 5),
+    ("ru-RU", 86 + 5),
+    ("tr-TR", 71 + 5),
+    ("uk-UA", 188 + 5),
     ("zh-CN", 193),
     ("zh-TW", 85),
 ];

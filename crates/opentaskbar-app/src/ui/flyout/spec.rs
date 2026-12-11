@@ -113,13 +113,14 @@ pub fn calendar_leading_blanks(first_day_of_week: u32, weekday_of_first: u32) ->
 /// A tick rebuilds a calendar flyout from "now"; keep the month/year/selection
 /// the user navigated to (only click-driven updates may change them).
 pub fn preserve_calendar_navigation(current: &FlyoutSpec, next: &mut FlyoutSpec) {
-    let Some((year, month, selected)) = current.blocks.iter().find_map(|block| match block {
+    let Some((year, month, selected, view)) = current.blocks.iter().find_map(|block| match block {
         FlyoutBlock::CalendarGrid {
             year,
             month,
             selected,
+            view,
             ..
-        } => Some((*year, *month, *selected)),
+        } => Some((*year, *month, *selected, *view)),
         _ => None,
     }) else {
         return;
@@ -129,12 +130,14 @@ pub fn preserve_calendar_navigation(current: &FlyoutSpec, next: &mut FlyoutSpec)
             year: next_year,
             month: next_month,
             selected: next_selected,
+            view: next_view,
             ..
         } = block
         {
             *next_year = year;
             *next_month = month;
             *next_selected = selected;
+            *next_view = view;
             return;
         }
     }
@@ -381,6 +384,7 @@ pub struct LiveUpdateSignal {
     pub(crate) hwnd: AtomicUsize,
     pub(crate) pending: AtomicBool,
     pub(crate) closed: AtomicBool,
+    native_tray_layer: std::sync::Mutex<()>,
 }
 
 impl Default for LiveUpdateHandle {
@@ -397,6 +401,7 @@ impl LiveUpdateHandle {
                 hwnd: AtomicUsize::new(0),
                 pending: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
+                native_tray_layer: std::sync::Mutex::new(()),
             }),
         }
     }
@@ -420,6 +425,52 @@ impl LiveUpdateHandle {
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn forwarding_native_tray(&self) -> bool {
+        self.inner.native_tray_layer.try_lock().is_err()
+    }
+
+    /// Let Explorer's actual tray receive a double-click without destroying
+    /// the originating flyout. Serialize physical forwarding per session,
+    /// then restore the topmost layer without taking focus from the app.
+    pub(crate) fn with_native_tray_layer(&self, forward: impl FnOnce() -> bool) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, SWP_NOMOVE};
+        let _forwarding = self
+            .inner
+            .native_tray_layer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hwnd = self.inner.hwnd.load(Ordering::Acquire);
+        if hwnd == 0 || self.is_closed() {
+            return false;
+        }
+        let set_layer = |after| {
+            // SAFETY: the HWND belongs to the currently attached flyout. No
+            // window state is borrowed across this cross-thread Win32 call.
+            unsafe {
+                SetWindowPos(
+                    hwnd as HWND,
+                    after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                ) != 0
+            }
+        };
+        if !set_layer(HWND_NOTOPMOST) {
+            return false;
+        }
+        let forwarded = forward();
+        if !self.is_closed()
+            && self.inner.hwnd.load(Ordering::Acquire) == hwnd
+            && !set_layer(HWND_TOPMOST)
+        {
+            opentaskbar_core::log::warn("Failed to restore notification flyout layer");
+        }
+        forwarded
     }
 
     pub(crate) fn attach(&self, hwnd: usize) {
@@ -526,17 +577,29 @@ pub unsafe extern "system" fn external_menu_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code == HC_ACTION as i32 && matches!(wparam as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+    if code == HC_ACTION as i32
+        && matches!(
+            wparam as u32,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_XBUTTONDOWN
+        )
+    {
         // SAFETY: for HC_ACTION mouse messages the system supplies a valid
         // MSLLHOOKSTRUCT pointer for the lifetime of this callback.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-        let target = HOOK_TARGET.load(Ordering::Acquire);
-        // SAFETY: a private message posted to the flyout window registered in
-        // HOOK_TARGET; no synchronous Win32 calls against the window under the
-        // cursor happen in the hook.
-        post_menu_candidate(target, info.pt, |hwnd, msg, x, y| unsafe {
-            PostMessageW(hwnd, msg, x, y);
-        });
+        if info.dwExtraInfo != opentaskbar_platform::explorer_tray::NATIVE_TRAY_INPUT_TAG
+            || info.flags & windows_sys::Win32::UI::WindowsAndMessaging::LLMHF_INJECTED == 0
+        {
+            let target = HOOK_TARGET.load(Ordering::Acquire);
+            // SAFETY: a private message posted to the flyout window registered in
+            // HOOK_TARGET; no synchronous Win32 calls against the window under the
+            // cursor happen in the hook.
+            post_menu_candidate(target, info.pt, |hwnd, msg, x, y| unsafe {
+                PostMessageW(hwnd, msg, x, y);
+            });
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }

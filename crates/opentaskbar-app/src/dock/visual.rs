@@ -123,8 +123,13 @@ impl DockState {
                     }
                     let fps = target_fps.load(Ordering::Relaxed);
                     if fps == 0 {
-                        unsafe {
-                            let _ = DwmFlush();
+                        let flush_start = Instant::now();
+                        let hr = unsafe { DwmFlush() };
+                        // If DwmFlush fails (e.g. DWM composition unavailable, RDP/VM,
+                        // secure desktop) or returns immediately without waiting for VBlank,
+                        // sleep one frame interval so this thread never spins at 100% of a core.
+                        if hr != 0 || flush_start.elapsed() < Duration::from_millis(2) {
+                            std::thread::sleep(Duration::from_millis(16));
                         }
                     } else {
                         std::thread::sleep(Duration::from_nanos(
@@ -465,14 +470,12 @@ impl DockState {
 
         for kind in ShellButton::ALL {
             let i = kind.index();
-            let scale_target = if !fisheye_on
-                || (kind == ShellButton::Start
-                    && layout::start_strip_group(&self.settings) != layout::StartStripGroup::Head)
-            {
-                1.0
+            let scale_target = if self.pressed_shell == Some(kind) {
+                0.92
+            } else if self.hovered_shell == Some(kind) {
+                1.07
             } else {
-                let center = self.shell_center_x_with(kind, &rest_sm, true);
-                self.target_scale_with(center, &budget)
+                1.0
             };
             if (self.shell_scales[i] - scale_target).abs() >= 0.004
                 || self.shell_velocities[i].abs() >= 0.02
@@ -531,11 +534,7 @@ impl DockState {
 
         let tray_ht = if self.hovered_tray { 1.08 } else { 1.0 };
         let tray_pt = if self.pressed_tray { 0.86 } else { 1.0 };
-        let bin_ht = recycle_bin_target_scale_with_animations(
-            &self.settings,
-            &self.icon_animations,
-            self.hovered_bin,
-        );
+        let bin_ht = bin_hover_target(self.hovered_bin);
         let bin_pt = if self.pressed_bin {
             press_scale_for(self.icon_animations.press_depth)
         } else {
@@ -666,18 +665,35 @@ impl DockState {
         self.pill_scroll_container.add_child(&self.divider);
 
         while self.slot_visuals.len() < self.slots.len() {
-            if let (Ok(secondary_icon), Ok(icon), Ok(dot), Ok(badge)) = (
+            if let (
+                Ok(secondary_icon),
+                Ok(secondary_glyph),
+                Ok(secondary_backdrop),
+                Ok(icon),
+                Ok(icon_glyph),
+                Ok(icon_backdrop),
+                Ok(dot),
+                Ok(badge),
+            ) = (
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
             ) {
                 secondary_icon.hide();
+                secondary_icon.add_child(&secondary_backdrop);
+                secondary_icon.add_child(&secondary_glyph);
                 let dot_clip = self.dcomp.create_rect_clip().ok();
                 if let Some(ref clip) = dot_clip {
                     dot.set_clip(clip);
                 }
                 icon.hide();
+                icon.add_child(&icon_backdrop);
+                icon.add_child(&icon_glyph);
                 dot.hide();
                 badge.hide();
                 self.slot_visuals.push(SlotVisuals {
@@ -685,7 +701,11 @@ impl DockState {
                     active_tile: None,
                     attention_tile: None,
                     secondary_icon: Some(secondary_icon),
+                    secondary_glyph: Some(secondary_glyph),
+                    secondary_backdrop: Some(secondary_backdrop),
                     icon,
+                    icon_glyph,
+                    icon_backdrop,
                     dot,
                     dot_clip,
                     badge: Some(badge),
@@ -766,14 +786,23 @@ impl DockState {
             self.hovered_tray_pin = None;
         }
         while self.tray_pin_visuals.len() < count {
-            let (Ok(bg), Ok(icon)) = (self.dcomp.create_node(), self.dcomp.create_node()) else {
+            let (Ok(bg), Ok(icon), Ok(glyph), Ok(backdrop)) = (
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+            ) else {
                 break;
             };
             bg.hide();
             icon.hide();
+            icon.add_child(&backdrop);
+            icon.add_child(&glyph);
             self.tray_pin_visuals.push(TrayPinVisual {
                 bg,
                 icon,
+                glyph,
+                backdrop,
                 source: String::new(),
                 has_icon: false,
                 bound_surface_gen: 0,
@@ -837,11 +866,18 @@ impl DockState {
                 self.stack_visuals.push(previous.remove(pos));
                 continue;
             }
-            let (Ok(bg), Ok(icon)) = (self.dcomp.create_node(), self.dcomp.create_node()) else {
+            let (Ok(bg), Ok(icon), Ok(glyph), Ok(backdrop)) = (
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+                self.dcomp.create_node(),
+            ) else {
                 break;
             };
             bg.hide();
             icon.hide();
+            icon.add_child(&backdrop);
+            icon.add_child(&glyph);
             self.stack_visuals.push(StackVisual {
                 slide_x: 0.0,
                 slide_vel_x: 0.0,
@@ -849,6 +885,8 @@ impl DockState {
                 path,
                 bg,
                 icon,
+                glyph,
+                backdrop,
                 bound_source: String::new(),
                 bound_has_icon: false,
                 bound_surface_gen: 0,
@@ -1202,12 +1240,24 @@ impl DockState {
         } else {
             0.0
         };
-        (self.widget_runtime.widget_width_dips_for_density(
+        let width = self.widget_runtime.widget_width_dips_for_density(
             id,
             &self.settings,
             self.effective.widget_density(id),
-        ) + time_left)
-            * self.widget_fit_scale()
+        ) + time_left;
+        let width = if id == "clock" {
+            width.max(self.clock_min_width_dips().unwrap_or(0.0))
+        } else {
+            width
+        };
+        width * self.widget_fit_scale()
+    }
+
+    fn clock_min_width_dips(&self) -> Option<f32> {
+        let spec = self
+            .widget_runtime
+            .chip_spec("clock", &self.settings, self.is_dark);
+        self.dcomp.dock_clock_min_width(&spec)
     }
 
     /// Visible pill thickness for this monitor.
@@ -1266,10 +1316,17 @@ impl DockState {
                 .map_or(mon_w - 16.0, |w| w.min(mon_w - 16.0))
                 .max(200.0);
             let shrinkable = widget_shrink_candidates(&self.settings, &full);
+            let clock_min_width = if shrinkable.iter().any(|(id, _)| *id == "clock") {
+                self.clock_min_width_dips().unwrap_or(0.0)
+            } else {
+                0.0
+            };
             widget_shrink_factors(
                 &shrinkable,
                 natural - available,
                 self.settings.shrink_priority_bias(),
+                fit,
+                clock_min_width,
             )
         };
         if next == self.widget_shrink {
@@ -2250,6 +2307,9 @@ impl DockState {
             sv.bound_has_icon = false;
             sv.bound_surface_gen = 0;
         }
+        // Glyph halos follow the (possibly just-changed) pill tone; entries
+        // whose halo flips get a fresh generation so visuals rebind above.
+        self.refresh_icon_backdrops();
         self.rebuild_visual_tree();
     }
 

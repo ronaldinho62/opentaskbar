@@ -64,6 +64,132 @@ fn visibility_gate_rejects_blank_and_malformed_buffers() {
 }
 
 #[test]
+fn glyph_tone_detects_only_single_colour_extreme_glyphs() {
+    // 4x4 straight BGRA with only the center 2x2 painted (coverage 0.25).
+    let glyph = |bgra: [u8; 4]| {
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        for y in 1..3u32 {
+            for x in 1..3u32 {
+                let i = ((y * 4 + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&bgra);
+            }
+        }
+        pixels
+    };
+    // Pure white logo on transparency.
+    assert_eq!(
+        icon_glyph_tone(&glyph([255, 255, 255, 255]), 4, 4),
+        GlyphTone::Light
+    );
+    // Semi-transparent white still counts by its straight-RGB luminance.
+    assert_eq!(
+        icon_glyph_tone(&glyph([255, 255, 255, 128]), 4, 4),
+        GlyphTone::Light
+    );
+    // Pure black glyph on transparency.
+    assert_eq!(
+        icon_glyph_tone(&glyph([0, 0, 0, 255]), 4, 4),
+        GlyphTone::Dark
+    );
+    // Mid-gray glyph is neither extreme cluster.
+    assert_eq!(
+        icon_glyph_tone(&glyph([160, 160, 160, 255]), 4, 4),
+        GlyphTone::None
+    );
+    // Opaque art carries its own background and is never reframed.
+    let opaque_white = vec![255u8; 4 * 4 * 4];
+    assert_eq!(icon_glyph_tone(&opaque_white, 4, 4), GlyphTone::None);
+    // Malformed or blank buffers get no tone.
+    assert_eq!(icon_glyph_tone(&[255, 0, 0, 255], 4, 4), GlyphTone::None);
+    assert_eq!(icon_glyph_tone(&[0u8; 64], 4, 4), GlyphTone::None);
+    assert_eq!(icon_glyph_tone(&[], 0, 0), GlyphTone::None);
+}
+
+#[test]
+fn glyph_tone_rejects_multicolour_pictorial_icons() {
+    // Builds an 8x8 icon painting `paint(x, y)` inside the given rect only.
+    let pictorial = |paint: fn(u32, u32) -> [u8; 4]| {
+        let mut pixels = vec![0u8; 8 * 8 * 4];
+        for y in 2..7u32 {
+            for x in 1..7u32 {
+                let i = ((y * 8 + x) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&paint(x, y));
+            }
+        }
+        pixels
+    };
+    // Folder imitation: bright mean luminance, but weight is spread across
+    // yellow, sky, white highlight and a brown edge (BGRA).
+    let folder = pictorial(|x, y| {
+        if y == 6 {
+            [30, 60, 140, 255] // brown-ish edge (BGR)
+        } else if x >= 5 && y == 2 {
+            [255, 255, 255, 255] // white highlight
+        } else if x < 4 {
+            [0, 200, 255, 255] // yellow body
+        } else {
+            [230, 170, 60, 255] // sky-blue front
+        }
+    });
+    assert_eq!(icon_glyph_tone(&folder, 8, 8), GlyphTone::None);
+    // Recycle-bin imitation: semi-transparent blue/grey body, small bright
+    // highlight — bright on average, but no extreme cluster dominates.
+    let bin = pictorial(|x, y| {
+        let shade = 120 + ((x * 7 + y * 13) % 5) as u8 * 18;
+        if x == 6 && y == 2 {
+            [235, 240, 245, 200]
+        } else {
+            [shade, shade, shade.wrapping_add(40), 190]
+        }
+    });
+    assert_eq!(icon_glyph_tone(&bin, 8, 8), GlyphTone::None);
+    // Page/image imitation: a mostly-white sheet (70% of the weight) plus a
+    // coloured picture block. White-heavy, but below the glyph share bar.
+    let page = pictorial(|x, y| {
+        if x >= 3 && y >= 4 {
+            [0, 0, 255, 255] // red picture block (BGRA)
+        } else {
+            [255, 255, 255, 255]
+        }
+    });
+    assert_eq!(icon_glyph_tone(&page, 8, 8), GlyphTone::None);
+    // Two-tone logo: half white, half black — neither cluster reaches 80%.
+    let two_tone = pictorial(|x, _y| {
+        if x < 4 {
+            [255, 255, 255, 255]
+        } else {
+            [0, 0, 0, 255]
+        }
+    });
+    assert_eq!(icon_glyph_tone(&two_tone, 8, 8), GlyphTone::None);
+}
+
+#[test]
+fn dilated_alpha_silhouette_grows_the_alpha_shape() {
+    // 5x5 with a single opaque centre pixel.
+    let mut pixels = vec![0u8; 5 * 5 * 4];
+    pixels[(2 * 5 + 2) * 4 + 3] = 255;
+    let grown = dilated_alpha_silhouette(&pixels, 5, 5, 1);
+    assert_eq!(grown.len(), 25);
+    for y in 0..5u32 {
+        for x in 0..5u32 {
+            let expected = if (1..4).contains(&x) && (1..4).contains(&y) {
+                255
+            } else {
+                0
+            };
+            assert_eq!(grown[(y * 5 + x) as usize], expected, "at ({x},{y})");
+        }
+    }
+    // Radius zero is the identity; malformed buffers yield nothing.
+    let flat = dilated_alpha_silhouette(&pixels, 5, 5, 0);
+    assert_eq!(flat[(2 * 5 + 2) as usize], 255);
+    assert_eq!(flat[0], 0);
+    assert_eq!(dilated_alpha_silhouette(&pixels, 5, 4, 1), [] as [u8; 0]);
+    assert_eq!(dilated_alpha_silhouette(&[], 0, 0, 1), [] as [u8; 0]);
+}
+
+#[test]
 fn hbitmap_to_bgra_handles_top_down_and_bottom_up_dibsections() {
     for (bi_height, top_down) in [(-2i32, true), (2i32, false)] {
         // SAFETY: creates a 2x2 32bpp DIBSECTION, fills two rows with distinct colors,
@@ -221,6 +347,139 @@ fn normalize_to_square_preserves_aspect_ratio_and_centers() {
 }
 
 #[test]
+fn normalize_pads_opaque_square_art_for_optical_consistency() {
+    // A fully opaque square (plated tile / full-bleed art) would render at
+    // far greater visual weight than the transparent glyphs beside it.
+    // Normalization must inset it with transparent padding instead.
+    let mut pixels = Vec::with_capacity(32 * 32 * 4);
+    for _ in 0..(32 * 32) {
+        pixels.extend_from_slice(&[180, 200, 220, 255]);
+    }
+    let icon = RawIcon {
+        width: 32,
+        height: 32,
+        pixels: Arc::from(pixels),
+    };
+    let norm = normalize_to_square(icon, 32).expect("normalized square");
+    assert_eq!((norm.width, norm.height), (32, 32));
+    assert_eq!(norm.pixels[3], 0, "top-left corner must become padding");
+    let corner = (31 * 32 + 31) * 4;
+    assert_eq!(
+        norm.pixels[corner + 3],
+        0,
+        "bottom-right corner must be padding"
+    );
+    let center = (16 * 32 + 16) * 4;
+    assert_eq!(
+        norm.pixels[center + 3],
+        255,
+        "artwork stays centered and opaque"
+    );
+    let visible = norm
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] != 0)
+        .count();
+    assert!(
+        (visible as f64) < 0.90 * (32 * 32) as f64,
+        "padded opaque art must no longer fill the whole canvas (visible={visible})"
+    );
+
+    // Non-opaque artwork is untouched: a glyph reaching the canvas edge
+    // midpoints keeps its full optical size. (A solid *square* glyph would
+    // measure as opaque tile art and be padded — a disc shape does not.)
+    let mut glyph_pixels = vec![0u8; 32 * 32 * 4];
+    for y in 8..24 {
+        for x in 8..24 {
+            let dx = x as i32 - 16;
+            let dy = y as i32 - 16;
+            if dx * dx + dy * dy <= 64 {
+                let idx = (y * 32 + x) * 4;
+                glyph_pixels[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+    let glyph = RawIcon {
+        width: 32,
+        height: 32,
+        pixels: Arc::from(glyph_pixels),
+    };
+    let norm_glyph = normalize_to_square(glyph, 32).expect("normalized glyph");
+    let left_mid = (16 * 32) * 4;
+    assert!(
+        norm_glyph.pixels[left_mid + 3] > 0,
+        "transparent-backed glyph must keep reaching the canvas edge"
+    );
+}
+
+#[test]
+fn plated_detection_catches_rounded_tiles_but_not_pictorial_art() {
+    fn solid(w: u32, h: u32, bgra: [u8; 4]) -> RawIcon {
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            pixels.extend_from_slice(&bgra);
+        }
+        RawIcon {
+            width: w,
+            height: h,
+            pixels: Arc::from(pixels),
+        }
+    }
+    fn set(icon: &mut RawIcon, x: u32, y: u32, bgra: [u8; 4]) {
+        let idx = ((y * icon.width + x) * 4) as usize;
+        Arc::make_mut(&mut icon.pixels)[idx..idx + 4].copy_from_slice(&bgra);
+    }
+
+    // Sharp-cornered tile: solid border, centered dark glyph.
+    let mut sharp = solid(32, 32, [180, 200, 220, 255]);
+    for y in 12..20 {
+        for x in 12..20 {
+            set(&mut sharp, x, y, [0, 0, 0, 255]);
+        }
+    }
+    assert!(is_plated_square_tile(&sharp));
+
+    // Rounded tile: transparent corner cut-outs, same solid border ring.
+    // The old corner-sampling detector missed this shape entirely.
+    let mut rounded = solid(32, 32, [180, 200, 220, 255]);
+    for y in 0..6 {
+        for x in 0..6 {
+            if x + y < 5 {
+                set(&mut rounded, x, y, [0, 0, 0, 0]);
+                set(&mut rounded, 31 - x, y, [0, 0, 0, 0]);
+                set(&mut rounded, x, 31 - y, [0, 0, 0, 0]);
+                set(&mut rounded, 31 - x, 31 - y, [0, 0, 0, 0]);
+            }
+        }
+    }
+    assert!(is_plated_square_tile(&rounded));
+
+    // Folder-like pictorial art: transparent corners, partial coverage.
+    let mut folder = solid(32, 32, [0, 0, 0, 0]);
+    for y in 10..30 {
+        for x in 4..28 {
+            set(&mut folder, x, y, [220, 180, 60, 255]);
+        }
+    }
+    assert!(!is_plated_square_tile(&folder));
+
+    // Circle glyph art: coverage well below the opaque-square floor.
+    let mut circle = solid(32, 32, [0, 0, 0, 0]);
+    for y in 0..32 {
+        for x in 0..32 {
+            let dx = x as i32 - 16;
+            let dy = y as i32 - 16;
+            if dx * dx + dy * dy <= 15 * 15 {
+                set(&mut circle, x, y, [255, 0, 0, 255]);
+            }
+        }
+    }
+    assert!(!is_plated_square_tile(&circle));
+}
+
+#[test]
 fn normalize_to_square_without_upscale_preserves_native_resolution() {
     let mut pixels = Vec::with_capacity(32 * 24 * 4);
     for _ in 0..(32 * 24) {
@@ -333,7 +592,7 @@ fn oticon09_invalidates_legacy_magics_and_rejects_zero_alpha_payloads() {
         ]),
     };
     let encoded = encode_cache_bytes(&valid, 42).expect("encode valid");
-    assert_eq!(&encoded[..8], b"OTICON09");
+    assert_eq!(&encoded[..8], b"OTICON10");
     let decoded = decode_cache_bytes(encoded.clone(), 42, Some(2)).expect("decode valid");
     assert_eq!((decoded.width, decoded.height), (2, 2));
 
@@ -479,9 +738,15 @@ fn concurrent_disk_cache_writes_publish_one_intact_entry() {
 
 #[test]
 fn normalize_square_removes_asymmetric_transparent_padding() {
+    // Content fills its bounding box except one quadrant, so the cropped
+    // coverage (0.75) stays below the opaque-square padding threshold and
+    // the padding-removal behavior itself is what is exercised here.
     let mut pixels = vec![0; 16 * 16 * 4];
     for y in 3..11 {
         for x in 1..9 {
+            if x >= 5 && y >= 7 {
+                continue;
+            }
             let offset = (y * 16 + x) * 4;
             pixels[offset..offset + 4].copy_from_slice(&[0, 255, 0, 255]);
         }
@@ -493,12 +758,8 @@ fn normalize_square_removes_asymmetric_transparent_padding() {
     };
     let normalized = normalize_to_square(icon, 16).expect("visible icon");
     assert_eq!((normalized.width, normalized.height), (16, 16));
-    assert!(
-        normalized
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| p[3] == 255)
-    );
+    // Left-edge midpoint comes from filled content (padding removed)...
+    assert_eq!(normalized.pixels[(8 * 16) * 4 + 3], 255);
+    // ...while the removed quadrant stays transparent at the corner it maps to.
+    assert_eq!(normalized.pixels[(15 * 16 + 15) * 4 + 3], 0);
 }

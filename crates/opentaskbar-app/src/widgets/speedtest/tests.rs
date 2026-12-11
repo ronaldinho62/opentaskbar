@@ -291,20 +291,30 @@ fn automatic_resolves_to_the_closest_server_once_ranked() {
 
 #[test]
 fn ranking_puts_unreachable_servers_last() {
-    // Port 9 on an unroutable documentation address never answers; a local
-    // listener accepts the connect from its backlog.
+    // A proxy or virtual network adapter can make even reserved addresses connect.
+    let near = ranked("Near", "near.example", Some(0));
+    let far = ranked("Far", "far.example", Some(42));
+    let unreachable = ranked("Nowhere", "nowhere.example", None);
+    let servers = vec![
+        unreachable.server.clone(),
+        far.server.clone(),
+        near.server.clone(),
+    ];
+    let expected = [near, far, unreachable];
+    let actual = rank_by_ping_with(servers, |server, _| {
+        expected
+            .iter()
+            .find(|entry| &entry.server == server)
+            .and_then(|entry| entry.ping_ms)
+    });
+    assert_eq!(actual, expected);
+    assert_eq!(rank_by_ping(Vec::new()), []);
+}
+
+#[test]
+fn ranking_probes_loopback_listener() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
     let port = listener.local_addr().expect("local address").port();
-    let unreachable = SpeedTestServer {
-        name: "Nowhere".to_owned(),
-        kind: ServerKind::LibreSpeed,
-        host: "192.0.2.1".to_owned(),
-        port: 9,
-        secure: true,
-        download_path: "/garbage.php".to_owned(),
-        upload_path: "/empty.php".to_owned(),
-        entry: None,
-    };
     let reachable = SpeedTestServer {
         name: "Here".to_owned(),
         kind: ServerKind::LibreSpeed,
@@ -315,13 +325,10 @@ fn ranking_puts_unreachable_servers_last() {
         upload_path: "/empty.php".to_owned(),
         entry: None,
     };
-    let ranked = rank_by_ping(vec![unreachable.clone(), reachable.clone()]);
-    let order: Vec<_> = ranked
-        .iter()
-        .map(|entry| (&entry.server, entry.ping_ms.is_some()))
-        .collect();
-    assert_eq!(order, [(&reachable, true), (&unreachable, false)]);
-    assert_eq!(rank_by_ping(Vec::new()), []);
+    let ranked = rank_by_ping(vec![reachable.clone()]);
+    assert_eq!(ranked.len(), 1);
+    assert_eq!(ranked[0].server, reachable);
+    assert!(ranked[0].ping_ms.is_some());
 }
 
 #[test]

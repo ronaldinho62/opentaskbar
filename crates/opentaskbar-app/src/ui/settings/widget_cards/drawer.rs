@@ -343,6 +343,10 @@ impl SettingsView {
                         t,
                         vec![
                             (loc::t("ClockDateLayoutBeside"), ClockDateLayout::Beside),
+                            (
+                                loc::t("ClockDateLayoutDateFirst"),
+                                ClockDateLayout::DateFirst,
+                            ),
                             (loc::t("ClockDateLayoutBelow"), ClockDateLayout::Below),
                         ],
                         self.settings.clock_date_layout,

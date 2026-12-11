@@ -144,7 +144,7 @@ pub fn button_with_state(
     )
 }
 
-/// Standard-size button that tracks an external focus handle (dialogs and tours).
+/// Standard-size button that tracks an external focus handle for dialogs.
 pub fn button_with_focus(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,

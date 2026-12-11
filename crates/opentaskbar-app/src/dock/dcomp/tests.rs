@@ -26,6 +26,8 @@ fn widget_card_radius_respects_surface_and_custom_geometry() {
     style.surface.background = SurfaceBackground::Solid;
     assert_eq!(style.radius(40.0), island_geo::CHIP_RADIUS_DIPS);
 
+    // The default vertical style reads the live palette shared by theme tests.
+    let _guard = design::theme::theme_test_guard();
     let vertical = ChipCardStyle::resolve_vertical(ChipChrome::Card);
     assert_eq!(vertical.radius(60.0), 9.0);
 }

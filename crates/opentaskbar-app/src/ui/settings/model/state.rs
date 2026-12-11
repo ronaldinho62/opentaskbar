@@ -33,12 +33,31 @@ fn settings_for_save(
     edited: &DockSettings,
     mode: SaveMode,
 ) -> std::io::Result<DockSettings> {
+    settings_for_save_from_latest(settings::try_load_from(path), baseline, edited, mode, &[])
+}
+
+fn settings_for_save_from_latest(
+    latest: std::io::Result<DockSettings>,
+    baseline: &DockSettings,
+    edited: &DockSettings,
+    mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
+) -> std::io::Result<DockSettings> {
     if matches!(mode, SaveMode::Replace) {
         return Ok(edited.clone());
     }
-    match settings::try_load_from(path) {
-        Ok(latest) => settings::merge_edited_settings(baseline, edited, latest)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
+    match latest {
+        Ok(mut latest) => {
+            // A migration may have changed the on-disk keys since Settings loaded.
+            // Compare all three snapshots using the same monitor identities.
+            let mut baseline = baseline.clone();
+            let mut edited = edited.clone();
+            for snapshot in [&mut baseline, &mut edited, &mut latest] {
+                crate::dock::migrate_monitor_bindings(snapshot, monitors);
+            }
+            settings::merge_edited_settings(&baseline, &edited, latest)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(edited.clone()),
         Err(err) => Err(err),
     }
@@ -49,32 +68,26 @@ fn write_settings_change(
     baseline: &DockSettings,
     edited: &DockSettings,
     mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
 ) -> std::io::Result<DockSettings> {
-    let mut next = settings_for_save(path, baseline, edited, mode)?;
-    next.canonicalize_widget_keys();
-    settings::save_to(path, &next)?;
-    Ok(next)
+    settings::update_settings(path, |latest| {
+        let mut next = settings_for_save_from_latest(latest, baseline, edited, mode, monitors)?;
+        crate::dock::migrate_monitor_bindings(&mut next, monitors);
+        next.canonicalize_widget_keys();
+        Ok(Some(next))
+    })?
+    .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))
 }
 
 impl SettingsView {
     pub(crate) fn new(settings: DockSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_recovery(
-            settings,
-            None,
-            None,
-            size(px(WIN_W), px(WIN_H)),
-            size(px(GETTING_STARTED_W), px(GETTING_STARTED_H)),
-            window,
-            cx,
-        )
+        Self::new_with_recovery(settings, None, size(px(WIN_W), px(WIN_H)), window, cx)
     }
 
     pub(crate) fn new_with_recovery(
         settings: DockSettings,
         settings_unreadable: Option<opentaskbar_core::settings::UnreadableSettings>,
-        tutorial_start: Option<GettingStartedSession>,
         settings_window_size: gpui::Size<gpui::Pixels>,
-        getting_started_window_size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -201,14 +214,6 @@ impl SettingsView {
         }
         let stock_market_secret_focus = cx.focus_handle();
         let github_activity_secret_focus = cx.focus_handle();
-        let tutorial_target_focus = cx.focus_handle();
-        let tutorial_practice_focus = cx.focus_handle();
-        let tutorial_skip_focus = cx.focus_handle();
-        let tutorial_back_focus = cx.focus_handle();
-        let tutorial_continue_focus = cx.focus_handle();
-        let tutorial_close_focus = cx.focus_handle();
-        let tutorial_keep_focus = cx.focus_handle();
-        let tutorial_confirm_skip_focus = cx.focus_handle();
         let email_credentials_present = widgets::telemetry::outlook_credentials_present();
         let email_client_id = settings.email_client_id();
         let (email_accounts, email_client_id_changed, email_status) = if email_client_id.is_empty()
@@ -272,28 +277,9 @@ impl SettingsView {
         let mut view = Self {
             widget_tree_open: true,
             widget_category: "All",
-            page: if tutorial_start.is_some_and(|session| session.replay) {
-                SettingsPage::Preferences
-            } else {
-                initial_page
-            },
+            page: initial_page,
             focus,
-            getting_started: tutorial_start,
-            getting_started_preview: tutorial_start
-                .map(|session| preview_for_step(session.step))
-                .unwrap_or_default(),
-            getting_started_skip_confirmation: false,
-            getting_started_drag_active: false,
-            tutorial_target_focus,
-            tutorial_practice_focus,
-            tutorial_skip_focus,
-            tutorial_back_focus,
-            tutorial_continue_focus,
-            tutorial_close_focus,
-            tutorial_keep_focus,
-            tutorial_confirm_skip_focus,
             settings_window_size,
-            getting_started_window_size,
             disabled_hint_focus,
             active_disabled_hint: None,
             search_text: String::new(),
@@ -417,6 +403,9 @@ impl SettingsView {
             place_picker_focus: cx.focus_handle(),
             weather_place_results: Vec::new(),
             weather_place_search_generation: 0,
+            weather_district_cache: None,
+            weather_district_generation: 0,
+            weather_district_fetch_key: None,
             weather_location_detection: WeatherLocationDetection::Idle,
             weather_location_generation: 0,
             weather_reload_generation: 0,
@@ -450,14 +439,11 @@ impl SettingsView {
             } else {
                 "AiCursorNotSignedIn"
             }),
-            display_monitors: win32::enumerate_monitors(),
+            display_monitors: win32::enumerate_display_monitors(),
             display_friendly_names: win32::friendly_monitor_names(),
             selected_display: None,
             island_drag_grab_offset: None,
         };
-        if tutorial_start.is_some() {
-            view.focus.focus(window);
-        }
         // Populate countries and the selected (or displayed default) country's
         // cities in the background; flags are bundled, so the picker needs no
         // network for images.
@@ -473,14 +459,24 @@ impl SettingsView {
         // A dock context menu can switch profiles while this separate process is inactive.
         cx.observe_window_activation(window, Self::reload_on_activation)
             .detach();
-        // Refresh the display snapshot immediately when Windows fires `WM_DISPLAYCHANGE`
-        // (hotplug, resolution/DPI/topology change) using a non-blocking async waker.
-        window_chrome::reset_display_change_signal();
+        // Handle native display and theme broadcasts outside the window procedure.
+        window_chrome::reset_window_change_signal();
         cx.spawn(async move |this, cx| {
-            while window_chrome::next_display_change().await {
+            while let Some(changes) = window_chrome::next_window_change().await {
                 if this
                     .update(cx, |view, cx| {
-                        view.refresh_display_monitors(cx);
+                        if changes.display {
+                            view.refresh_display_monitors(cx);
+                        }
+                        if changes.theme
+                            && view.settings.theme == AppTheme::System
+                            && view.resolve_is_dark()
+                                != (crate::design::theme::ThemeManager::effective_theme()
+                                    == AppTheme::Dark)
+                        {
+                            sync_from_settings(&view.settings);
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -493,7 +489,7 @@ impl SettingsView {
     }
 
     pub(crate) fn refresh_display_monitors(&mut self, cx: &mut Context<Self>) -> bool {
-        let next_monitors = win32::enumerate_monitors();
+        let next_monitors = win32::enumerate_display_monitors();
         let next_names = win32::friendly_monitor_names();
         let changed = apply_display_snapshot(
             &mut self.display_monitors,
@@ -1234,6 +1230,7 @@ impl SettingsView {
             &self.saved_settings,
             &self.settings,
             SaveMode::Merge,
+            &self.display_monitors,
         );
         let saved = match result {
             Ok(saved) => saved,
@@ -1260,6 +1257,7 @@ impl SettingsView {
             &self.saved_settings,
             &replacement,
             SaveMode::Replace,
+            &self.display_monitors,
         ) {
             Ok(saved) => {
                 self.save_pending = false;
@@ -1508,18 +1506,86 @@ mod tests {
     impl TestSettingsPath {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            Self(std::env::temp_dir().join(format!(
-                "opentaskbar-settings-save-{}-{}.json",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed),
-            )))
+            Self(
+                std::env::temp_dir()
+                    .join(format!(
+                        "opentaskbar-settings-save-{}-{}",
+                        std::process::id(),
+                        NEXT.fetch_add(1, Ordering::Relaxed),
+                    ))
+                    .join("settings.json"),
+            )
         }
     }
 
     impl Drop for TestSettingsPath {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
+    }
+
+    #[test]
+    fn monitor_migration_and_settings_save_preserve_each_others_changes() -> std::io::Result<()> {
+        let temp = TestSettingsPath::new();
+        let path = &temp.0;
+        let monitor = win32::MonitorInfo {
+            handle: 1,
+            device_name: r"\\.\DISPLAY1".to_owned(),
+            stable_id: Some("monitor-aabb".to_owned()),
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+            dpi_scale: 1.0,
+            is_primary: true,
+        };
+        let monitors = [monitor];
+        let mut legacy = DockSettings {
+            target_display: Some(monitors[0].device_name.clone()),
+            ..Default::default()
+        };
+        legacy
+            .dynamic_island_widget_orders
+            .insert(monitors[0].device_name.clone(), vec!["Clock".to_owned()]);
+        settings::save_to(path, &legacy)?;
+        let baseline = settings::try_load_from(path)?;
+        let mut edited = baseline.clone();
+        edited.theme = AppTheme::Dark;
+        edited.dynamic_island_widget_orders.clear();
+
+        // The Settings window edits a legacy snapshot while another window
+        // migrates the file. Both operations must preserve the user's changes,
+        // including removal of a setting whose key changed during migration.
+        for concurrent in [false, true] {
+            settings::save_to(path, &legacy)?;
+            if concurrent {
+                let start = std::sync::Barrier::new(2);
+                std::thread::scope(|scope| -> std::io::Result<()> {
+                    scope.spawn(|| {
+                        start.wait();
+                        crate::dock::migrate_saved_monitor_bindings(path, &monitors);
+                    });
+                    start.wait();
+                    write_settings_change(path, &baseline, &edited, SaveMode::Merge, &monitors)?;
+                    Ok(())
+                })?;
+            } else {
+                crate::dock::migrate_saved_monitor_bindings(path, &monitors);
+                write_settings_change(path, &baseline, &edited, SaveMode::Merge, &monitors)?;
+            }
+            let saved = settings::try_load_from(path)?;
+            assert_eq!(saved.theme, AppTheme::Dark);
+            assert_eq!(saved.target_display.as_deref(), Some("monitor-aabb"));
+            assert!(saved.dynamic_island_widget_orders.is_empty());
+        }
+
+        // An unreadable file must remain available for recovery.
+        std::fs::write(path, b"{broken")?;
+        crate::dock::migrate_saved_monitor_bindings(path, &monitors);
+        assert_eq!(std::fs::read(path)?, b"{broken");
+        Ok(())
     }
 
     #[test]
@@ -1548,7 +1614,7 @@ mod tests {
             .insert("Clock".to_owned(), "*".to_owned());
         settings::save_to(path, &dock)?;
 
-        write_settings_change(path, &baseline, &edited, SaveMode::Merge)?;
+        write_settings_change(path, &baseline, &edited, SaveMode::Merge, &[])?;
         let saved = settings::try_load_from(path)?;
         assert_eq!(saved.theme, AppTheme::Dark);
         assert_eq!(saved.user_pinned_apps, dock.user_pinned_apps);
@@ -1581,7 +1647,7 @@ mod tests {
             pin_order: Some(vec!["restored.exe".to_owned()]),
             ..DockSettings::default()
         };
-        write_settings_change(path, &previous, &restored, SaveMode::Replace)?;
+        write_settings_change(path, &previous, &restored, SaveMode::Replace, &[])?;
         let saved = settings::try_load_from(path)?;
         assert_eq!(saved.user_pinned_apps, restored.user_pinned_apps);
         assert_eq!(saved.user_unpinned_apps, restored.user_unpinned_apps);
@@ -1591,7 +1657,13 @@ mod tests {
         );
         assert_eq!(saved.pin_order, restored.pin_order);
 
-        write_settings_change(path, &saved, &DockSettings::default(), SaveMode::Replace)?;
+        write_settings_change(
+            path,
+            &saved,
+            &DockSettings::default(),
+            SaveMode::Replace,
+            &[],
+        )?;
         let reset = settings::try_load_from(path)?;
         assert_eq!(reset.user_pinned_apps, [] as [std::string::String; 0]);
         assert_eq!(reset.user_unpinned_apps, [] as [std::string::String; 0]);

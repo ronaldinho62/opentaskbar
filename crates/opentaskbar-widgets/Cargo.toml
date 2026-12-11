@@ -11,7 +11,8 @@ publish = false
 workspace = true
 
 [features]
-# Store/MSIX builds never spawn external CLI processes (e.g. `gh auth token`).
+# Retained for the workspace `store` feature graph. Channel parity is a
+# product requirement: no widget behaviour is gated on this feature.
 store = []
 
 [dependencies]

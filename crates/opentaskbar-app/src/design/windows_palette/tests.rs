@@ -1,5 +1,14 @@
 use super::*;
 
+#[test]
+fn taskbar_mode_takes_precedence_over_app_mode() {
+    assert!(system_theme_is_dark(Some(0), || Some(1)));
+    assert!(!system_theme_is_dark(Some(1), || Some(0)));
+    assert!(system_theme_is_dark(None, || Some(0)));
+    assert!(!system_theme_is_dark(None, || Some(1)));
+    assert!(system_theme_is_dark(None, || None));
+}
+
 fn sample() -> [Rgba; 8] {
     let mut stops = [Rgba::from_rgb(0, 0, 0); 8];
     stops[3] = Rgba::from_rgb(0x38, 0xBD, 0xF8);

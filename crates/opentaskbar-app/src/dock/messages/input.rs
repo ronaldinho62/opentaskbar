@@ -8,6 +8,7 @@
     clippy::redundant_closure_for_method_calls
 )]
 use crate::dock::*;
+use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
 
 /// App slot chosen for a click point: geometry must actually be over the app
 /// area, and the index must come from `(mx, my)` - never from `hovered_idx`,
@@ -54,8 +55,11 @@ impl DockState {
     pub(crate) fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let main = axis.main_coordinate(mx, my);
-        self.keyboard_hovered_app = None;
+        let cleared_keyboard_nav = self.clear_keyboard_navigation(true);
         self.pointer_over_content = self.hit_test_dips(mx, my);
+        if cleared_keyboard_nav {
+            self.update_visuals();
+        }
         self.sync_input_region();
         if !self.tracking_mouse {
             let mut tme = TRACKMOUSEEVENT {
@@ -662,9 +666,11 @@ impl DockState {
             // or pill-width delta. `on_opened` resolves it through the clicked dock.
             let anchor = self.shell_button_screen_anchor(ShellButton::Start);
             start_menu_state::note_press_with_owner(now, self.hwnd, anchor);
-            let was_open = start_menu_state::is_open()
-                || start_menu_state::was_open_at_press(now)
-                || opentaskbar_shell::flyout_reposition::find_start_window().is_some();
+            // Avoid synchronous full-system `EnumProcesses` (`find_start_window`)
+            // on `WM_LBUTTONDOWN`, which freezes the dock UI thread on Windows 10
+            // and causes capture loss. `start_menu_state` tracks Start via hooks
+            // and a lightweight live check.
+            let was_open = start_menu_state::is_open() || start_menu_state::was_open_at_press(now);
             self.pressed_shell_start_was_open = was_open;
             if !was_open {
                 let foreground = unsafe { GetForegroundWindow() } as usize;
@@ -908,6 +914,23 @@ impl DockState {
         if owner == self.hwnd && clicked.2 > clicked.0 && clicked.3 > clicked.1 {
             publish_shell_button_anchor(self.hwnd, FlyoutKind::Start, clicked);
         }
+        // Pre-position the cached Start canvas while it is still cloaked,
+        // before the open syscommand below uncloaks it at its centered
+        // resting origin. Anchored opens then never flash the centered
+        // panel; opens without a usable cache keep the regular worker path.
+        let press_anchor = if owner == self.hwnd && clicked.2 > clicked.0 && clicked.3 > clicked.1 {
+            clicked
+        } else {
+            crate::dock::shell_button_anchor_for(self.hwnd, FlyoutKind::Start)
+        };
+        let _ = opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
+            opentaskbar_shell::flyout_reposition::Anchor {
+                left: press_anchor.0,
+                top: press_anchor.1,
+                right: press_anchor.2,
+                bottom: press_anchor.3,
+            },
+        );
         // `open_start_via_syscommand` already verifies the open and falls
         // back to VK_LWIN internally - a second chord here would toggle it
         // straight back closed.
@@ -1067,7 +1090,7 @@ impl DockState {
                 let edge = self.dock_flyout_edge();
                 self.hide_tooltip_for_flyout();
                 self.hover_flyout_open = true;
-                let result = {
+                let pin_changes = {
                     let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
                     tray::open_background_apps_flyout(
                         self.hwnd,
@@ -1080,7 +1103,7 @@ impl DockState {
                     )
                 };
                 self.hover_flyout_open = false;
-                if let Some((path, pinned)) = result {
+                for (path, pinned) in pin_changes {
                     self.set_background_pin(&path, pinned);
                 }
                 self.reconcile_pointer_after_interaction();
@@ -1158,6 +1181,11 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
+                let rel_x = layout::widget_direct_click_x(
+                    wid,
+                    rel_x,
+                    layout::is_vertical(effective_edge(&self.settings)),
+                );
                 let outcome =
                     self.widget_runtime
                         .handle_direct_click(wid, rel_x, width, &mut self.settings);
@@ -1331,8 +1359,14 @@ impl DockState {
                 MiddleClickAction::CloseWindow => {
                     let windows: Vec<(usize, u32)> =
                         slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
-                    for (hwnd, pid) in windows {
-                        tracker::close_window_verified(hwnd, pid);
+                    // Single-window slots get the genie close (snapshot
+                    // shrinks into the icon once the window is gone);
+                    // anything else keeps the immediate native close.
+                    let genie_handled = matches!(windows.as_slice(), [(hwnd, pid)] if self.close_dock_window(idx, *hwnd, *pid));
+                    if !genie_handled {
+                        for (hwnd, pid) in windows {
+                            tracker::close_window_verified(hwnd, pid);
+                        }
                     }
                 }
                 MiddleClickAction::Nothing => {}
@@ -1648,11 +1682,136 @@ impl DockState {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Touch (`WM_TOUCH`). `RegisterTouchWindow` disables the OS touch->mouse
+    // emulation, so this recognizer-driven path is the dock's only touch
+    // authority. Single-finger gestures reuse the mouse handlers above; the
+    // recognizer adds long-press, two-finger tap and pan/flick on top.
+    // -----------------------------------------------------------------------
+
+    /// Seconds of release velocity a flick projects into scroll distance. The
+    /// existing VSync easing then animates `scroll_offset` toward the projected
+    /// target with deceleration, so no new per-frame inertia state is needed.
+    const FLICK_PROJECTION_S: f32 = 0.25;
+
+    /// Feeds one decoded `WM_TOUCH` contact into the recognizer and dispatches
+    /// the resulting gesture onto the existing mouse handlers. `decoded`
+    /// carries client DIPs (the recognizer's unit) plus screen pixels.
+    pub(crate) fn handle_touch(&mut self, decoded: crate::touch::win32::DecodedTouch) {
+        let crate::touch::win32::DecodedTouch {
+            event,
+            at,
+            screen_x,
+            screen_y,
+        } = decoded;
+        // The OS no longer moves the cursor for a contact; do it here so
+        // GetCursorPos-based code (resize drag, hover) stays correct.
+        // SAFETY: the dock HWND belongs to this thread; SetCursorPos takes screen px.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(screen_x, screen_y);
+        }
+        let gesture = self.touch.feed(event, at);
+        match event {
+            TouchEvent::Down { x, y, .. } => {
+                if self.touch.contact_count() == 1 {
+                    self.handle_lbutton_down(x, y);
+                } else {
+                    // A second finger turns the gesture into a pan: drop the
+                    // single-finger press so its visual cannot linger.
+                    self.clear_pointer_press();
+                }
+            }
+            TouchEvent::Move { x, y, .. } => match gesture {
+                Some(TouchGesture::PanMoved { dx, dy }) => self.handle_touch_pan(dx, dy),
+                // Single-contact move: drive the existing hover/drag flow.
+                _ => self.handle_mouse_move(x, y),
+            },
+            TouchEvent::Up { .. } => match gesture {
+                Some(TouchGesture::Tap { x, y } | TouchGesture::DragEnded { x, y }) => {
+                    self.handle_lbutton_up(x, y);
+                    self.finish_widget_pointer_capture();
+                    self.reconcile_pointer_after_interaction();
+                }
+                // Long-press and two-finger tap are both the right-click path.
+                Some(TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y }) => {
+                    self.handle_rbutton_up(x, y);
+                }
+                Some(TouchGesture::PanEnded {
+                    velocity_x,
+                    velocity_y,
+                }) => self.handle_touch_flick(velocity_x, velocity_y),
+                _ => {}
+            },
+        }
+    }
+
+    /// Two-finger pan: scroll the dock content along its main axis. The content
+    /// follows the fingers (direct manipulation), matching the mouse scroll-pan.
+    fn handle_touch_pan(&mut self, dx: f32, dy: f32) {
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let delta = if vertical { dy } else { dx };
+        let max_scroll = self.live_scroll_metrics().max_scroll;
+        if max_scroll > 0.5 {
+            self.scroll_target = (self.scroll_target - delta).clamp(0.0, max_scroll);
+            self.wake_visuals();
+        }
+    }
+
+    /// Flick inertia: project the release velocity into a bounded scroll target
+    /// and let the existing VSync easing animate toward it.
+    fn handle_touch_flick(&mut self, velocity_x: f32, velocity_y: f32) {
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let velocity = if vertical { velocity_y } else { velocity_x };
+        if velocity.abs() < FLICK_MIN_VELOCITY {
+            return;
+        }
+        let max_scroll = self.live_scroll_metrics().max_scroll;
+        if max_scroll <= 0.5 {
+            return;
+        }
+        let projection = velocity * Self::FLICK_PROJECTION_S;
+        self.scroll_target = (self.scroll_target - projection).clamp(0.0, max_scroll);
+        self.wake_visuals();
+    }
+
+    /// Clears any single-finger press/drag state without activating it (used
+    /// when a second finger turns the gesture into a multi-finger pan).
+    fn clear_pointer_press(&mut self) {
+        let mut changed = self.cancel_widget_or_stack_drag();
+        if self.resize_drag.take().is_some() {
+            changed = true;
+        }
+        if self.scroll_pan.take().is_some() {
+            changed = true;
+        }
+        if self.pressed_shell.take().is_some()
+            || self.pressed_idx.take().is_some()
+            || self.pressed_stack.take().is_some()
+            || self.pressed_widget.take().is_some()
+            || self.pressed_scroll.take().is_some()
+            || self.pressed_tray_pin.take().is_some()
+            || std::mem::take(&mut self.pressed_tray)
+            || std::mem::take(&mut self.pressed_bin)
+        {
+            self.pressed_shell_start_was_open = false;
+            self.pressed_shell_search_was_open = false;
+            changed = true;
+        }
+        if changed {
+            self.ensure_animation();
+            self.evaluate_auto_hide();
+            self.update_visuals();
+        }
+    }
+
     pub(crate) fn toggle_pin_for_slot(&mut self, idx: usize) {
         let Some(slot) = self.slots.get(idx).cloned() else {
             return;
         };
-        let pin_target = slot_pin_target(&slot);
+        let Some(pin_target) = slot_pin_target(&slot, pins::chrome_pin_target) else {
+            tray::show_action_error(self.hwnd, &loc::t("ErrorPinAppUnavailable"));
+            return;
+        };
         self.set_dock_pin(idx, &pin_target, !slot.pinned);
     }
 

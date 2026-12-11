@@ -1336,20 +1336,22 @@ impl WidgetRuntime {
     /// The clock flyout with the reminder panel of the selected day.
     pub(crate) fn calendar_spec(
         &mut self,
-        shown_y: i32,
-        shown_m: u32,
+        shown: (i32, u32),
         selected: Option<(i32, u32, u32)>,
+        view: flyout::CalendarView,
         panel: &reminders::ReminderPanel,
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
         let book = self.reminders.book();
-        let panel_blocks =
-            selected.map(|day| panel.blocks(day, book, settings.clock_24_hour, is_dark));
+        let panel_blocks = (view == flyout::CalendarView::Days)
+            .then(|| selected.map(|day| panel.blocks(day, book, settings.clock_24_hour, is_dark)))
+            .flatten();
         Self::build_calendar_spec(
-            shown_y,
-            shown_m,
+            shown.0,
+            shown.1,
             selected,
+            view,
             book,
             panel_blocks,
             settings.clock_religious_days,
@@ -1360,6 +1362,7 @@ impl WidgetRuntime {
         shown_y: i32,
         shown_m: u32,
         selected: Option<(i32, u32, u32)>,
+        view: flyout::CalendarView,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
         religious_days: bool,
@@ -1367,13 +1370,19 @@ impl WidgetRuntime {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
         let first_day = telemetry::first_day_of_week();
-        let marked_cells = (0..42).fold(0u64, |marked, cell| {
+        let (marked_cells, note_cells) = (0..42).fold((0u64, 0u64), |(rem, note), cell| {
             let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
-            if book.has_on(date) {
-                marked | (1 << cell)
+            let next_rem = if book.has_reminder_on(date) {
+                rem | (1 << cell)
             } else {
-                marked
-            }
+                rem
+            };
+            let next_note = if book.has_note_on(date) {
+                note | (1 << cell)
+            } else {
+                note
+            };
+            (next_rem, next_note)
         });
         let mut blocks = vec![
             FlyoutBlock::Hero {
@@ -1399,34 +1408,25 @@ impl WidgetRuntime {
                 value: loc::t("PrayerKandilGreeting"),
             });
         }
-        blocks.extend([
-            FlyoutBlock::CalendarGrid {
-                year: shown_y,
-                month: shown_m,
-                today,
-                selected,
-                prev_year_id: 1,
-                prev_month_id: 2,
-                title_id: 3,
-                next_month_id: 4,
-                next_year_id: 5,
-                day_id_base: 100,
-                marked_cells,
-            },
-            FlyoutBlock::Separator,
-        ]);
+        blocks.extend([FlyoutBlock::CalendarGrid {
+            year: shown_y,
+            month: shown_m,
+            today,
+            selected,
+            view,
+            prev_year_id: 1,
+            prev_month_id: 2,
+            title_id: 3,
+            next_month_id: 4,
+            next_year_id: 5,
+            day_id_base: 100,
+            marked_cells,
+            note_cells,
+        }]);
         if let Some(panel) = panel {
-            blocks.extend(panel);
             blocks.push(FlyoutBlock::Separator);
+            blocks.extend(panel);
         }
-        blocks.push(FlyoutBlock::StatRow {
-            label: loc::t_fmt("TodayDate", &[&info.full_date]),
-            value: String::new(),
-        });
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(10, loc::t("GoToToday"), false).with_glyph(0xE8D1),
-            FlyoutButton::new(11, loc::t("LauncherDateTime"), false),
-        ]));
         FlyoutSpec {
             atmosphere: Some(if kandil.is_some() {
                 SurfaceAtmosphere::SpecialDay(crate::dock::dynamic_island::SpecialDayMotif::Kandil)

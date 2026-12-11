@@ -93,7 +93,14 @@ const WATCHDOG_STACK_BYTES: usize = 256 * 1024;
 // Win32 Job Object. `windows-sys` 0.61 does not expose these APIs, so declare
 // the small kernel32 surface we need directly.
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-const JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS: u32 = 2;
+const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
+const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0000_0200;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+/// Per-sidecar-process memory cap. Generous for poll-style widgets, fatal
+/// only for runaway allocations.
+const JOB_PROCESS_MEMORY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
+/// Whole-job memory cap across the sidecar and any children it spawns.
+const JOB_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 #[repr(C)]
 #[derive(Default)]
 struct JobBasicLimitInformation {
@@ -106,6 +113,26 @@ struct JobBasicLimitInformation {
     affinity: usize,
     priority_class: u32,
     scheduling_class: u32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct IoCounters {
+    reads: u64,
+    writes: u64,
+    others: u64,
+    read_bytes: u64,
+    write_bytes: u64,
+    other_bytes: u64,
+}
+#[repr(C)]
+#[derive(Default)]
+struct JobExtendedLimitInformation {
+    basic_limit_information: JobBasicLimitInformation,
+    io_info: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
 }
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> HANDLE;
@@ -412,6 +439,115 @@ fn parse_names(value: &Value, text: &str) -> Option<(String, HashMap<String, Str
     }
 }
 
+/// Upper bound for entry-file hashing; larger files are bound by hash of
+/// their first `MAX_ENTRY_HASH_BYTES` plus an oversize marker (deterministic,
+/// and a size change still changes the marker input length fed below).
+const MAX_ENTRY_HASH_BYTES: u64 = 512 * 1024 * 1024;
+
+/// SHA-256 hex of a file, streamed. Returns `None` on any read failure.
+fn hash_entry_file(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total <= MAX_ENTRY_HASH_BYTES {
+            hasher.update(&buffer[..read]);
+        } else {
+            hasher.update(b"oversize");
+            break;
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Some(out)
+}
+
+/// Canonical path of `candidate` when it is a regular file inside the
+/// canonical widget `root`; `None` otherwise (escapes, missing, directory).
+fn in_root_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    (canonical.starts_with(&root) && canonical.is_file()).then_some(canonical)
+}
+
+/// Trust suffix appended to the manifest hash: `:<rel>=<sha256>,...` for
+/// every in-folder file the sidecar launch depends on — the resolved entry
+/// program and any script/file arguments that live inside the widget folder.
+/// Empty when nothing in-folder is launched (bare PATH interpreter only).
+fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
+    let Some(root_canonical) = std::fs::canonicalize(root).ok() else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let consider = |candidate: PathBuf, parts: &mut Vec<String>| {
+        let Some(canonical) = in_root_file(&root_canonical, &candidate) else {
+            return;
+        };
+        let Ok(relative) = canonical.strip_prefix(&root_canonical) else {
+            return;
+        };
+        let label = relative.to_string_lossy().replace('\\', "/");
+        if parts
+            .iter()
+            .any(|part| part.starts_with(&format!("{label}=")))
+        {
+            return;
+        }
+        if let Some(digest) = hash_entry_file(&canonical) {
+            parts.push(format!("{label}={digest}"));
+        }
+    };
+    if let Some((program, rest)) = exec.split_first() {
+        let program_path = Path::new(program);
+        let candidate = if program_path.is_absolute() {
+            program_path.to_path_buf()
+        } else {
+            root.join(program_path)
+        };
+        consider(candidate, &mut parts);
+        for arg in rest {
+            if arg.starts_with('-') || arg.contains('=') {
+                continue;
+            }
+            let arg_path = Path::new(arg);
+            let candidate = if arg_path.is_absolute() {
+                arg_path.to_path_buf()
+            } else {
+                root.join(arg_path)
+            };
+            consider(candidate, &mut parts);
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(":{}", parts.join(","))
+    }
+}
+
+/// Re-verifies the entry-file suffix embedded in a production trust hash
+/// (64 hex chars + optional suffix) immediately before spawning. Specs whose
+/// hash is not in production format (unit-test fixtures) skip the check.
+fn entry_files_unchanged(spec: &CustomWidgetSpec) -> bool {
+    let hash = &spec.manifest_hash;
+    let is_production_hash =
+        hash.len() >= 64 && hash.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit);
+    if !is_production_hash {
+        return true;
+    }
+    let expected_suffix = &hash[64..];
+    entry_trust_suffix(&spec.root, &spec.exec) == expected_suffix
+}
+
 fn parse_manifest(
     value: &Value,
     text: &str,
@@ -451,6 +587,13 @@ fn parse_manifest(
     if exec.is_empty() || exec.iter().any(|part| part.is_empty() || part.len() > 512) {
         return None;
     }
+    // Bind the user's one-time approval to the entry files as well as the
+    // manifest: replacing the launched program or a script argument inside
+    // the widget folder after approval changes the trust hash, so the widget
+    // must be approved again (and a changed file is refused at spawn time).
+    // Bare PATH program names (interpreters such as `python`) have no
+    // in-folder file to bind and keep the plain manifest hash.
+    let hash = format!("{hash}{}", entry_trust_suffix(root, &exec));
     Some(CustomWidgetSpec {
         id: format!("{ID_PREFIX}{slug}"),
         slug: slug.to_owned(),
@@ -461,7 +604,7 @@ fn parse_manifest(
         poll_seconds,
         exec,
         root: root.to_path_buf(),
-        manifest_hash: hash.to_owned(),
+        manifest_hash: hash,
     })
 }
 
@@ -751,14 +894,21 @@ fn create_job(child_id: u32) -> Option<JobHandle> {
         if job.is_null() {
             return None;
         }
-        let info = JobBasicLimitInformation {
-            limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        let info = JobExtendedLimitInformation {
+            basic_limit_information: JobBasicLimitInformation {
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                    | JOB_OBJECT_LIMIT_JOB_MEMORY,
+                ..Default::default()
+            },
+            process_memory_limit: JOB_PROCESS_MEMORY_LIMIT_BYTES,
+            job_memory_limit: JOB_MEMORY_LIMIT_BYTES,
             ..Default::default()
         };
-        let size = size_of::<JobBasicLimitInformation>() as u32;
+        let size = size_of::<JobExtendedLimitInformation>() as u32;
         if SetInformationJobObject(
             job,
-            JOB_OBJECT_BASIC_LIMIT_INFORMATION_CLASS,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
             &raw const info as *const c_void,
             size,
         ) == 0
@@ -813,6 +963,14 @@ fn ensure_child_with_stderr_spawner(
         return Ok(());
     }
     terminate(state);
+    // Re-verify entry files right before (re)spawn: a file swapped after
+    // approval (or after the spec was parsed) must not be launched silently.
+    if !entry_files_unchanged(spec) {
+        return Err(
+            "Custom widget entry files changed since approval; approve the widget again."
+                .to_owned(),
+        );
+    }
     // Relative program paths must be resolved against the widget folder: on
     // Windows CreateProcess resolves a relative application name against the
     // *parent's* cwd, not `lpCurrentDirectory`.
@@ -1656,16 +1814,7 @@ fn apply_action(id: &str, value: &Value) {
         "copy" => {
             if let Some(text) = value.get("text").and_then(Value::as_str) {
                 opentaskbar_core::log::event("WidgetCopy", &[("widget", id.to_owned())]);
-                let escaped = text.replace('\'', "''");
-                let _ = Command::new("powershell.exe")
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        &format!("Set-Clipboard -Value '{escaped}'"),
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
+                let _ = opentaskbar_platform::clipboard::set_text(text);
             }
         }
         "notify" => {

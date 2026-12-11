@@ -887,6 +887,15 @@ pub fn quick_settings_zone_for(items: &[QuickChipItem], rel_x: f32, width: f32) 
     QUICK_SETTINGS_PANEL_ZONE
 }
 
+/// The portrait Quick Settings summary retains its single Wi-Fi toggle action.
+pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32 {
+    if id == "quicksettings" && vertical {
+        0.0
+    } else {
+        rel_x
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Individual folder stacks on the dock.
 // ---------------------------------------------------------------------------

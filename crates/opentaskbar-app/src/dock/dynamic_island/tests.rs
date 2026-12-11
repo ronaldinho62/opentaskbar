@@ -229,8 +229,8 @@ fn session_switch_resets_transient_island_ui() {
     assert!(island.details.is_none());
 }
 
-/// No island click may dead-end: Prev/Next page, Expand toggles the reference
-/// in-place details panel (the chip's own click opens the real flyout).
+/// No island click may dead-end: Prev/Next page, Expand toggles the in-place
+/// details panel, and clicking a widget chip expands the island inline.
 #[test]
 fn island_click_dispatch_table() {
     assert_eq!(
@@ -250,6 +250,45 @@ fn island_click_dispatch_table() {
 }
 
 #[test]
+fn island_chip_click_expands_switches_and_collapses_inline() {
+    assert_eq!(
+        island_chip_expand_action(false, 0, 0),
+        IslandChipExpandAction::ExpandSlot(0)
+    );
+    assert_eq!(
+        island_chip_expand_action(false, 0, 2),
+        IslandChipExpandAction::ExpandSlot(2)
+    );
+    assert_eq!(
+        island_chip_expand_action(true, 1, 2),
+        IslandChipExpandAction::SwitchSlot(2)
+    );
+    assert_eq!(
+        island_chip_expand_action(true, 2, 2),
+        IslandChipExpandAction::Collapse
+    );
+}
+
+#[test]
+fn island_chip_click_routes_to_inline_expand_not_flyout() {
+    let pointer = include_str!("input/pointer.rs");
+    let (_, after_lbutton_up) = pointer
+        .split_once("pub(crate) fn handle_lbutton_up")
+        .expect("handle_lbutton_up present");
+    let (lbutton_up_body, _) = after_lbutton_up
+        .split_once("pub(crate) fn expand_or_toggle_chip")
+        .expect("expand_or_toggle_chip present");
+    assert!(
+        lbutton_up_body.contains("self.expand_or_toggle_chip(idx)"),
+        "clicking a widget chip in Dynamic Island must expand inline"
+    );
+    assert!(
+        !lbutton_up_body.contains("self.open_flyout_for("),
+        "clicking a widget chip in Dynamic Island must not pop a separate flyout"
+    );
+}
+
+#[test]
 fn island_flyout_anchor_is_below_the_island_and_centered() {
     // Top-edge monitor at x=1920..3840, DPI=1.5, island bottom at y=75.
     let (x, y) = island_flyout_anchor(1920, 1920, 75, 1.5);
@@ -263,6 +302,7 @@ fn island_test_monitor() -> MonitorInfo {
     MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -530,6 +570,7 @@ fn shared_placement_keeps_the_widget_on_the_dock_and_requested_islands() {
     let monitors = ["DISPLAY1", "DISPLAY2"].map(|name| MonitorInfo {
         handle: 0,
         device_name: name.to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -583,6 +624,7 @@ fn dock_display_placement_limits_widget_to_the_selected_taskbar() {
     let monitors = ["DISPLAY1", "DISPLAY2"].map(|name| MonitorInfo {
         handle: 0,
         device_name: name.to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -684,26 +726,78 @@ fn strip_width_cap_follows_monitor_and_absolute_limit() {
 }
 
 #[test]
+fn compact_capsule_fits_the_largest_page_without_detail_controls() {
+    let widths = [140.0, 96.0, 150.0];
+    let groups = vec![vec![0, 1], vec![2]];
+    let width = compact_capsule_width(&widths, &groups, 10.0, FIXED_WIDTH_DIPS);
+    assert_eq!(width, 266.0);
+    for page in 0..groups.len() {
+        for controls_visible in [false, true] {
+            let header = island_header_layout_for_height(
+                width,
+                COMPACT_HEIGHT_DIPS,
+                COMPACT_HEIGHT_DIPS,
+                groups.len(),
+                page,
+                false,
+                controls_visible,
+            );
+            assert!(header.content_width() >= group_content_width(&widths, &groups[page], 10.0));
+            assert!(header.pin.is_none() && header.expand.is_none());
+            assert_eq!(header.content_left, HEADER_PAD_X_DIPS);
+            assert_eq!(width - header.content_right, HEADER_PAD_X_DIPS);
+        }
+    }
+    assert_eq!(compact_capsule_width(&widths, &groups, 10.0, 200.0), 200.0);
+    assert_eq!(
+        compact_capsule_width(&[60.0], &[vec![0]], 10.0, FIXED_WIDTH_DIPS),
+        60.0 + 2.0 * HEADER_PAD_X_DIPS
+    );
+}
+
+#[test]
+fn compact_capsule_only_reserves_extra_width_when_dots_need_it() {
+    let widths = [60.0; 12];
+    let groups = paged_groups(widths.len());
+    let width = compact_capsule_width(&widths, &groups, 10.0, FIXED_WIDTH_DIPS);
+    let dot_span = ACTIVE_DOT_W_DIPS + (MAX_VISIBLE_DOTS - 1) as f32 * (DOT_DIPS + DOT_GAP_DIPS);
+    assert_eq!(width, dot_span + COMPACT_HEIGHT_DIPS);
+    for page in [0, 5, 11] {
+        let header = island_header_layout(width, COMPACT_HEIGHT_DIPS, groups.len(), page, false);
+        assert_eq!(header.dots.len(), MAX_VISIBLE_DOTS);
+        let inset = COMPACT_HEIGHT_DIPS * 0.5;
+        assert!(header.dots.first().unwrap().1.0 >= inset);
+        assert!(header.dots.last().unwrap().1.2 <= width - inset);
+        assert!(header.content_width() >= widths[page]);
+    }
+    assert_eq!(
+        compact_capsule_width(&widths[..2], &groups[..2], 10.0, FIXED_WIDTH_DIPS),
+        60.0 + 2.0 * HEADER_PAD_X_DIPS
+    );
+}
+
+#[test]
 fn single_widget_header_is_centered_without_a_dead_gutter() {
     let content = 120.0;
-    let width = island_width_for_content(content, false, true);
-    let layout = island_header_layout(width, COMPACT_HEIGHT_DIPS, 1, 0, true);
+    let width = island_width_for_content(content, false, false);
+    let layout = island_header_layout(width, COMPACT_HEIGHT_DIPS, 1, 0, false);
     assert!(layout.prev.is_none() && layout.next.is_none());
+    assert!(layout.pin.is_none() && layout.expand.is_none());
     assert_eq!(layout.dots, [] as [(usize, (f32, f32, f32, f32)); 0]);
     assert!((layout.content_width() - content).abs() < 0.01);
     let left_pad = layout.content_left;
     let right_pad = width - layout.content_right;
     assert!((left_pad - right_pad).abs() < 0.01, "symmetric padding");
-    assert!(right_pad < 50.0, "no 132 DIP right gutter");
+    assert_eq!(right_pad, HEADER_PAD_X_DIPS);
     assert_eq!(layout.chip_h, CHIP_H_DIPS);
 }
 
 #[test]
 fn paged_header_has_no_nav_arrows_and_moves_dots_to_bottom_when_expanded() {
     let width = FIXED_WIDTH_DIPS;
-    let compact = island_header_layout(width, COMPACT_HEIGHT_DIPS, 4, 2, true);
+    let compact = island_header_layout(width, COMPACT_HEIGHT_DIPS, 4, 2, false);
     assert!(compact.prev.is_none() && compact.next.is_none());
-    assert!(compact.pin.is_some() && compact.expand.is_some());
+    assert!(compact.pin.is_none() && compact.expand.is_none());
     assert!(
         (compact.content_left - (width - compact.content_right)).abs() < 0.01,
         "content stays centered"
@@ -729,6 +823,7 @@ fn paged_header_has_no_nav_arrows_and_moves_dots_to_bottom_when_expanded() {
         true,
     );
     assert!(expanded.prev.is_none() && expanded.next.is_none());
+    assert!(expanded.pin.is_some() && expanded.expand.is_some());
     let exp_dot = expanded.dots.iter().find(|(page, _)| *page == 0).unwrap().1;
     let detail = island_detail_layout_with_bottom_inset(
         width,
@@ -744,7 +839,7 @@ fn paged_header_has_no_nav_arrows_and_moves_dots_to_bottom_when_expanded() {
     assert!(expanded.chip_top > compact.chip_top);
 
     // Many pages show a bounded window of dots around the current page.
-    let many = island_header_layout(width, COMPACT_HEIGHT_DIPS, 30, 29, true);
+    let many = island_header_layout(width, COMPACT_HEIGHT_DIPS, 30, 29, false);
     assert_eq!(many.dots.len(), MAX_VISIBLE_DOTS);
     assert!(many.dots.iter().any(|(page, _)| *page == 29));
     assert_eq!(
@@ -754,11 +849,13 @@ fn paged_header_has_no_nav_arrows_and_moves_dots_to_bottom_when_expanded() {
 }
 
 #[test]
-fn hidden_controls_expand_content_without_resizing_capsule() {
+fn compact_page_indicators_do_not_change_content_width() {
     let width = FIXED_WIDTH_DIPS;
-    let shown = island_header_layout_with_controls(width, COMPACT_HEIGHT_DIPS, 4, 2, true, true);
-    let hidden = island_header_layout_with_controls(width, COMPACT_HEIGHT_DIPS, 4, 2, true, false);
-    assert!(shown.prev.is_none() && shown.next.is_none() && shown.expand.is_some());
+    let shown = island_header_layout_with_controls(width, COMPACT_HEIGHT_DIPS, 4, 2, false, true);
+    let hidden = island_header_layout_with_controls(width, COMPACT_HEIGHT_DIPS, 4, 2, false, false);
+    assert!(shown.prev.is_none() && shown.next.is_none());
+    assert!(shown.expand.is_none() && shown.pin.is_none());
+    assert_eq!(shown.dots.len(), 4);
     assert!(
         hidden.prev.is_none()
             && hidden.next.is_none()
@@ -766,7 +863,7 @@ fn hidden_controls_expand_content_without_resizing_capsule() {
             && hidden.pin.is_none()
     );
     assert_eq!(hidden.dots, [] as [(usize, (f32, f32, f32, f32)); 0]);
-    assert!(hidden.content_width() > shown.content_width() + 40.0);
+    assert_eq!(hidden.content_width(), shown.content_width());
     assert!((hidden.content_left - HEADER_PAD_X_DIPS).abs() < 0.01);
     assert!((width - hidden.content_right - HEADER_PAD_X_DIPS).abs() < 0.01);
     // With no dots underneath, the chip is vertically centered.
@@ -917,7 +1014,15 @@ fn rebase_slide_offset_preserves_visual_position_when_viewport_width_changes() {
 fn pin_slot_mirrors_the_expand_button_without_moving_content() {
     for pages in [1, 4] {
         let width = island_width_for_content(200.0, pages > 1, true);
-        let layout = island_header_layout(width, COMPACT_HEIGHT_DIPS, pages, 0, true);
+        let layout = island_header_layout_for_height(
+            width,
+            COMPACT_HEIGHT_DIPS,
+            EXPANDED_HEIGHT_DIPS,
+            pages,
+            0,
+            true,
+            true,
+        );
         let pin = layout.pin.expect("pin slot");
         let expand = layout.expand.expect("expand");
         assert!((pin.2 - pin.0 - (expand.2 - expand.0)).abs() < 0.01);
@@ -1078,6 +1183,7 @@ fn screen_capture_overlay_detection_matches_snipping_and_topmost_overlays_only()
     let mon = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1502,6 +1608,7 @@ fn disconnected_dock_display_falls_back_without_rewriting_the_placement() {
     let monitors = ["DISPLAY1", "DISPLAY2"].map(|name| MonitorInfo {
         handle: 0,
         device_name: name.to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1987,4 +2094,17 @@ fn kick_ambient_palette_reflects_live_state_and_theme_contrast() {
             );
         }
     }
+}
+
+#[test]
+fn island_chips_render_idle_without_hover_or_press_background() {
+    let render = include_str!("render.rs");
+    assert!(
+        !render.contains("WidgetInteraction::Pressed("),
+        "Dynamic Island widget chips must not paint a pressed background overlay"
+    );
+    assert!(
+        !render.contains("WidgetInteraction::Hovered("),
+        "Dynamic Island widget chips must not paint a hover background overlay"
+    );
 }

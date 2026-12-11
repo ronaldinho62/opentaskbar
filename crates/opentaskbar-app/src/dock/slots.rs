@@ -165,11 +165,54 @@ pub fn drag_merge_zone_target(
     None
 }
 
+/// Whether two stored pin specs name the same app across the forms pin
+/// toggling can produce: a native taskbar `.lnk` launch path, its resolved
+/// executable, and a packaged `shell:AppsFolder\<AUMID>` target. Plain string
+/// equality is not enough — pinning a running app stores the exe while a
+/// stale unpinned entry keeps the `.lnk`, and the two must still cancel.
+pub fn pin_specs_match(a: &str, b: &str) -> bool {
+    if a.trim().is_empty() || b.trim().is_empty() {
+        return false;
+    }
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let pin_a = pins::pin_from_path(a);
+    if let Some(pin) = &pin_a
+        && pins::spec_matches_pin(b, pin)
+    {
+        return true;
+    }
+    let pin_b = pins::pin_from_path(b);
+    if let Some(pin) = &pin_b
+        && pins::spec_matches_pin(a, pin)
+    {
+        return true;
+    }
+    match (pin_a, pin_b) {
+        (Some(left), Some(right)) => pins::pins_share_identity(&left, &right),
+        _ => false,
+    }
+}
+
 pub fn merge_user_pins(
     items: &mut Vec<PinnedApp>,
     settings: &DockSettings,
     mut resolve_pin: impl FnMut(&str) -> Option<PinnedApp>,
 ) {
+    // Apply unpinned removals before adding user pins: a user pin stored in
+    // one form (exe path) must win over a stale unpinned entry for the same
+    // app in another form (native `.lnk` launch path). Adding first would
+    // deduplicate against the about-to-be-removed native pin and then lose
+    // the pin entirely.
+    if !settings.user_unpinned_apps.is_empty() {
+        items.retain(|p| {
+            !settings
+                .user_unpinned_apps
+                .iter()
+                .any(|u| pins::spec_matches_pin(u, p))
+        });
+    }
     for extra_path in &settings.user_pinned_apps {
         let exists = items.iter().any(|p| pins::spec_matches_pin(extra_path, p));
         if !exists
@@ -180,14 +223,6 @@ pub fn merge_user_pins(
         {
             items.push(pin);
         }
-    }
-    if !settings.user_unpinned_apps.is_empty() {
-        items.retain(|p| {
-            !settings
-                .user_unpinned_apps
-                .iter()
-                .any(|u| pins::spec_matches_pin(u, p))
-        });
     }
 }
 
@@ -528,12 +563,27 @@ pub fn running_slot_identity(
     )
 }
 
-pub fn slot_pin_target(slot: &DockSlot) -> String {
+pub fn slot_pin_target(
+    slot: &DockSlot,
+    resolve_chrome_pin: impl Fn(&str, &str, usize, u32) -> Option<String>,
+) -> Option<String> {
     if slot.pinned {
-        return slot.launch_path.clone();
+        return Some(slot.launch_path.clone());
     }
     if apps_folder_aumid_from_spec(&slot.launch_path).is_some() {
-        return slot.launch_path.clone();
+        return Some(slot.launch_path.clone());
+    }
+    if is_chrome_exe(&slot.launch_path)
+        && let Some(id) = slot
+            .aumid
+            .as_deref()
+            .filter(|id| !id.eq_ignore_ascii_case("chrome"))
+    {
+        // The executable alone cannot recreate a non-default profile or web app.
+        return slot
+            .windows
+            .iter()
+            .find_map(|window| resolve_chrome_pin(&slot.launch_path, id, window.hwnd, window.pid));
     }
     if let Some(aumid) = slot
         .aumid
@@ -547,9 +597,57 @@ pub fn slot_pin_target(slot: &DockSlot) -> String {
                 .to_ascii_lowercase()
                 .contains(r"\windowsapps\"))
     {
-        return format!(r"shell:AppsFolder\{aumid}");
+        return Some(format!(r"shell:AppsFolder\{aumid}"));
     }
-    slot.launch_path.clone()
+    Some(slot.launch_path.clone())
+}
+
+fn is_chrome_exe(exe: &str) -> bool {
+    Path::new(exe.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe"))
+}
+
+/// Chromium-based browsers that share one executable across the main browser,
+/// separate profiles, and installed Progressive Web Apps (PWAs) differentiated
+/// by per-window `AppUserModelID`.
+fn is_chromium_browser_exe(exe: &str) -> bool {
+    Path::new(exe.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("chrome.exe")
+                || name.eq_ignore_ascii_case("vivaldi.exe")
+                || name.eq_ignore_ascii_case("msedge.exe")
+                || name.eq_ignore_ascii_case("brave.exe")
+                || name.eq_ignore_ascii_case("opera.exe")
+                || name.eq_ignore_ascii_case("chromium.exe")
+                || name.eq_ignore_ascii_case("arc.exe")
+                || name.eq_ignore_ascii_case("thorium.exe")
+        })
+}
+
+/// Returns `true` when `aumid` identifies a Chromium-installed PWA
+/// (e.g. `Vivaldi._crx_<id>`, `Chrome._crx_<id>`, `MSEdge._crx_<id>`).
+fn is_chromium_pwa_aumid(aumid: &str) -> bool {
+    let lower = aumid.trim().to_ascii_lowercase();
+    lower.contains("._crx_") || lower.starts_with("crx_")
+}
+
+/// Whether a browser executable pin (`own_aumid`) is allowed to absorb a window
+/// group carrying `group_aumid` solely via executable path matching.
+fn browser_pin_matches_aumid(exe: &str, own_aumid: Option<&str>, group_aumid: &str) -> bool {
+    if let Some(own) = own_aumid {
+        return own.eq_ignore_ascii_case(group_aumid);
+    }
+    if is_chromium_pwa_aumid(group_aumid) {
+        return false;
+    }
+    if is_chrome_exe(exe) {
+        return group_aumid.eq_ignore_ascii_case("chrome");
+    }
+    true
 }
 
 /// Groups running windows AUMID-first whenever an AppUserModelID is present,
@@ -557,12 +655,20 @@ pub fn slot_pin_target(slot: &DockSlot) -> String {
 /// Never collapses distinct hosted UWP apps onto `ApplicationFrameHost.exe`,
 /// and never collapses windows with empty `exe_path` + empty `aumid` into `"exe:"`.
 /// `AggregateByExecutablePath` forces executable grouping for non-frame-host windows
-/// that have a known executable path.
+/// that have a known executable path, except Chromium browser profiles and web apps
+/// (Chrome, Vivaldi, Edge, Brave, Opera, etc.), which explicitly use different
+/// AUMIDs to represent distinct applications.
 pub fn running_group_key(win: &RunningWindow, aggregate_by_exe: bool) -> String {
     let exe = normalized_exe_path(&win.exe_path);
     let frame_host = is_frame_host_exe(&win.exe_path);
     let aumid = win.aumid.trim();
-    if !aumid.is_empty() && (!aggregate_by_exe || frame_host || exe.is_empty()) {
+    if !aumid.is_empty()
+        && (!aggregate_by_exe
+            || frame_host
+            || exe.is_empty()
+            || is_chromium_browser_exe(&exe)
+            || is_chromium_pwa_aumid(aumid))
+    {
         format!("aumid:{}", aumid.to_ascii_lowercase())
     } else if frame_host || exe.is_empty() {
         // Unattached ApplicationFrameHost window or elevated/restricted window
@@ -599,11 +705,26 @@ pub fn pin_real_exe_lower(pin: &PinnedApp) -> Option<String> {
         })
 }
 
-/// Stable cache key for a dock slot's icon surface/retry state. When a slot has
+/// Stable cache key for a dock slot's icon surface/retry state. Chrome exposes
+/// profile-badged window icons, so each live profile needs its own window key
+/// even when all profiles share the same executable icon source. When a slot has
 /// no `exe_path` or `aumid` (empty `icon_source`) but does have a live HWND
 /// (e.g., elevated Task Manager), falls back to `"hwnd:<handle>"` so
 /// `extract_hwnd_icon_bgra` still runs and caches cleanly.
 pub fn slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
+    if let Some(id) = slot.aumid.as_deref()
+        && let Some(hwnd) = slot.rep_hwnd.filter(|&hwnd| hwnd != 0)
+        && (is_chromium_pwa_aumid(id)
+            || slot
+                .icon_candidates
+                .iter()
+                .any(|source| is_chromium_browser_exe(source)))
+    {
+        return Some(Cow::Owned(format!(
+            "hwnd:{hwnd}:{}",
+            id.to_ascii_lowercase()
+        )));
+    }
     let source = slot.icon_source.trim();
     if !source.is_empty() {
         Some(Cow::Borrowed(source))
@@ -612,6 +733,31 @@ pub fn slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
             .filter(|&hwnd| hwnd != 0)
             .map(|hwnd| Cow::Owned(format!("hwnd:{hwnd}")))
     }
+}
+
+/// Chrome's live window icon already contains a profile avatar in the right
+/// half of its artwork (top on Windows 11, bottom on Windows 10). Place a
+/// native taskbar overlay over that same area, including for Chrome web apps
+/// that can replace the avatar with a notification badge.
+pub(crate) fn chrome_profile_overlay_rect(
+    slot: &DockSlot,
+    (x, y, width, height): (f32, f32, f32, f32),
+    windows_11: bool,
+) -> Option<(f32, f32, f32, f32)> {
+    if slot.group_index.is_some()
+        || slot.aumid.is_none()
+        || slot.rep_hwnd.is_none_or(|hwnd| hwnd == 0)
+        || !slot
+            .icon_candidates
+            .iter()
+            .any(|source| is_chrome_exe(source))
+    {
+        return None;
+    }
+    let half_width = width * 0.5;
+    let half_height = height * 0.5;
+    let top = if windows_11 { y } else { y + half_height };
+    Some((x + half_width, top, half_width, half_height))
 }
 
 /// Resolves the real non-host executable path to verify before terminating a window
@@ -907,6 +1053,21 @@ pub fn build_slots_for(
             if aumid_claimed_elsewhere {
                 continue;
             }
+            // A Chromium browser pin (Chrome, Vivaldi, Edge, Brave, Opera, ...) must not
+            // absorb a distinct profile or installed PWA solely through its shared exe.
+            // Legacy executable-only browser pins may still match the browser's own
+            // non-PWA windows, while PWAs keep their own dock slot and icon.
+            let is_browser_or_pwa = is_chromium_browser_exe(exe)
+                || group_aumids[idx]
+                    .as_deref()
+                    .is_some_and(is_chromium_pwa_aumid);
+            if is_browser_or_pwa
+                && group_aumids[idx]
+                    .as_deref()
+                    .is_some_and(|id| !browser_pin_matches_aumid(exe, own_aumid, id))
+            {
+                continue;
+            }
             claimed_group[idx] = true;
             pin_matches[pin_idx].extend(list.iter().copied());
         }
@@ -914,9 +1075,14 @@ pub fn build_slots_for(
 
     // Priority 2b: If a pin matched in Priority 1 and is the sole pin for its non-host exe,
     // also coalesce any remaining unclaimed no-AUMID groups for that same non-host exe
-    // (e.g. Chrome windows without AUMID alongside Chrome windows with AUMID).
+    // (e.g. Chrome windows without AUMID alongside Chrome windows with AUMID),
+    // except when the pin itself is a Chromium PWA (never absorb the parent browser).
     for pin_idx in 0..pins.len() {
-        if pin_matches[pin_idx].is_empty() {
+        if pin_matches[pin_idx].is_empty()
+            || pin_aumids[pin_idx]
+                .as_deref()
+                .is_some_and(is_chromium_pwa_aumid)
+        {
             continue;
         }
         let Some(exe) = pin_exes[pin_idx].as_deref() else {
@@ -1712,28 +1878,6 @@ pub(crate) fn profile_max_scale_with_animations(
     animations: &opentaskbar_core::settings::IconAnimationSettings,
 ) -> f32 {
     (1.0 + profile_peak_with_animations(settings, animations)).clamp(1.0, MAX_FISHEYE_SCALE)
-}
-
-/// Magnification target of the Recycle Bin. It grows to the same peak as an app
-/// icon, but in place: it has no neighbours to push aside.
-pub fn recycle_bin_target_scale(settings: &DockSettings, hovered: bool) -> f32 {
-    recycle_bin_target_scale_with_animations(
-        settings,
-        &settings.icon_animations.sanitized(),
-        hovered,
-    )
-}
-
-pub(crate) fn recycle_bin_target_scale_with_animations(
-    settings: &DockSettings,
-    animations: &opentaskbar_core::settings::IconAnimationSettings,
-    hovered: bool,
-) -> f32 {
-    if hovered && fisheye_enabled(settings) {
-        profile_max_scale_with_animations(settings, animations)
-    } else {
-        1.0
-    }
 }
 
 /// Computes exact signed physical coordinates for a monitor (supports negative X on left monitors).

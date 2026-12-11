@@ -50,6 +50,35 @@ fn clock_formats_every_date_style_and_layout() {
 }
 
 #[test]
+fn chinese_calendar_dates_follow_year_month_day_weekday_order() {
+    for (culture, short_weekday) in [("zh-CN", "周五"), ("zh-TW", "週五")] {
+        assert_eq!(
+            format_full_date(culture, 2026, 12, 11, "星期五"),
+            "2026年12月11日 星期五"
+        );
+        assert_eq!(format_long_date(culture, 2026, 12, 11), "2026年12月11日");
+        assert_eq!(format_month_year(culture, 2026, 12), "2026年12月");
+        assert_eq!(format_month_day(culture, 12, 11, false), "12月11日");
+        let short_date = format_month_day(culture, 12, 11, true);
+        assert_eq!(
+            format_short_date_with_weekday(culture, &short_date, "五"),
+            format!("12月11日 {short_weekday}")
+        );
+    }
+
+    assert_eq!(
+        format_full_date("en-US", 2026, 12, 11, "Friday"),
+        "Friday, 11 December 2026"
+    );
+    assert_eq!(format_month_year("en-US", 2026, 12), "December 2026");
+    let short_date = format_month_day("en-US", 12, 11, true);
+    assert_eq!(
+        format_short_date_with_weekday("en-US", &short_date, "Fri"),
+        "Fri 11 Dec"
+    );
+}
+
+#[test]
 fn weather_forecast_labels_tomorrow_and_formats_fahrenheit() {
     let root = serde_json::json!({
         "daily": {

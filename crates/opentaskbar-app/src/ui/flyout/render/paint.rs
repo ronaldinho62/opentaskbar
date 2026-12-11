@@ -784,6 +784,7 @@ impl FlyoutState<'_> {
                         month,
                         today,
                         selected,
+                        view,
                         prev_year_id,
                         prev_month_id,
                         title_id,
@@ -791,6 +792,7 @@ impl FlyoutState<'_> {
                         next_year_id,
                         day_id_base,
                         marked_cells,
+                        note_cells,
                     } => {
                         let nav_h = s(30.0);
                         let nav_hf = nav_h as f32;
@@ -851,7 +853,16 @@ impl FlyoutState<'_> {
                         if hovered_id == Some(*title_id) {
                             d2d.fill_rrect(tl, yf, tr, yf + nav_hf, sf(7.0), hover_bg);
                         }
-                        let title_str = format!("{} {}", telemetry::month_name(*month), year);
+                        let decade_start = (*year / 10) * 10;
+                        let title_str = match view {
+                            CalendarView::Days => {
+                                telemetry::format_month_year(loc::language(), *year, *month)
+                            }
+                            CalendarView::Months => year.to_string(),
+                            CalendarView::Years => {
+                                format!("{decade_start} \u{2013} {}", decade_start + 9)
+                            }
+                        };
                         d2d.draw_text(
                             &title_str,
                             d2d_rect(tl, yf, tr, yf + nav_hf),
@@ -865,116 +876,229 @@ impl FlyoutState<'_> {
                         );
                         y += nav_h + s(8.0);
 
-                        // Weekday headers follow the user's culture (`FirstDayOfWeek`),
-                        // not a hard-coded Monday-first column order.
-                        let cell_w = content_w / 7;
-                        let first_day = telemetry::first_day_of_week();
-                        let dows: Vec<String> = calendar_weekday_order(first_day)
-                            .into_iter()
-                            .map(weekday_short_label)
-                            .collect();
-                        for (i, dow) in dows.iter().enumerate() {
-                            let cl = (pad + (i as i32) * cell_w) as f32;
-                            let cr = (pad + ((i as i32) + 1) * cell_w) as f32;
-                            d2d.draw_text(
-                                dow,
-                                d2d_rect(cl, y as f32, cr, y as f32 + sf(18.0)),
-                                sf(10.5),
-                                DWRITE_FONT_WEIGHT_MEDIUM,
-                                TextAlign::Center,
-                                muted_fg,
-                                false,
-                            );
-                        }
-                        y += s(20.0);
+                        let sel_tint = d2d_rgba(pal.widget_blue, if is_dark { 0.16 } else { 0.12 });
+                        let amber_dot = d2d_rgba(pal.warning, 1.0);
 
-                        let first_wd = telemetry::weekday_of(*year, *month, 1);
-                        let mon_offset = calendar_leading_blanks(first_day, first_wd);
-                        let prev_m = if *month == 1 { 12 } else { *month - 1 };
-                        let prev_y = if *month == 1 { *year - 1 } else { *year };
-                        let prev_days = telemetry::days_in_month(prev_y, prev_m) as i32;
-                        let cur_days = telemetry::days_in_month(*year, *month) as i32;
-                        let next_m = if *month == 12 { 1 } else { *month + 1 };
-                        let next_y = if *month == 12 { *year + 1 } else { *year };
-                        let cell_h = s(32.0);
-                        let cell_r = sf(8.0);
+                        match view {
+                            CalendarView::Days => {
+                                // Weekday headers follow the user's culture (`FirstDayOfWeek`).
+                                let cell_w = content_w / 7;
+                                let first_day = telemetry::first_day_of_week();
+                                let order = calendar_weekday_order(first_day);
+                                for (i, &dow_idx) in order.iter().enumerate() {
+                                    let dow = weekday_short_label(dow_idx);
+                                    let cl = (pad + (i as i32) * cell_w) as f32;
+                                    let cr = (pad + ((i as i32) + 1) * cell_w) as f32;
+                                    let is_weekend = matches!(dow_idx, 0 | 6);
+                                    let hdr_fg = if is_weekend { dim_fg } else { muted_fg };
+                                    d2d.draw_text(
+                                        &dow,
+                                        d2d_rect(cl, y as f32, cr, y as f32 + sf(18.0)),
+                                        sf(10.5),
+                                        DWRITE_FONT_WEIGHT_MEDIUM,
+                                        TextAlign::Center,
+                                        hdr_fg,
+                                        false,
+                                    );
+                                }
+                                y += s(20.0);
 
-                        for cell in 0..42i32 {
-                            let row = cell / 7;
-                            let col = cell % 7;
-                            let d_idx = cell - mon_offset + 1;
-                            let (cy, cm, cd, in_month) = if d_idx < 1 {
-                                (prev_y, prev_m, (prev_days + d_idx) as u32, false)
-                            } else if d_idx > cur_days {
-                                (next_y, next_m, (d_idx - cur_days) as u32, false)
-                            } else {
-                                (*year, *month, d_idx as u32, true)
-                            };
-                            let is_today = (cy, cm, cd) == *today;
-                            let is_sel =
-                                selected.is_some_and(|sel| sel == (cy, cm, cd)) && !is_today;
-                            let id = day_id_base + cell as u32;
-                            let is_hov = hovered_id == Some(id);
+                                let first_wd = telemetry::weekday_of(*year, *month, 1);
+                                let mon_offset = calendar_leading_blanks(first_day, first_wd);
+                                let prev_m = if *month == 1 { 12 } else { *month - 1 };
+                                let prev_y = if *month == 1 { *year - 1 } else { *year };
+                                let prev_days = telemetry::days_in_month(prev_y, prev_m) as i32;
+                                let cur_days = telemetry::days_in_month(*year, *month) as i32;
+                                let next_m = if *month == 12 { 1 } else { *month + 1 };
+                                let next_y = if *month == 12 { *year + 1 } else { *year };
+                                let cell_h = s(32.0);
+                                let cell_r = sf(8.0);
 
-                            let l = (pad + col * cell_w) as f32 + sf(2.0);
-                            let t = (y + row * cell_h) as f32 + sf(2.0);
-                            let r = (pad + (col + 1) * cell_w) as f32 - sf(2.0);
-                            let b = (y + (row + 1) * cell_h) as f32 - sf(2.0);
+                                for cell in 0..42i32 {
+                                    let row = cell / 7;
+                                    let col = cell % 7;
+                                    let d_idx = cell - mon_offset + 1;
+                                    let (cy, cm, cd, in_month) = if d_idx < 1 {
+                                        (prev_y, prev_m, (prev_days + d_idx) as u32, false)
+                                    } else if d_idx > cur_days {
+                                        (next_y, next_m, (d_idx - cur_days) as u32, false)
+                                    } else {
+                                        (*year, *month, d_idx as u32, true)
+                                    };
+                                    let is_today = (cy, cm, cd) == *today;
+                                    let is_sel = selected.is_some_and(|sel| sel == (cy, cm, cd))
+                                        && !is_today;
+                                    let id = day_id_base + cell as u32;
+                                    let is_hov = hovered_id == Some(id);
 
-                            if is_today {
-                                d2d.fill_rrect_bordered(
-                                    l,
-                                    t,
-                                    r,
-                                    b,
-                                    cell_r,
-                                    primary_fill,
-                                    primary_stroke,
-                                    border_w,
-                                );
-                            } else if is_sel {
-                                d2d.fill_rrect_bordered(
-                                    l,
-                                    t,
-                                    r,
-                                    b,
-                                    cell_r,
-                                    card_bg,
-                                    accent_blue,
-                                    1.2,
-                                );
-                            } else if is_hov {
-                                d2d.fill_rrect(l, t, r, b, cell_r, hover_bg);
+                                    let l = (pad + col * cell_w) as f32 + sf(2.0);
+                                    let t = (y + row * cell_h) as f32 + sf(2.0);
+                                    let r = (pad + (col + 1) * cell_w) as f32 - sf(2.0);
+                                    let b = (y + (row + 1) * cell_h) as f32 - sf(2.0);
+
+                                    if is_today {
+                                        d2d.fill_rrect_bordered(
+                                            l,
+                                            t,
+                                            r,
+                                            b,
+                                            cell_r,
+                                            primary_fill,
+                                            primary_stroke,
+                                            border_w,
+                                        );
+                                    } else if is_sel {
+                                        d2d.fill_rrect_bordered(
+                                            l,
+                                            t,
+                                            r,
+                                            b,
+                                            cell_r,
+                                            sel_tint,
+                                            accent_blue,
+                                            1.2,
+                                        );
+                                    } else if is_hov {
+                                        d2d.fill_rrect(l, t, r, b, cell_r, hover_bg);
+                                    }
+
+                                    let fg = if is_today {
+                                        primary_fg
+                                    } else if in_month {
+                                        text_fg
+                                    } else {
+                                        dim_fg
+                                    };
+                                    let weight = if is_today || is_sel {
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                                    } else {
+                                        DWRITE_FONT_WEIGHT_NORMAL
+                                    };
+                                    let ds = cd.to_string();
+                                    d2d.draw_text(
+                                        &ds,
+                                        d2d_rect(l, t, r, b),
+                                        sf(12.0),
+                                        weight,
+                                        TextAlign::Center,
+                                        fg,
+                                        true,
+                                    );
+                                    let has_note = note_cells & (1 << cell) != 0;
+                                    let has_rem = marked_cells & (1 << cell) != 0;
+                                    let dot_y = b - sf(3.8);
+                                    let dot_r = sf(1.8);
+                                    let cx = (l + r) / 2.0;
+                                    let note_col = if is_today { primary_fg } else { accent_blue };
+                                    match (has_note, has_rem) {
+                                        (true, true) => {
+                                            d2d.fill_circle(cx - sf(2.8), dot_y, dot_r, note_col);
+                                            d2d.fill_circle(cx + sf(2.8), dot_y, dot_r, amber_dot);
+                                        }
+                                        (true, false) => {
+                                            d2d.fill_circle(cx, dot_y, dot_r, note_col);
+                                        }
+                                        (false, true) => {
+                                            let rem_col =
+                                                if is_today { primary_fg } else { amber_dot };
+                                            d2d.fill_circle(cx, dot_y, dot_r, rem_col);
+                                        }
+                                        (false, false) => {}
+                                    }
+                                }
+                                y += 6 * cell_h + s(6.0);
                             }
+                            CalendarView::Months | CalendarView::Years => {
+                                let total_h = s(20.0) + 6 * s(32.0);
+                                let tile_w = content_w / 4;
+                                let tile_h = total_h / 3;
+                                let tile_r = sf(10.0);
+                                for idx in 0..12i32 {
+                                    let row = idx / 4;
+                                    let col = idx % 4;
+                                    let id = day_id_base + idx as u32;
+                                    let is_hov = hovered_id == Some(id);
+                                    let l = (pad + col * tile_w) as f32 + sf(4.0);
+                                    let t = (y + row * tile_h) as f32 + sf(4.0);
+                                    let r = (pad + (col + 1) * tile_w) as f32 - sf(4.0);
+                                    let b = (y + (row + 1) * tile_h) as f32 - sf(4.0);
 
-                            let fg = if is_today {
-                                primary_fg
-                            } else if in_month {
-                                text_fg
-                            } else {
-                                dim_fg
-                            };
-                            let weight = if is_today || is_sel {
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD
-                            } else {
-                                DWRITE_FONT_WEIGHT_NORMAL
-                            };
-                            let ds = cd.to_string();
-                            d2d.draw_text(
-                                &ds,
-                                d2d_rect(l, t, r, b),
-                                sf(12.0),
-                                weight,
-                                TextAlign::Center,
-                                fg,
-                                true,
-                            );
-                            if marked_cells & (1 << cell) != 0 {
-                                let dot = if is_today { primary_fg } else { accent_blue };
-                                d2d.fill_circle((l + r) / 2.0, b - sf(4.0), sf(1.8), dot);
+                                    let (label, is_current, is_selected, in_range) = if *view
+                                        == CalendarView::Months
+                                    {
+                                        let m = (idx + 1) as u32;
+                                        let full = telemetry::month_name(m);
+                                        let short: String = full.chars().take(3).collect();
+                                        (
+                                            short,
+                                            *year == today.0 && m == today.1,
+                                            selected.is_some_and(|s| s.0 == *year && s.1 == m)
+                                                && !(*year == today.0 && m == today.1),
+                                            true,
+                                        )
+                                    } else {
+                                        let yr = decade_start - 1 + idx;
+                                        (
+                                            yr.to_string(),
+                                            yr == today.0,
+                                            selected.is_some_and(|s| s.0 == yr) && yr != today.0,
+                                            (decade_start..decade_start + 10).contains(&yr),
+                                        )
+                                    };
+
+                                    if is_current {
+                                        d2d.fill_rrect_bordered(
+                                            l,
+                                            t,
+                                            r,
+                                            b,
+                                            tile_r,
+                                            primary_fill,
+                                            primary_stroke,
+                                            border_w,
+                                        );
+                                    } else if is_selected {
+                                        d2d.fill_rrect_bordered(
+                                            l,
+                                            t,
+                                            r,
+                                            b,
+                                            tile_r,
+                                            sel_tint,
+                                            accent_blue,
+                                            1.2,
+                                        );
+                                    } else if is_hov {
+                                        d2d.fill_rrect(l, t, r, b, tile_r, hover_bg);
+                                    } else {
+                                        d2d.fill_rrect(l, t, r, b, tile_r, card_bg);
+                                    }
+
+                                    let fg = if is_current {
+                                        primary_fg
+                                    } else if in_range {
+                                        text_fg
+                                    } else {
+                                        dim_fg
+                                    };
+                                    let weight = if is_current || is_selected {
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD
+                                    } else {
+                                        DWRITE_FONT_WEIGHT_MEDIUM
+                                    };
+                                    d2d.draw_text(
+                                        &label,
+                                        d2d_rect(l, t, r, b),
+                                        sf(12.5),
+                                        weight,
+                                        TextAlign::Center,
+                                        fg,
+                                        true,
+                                    );
+                                }
+                                y += total_h + s(6.0);
                             }
                         }
-                        y += 6 * cell_h + s(6.0);
                     }
                     FlyoutBlock::AudioSliderSection {
                         label,
@@ -3328,6 +3452,7 @@ impl FlyoutState<'_> {
                         pinned,
                         stop_id,
                         close_id,
+                        ..
                     } => {
                         let [app, pin, stop, close] = app_row_targets_for(
                             pad,
@@ -3382,7 +3507,11 @@ impl FlyoutState<'_> {
                                 app.bottom as f32,
                             ),
                             sf(12.5),
-                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            // NORMAL (400), not MEDIUM: the 500-weight Inter
+                            // face is the one that resolves to symbol-like
+                            // glyphs on Windows 10 (issue #424); 400 is the
+                            // face that renders correctly there.
+                            DWRITE_FONT_WEIGHT_NORMAL,
                             TextAlign::Left,
                             text_fg,
                             false,

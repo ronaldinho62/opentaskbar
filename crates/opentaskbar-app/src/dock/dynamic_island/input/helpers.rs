@@ -165,6 +165,12 @@ impl DynamicIslandWindow {
             }
             self.slide_offset_px = target_offset;
         }
+        // Expanded paging swaps the detail surface instantly (the slide anim
+        // only moves the hidden compact page nodes); give the detail card
+        // its own directional slide/fade instead.
+        if self.island.expanded && target != prev_page {
+            self.start_detail_transition((target as i32 - prev_page as i32).signum());
+        }
         self.render_all();
         self.update_fast_tick();
     }
@@ -306,7 +312,7 @@ impl DynamicIslandWindow {
             self.update_fast_tick();
             return;
         }
-        if self.relayout() {
+        if !self.is_dragging && self.slide_anim.is_none() && self.relayout() {
             self.position_window();
         }
         if self.idle_mode == DynamicIslandIdleMode::Minimal

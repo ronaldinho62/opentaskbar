@@ -575,6 +575,14 @@ pub fn ai_cli_sign_in_command(provider_id: &str) -> Option<(&'static str, Vec<&'
 
 /// Launches the provider's CLI sign-in in Windows Terminal when available,
 /// otherwise in a visible `cmd.exe`. Returns `false` when the CLI is missing.
+///
+/// Terminal and shell executables are resolved to absolute paths before
+/// spawning (never bare names, so the current directory cannot shadow them).
+/// On systems where no terminal host can be started (for example Windows
+/// 10 S mode, which blocks `cmd.exe`), the exact command line is copied to
+/// the clipboard instead so the sign-in can still be run manually; the
+/// feature outcome is preserved. The CLI name and arguments come from the
+/// fixed provider table above — no user input reaches the command line.
 pub fn launch_ai_cli_sign_in(provider_id: &str) -> bool {
     let Some((executable, args)) = ai_cli_sign_in_command(provider_id) else {
         return false;
@@ -582,17 +590,40 @@ pub fn launch_ai_cli_sign_in(provider_id: &str) -> bool {
     if find_executable_on_path(executable).is_none() {
         return false;
     }
-    let mut command = if find_executable_on_path("wt").is_some() {
-        let mut terminal = std::process::Command::new("wt");
-        terminal.args(["-w", "new", "--", "cmd.exe", "/c"]);
-        terminal
-    } else {
-        let mut shell = std::process::Command::new("cmd.exe");
-        shell.arg("/c");
-        shell
-    };
-    command.args(args.iter().copied()).arg("& pause");
-    command.spawn().is_ok()
+    let command_line = args.join(" ");
+    if let Some(wt) = find_executable_on_path("wt").filter(|path| path.is_absolute()) {
+        let spawned = std::process::Command::new(wt)
+            .args(["-w", "new", "--", "cmd.exe", "/c"])
+            .args(args.iter().copied())
+            .arg("& pause")
+            .spawn()
+            .is_ok();
+        if spawned {
+            return true;
+        }
+    }
+    if let Some(cmd) = system_cmd_exe() {
+        let spawned = std::process::Command::new(cmd)
+            .arg("/c")
+            .args(args.iter().copied())
+            .arg("& pause")
+            .spawn()
+            .is_ok();
+        if spawned {
+            return true;
+        }
+    }
+    // No usable terminal host: leave the command on the clipboard.
+    opentaskbar_platform::clipboard::set_text(&command_line)
+}
+
+/// Absolute path to the inbox `System32\cmd.exe`, if it exists.
+fn system_cmd_exe() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("SystemRoot")?;
+    let candidate = std::path::PathBuf::from(root)
+        .join("System32")
+        .join("cmd.exe");
+    candidate.is_file().then_some(candidate)
 }
 
 #[cfg(test)]

@@ -718,6 +718,7 @@ impl SettingsView {
                     this.open_dropdown = Some(toggle_id.clone());
                     match toggle_id.as_str() {
                         "weather-city" => this.ensure_weather_cities_loaded(cx),
+                        "weather-place" => this.ensure_weather_district_list(cx),
                         "prayer-city" => this.ensure_prayer_cities_loaded(cx),
                         _ => {}
                     }
@@ -787,6 +788,14 @@ impl SettingsView {
                     .unwrap_or(0)
             });
 
+        // The district picker searches by typing (no offline list to browse),
+        // so its placeholder says what to type instead of a generic "Search...".
+        let placeholder = if id == "weather-place" {
+            loc::t("WeatherPlaceSearchPlaceholder")
+        } else {
+            loc::t("DropdownSearchPlaceholder")
+        };
+
         searchable_dropdown(
             id,
             t,
@@ -794,7 +803,7 @@ impl SettingsView {
             self.picker_state(id),
             focus,
             options,
-            loc::t("DropdownSearchPlaceholder"),
+            placeholder,
             loc::t("DropdownNoResults"),
             SearchableDropdownHandlers {
                 on_toggle,

@@ -294,12 +294,16 @@ pub(super) fn system_transparency_enabled() -> bool {
 /// Reads the taskbar/System light flag first, then falls back to the apps flag.
 /// `ThemeManager.WindowsTheme()` uses exactly this precedence.
 pub fn system_is_dark() -> bool {
-    match read_dword(PERSONALIZE_KEY, "SystemUsesLightTheme") {
-        Some(light) => light == 0,
-        None => read_dword(PERSONALIZE_KEY, "AppsUseLightTheme")
-            .map(|light| light == 0)
-            .unwrap_or(true),
-    }
+    system_theme_is_dark(read_dword(PERSONALIZE_KEY, "SystemUsesLightTheme"), || {
+        read_dword(PERSONALIZE_KEY, "AppsUseLightTheme")
+    })
+}
+
+fn system_theme_is_dark(
+    system_light: Option<u32>,
+    apps_light: impl FnOnce() -> Option<u32>,
+) -> bool {
+    system_light.or_else(apps_light).unwrap_or(0) == 0
 }
 
 /// Resolves a requested theme to a concrete dark/light mode.

@@ -138,6 +138,7 @@ fn enumerate_monitors_seam_orders_primary_first_without_a_display() {
     let secondary = MonitorInfo {
         handle: 7,
         device_name: "DISPLAY2".to_owned(),
+        stable_id: None,
         left: -1920,
         top: 0,
         right: 0,
@@ -148,6 +149,7 @@ fn enumerate_monitors_seam_orders_primary_first_without_a_display() {
     let primary = MonitorInfo {
         handle: 9,
         device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -162,6 +164,18 @@ fn enumerate_monitors_seam_orders_primary_first_without_a_display() {
         order_monitors(Vec::new()),
         [] as [crate::platform::win32::MonitorInfo; 0]
     );
+}
+
+#[test]
+fn stable_monitor_ids_can_be_queried_across_apartment_lifetimes() {
+    // Use a fresh thread so each call can initialize and uninitialize its own STA.
+    // A headless session or unavailable display API may legitimately return no IDs.
+    std::thread::spawn(|| {
+        let _ = super::stable_monitor_ids();
+        let _ = super::stable_monitor_ids();
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
@@ -429,6 +443,7 @@ fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() 
     let mon = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -517,7 +532,7 @@ fn fullscreen_hides_the_dock_only_while_it_owns_the_foreground() {
 #[test]
 fn widget_context_menu_exposes_open_settings_above_remove() {
     let settings = DockSettings::default();
-    let entries = widget_menu_entries("clock", None, &[], false, false, false, &settings);
+    let entries = widget_menu_entries("clock", None, &[], None, false, false, &settings);
 
     let settings_idx = entries
         .iter()
@@ -583,6 +598,58 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         "widget menu must not contain dock-only Restore"
     );
     assert!(ids.contains(&MENU_EXIT), "widget menu keeps Quit");
+    assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_DETAILS));
+    assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_PIN));
+}
+
+#[test]
+fn island_widget_menu_exposes_details_and_pin_in_both_states() {
+    use super::{MENU_ISLAND_TOGGLE_DETAILS, MENU_ISLAND_TOGGLE_PIN};
+
+    let mut settings = DockSettings::default();
+    for expanded in [false, true] {
+        for pinned in [false, true] {
+            settings.set_dynamic_island_pinned(pinned);
+            let entries = widget_menu_entries(
+                "battery",
+                None,
+                &[],
+                Some(expanded),
+                false,
+                false,
+                &settings,
+            );
+            let details_label = loc::t(if expanded {
+                "DynamicIslandCollapse"
+            } else {
+                "DynamicIslandExpand"
+            });
+            let pin_label = loc::t("DynamicIslandPin");
+            let pin_label = if pinned {
+                format!("✓ {pin_label}")
+            } else {
+                pin_label
+            };
+            assert!(entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Item { id, label, .. }
+                    if *id == MENU_ISLAND_TOGGLE_DETAILS && *label == details_label
+            )));
+            assert!(entries.iter().any(|entry| matches!(
+                entry,
+                MenuEntry::Item { id, label, .. }
+                    if *id == MENU_ISLAND_TOGGLE_PIN && *label == pin_label
+            )));
+        }
+    }
+    assert_eq!(
+        map_widget_context_action(MENU_ISLAND_TOGGLE_DETAILS),
+        WidgetContextAction::ToggleIslandDetails
+    );
+    assert_eq!(
+        map_widget_context_action(MENU_ISLAND_TOGGLE_PIN),
+        WidgetContextAction::ToggleIslandPin
+    );
 }
 
 #[test]
@@ -747,6 +814,7 @@ fn snipping_tool_capture_surface_counts_as_an_overlay_but_its_editor_does_not() 
     let mon = MonitorInfo {
         handle: 1,
         device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 3840,

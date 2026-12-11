@@ -1,13 +1,11 @@
 use super::{
-    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, GETTING_STARTED_H, GETTING_STARTED_W,
-    SettingsLayoutMode, SettingsPage, WIN_H, WIN_W, ai_cli_sign_in_command, brush_to_json,
-    build_backup, build_brush, city_list, civil_from_days, close_spawned_settings_windows,
-    field_cell_hsv, fit_getting_started_size, fit_settings_size, getting_started_window_options,
-    gradient_stop_at, import_backup_into, inspect_backup, persist_theme_tokens,
-    read_density_override, reorder_gradient_stop, resolve_startup_toggle, safe_backup_path,
-    settings_corner_radius, settings_layout_mode, settings_root_draws_border, settings_search,
-    settings_window_options, weather_country_for, widget_glyph, write_density_override, zip_store,
-    zip_unstore,
+    BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, SettingsLayoutMode, SettingsPage, WIN_H, WIN_W,
+    ai_cli_sign_in_command, brush_to_json, build_backup, build_brush, city_list, civil_from_days,
+    close_spawned_settings_windows, field_cell_hsv, fit_settings_size, gradient_stop_at,
+    import_backup_into, inspect_backup, persist_theme_tokens, read_density_override,
+    reorder_gradient_stop, resolve_startup_toggle, safe_backup_path, settings_corner_radius,
+    settings_layout_mode, settings_root_draws_border, settings_search, settings_window_options,
+    weather_country_for, widget_glyph, write_density_override, zip_store, zip_unstore,
 };
 use crate::design::brush::Hsv;
 use crate::design::theme::{apply_token_overrides, theme_test_guard, token_overrides_from_json};
@@ -274,32 +272,6 @@ fn settings_window_is_transparent_and_fits_small_work_areas() {
     let minimum = clamped.window_min_size.expect("minimum size");
     assert_eq!(minimum, fitted);
     assert!(!clamped.is_resizable);
-}
-
-#[test]
-fn getting_started_window_fits_reference_size_and_small_work_areas() {
-    assert_eq!(
-        fit_getting_started_size(None),
-        size(px(GETTING_STARTED_W), px(GETTING_STARTED_H))
-    );
-    assert_eq!(
-        fit_getting_started_size(Some(size(px(2560.0), px(1400.0)))),
-        size(px(GETTING_STARTED_W), px(GETTING_STARTED_H))
-    );
-
-    let compact = fit_getting_started_size(Some(size(px(360.0), px(300.0))));
-    assert_eq!(compact, size(px(360.0), px(300.0)));
-    let bounds = gpui::Bounds {
-        origin: gpui::point(px(0.0), px(0.0)),
-        size: compact,
-    };
-    let options = getting_started_window_options(Some(WindowBounds::Windowed(bounds)));
-    assert_eq!(options.window_min_size, Some(compact));
-    assert!(!options.is_resizable);
-
-    let tiny = fit_getting_started_size(Some(size(px(300.0), px(220.0))));
-    assert!(tiny.width <= px(300.0) && tiny.height <= px(220.0));
-    assert!(tiny.width > px(0.0) && tiny.height > px(0.0));
 }
 
 #[test]
@@ -582,7 +554,6 @@ fn dock_hide_toggle_target_rows_match_search_row_ids() {
     let source = concat!(
         include_str!("../settings.rs"),
         include_str!("backup.rs"),
-        include_str!("getting_started.rs"),
         include_str!("model.rs"),
         include_str!("model/actions.rs"),
         include_str!("model/fields.rs"),
@@ -1046,6 +1017,7 @@ fn unified_display_roles_selection_and_disconnect_fallback() {
     let m1 = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1056,6 +1028,7 @@ fn unified_display_roles_selection_and_disconnect_fallback() {
     let m2 = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 1920,
         top: 0,
         right: 4480,
@@ -1137,6 +1110,7 @@ fn monitor_layout_handles_negative_coords_portrait_and_many_monitors() {
     let left_portrait = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: -1080,
         top: -420,
         right: 0,
@@ -1147,6 +1121,7 @@ fn monitor_layout_handles_negative_coords_portrait_and_many_monitors() {
     let center_primary = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 2560,
@@ -1157,6 +1132,7 @@ fn monitor_layout_handles_negative_coords_portrait_and_many_monitors() {
     let top_stacked = MonitorInfo {
         handle: 3,
         device_name: r"\\.\DISPLAY3".to_owned(),
+        stable_id: None,
         left: 320,
         top: -1080,
         right: 2240,
@@ -1167,6 +1143,7 @@ fn monitor_layout_handles_negative_coords_portrait_and_many_monitors() {
     let right_ultrawide = MonitorInfo {
         handle: 4,
         device_name: r"\\.\DISPLAY4".to_owned(),
+        stable_id: None,
         left: 2560,
         top: 180,
         right: 6000,
@@ -1235,6 +1212,7 @@ fn dynamic_island_position_drag_presets_reset_and_legacy_compat() {
     let mon = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 1920,
         top: 0,
         right: 4480,
@@ -1335,6 +1313,7 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     let m1 = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1345,6 +1324,7 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     let m2 = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 1920,
         top: 0,
         right: 3840,
@@ -1533,6 +1513,7 @@ fn widget_placement_targets_persist_with_canonical_widget_ids() {
     let monitor1 = crate::platform::win32::MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1557,6 +1538,7 @@ fn widget_placement_targets_persist_with_canonical_widget_ids() {
         crate::platform::win32::MonitorInfo {
             handle: 2,
             device_name: r"\\.\DISPLAY2".to_owned(),
+            stable_id: None,
             left: 1920,
             top: 0,
             right: 3840,
@@ -1585,6 +1567,7 @@ fn display_snapshot_updates_independently_and_prefers_friendly_names() {
     let m1 = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -1595,6 +1578,7 @@ fn display_snapshot_updates_independently_and_prefers_friendly_names() {
     let m2 = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 1920,
         top: 0,
         right: 3840,
@@ -1645,6 +1629,7 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     let m1 = MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 2560,
@@ -1655,6 +1640,7 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     let m2 = MonitorInfo {
         handle: 2,
         device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
         left: 2560,
         top: 0,
         right: 5120,
@@ -1685,20 +1671,46 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
         );
     }
 
-    // (2) Non-blocking async WM_DISPLAYCHANGE signal coalesces bursts and exits on close.
-    crate::ui::settings::window_chrome::reset_display_change_signal();
+    // (2) Non-blocking native window signal coalesces independent changes and exits on close.
+    use crate::ui::settings::window_chrome::{
+        WindowChanges, clear_window_change_subscriber, next_window_change, notify_window_change,
+        reset_window_change_signal,
+    };
+    reset_window_change_signal();
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut fut = std::pin::pin!(crate::ui::settings::window_chrome::next_display_change());
+    let mut fut = std::pin::pin!(next_window_change());
     assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-    crate::ui::settings::window_chrome::notify_display_change();
-    crate::ui::settings::window_chrome::notify_display_change();
-    assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(true));
-    let mut fut2 = std::pin::pin!(crate::ui::settings::window_chrome::next_display_change());
+    let display = WindowChanges {
+        display: true,
+        theme: false,
+    };
+    let theme = WindowChanges {
+        display: false,
+        theme: true,
+    };
+    notify_window_change(display);
+    notify_window_change(display);
+    notify_window_change(theme);
+    assert_eq!(
+        fut.as_mut().poll(&mut cx),
+        Poll::Ready(Some(WindowChanges {
+            display: true,
+            theme: true
+        }))
+    );
+    let mut theme_future = std::pin::pin!(next_window_change());
+    assert_eq!(theme_future.as_mut().poll(&mut cx), Poll::Pending);
+    notify_window_change(theme);
+    assert_eq!(
+        theme_future.as_mut().poll(&mut cx),
+        Poll::Ready(Some(theme))
+    );
+    let mut fut2 = std::pin::pin!(next_window_change());
     assert_eq!(fut2.as_mut().poll(&mut cx), Poll::Pending);
-    crate::ui::settings::window_chrome::clear_display_change_subscriber();
-    assert_eq!(fut2.as_mut().poll(&mut cx), Poll::Ready(false));
-    crate::ui::settings::window_chrome::reset_display_change_signal();
+    clear_window_change_subscriber();
+    assert_eq!(fut2.as_mut().poll(&mut cx), Poll::Ready(None));
+    reset_window_change_signal();
 
     // (3) Identical EDID model names produce distinct dropdown labels while keeping device_name IDs.
     let mut same_edid = HashMap::new();

@@ -856,15 +856,16 @@ pub fn probe_compx_and_mice(
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
         ENDGAME_GEAR_FEATURE_USAGE_PAGE, ENDGAME_GEAR_INPUT_USAGE_PAGE, ENDGAME_GEAR_VID,
-        FINALMOUSE_VID, KEYCHRON_VENDOR_USAGE_PAGE, KEYCHRON_VID, ZowieProtocol,
-        build_endgame_gear_feature_request, build_endgame_gear_request, build_finalmouse_request,
-        build_glorious_request, build_zowie_dw_feature_request, build_zowie_ec_cw_request,
-        build_zowie_request, compx_default_model_name, endgame_gear_model_name,
-        finalmouse_model_name, is_endgame_gear_input_frame, is_glorious_device,
-        is_glorious_keyboard, is_keychron_keyboard, is_valid_endgame_gear_reply,
-        is_valid_finalmouse_reply, is_valid_zowie_reply, parse_endgame_gear_battery_input,
-        parse_endgame_gear_link_input, parse_endgame_gear_reply, parse_finalmouse_reply,
-        parse_glorious_reply, parse_zowie_reply, zowie_model_name, zowie_protocol,
+        FINALMOUSE_VID, KEYCHRON_VENDOR_USAGE_PAGE, KEYCHRON_VID, NUPHY_VID, WLMOUSE_VID,
+        ZowieProtocol, build_endgame_gear_feature_request, build_endgame_gear_request,
+        build_finalmouse_request, build_glorious_request, build_wlmouse_request,
+        build_zowie_dw_feature_request, build_zowie_ec_cw_request, build_zowie_request,
+        compx_default_model_name, endgame_gear_model_name, finalmouse_model_name,
+        is_endgame_gear_input_frame, is_glorious_device, is_glorious_keyboard,
+        is_keychron_keyboard, is_valid_endgame_gear_reply, is_valid_finalmouse_reply,
+        is_valid_zowie_reply, parse_endgame_gear_battery_input, parse_endgame_gear_link_input,
+        parse_endgame_gear_reply, parse_finalmouse_reply, parse_glorious_reply,
+        parse_wlmouse_reply, parse_zowie_reply, zowie_model_name, zowie_protocol,
     };
 
     if !policy.allows_source(BatterySource::CompxAtkVxe) {
@@ -943,15 +944,48 @@ pub fn probe_compx_and_mice(
         {
             continue;
         }
-        // Leave dedicated 2.4G / Keychron / GMMK keyboards to Keyboard24gHid.
+        // Leave dedicated 2.4G / Keychron / NuPhy / GMMK keyboards to Keyboard24gHid.
         if is_verified_keyboard_24g_profile(device.vid, device.pid).is_some()
             || is_keychron_keyboard(device.vid, device.pid, &device.product, device.usage_page)
             || is_glorious_keyboard(device.vid, device.pid, &device.product)
+            || device.vid == NUPHY_VID
         {
             continue;
         }
 
         let id = device.id("compx");
+
+        // 0. WLMouse wireless mice (0x36A7: Beast X / Sword X / Strider / YING / Miao):
+        // 65-byte HID Feature Report with command 0x83 at offset 6, battery at offset 8.
+        if device.vid == WLMOUSE_VID
+            && matches!(device.usage_page, 0xFFFF | 0xFF00..=0xFF02)
+            && device.feature_len >= 64
+            && let Some(session) = HidSession::open(&device.path, true)
+        {
+            let feat_len = (device.feature_len as usize).max(65);
+            let req = build_wlmouse_request(feat_len);
+            if session.set_feature(&req) {
+                unsafe { Sleep(30) };
+                let mut resp = vec![0u8; feat_len];
+                if session.get_feature(&mut resp)
+                    && let Some(parsed) =
+                        parse_wlmouse_reply(&resp, device.pid, &id, &device.product)
+                {
+                    seen.insert(device.id("hid"));
+                    result.push(reading_with_meta(
+                        parsed.id,
+                        parsed.name,
+                        percent_01(parsed.level),
+                        parsed.connected,
+                        parsed.charging,
+                        BatterySource::CompxAtkVxe,
+                        WirelessDeviceKind::Mouse,
+                        None,
+                    ));
+                    continue;
+                }
+            }
+        }
 
         // 1. Glorious wireless mice: battery function 0x83 over a 64/65-byte feature report.
         if is_glorious_device(device.vid, device.pid, &device.product)
@@ -1233,8 +1267,9 @@ pub fn probe_keyboard_24g(
     policy: &ProbePolicy,
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
-        build_glorious_request, is_glorious_keyboard, keyboard_24g_default_name,
-        parse_glorious_reply,
+        NUPHY_VID, build_glorious_request, build_nuphy_request, is_glorious_keyboard,
+        is_valid_nuphy_reply, keyboard_24g_default_name, nuphy_model_name, parse_glorious_reply,
+        parse_nuphy_reply,
     };
 
     if !policy.allows_source(BatterySource::Keyboard24gHid) {
@@ -1287,6 +1322,43 @@ pub fn probe_keyboard_24g(
                         None,
                     ));
                 }
+            }
+            continue;
+        }
+
+        // 2b. NuPhy 2.4G Wireless Keyboards (0x19F5: Air75 V2 / Halo75 V2 / NuPhyIO)
+        if device.vid == NUPHY_VID
+            && matches!(device.usage_page, 0xFF00..=0xFF60 | 0x0001)
+            && matches!(device.input_len, 64 | 65)
+            && matches!(device.output_len, 64 | 65)
+        {
+            let Some(session) = HidSession::open(&device.path, false) else {
+                continue;
+            };
+            let out_len = (device.output_len as usize).max(64);
+            let in_len = (device.input_len as usize).max(64);
+            let req = build_nuphy_request(out_len);
+            let mut resp = vec![0u8; in_len];
+            let name = if device.product.trim().is_empty() {
+                nuphy_model_name(device.pid).to_owned()
+            } else {
+                device.product.trim().to_owned()
+            };
+            if let Some(bytes) =
+                session.transact(&req, &mut resp, 240, is_valid_nuphy_reply, cancel)
+                && let Some(parsed) = parse_nuphy_reply(&resp[..bytes], device.pid, &id, &name)
+            {
+                seen.insert(device.id("hid"));
+                result.push(reading_with_meta(
+                    parsed.id,
+                    parsed.name,
+                    percent_01(parsed.level),
+                    parsed.connected,
+                    parsed.charging,
+                    BatterySource::Keyboard24gHid,
+                    WirelessDeviceKind::Keyboard,
+                    None,
+                ));
             }
             continue;
         }

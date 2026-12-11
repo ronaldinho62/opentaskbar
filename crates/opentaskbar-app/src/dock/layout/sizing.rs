@@ -187,7 +187,8 @@ pub fn step_spring_with(
             (velocity - eta * b * dt) * decay,
         )
     };
-    let next = next.clamp(1.0, max_scale.max(1.0) + 0.02);
+    let min_scale = target.min(1.0);
+    let next = next.clamp(min_scale, max_scale.max(1.0) + 0.02);
     if (target - next).abs() < 0.004 && next_velocity.abs() < 0.02 {
         (target, 0.0, true)
     } else {

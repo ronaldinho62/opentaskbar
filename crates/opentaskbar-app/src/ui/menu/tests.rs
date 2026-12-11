@@ -556,6 +556,7 @@ fn popup_origin_anchors_above_bottom_dock_with_exact_8dip_gap() {
     let monitor = MonitorInfo {
         handle: 1,
         device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -680,6 +681,7 @@ fn popup_origin_compact_bottom_left_dock_across_dpis_never_jumps_right() {
         let monitor = MonitorInfo {
             handle: 1,
             device_name: "DISPLAY1".to_owned(),
+            stable_id: None,
             left: 0,
             top: 0,
             right: (1920.0 * dpi).round() as i32,
@@ -761,6 +763,7 @@ fn popup_origin_without_anchor_opens_at_cursor_and_flips_near_edges() {
     let monitor = MonitorInfo {
         handle: 1,
         device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,

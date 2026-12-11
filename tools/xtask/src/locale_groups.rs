@@ -1,8 +1,8 @@
 //! Deterministic category assignment for locale keys.
 //!
 //! The nested catalog shape groups keys by the feature area they belong to. This
-//! module is the single source of truth for that mapping so the migration script,
-//! the runtime lookup and the gates all agree.
+//! module is the single source of truth for that mapping so the runtime lookup
+//! and the gates all agree.
 
 /// Categories in display order. `other` is the deliberate fallback for keys that
 /// do not match a feature prefix (common actions, standalone labels, errors).

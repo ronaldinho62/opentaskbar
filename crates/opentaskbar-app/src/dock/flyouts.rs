@@ -497,12 +497,19 @@ impl DockState {
             {
                 let source = source_ref.to_owned();
                 let label = self.slots[idx].label.clone();
-                let surf = self
-                    .icon_surfaces
-                    .get(&source)
-                    .map(|entry| entry.surface.clone())
-                    .or_else(|| self.fallback_surface_for(&label));
-                self.slot_visuals[idx].icon.set_content(surf.as_ref());
+                let (mut surf, backdrop) = match self.icon_surfaces.get(&source) {
+                    Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
+                    None => (None, None),
+                };
+                if surf.is_none() {
+                    surf = self.fallback_surface_for(&label);
+                }
+                Self::bind_icon_group(
+                    &self.slot_visuals[idx].icon_glyph,
+                    &self.slot_visuals[idx].icon_backdrop,
+                    surf.as_ref(),
+                    backdrop.as_ref(),
+                );
                 self.slot_visuals[idx].bound_source = source;
                 self.slot_visuals[idx].bound_has_icon = has_real_icon;
                 self.slot_visuals[idx].bound_surface_gen = surface_gen;
@@ -582,13 +589,23 @@ impl DockState {
                             .secondary_label
                             .clone()
                             .unwrap_or_else(|| self.slots[idx].label.clone());
-                        let surf = self
-                            .icon_surfaces
-                            .get(&sec_src)
-                            .map(|e| e.surface.clone())
-                            .or_else(|| self.fallback_surface_for(&sec_label));
-                        if let Some(sec_node) = &self.slot_visuals[idx].secondary_icon {
-                            sec_node.set_content(surf.as_ref());
+                        let (mut surf, backdrop) = match self.icon_surfaces.get(&sec_src) {
+                            Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
+                            None => (None, None),
+                        };
+                        if surf.is_none() {
+                            surf = self.fallback_surface_for(&sec_label);
+                        }
+                        if let (Some(glyph), Some(backdrop_node)) = (
+                            &self.slot_visuals[idx].secondary_glyph,
+                            &self.slot_visuals[idx].secondary_backdrop,
+                        ) {
+                            Self::bind_icon_group(
+                                glyph,
+                                backdrop_node,
+                                surf.as_ref(),
+                                backdrop.as_ref(),
+                            );
                         }
                         self.slot_visuals[idx].bound_secondary_source = sec_src;
                         self.slot_visuals[idx].bound_secondary_has_icon = sec_has_real;
@@ -627,13 +644,18 @@ impl DockState {
                     sec_node.hide();
                 }
 
+                let icon_width_px = pri_w * glyph_scale * dpi;
+                let icon_height_px = pri_h * glyph_scale * dpi;
+                let icon_x_px = (ix + pri_w * (1.0 - glyph_scale) * 0.5) * dpi;
+                let icon_y_px = (iy + pri_h * (1.0 - glyph_scale) * 0.5) * dpi;
+                let icon_center_px = ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi);
                 self.slot_visuals[idx].icon.set_rotated_transform(
-                    pri_w * glyph_scale * dpi / icon_px,
-                    pri_h * glyph_scale * dpi / icon_px,
-                    (ix + pri_w * (1.0 - glyph_scale) * 0.5) * dpi,
-                    (iy + pri_h * (1.0 - glyph_scale) * 0.5) * dpi,
+                    icon_width_px / icon_px,
+                    icon_height_px / icon_px,
+                    icon_x_px,
+                    icon_y_px,
                     pose.angle_degrees,
-                    ((ix + pri_w * 0.5) * dpi, (iy + pri_h * 0.5) * dpi),
+                    icon_center_px,
                 );
 
                 // Distortion-free active indicator morph (symmetric rounded clip on 16 DIP pill).
@@ -782,7 +804,20 @@ impl DockState {
                         if visuals.badge_overlay == bound {
                             // Same corner as the numbered pill, which is also 18 DIPs tall.
                             let badge_px = OVERLAY_BADGE_DIPS * small;
-                            if vertical {
+                            if let Some((x, y, w, h)) = chrome_profile_overlay_rect(
+                                &self.slots[idx],
+                                (icon_x_px, icon_y_px, icon_width_px, icon_height_px),
+                                crate::platform::win32_helpers::is_windows_11(),
+                            ) {
+                                badge.set_rotated_transform(
+                                    w / size_px as f32,
+                                    h / size_px as f32,
+                                    x,
+                                    y,
+                                    pose.angle_degrees,
+                                    icon_center_px,
+                                );
+                            } else if vertical {
                                 let center = axis.point(
                                     icon_main_center + width * 0.5 - badge_px * 0.5,
                                     icon_cross_center

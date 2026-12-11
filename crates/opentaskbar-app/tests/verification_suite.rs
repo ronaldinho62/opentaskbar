@@ -368,10 +368,10 @@ fn settings_matrix_round_trips_every_field_without_error() {
             4 => ClockDateFormat::YyyyMmDd,
             _ => ClockDateFormat::DdMmYyyyDots,
         };
-        s.clock_date_layout = if i % 2 == 0 {
-            ClockDateLayout::Beside
-        } else {
-            ClockDateLayout::Below
+        s.clock_date_layout = match i % 3 {
+            0 => ClockDateLayout::Beside,
+            1 => ClockDateLayout::Below,
+            _ => ClockDateLayout::DateFirst,
         };
         s.weather_unit = if i % 2 == 0 {
             TemperatureUnit::Celsius
@@ -1256,7 +1256,7 @@ fn all_builtin_catalog_widgets_island_and_popovers_are_clean_and_finite() {
                             "multi-widget strip page exceeded budget ({content_w} > {content_budget}) at {screen_px}@{dpi} count={count}"
                         );
                     }
-                    let pill_w = island_width_for_content(content_w, pages.len() > 1, true);
+                    let pill_w = island_width_for_content(content_w, pages.len() > 1, false);
                     assert!(pill_w.is_finite() && pill_w > 0.0);
 
                     let hdr = island_header_layout(
@@ -1264,8 +1264,9 @@ fn all_builtin_catalog_widgets_island_and_popovers_are_clean_and_finite() {
                         COMPACT_HEIGHT_DIPS,
                         pages.len(),
                         page_idx,
-                        true,
+                        false,
                     );
+                    assert!(hdr.pin.is_none() && hdr.expand.is_none());
                     assert!(hdr.content_left.is_finite() && hdr.content_right.is_finite());
                     assert!(hdr.content_right > hdr.content_left);
                     assert!(hdr.chip_h.is_finite() && hdr.chip_h > 0.0);
@@ -1381,7 +1382,6 @@ fn every_search_entry_maps_to_real_target_row() {
     let settings_src = concat!(
         include_str!("../src/ui/settings.rs"),
         include_str!("../src/ui/settings/backup.rs"),
-        include_str!("../src/ui/settings/getting_started.rs"),
         include_str!("../src/ui/settings/model.rs"),
         include_str!("../src/ui/settings/model/actions.rs"),
         include_str!("../src/ui/settings/model/fields.rs"),
@@ -1629,7 +1629,7 @@ fn hot_paths_stay_well_within_240fps_frame_budget() {
         let bg = effective_dock_background(&settings, false, true);
         let fps_live = compute_target_fps(&settings, "");
         let fps_hz = target_fps_for_hz(&settings, 240);
-        let shrunk = widget_shrink_factors(&shrink_inputs, 140.0, 2);
+        let shrunk = widget_shrink_factors(&shrink_inputs, 140.0, 2, 1.0, 0.0);
         std::hint::black_box((bg, fps_live, fps_hz, shrunk.len()));
     }
     let dock_math_avg_us = t4.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(ITERS);

@@ -56,6 +56,74 @@ fn async_tray_rows_keep_pins_at_the_front_without_reordering_other_apps() {
 }
 
 #[test]
+fn tray_double_click_survives_refresh_of_the_same_icon() {
+    let first = BackgroundApp {
+        name: "Steam".into(),
+        exe_path: r"C:\Apps\Steam.exe".into(),
+        pid: 25480,
+        tray_hwnd: 0x1001,
+        tray_uid: Some(1),
+        ..Default::default()
+    };
+    let second = BackgroundApp {
+        tray_uid: Some(2),
+        ..first.clone()
+    };
+    let spec_for = |apps: &[BackgroundApp]| {
+        let snapshot = TrayFlyoutSnapshot {
+            apps: apps.to_vec(),
+            rows: build_tray_flyout_rows(apps, &[], false),
+            icons: HashMap::new(),
+        };
+        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, &[])
+    };
+    let initial = spec_for(&[first.clone(), second.clone()]);
+    let refreshed = spec_for(&[second.clone(), first.clone()]);
+    let first_id = APP_ROW_ID_BASE;
+    let second_id = APP_ROW_ID_BASE + APP_ROW_ID_STRIDE;
+    let mut clicks = flyout::TrayClickState::default();
+
+    clicks.press(Some(first_id), false);
+    assert!(matches!(
+        clicks.release(Some(first_id)),
+        Some(flyout::LiveEvent::Click(id)) if id == first_id
+    ));
+    clicks.remap_rows(&initial, &initial);
+    clicks.press(Some(first_id), true);
+    // A snapshot arrives after the second press but before its release.
+    clicks.remap_rows(&initial, &refreshed);
+    assert!(matches!(
+        clicks.release(Some(second_id)),
+        Some(flyout::LiveEvent::DoubleClick(id)) if id == second_id
+    ));
+
+    // The refreshed first position belongs to a different icon of the same exe.
+    clicks.press(Some(first_id), false);
+    clicks.release(Some(first_id));
+    clicks.remap_rows(&initial, &refreshed);
+    clicks.press(Some(first_id), true);
+    assert!(matches!(
+        clicks.release(Some(first_id)),
+        Some(flyout::LiveEvent::Click(id)) if id == first_id
+    ));
+
+    // A removed or ambiguous registration must not continue the previous click.
+    for next in [
+        spec_for(std::slice::from_ref(&second)),
+        spec_for(&[first.clone(), first.clone()]),
+    ] {
+        clicks.press(Some(first_id), false);
+        clicks.release(Some(first_id));
+        clicks.remap_rows(&initial, &next);
+        clicks.press(Some(first_id), true);
+        assert!(matches!(
+            clicks.release(Some(first_id)),
+            Some(flyout::LiveEvent::Click(id)) if id == first_id
+        ));
+    }
+}
+
+#[test]
 fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
     let worker = TraySnapshotWorker {
         state: Mutex::new(TraySnapshotWorkerState {

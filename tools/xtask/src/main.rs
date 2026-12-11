@@ -76,7 +76,7 @@ fn usage() {
     eprintln!("Usage: cargo xtask release --help");
     eprintln!("Usage: cargo xtask target --help");
     eprintln!(
-        "Usage: cargo xtask gate <locale|i18n|version|portable|manifests|msi|policy> [options]"
+        "Usage: cargo xtask gate <locale|i18n|version|portable|manifests|msi|policy|readiness> [options]"
     );
     eprintln!("  locale     parity of the 14 frozen reference and Rust locale catalogs");
     eprintln!("  i18n       literal key validity and localized UI text arguments");
@@ -84,7 +84,8 @@ fn usage() {
     eprintln!("  portable   PE architecture, sidecar DLLs and icon-worker smoke test");
     eprintln!("  manifests  winget/Scoop manifests against release checksums");
     eprintln!("  msi        WiX ICE, dialog/payload contract and optional smoke install");
-    eprintln!("  policy     flag asset parity, logging and shared-path invariants");
+    eprintln!("  policy     flag asset parity, logging, parity + store-compliance gates");
+    eprintln!("  readiness  independent release-readiness blockers (fails while tracked)");
     eprintln!(
         "Common: --quiet; --tag, --output-dir, --architecture, --msi-path, --transform, --smoke-install"
     );
@@ -106,6 +107,7 @@ fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
         ),
         Some("manifests") => manifests::run(option(args, "tag"), option(args, "output-dir")),
         Some("policy") => policy::run(),
+        Some("readiness") => policy::run_readiness(),
         Some("msi") => msi::run(
             option(args, "msi-path"),
             option(args, "architecture"),
@@ -116,7 +118,8 @@ fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
         ),
         Some(other) => Err(vec![format!("Unknown gate: {other}")]),
         None => Err(vec![
-            "Missing gate name (locale, version, portable, manifests, msi or policy).".to_owned(),
+            "Missing gate name (locale, version, portable, manifests, msi, policy or readiness)."
+                .to_owned(),
         ]),
     }
 }

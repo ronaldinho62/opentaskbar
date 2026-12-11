@@ -218,70 +218,16 @@ pub fn build_app_groups_flyout_spec(
     )
 }
 
-/// Copies UTF-8 text directly to the Windows clipboard via Win32 `CF_UNICODETEXT`,
-/// falling back to [`copy_to_clipboard`] if another process holds the clipboard lock.
+/// Copies UTF-8 text to the Windows clipboard through the shared platform
+/// Win32 implementation (`opentaskbar_platform::clipboard`).
 pub fn copy_text_to_clipboard_fast(text: &str) {
-    const CF_UNICODETEXT: u32 = 13;
-    const GMEM_MOVEABLE: u32 = 0x0002;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
-        fn EmptyClipboard() -> i32;
-        fn SetClipboardData(format: u32, mem: isize) -> isize;
-        fn CloseClipboard() -> i32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
-        fn GlobalLock(mem: isize) -> *mut u16;
-        fn GlobalUnlock(mem: isize) -> i32;
-        fn GlobalFree(mem: isize) -> isize;
-    }
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let byte_len = wide.len() * std::mem::size_of::<u16>();
-    // SAFETY: Win32 clipboard ownership protocol — allocate moveable memory, copy UTF-16
-    // NUL-terminated payload, unlock before transferring ownership to `SetClipboardData`,
-    // and free on any failure before ownership transfers.
-    let ok = unsafe {
-        if OpenClipboard(0) == 0 {
-            false
-        } else {
-            let mut copied = false;
-            if EmptyClipboard() != 0 {
-                let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-                if hmem != 0 {
-                    let dst = GlobalLock(hmem);
-                    if !dst.is_null() {
-                        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
-                        GlobalUnlock(hmem);
-                        if SetClipboardData(CF_UNICODETEXT, hmem) != 0 {
-                            copied = true;
-                        } else {
-                            GlobalFree(hmem);
-                        }
-                    } else {
-                        GlobalFree(hmem);
-                    }
-                }
-            }
-            CloseClipboard();
-            copied
-        }
-    };
-    if !ok {
-        copy_to_clipboard(text);
-    }
+    let _ = opentaskbar_platform::clipboard::set_text(text);
 }
 
-/// Copies diagnostics text to the Windows clipboard without showing a console window.
+/// Copies diagnostics text to the Windows clipboard through the shared
+/// platform Win32 implementation (no child process).
 pub fn copy_to_clipboard(text: &str) {
-    use std::os::windows::process::CommandExt;
-    let escaped = text.replace('\'', "''");
-    let script = format!("Set-Clipboard -Value '{escaped}'");
-    let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(0x0800_0000)
-        .spawn();
+    let _ = opentaskbar_platform::clipboard::set_text(text);
 }
 
 /// `QuickSettingsWidget` radio state labels: `Loading`, `Unavailable`, `On`, `Off`.
@@ -1047,28 +993,34 @@ impl WidgetRuntime {
                 } else {
                     date
                 };
-                make_spec(
-                    time,
-                    info.full_date,
-                    vec![
-                        row(loc::t("Today"), date_val, None),
-                        row(
-                            loc::t("WidgetDetailDay"),
-                            format!("{} · {}", info.tz_name, info.tz_label),
-                            None,
+                let mut rows = vec![
+                    row(loc::t("Today"), date_val, None),
+                    row(
+                        loc::t("WidgetDetailDay"),
+                        format!("{} · {}", info.tz_name, info.tz_label),
+                        None,
+                    ),
+                    row(
+                        loc::t("DayProgressDay"),
+                        format!(
+                            "{} · {}",
+                            day_progress_percent_text(day),
+                            loc::t_fmt("DayProgressRemaining", &[&left.to_string()])
                         ),
-                        row(
-                            loc::t("DayProgressDay"),
-                            format!(
-                                "{} · {}",
-                                day_progress_percent_text(day),
-                                loc::t_fmt("DayProgressRemaining", &[&left.to_string()])
-                            ),
-                            Some(day),
-                        ),
-                    ],
-                    vec![act("open_settings", loc::t("LauncherDateTime"), false)],
-                )
+                        Some(day),
+                    ),
+                ];
+                let today = (info.year, info.month, info.day);
+                for entry in self.reminders.book().on_day(today).take(3) {
+                    let label = match entry.kind {
+                        reminders::EntryKind::Note => loc::t("CalendarDayNote"),
+                        reminders::EntryKind::Reminder => {
+                            format::time_of_day_text(entry.at.minute, settings.clock_24_hour)
+                        }
+                    };
+                    rows.push(row(label, entry.text.clone(), None));
+                }
+                make_spec(time, info.full_date, rows, Vec::new())
             }
             "worldclock" => {
                 let times = telemetry::live_tracked_city_times(settings);

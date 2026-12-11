@@ -81,8 +81,16 @@ fn journaled_flyout_hosts_are_shared_with_reposition_discovery() {
     assert_eq!(SEARCH_EXES, &["searchhost.exe", "searchapp.exe"]);
     assert_eq!(
         CONTROL_CENTER_EXES,
-        &["shellexperiencehost.exe", "systemsettings.exe"]
+        &[
+            "shellexperiencehost.exe",
+            "shellhost.exe",
+            "systemsettings.exe"
+        ]
     );
+    assert!(exe_name_matches(
+        r"C:\Windows\System32\ShellHost.exe",
+        CONTROL_CENTER_EXES
+    ));
     assert!(exe_name_matches(
         r"C:\Windows\SystemApps\SearchHost.exe",
         SEARCH_EXES

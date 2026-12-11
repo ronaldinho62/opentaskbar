@@ -533,3 +533,117 @@ fn wireless_device_kind_classification_covers_all_categories() {
         "AirPods Pro"
     );
 }
+
+#[test]
+fn wlmouse_feature_reports_and_models_parse_cleanly() {
+    assert_eq!(wlmouse_model_name(0xA887), "WLMouse Beast X 8K");
+    assert_eq!(wlmouse_model_name(0xA856), "WLMouse Beast X V2 8K");
+    assert_eq!(wlmouse_model_name(0xA885), "WLMouse Beast X Mini");
+    assert_eq!(wlmouse_model_name(0xA880), "WLMouse Beast X Max");
+    assert_eq!(wlmouse_model_name(0xA874), "WLMouse YING 8K");
+    assert_eq!(wlmouse_model_name(0xA866), "WLMouse Miao 8K");
+    assert_eq!(wlmouse_model_name(0xA899), "WLMouse Wireless Mouse");
+    assert_eq!(vendor_token_for_vid(WLMOUSE_VID), Some("wlmouse"));
+
+    let req65 = build_wlmouse_request(65);
+    assert_eq!(req65.len(), 65);
+    assert_eq!(&req65[..7], &[0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83]);
+
+    // 65-byte active discharging reply (status 0xA0, battery 82% at offset 8).
+    let mut reply = vec![0u8; 65];
+    reply[1] = 0xA0;
+    reply[4] = 0x02;
+    reply[5] = 0x00;
+    reply[6] = 0x83;
+    reply[7] = 0x00;
+    reply[8] = 82;
+    let parsed = parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").expect("WLMouse active reply");
+    assert_eq!(parsed.name, "WLMouse Beast X 8K");
+    assert_eq!(parsed.level, 82);
+    assert!(!parsed.charging);
+    assert_eq!(parsed.device_kind, WirelessDeviceKind::Mouse);
+
+    // Charging via status marker 0xA2 or charge byte 1.
+    reply[1] = 0xA2;
+    reply[8] = 64;
+    let charging = parse_wlmouse_reply(&reply, 0xA856, "wl:2", "").expect("WLMouse charging");
+    assert_eq!(charging.name, "WLMouse Beast X V2 8K");
+    assert_eq!(charging.level, 64);
+    assert!(charging.charging);
+
+    // Asleep (0xA1), 0% non-charging placeholder, >100%, and wrong command echo are rejected.
+    reply[1] = WLMOUSE_ASLEEP;
+    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
+    reply[1] = 0xA0;
+    reply[7] = 0;
+    reply[8] = 0;
+    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
+    reply[8] = 101;
+    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
+    reply[8] = 50;
+    reply[6] = 0x82;
+    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
+}
+
+#[test]
+fn nuphy_and_expanded_mouse_keyboard_support_work_cleanly() {
+    assert_eq!(nuphy_model_name(0x3246), "NuPhy Air75 V2");
+    assert_eq!(nuphy_model_name(0x3247), "NuPhy Halo75 V2");
+    assert_eq!(vendor_token_for_vid(NUPHY_VID), Some("nuphy"));
+    assert_eq!(vendor_token_for_vid(PULSAR_VID), Some("pulsar"));
+    assert_eq!(vendor_token_for_vid(LAMZU_VID_V2), Some("lamzu"));
+    assert_eq!(vendor_token_for_vid(MCHOSE_VID), Some("mchose"));
+    assert_eq!(vendor_token_for_vid(MCHOSE_REALTEK_VID), Some("mchose"));
+
+    let req = build_nuphy_request(65);
+    assert_eq!(req.len(), 65);
+    assert_eq!(&req[..7], &[0x00, 0x55, 0x05, 0x00, 0x21, 0x01, 0x20]);
+
+    let mut reply = vec![0u8; 65];
+    reply[1] = 0xAA;
+    reply[2] = 0x05;
+    reply[9] = 0x80 | 0x49; // 73% (0x49) + charging bit
+    assert!(is_valid_nuphy_reply(&reply));
+    let parsed = parse_nuphy_reply(&reply, 0x3246, "np:1", "").expect("NuPhy Air75 V2");
+    assert_eq!(parsed.name, "NuPhy Air75 V2");
+    assert_eq!(parsed.level, 73);
+    assert!(parsed.charging);
+    assert_eq!(parsed.device_kind, WirelessDeviceKind::Keyboard);
+    assert_eq!(parsed.source, BatterySource::Keyboard24gHid);
+
+    // Reject 0% non-charging and >100%.
+    reply[9] = 0;
+    assert!(parse_nuphy_reply(&reply, 0x3246, "np:1", "").is_none());
+    reply[9] = 105;
+    assert!(parse_nuphy_reply(&reply, 0x3246, "np:1", "").is_none());
+
+    // Expanded VID/PID and name classification for mice & keyboards.
+    for (vid, pid, name) in [
+        (WLMOUSE_VID, 0xA887, "WLMouse Beast X 8K"),
+        (PULSAR_VID, 0x3401, "Pulsar Xlite V4"),
+        (LAMZU_VID_V2, 0x0001, "Lamzu Maya X 8K"),
+        (MCHOSE_REALTEK_VID, 0x1020, "MCHOSE L7 Pro"),
+        (0, 0, "G-Wolves HTX 4K"),
+        (0, 0, "Hitscan Hyperlight"),
+    ] {
+        assert_eq!(
+            classify_wireless_device_kind(vid, pid, name, BatterySource::Bluetooth, ""),
+            WirelessDeviceKind::Mouse,
+            "expected Mouse for {name}"
+        );
+    }
+    for (vid, pid, name) in [
+        (NUPHY_VID, 0x3246, "NuPhy Air75 V2"),
+        (0, 0, "Epomaker TH80 Pro"),
+        (0, 0, "MCHOSE G87 Wireless"),
+        (0, 0, "Ajazz AK820 Pro"),
+        (0, 0, "Bridge75 Plus"),
+        (0, 0, "Logitech Wave Keys"),
+    ] {
+        assert_eq!(
+            classify_wireless_device_kind(vid, pid, name, BatterySource::Bluetooth, ""),
+            WirelessDeviceKind::Keyboard,
+            "expected Keyboard for {name}"
+        );
+    }
+}

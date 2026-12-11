@@ -29,7 +29,7 @@ pub(crate) const TRAY_GROUP_TOKEN: &str = "tray-group";
 
 /// Whether the saved order leaves the background-apps group behind every
 /// visible widget, in its classic trailing place. Mirrors `resolve_content_order`:
-/// an unlisted group or widget goes last, and an empty order keeps the default.
+/// an unlisted group goes last, and unlisted widgets join before the group.
 pub(crate) fn tray_group_trails(saved: &[String], widget_tokens: &[String]) -> bool {
     let Some(tray) = saved
         .iter()
@@ -38,9 +38,10 @@ pub(crate) fn tray_group_trails(saved: &[String], widget_tokens: &[String]) -> b
         return true;
     };
     widget_tokens.iter().all(|widget| {
-        saved[..tray]
+        saved
             .iter()
-            .any(|token| content_token_matches(token, widget))
+            .position(|token| content_token_matches(token, widget))
+            .is_none_or(|index| index < tray)
     })
 }
 

@@ -1056,10 +1056,9 @@ impl DockState {
                 let tray_left = end - self.size_profile().cell;
                 if self.tray_pin_visuals.is_empty() {
                     tray_left - gap
-                } else if self.stack_visuals.is_empty() {
-                    start
                 } else {
-                    start - gap
+                    // The group already starts at its first pinned icon.
+                    start
                 }
             }
             _ if self.settings.show_recycle_bin => {

@@ -497,6 +497,10 @@ impl DockSettings {
 
     /// Re-applies the legacy migrations to already-deserialized settings (no raw JSON needed).
     pub fn migrate_legacy(&mut self) {
+        // The onboarding flow has been removed, so discard its persisted progress when an
+        // older settings file is loaded instead of carrying it forward as an unknown key.
+        self.extra.remove("OpenTaskbarGettingStarted");
+
         let mentioned = |needle: &str| {
             let widget_token = format!("widget:{needle}");
             self.enabled_widgets
@@ -978,7 +982,51 @@ pub fn replace_file_with_retry(tmp: &Path, target: &Path) -> io::Result<()> {
     fs::rename(tmp, target)
 }
 
+// Keep the lock file separate from the settings file, whose inode is replaced
+// on every save. All cooperating processes must lock the same persistent file.
+fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings path has no file name",
+        )
+    })?;
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_file_name(lock_name))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub fn write_settings_to(path: &Path, settings: &DockSettings) -> io::Result<()> {
+    let _lock = lock_settings_write(path)?;
+    write_settings_to_locked(path, settings)
+}
+
+/// Reads, edits and commits the latest settings under the same cross-process
+/// lock as ordinary writes. Return `None` from the edit to leave the file alone.
+pub fn update_settings(
+    path: &Path,
+    edit: impl FnOnce(io::Result<DockSettings>) -> io::Result<Option<DockSettings>>,
+) -> io::Result<Option<DockSettings>> {
+    let _lock = lock_settings_write(path)?;
+    let next = edit(try_load_from(path))?;
+    if let Some(settings) = &next {
+        write_settings_to_locked(path, settings)?;
+    }
+    Ok(next)
+}
+
+fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<()> {
     // Validate the data that will actually be written. Validating the caller's raw spellings
     // first rejected repairable IDs (`"stats"` vs `"SystemStats"`, lowercase island orders,
     // case variants of `custom:` IDs) even though canonicalization fixes them one line later.

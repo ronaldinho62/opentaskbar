@@ -174,3 +174,22 @@ fn a_shutdown_that_never_came_is_forgotten() {
         [SECTION_ID]
     );
 }
+
+#[test]
+fn the_section_only_shows_when_opened_or_pending() {
+    let now = Instant::now();
+    let mut timer = ShutdownTimer::default();
+    assert!(!timer.show_in_quick_settings(now));
+    assert_eq!(timer.pending_label(now, true), None);
+
+    timer.open_section();
+    assert!(timer.show_in_quick_settings(now));
+
+    timer.click(SCHEDULE_ID, NOON, now, |_| Some(0));
+    assert!(timer.show_in_quick_settings(now));
+    assert!(timer.pending_label(now, true).is_some());
+
+    timer.click(CANCEL_ID, NOON, now, |_| Some(0));
+    assert!(!timer.show_in_quick_settings(now));
+    assert_eq!(timer.pending_label(now, true), None);
+}

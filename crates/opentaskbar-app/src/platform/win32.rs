@@ -49,7 +49,6 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -161,7 +160,8 @@ const MENU_SHUTDOWN_PC: u32 = 1017;
 const MENU_SLEEP_PC: u32 = 1018;
 const MENU_NOTIFICATION_CENTER: u32 = 1019;
 const MENU_CONTROL_CENTER: u32 = 1020;
-const MENU_TRAY_OVERFLOW: u32 = 1021;
+const MENU_SCHEDULE_SHUTDOWN_PC: u32 = 1021;
+const MENU_TRAY_OVERFLOW: u32 = 1022;
 
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
@@ -780,6 +780,8 @@ const MENU_ISLAND_ALL: u32 = 5100;
 const MENU_ISLAND_TASKBAR: u32 = 5101;
 const MENU_ISLAND_MOVE_EARLIER: u32 = 5102;
 const MENU_ISLAND_MOVE_LATER: u32 = 5103;
+const MENU_ISLAND_TOGGLE_DETAILS: u32 = 5104;
+const MENU_ISLAND_TOGGLE_PIN: u32 = 5105;
 const MENU_ISLAND_DISPLAY_BASE: u32 = 5200;
 const MENU_ISLAND_DISPLAY_MAX: u32 = 5299;
 
@@ -794,6 +796,8 @@ pub enum WidgetContextAction {
     MoveToTaskbar,
     MoveEarlier,
     MoveLater,
+    ToggleIslandDetails,
+    ToggleIslandPin,
     Dock(ContextAction),
 }
 
@@ -816,11 +820,12 @@ fn widget_menu_entries(
     widget_id: &str,
     secondary_label: Option<&str>,
     monitors: &[MonitorInfo],
-    in_island: bool,
+    island_expanded: Option<bool>,
     can_move_earlier: bool,
     can_move_later: bool,
     settings: &DockSettings,
 ) -> Vec<MenuEntry> {
+    let in_island = island_expanded.is_some();
     let current_target = settings
         .dynamic_island_placements
         .iter()
@@ -844,7 +849,7 @@ fn widget_menu_entries(
         ));
         placement_items.push(MenuEntry::Separator);
         for (idx, mon) in monitors.iter().enumerate().take(100) {
-            let checked = current_target.is_some_and(|t| t.eq_ignore_ascii_case(&mon.device_name));
+            let checked = current_target.is_some_and(|t| t.eq_ignore_ascii_case(mon.settings_id()));
             let label = if checked {
                 format!("✓ {}", mon.display_label())
             } else {
@@ -873,6 +878,27 @@ fn widget_menu_entries(
         MenuIcon::Settings,
         widget_settings_menu_label(widget_id),
     )];
+    if let Some(expanded) = island_expanded {
+        entries.push(MenuEntry::item(
+            MENU_ISLAND_TOGGLE_DETAILS,
+            MenuIcon::Layers,
+            loc::t(if expanded {
+                "DynamicIslandCollapse"
+            } else {
+                "DynamicIslandExpand"
+            }),
+        ));
+        let pin_label = loc::t("DynamicIslandPin");
+        entries.push(MenuEntry::item(
+            MENU_ISLAND_TOGGLE_PIN,
+            MenuIcon::Pin,
+            if settings.dynamic_island_pinned() {
+                format!("✓ {pin_label}")
+            } else {
+                pin_label
+            },
+        ));
+    }
     if !placement_items.is_empty() {
         entries.push(MenuEntry::submenu(
             MenuIcon::Monitor,
@@ -931,6 +957,8 @@ fn map_widget_context_action(id: u32) -> WidgetContextAction {
         MENU_ISLAND_TASKBAR => WidgetContextAction::MoveToTaskbar,
         MENU_ISLAND_MOVE_EARLIER => WidgetContextAction::MoveEarlier,
         MENU_ISLAND_MOVE_LATER => WidgetContextAction::MoveLater,
+        MENU_ISLAND_TOGGLE_DETAILS => WidgetContextAction::ToggleIslandDetails,
+        MENU_ISLAND_TOGGLE_PIN => WidgetContextAction::ToggleIslandPin,
         id @ MENU_ISLAND_DISPLAY_BASE..=MENU_ISLAND_DISPLAY_MAX => {
             WidgetContextAction::PlaceOnDisplay((id - MENU_ISLAND_DISPLAY_BASE) as usize)
         }
@@ -948,7 +976,7 @@ pub fn show_widget_context_menu(
     widget_id: &str,
     secondary_label: Option<&str>,
     monitors: &[MonitorInfo],
-    in_island: bool,
+    island_expanded: Option<bool>,
     can_move_earlier: bool,
     can_move_later: bool,
     settings: &DockSettings,
@@ -958,7 +986,7 @@ pub fn show_widget_context_menu(
         widget_id,
         secondary_label,
         monitors,
-        in_island,
+        island_expanded,
         can_move_earlier,
         can_move_later,
         settings,
@@ -1003,6 +1031,7 @@ pub enum ContextAction {
     SignOut,
     RestartComputer,
     ShutDownComputer,
+    ScheduleShutdown,
     SleepComputer,
     ShowDesktop,
     RestoreTaskbar,
@@ -1038,6 +1067,7 @@ pub enum TaskViewAction {
 pub struct MonitorInfo {
     pub handle: usize,
     pub device_name: String,
+    pub stable_id: Option<String>,
     pub left: i32,
     pub top: i32,
     pub right: i32,
@@ -1047,6 +1077,12 @@ pub struct MonitorInfo {
 }
 
 impl MonitorInfo {
+    /// Identifier for persistent per-display settings. GDI device names are
+    /// only a fallback when Windows cannot identify the physical monitor.
+    pub fn settings_id(&self) -> &str {
+        self.stable_id.as_deref().unwrap_or(&self.device_name)
+    }
+
     pub fn width(&self) -> i32 {
         (self.right - self.left).max(1)
     }
@@ -1082,6 +1118,7 @@ fn monitor_from_raw(
     MonitorInfo {
         handle,
         device_name,
+        stable_id: None,
         left,
         top,
         right,
@@ -1097,11 +1134,29 @@ fn order_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
     monitors
 }
 
+#[derive(Default)]
+struct MonitorTarget {
+    friendly_name: String,
+    device_path: String,
+}
+
 /// Queries Windows CCD (`QueryDisplayConfig`) for active monitors' EDID friendly names,
 /// keyed by lowercased GDI device name (e.g. `\\.\display1` -> `"DELL U2723QE"`).
 /// Returns an empty map if Windows reports no active friendly names; callers fall back
-/// to `MonitorInfo::display_label()` while keeping `device_name` as the stable identity.
+/// to `MonitorInfo::display_label()`.
 pub fn friendly_monitor_names() -> std::collections::HashMap<String, String> {
+    monitor_targets()
+        .into_iter()
+        .filter_map(|(name, targets)| {
+            targets
+                .into_iter()
+                .find(|target| !target.friendly_name.is_empty())
+                .map(|target| (name, target.friendly_name))
+        })
+        .collect()
+}
+
+fn monitor_targets() -> std::collections::HashMap<String, Vec<MonitorTarget>> {
     use windows::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
         DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
@@ -1109,7 +1164,8 @@ pub fn friendly_monitor_names() -> std::collections::HashMap<String, String> {
         QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
     };
 
-    let mut names = std::collections::HashMap::new();
+    let mut names: std::collections::HashMap<String, Vec<MonitorTarget>> =
+        std::collections::HashMap::new();
     let mut path_count = 0u32;
     let mut mode_count = 0u32;
     // SAFETY: out-pointers are valid stack locals.
@@ -1177,12 +1233,127 @@ pub fn friendly_monitor_names() -> std::collections::HashMap<String, String> {
         let friendly = String::from_utf16_lossy(&target.monitorFriendlyDeviceName[..tgt_end])
             .trim()
             .to_owned();
-        if !friendly.is_empty() {
-            names.entry(gdi_key).or_insert(friendly);
-        }
+        let path_end = target
+            .monitorDevicePath
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(target.monitorDevicePath.len());
+        let device_path = String::from_utf16_lossy(&target.monitorDevicePath[..path_end]);
+        names.entry(gdi_key).or_default().push(MonitorTarget {
+            friendly_name: friendly,
+            device_path,
+        });
     }
 
     names
+}
+
+/// Enumerates monitors for persistent settings at startup or topology changes.
+/// A mirrored GDI source with multiple physical targets has no unique monitor ID.
+pub fn enumerate_display_monitors() -> Vec<MonitorInfo> {
+    let mut monitors = enumerate_monitors();
+    let targets = monitor_targets();
+    let stable_ids = stable_monitor_ids();
+    for monitor in &mut monitors {
+        if let Some(entries) = targets.get(&monitor.device_name.to_ascii_lowercase())
+            && let [entry] = entries.as_slice()
+        {
+            monitor.stable_id = stable_ids
+                .get(&entry.device_path.to_ascii_lowercase())
+                .cloned();
+        }
+    }
+    // Never assign a supposedly unique ID to multiple independent desktop views.
+    let mut counts = std::collections::HashMap::new();
+    for id in monitors
+        .iter()
+        .filter_map(|monitor| monitor.stable_id.as_ref())
+    {
+        *counts.entry(id.clone()).or_insert(0usize) += 1;
+    }
+    for monitor in &mut monitors {
+        if monitor
+            .stable_id
+            .as_ref()
+            .is_some_and(|id| counts.get(id) != Some(&1))
+        {
+            monitor.stable_id = None;
+        }
+    }
+    monitors
+}
+
+fn stable_monitor_ids() -> std::collections::HashMap<String, String> {
+    use windows::Devices::Display::Core::{
+        DisplayManager, DisplayManagerOptions, IDisplayManagerStatics,
+    };
+    use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
+    use windows::core::{Interface, Type, factory};
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances this thread's successful RoInitialize.
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    // SAFETY: both owning UI threads use STA. The guard balances successful initialization.
+    if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
+        return std::collections::HashMap::new();
+    }
+    let _apartment = Apartment;
+    // DisplayManager::Create caches its activation factory for the process lifetime.
+    // RoUninitialize can unload DispBroker.dll between calls (e.g. before GPUI starts),
+    // leaving that cached factory unusable. Acquire and release a fresh factory in
+    // the current apartment instead.
+    let Ok(factory) = factory::<DisplayManager, IDisplayManagerStatics>() else {
+        return std::collections::HashMap::new();
+    };
+    // SAFETY: the factory is alive in the initialized apartment, and the out pointer
+    // matches the generated IDisplayManagerStatics::Create ABI.
+    let manager: windows::core::Result<DisplayManager> = unsafe {
+        let mut result = std::ptr::null_mut();
+        (Interface::vtable(&factory).Create)(
+            Interface::as_raw(&factory),
+            DisplayManagerOptions::None,
+            &mut result,
+        )
+        .and_then(|| Type::from_abi(result))
+    };
+    let Ok(manager) = manager else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(targets) = manager.GetCurrentTargets() else {
+        return std::collections::HashMap::new();
+    };
+    let mut ids = std::collections::HashMap::new();
+    for index in 0..targets.Size().unwrap_or(0) {
+        let Ok(target) = targets.GetAt(index) else {
+            continue;
+        };
+        if !target.IsConnected().unwrap_or(false) {
+            continue;
+        }
+        let (Ok(path), Ok(id)) = (target.DeviceInterfacePath(), target.StableMonitorId()) else {
+            continue;
+        };
+        let path = path.to_string_lossy().to_ascii_lowercase();
+        let id = id.to_string_lossy();
+        if !path.is_empty() && !id.is_empty() {
+            // Encode the opaque identifier without changing its case or introducing
+            // placement delimiters. This also keeps the existing case-insensitive lookups safe.
+            let mut encoded = String::from("monitor-");
+            for byte in id.bytes() {
+                use std::fmt::Write;
+                let _ = write!(encoded, "{byte:02x}");
+            }
+            if encoded.len() <= 512 {
+                ids.insert(path, encoded);
+            }
+        }
+    }
+    ids
 }
 
 /// Enumerates all active monitors with signed physical coordinates and per-monitor DPI.
@@ -1840,25 +2011,158 @@ pub fn is_screen_capture_overlay_active_foreground() -> bool {
     is_screen_capture_overlay_active(&monitor)
 }
 
-/// Reads Windows' `AppsUseLightTheme` registry value (returns `true` for Dark mode, fixing Issue #88).
-pub fn read_system_is_dark() -> bool {
-    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let value = wide("AppsUseLightTheme");
-    let mut data: u32 = 0;
-    let mut size: u32 = size_of::<u32>() as u32;
-    // SAFETY: reading a single DWORD from HKCU.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            (&mut data as *mut u32).cast(),
-            &mut size,
-        )
+thread_local! {
+    /// `(probe time, monitor handle, result)` of the last z-order capture scan.
+    static CAPTURE_SCAN_CACHE: std::cell::RefCell<Option<(std::time::Instant, usize, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// True while a screen-capture overlay covers `monitor`, whether or not it
+/// currently owns the foreground. The foreground-only probe misses the drag
+/// phase when the overlay never becomes the foreground window (or focus
+/// returns to the app behind it), which let the topmost dock keep claiming
+/// hit tests during `Win+Shift+S` selection drags. Falls back to a cached
+/// (250 ms) z-order scan for a topmost monitor-covering overlay.
+#[must_use]
+pub fn capture_overlay_present(monitor: &MonitorInfo) -> bool {
+    if is_screen_capture_overlay_active(monitor) {
+        return true;
+    }
+    if monitor.handle == 0 {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    let cached = CAPTURE_SCAN_CACHE.with(|cache| {
+        cache.borrow().as_ref().and_then(|(at, handle, found)| {
+            (*handle == monitor.handle && at.elapsed() < std::time::Duration::from_millis(250))
+                .then_some(*found)
+        })
+    });
+    if let Some(found) = cached {
+        return found;
+    }
+    struct Scan {
+        own_pid: u32,
+        monitor: (i32, i32, i32, i32),
+        monitor_handle: usize,
+        found: bool,
+    }
+    unsafe extern "system" fn scan_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` points at the caller's live `Scan` for the whole walk.
+        let scan = unsafe { &mut *(lparam as *mut Scan) };
+        if scan.found {
+            return 0;
+        }
+        // SAFETY: read-only queries on enumerated windows.
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == scan.own_pid {
+                return 1;
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_TOPMOST) == 0 {
+                return 1;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon as usize != scan.monitor_handle {
+                return 1;
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            let class_name = if len > 0 {
+                String::from_utf16_lossy(&cls[..len as usize])
+            } else {
+                String::new()
+            };
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return 1;
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            let hr = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut rc as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            );
+            if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
+                return 1;
+            }
+            let rect = (rc.left, rc.top, rc.right, rc.bottom);
+            if !rect_covers_monitor(rect, &scan_monitor(scan)) {
+                return 1;
+            }
+            let mut cloaked_val: u32 = 0;
+            let cloaked = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked_val as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked_val != 0;
+            if cloaked {
+                return 1;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let monitor_info = scan_monitor(scan);
+            // The Win11 snip surface is a topmost CoreWindow covering the
+            // monitor (often with a caption style, so the borderless-overlay
+            // predicate misses it); a topmost monitor-covering CoreWindow
+            // that is not our own fullscreen-hidden dock is a capture
+            // surface here. Ordinary fullscreen apps already hide the dock
+            // through fullscreen suppression, so accepting it is harmless.
+            let is_core_window_surface = class_name == "Windows.UI.Core.CoreWindow";
+            let is_overlay = is_core_window_surface
+                || is_topmost_fullscreen_overlay(style, ex_style, cloaked, rect, &monitor_info)
+                || process_image_path(pid).is_some_and(|path| {
+                    is_screen_capture_exe(&path)
+                        || is_capture_app_overlay(&path, ex_style, cloaked, rect, &monitor_info)
+                });
+            if is_overlay {
+                scan.found = true;
+                return 0;
+            }
+            1
+        }
+    }
+    fn scan_monitor(scan: &Scan) -> MonitorInfo {
+        MonitorInfo {
+            handle: scan.monitor_handle,
+            device_name: String::new(),
+            stable_id: None,
+            left: scan.monitor.0,
+            top: scan.monitor.1,
+            right: scan.monitor.2,
+            bottom: scan.monitor.3,
+            dpi_scale: 1.0,
+            is_primary: false,
+        }
+    }
+    let mut scan = Scan {
+        own_pid: unsafe { GetCurrentProcessId() },
+        monitor: (monitor.left, monitor.top, monitor.right, monitor.bottom),
+        monitor_handle: monitor.handle,
+        found: false,
     };
-    if status == 0 { data == 0 } else { true }
+    unsafe {
+        EnumWindows(Some(scan_cb), (&mut scan as *mut Scan) as LPARAM);
+    }
+    let found = scan.found;
+    CAPTURE_SCAN_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some((now, monitor.handle, found));
+    });
+    found
+}
+
+/// Uses the same Windows taskbar appearance as the theme manager.
+pub fn read_system_is_dark() -> bool {
+    crate::design::windows_palette::system_is_dark()
 }
 
 pub fn is_shift_down() -> bool {
@@ -2071,6 +2375,7 @@ fn map_context_action(id: u32) -> ContextAction {
         MENU_SIGN_OUT => ContextAction::SignOut,
         MENU_RESTART_PC => ContextAction::RestartComputer,
         MENU_SHUTDOWN_PC => ContextAction::ShutDownComputer,
+        MENU_SCHEDULE_SHUTDOWN_PC => ContextAction::ScheduleShutdown,
         MENU_SLEEP_PC => ContextAction::SleepComputer,
         MENU_SHOW_DESKTOP => ContextAction::ShowDesktop,
         MENU_RESTORE => ContextAction::RestoreTaskbar,
@@ -2229,13 +2534,16 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
 }
 
 /// Power-user / system menu opened only on right-clicking the Windows Start logo.
+/// `scheduled_shutdown` is the pending scheduled-shutdown label (e.g.
+/// `ShutdownAt 23:30`), shown in place of the plain schedule entry.
 pub fn show_start_context_menu(
     hwnd: usize,
     is_dark: bool,
     settings: &DockSettings,
+    scheduled_shutdown: Option<String>,
     anchor: Option<crate::ui::menu::MenuAnchor>,
 ) -> ContextAction {
-    let entries = vec![
+    let mut entries = vec![
         MenuEntry::with_shortcut(
             MENU_TASKMGR,
             MenuIcon::Activity,
@@ -2314,12 +2622,19 @@ pub fn show_start_context_menu(
             MenuIcon::Refresh,
             loc::t("RestartComputer"),
         ),
-        MenuEntry::destructive(
-            MENU_SHUTDOWN_PC,
-            MenuIcon::Power,
-            loc::t("ShutDownComputer"),
-        ),
     ];
+    if settings.quick_power_actions_enabled() {
+        entries.push(MenuEntry::item(
+            MENU_SCHEDULE_SHUTDOWN_PC,
+            MenuIcon::Power,
+            scheduled_shutdown.unwrap_or_else(|| loc::t("ScheduleShutdown")),
+        ));
+    }
+    entries.push(MenuEntry::destructive(
+        MENU_SHUTDOWN_PC,
+        MenuIcon::Power,
+        loc::t("ShutDownComputer"),
+    ));
     map_context_action(
         menu::show_popup_menu_with_anchor(
             hwnd,

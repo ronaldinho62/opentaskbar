@@ -319,16 +319,28 @@ pub fn arm() {
         log::warn("Invalid watchdog arguments; recovery not armed.");
         return;
     }
-    let spawned = Command::new(&exe)
+    // Prefer breaking away from the caller's job object (packaged installs
+    // run inside the package job; a watchdog bound to it would die with the
+    // package during update/uninstall and could not restore the taskbar).
+    // Fall back to a plain spawn and say so in the log: if breakaway is
+    // denied by the job, recovery still works for crashes, just not across
+    // package removal.
+    let breakaway = Command::new(&exe)
         .arg(&arg)
         .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-        .or_else(|_| {
+        .spawn();
+    let spawned = match breakaway {
+        Ok(child) => Ok(child),
+        Err(breakaway_error) => {
+            log::warn(format!(
+                "Watchdog breakaway spawn failed ({breakaway_error}); retrying inside the job."
+            ));
             Command::new(&exe)
                 .arg(&arg)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
-        });
+        }
+    };
     match spawned {
         Ok(_) => {
             let stop = Arc::new(AtomicBool::new(false));

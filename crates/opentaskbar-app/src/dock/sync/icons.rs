@@ -5,10 +5,23 @@
 use crate::dock::*;
 
 impl DockState {
+    /// Binds a glyph surface and its optional silhouette halo onto the two
+    /// child visuals of an icon group (halo first in z-order at creation).
+    pub(crate) fn bind_icon_group(
+        glyph: &VisualNode,
+        backdrop: &VisualNode,
+        surface: Option<&IDCompositionSurface>,
+        backdrop_surface: Option<&IDCompositionSurface>,
+    ) {
+        backdrop.set_content(backdrop_surface);
+        glyph.set_content(surface);
+    }
+
     pub(crate) fn insert_loaded_icon_surface(
         &mut self,
         key: String,
         surface: IDCompositionSurface,
+        raw: Option<RawIcon>,
         upgrade_prefix_len: usize,
     ) {
         if upgrade_prefix_len == 0 {
@@ -16,14 +29,56 @@ impl DockState {
         }
         let generation = self.next_icon_surface_gen;
         self.next_icon_surface_gen = self.next_icon_surface_gen.wrapping_add(1).max(1);
+        // The glyph verdict is a single pixel scan, paid once here at load;
+        // the entry caches it (and the halo surface) until the pill tone flips.
+        let tone = raw.as_ref().map_or(
+            opentaskbar_platform::icon_cache::GlyphTone::None,
+            RawIcon::glyph_tone,
+        );
+        let backdrop_halo = dcomp::glyph_halo(tone, self.is_dark);
+        let backdrop = match (backdrop_halo, raw.as_ref()) {
+            (Some(halo), Some(raw)) => self.dcomp.create_glyph_backdrop_surface(raw, halo).ok(),
+            _ => None,
+        };
         self.icon_surfaces.insert(
             key,
             LoadedIconSurface {
                 surface,
                 generation,
                 upgrade_prefix_len,
+                raw,
+                tone,
+                backdrop_halo,
+                backdrop,
             },
         );
+    }
+
+    /// Rebuilds glyph halos after a pill-tone change. Only entries whose
+    /// required halo actually changed pay for a new surface, and each such
+    /// entry gets a fresh generation so bound visuals rebind their backdrop.
+    pub(crate) fn refresh_icon_backdrops(&mut self) {
+        let pill_is_dark = self.is_dark;
+        let mut entries: Vec<(String, Option<RawIcon>, Option<dcomp::GlyphHalo>)> = Vec::new();
+        for (key, entry) in &self.icon_surfaces {
+            let want = dcomp::glyph_halo(entry.tone, pill_is_dark);
+            if want != entry.backdrop_halo {
+                entries.push((key.clone(), entry.raw.clone(), want));
+            }
+        }
+        for (key, raw, want) in entries {
+            let backdrop = match (want, raw.as_ref()) {
+                (Some(halo), Some(raw)) => self.dcomp.create_glyph_backdrop_surface(raw, halo).ok(),
+                _ => None,
+            };
+            let generation = self.next_icon_surface_gen;
+            self.next_icon_surface_gen = self.next_icon_surface_gen.wrapping_add(1).max(1);
+            if let Some(entry) = self.icon_surfaces.get_mut(&key) {
+                entry.backdrop = backdrop;
+                entry.backdrop_halo = want;
+                entry.generation = generation;
+            }
+        }
     }
 
     pub(crate) fn request_missing_icons(&mut self) {
@@ -56,14 +111,29 @@ impl DockState {
                 requested.push((sec_src.clone(), sec_candidates, slot.secondary_rep_hwnd));
             }
         }
-        for path in self
+        for pin in self
             .settings
             .user_pinned_background_apps
             .iter()
             .take(self.tray_pin_visuals.len())
         {
-            if !path.is_empty() {
-                requested.push((path.clone(), vec![path.clone()], None));
+            if !pin.is_empty() {
+                let resolved =
+                    tray_host::resolve_pin_path(pin).unwrap_or_else(|| pin.trim().to_owned());
+                let mut candidates = Vec::new();
+                if !resolved.is_empty() && !resolved.starts_with("guid:") {
+                    candidates.push(resolved);
+                }
+                if !pin.starts_with("guid:")
+                    && !candidates
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(pin))
+                {
+                    candidates.push(pin.clone());
+                }
+                if !candidates.is_empty() {
+                    requested.push((pin.clone(), candidates, None));
+                }
             }
         }
         for sv in &self.stack_visuals {
@@ -74,6 +144,21 @@ impl DockState {
 
         let mut missing: Vec<IconLoadRequest> = Vec::new();
         for (key, candidates, rep_hwnd) in requested {
+            // Window-keyed icons must be obtained from their own HWND first.
+            // A cached executable icon might otherwise hide a Chrome profile badge.
+            if key.starts_with("hwnd:") && rep_hwnd.is_some() {
+                if !self.icon_surfaces.contains_key(&key)
+                    && IconRetryState::should_attempt(self.icon_retries.get(&key), &candidates, now)
+                    && self.in_flight_icons.insert(key.clone())
+                {
+                    missing.push(IconLoadRequest {
+                        key,
+                        candidates,
+                        rep_hwnd,
+                    });
+                }
+                continue;
+            }
             if let Some(loaded) = self.icon_surfaces.get(&key) {
                 let prefix_len = loaded.upgrade_prefix_len.min(candidates.len());
                 if prefix_len == 0 {
@@ -81,18 +166,27 @@ impl DockState {
                 }
                 let upgrade_candidates = candidates[..prefix_len].to_vec();
                 match probe_cached_icon_candidates(&upgrade_candidates, |cand| {
-                    icon_cache::read_cached_raw(cand)
-                        .and_then(|raw| self.dcomp.create_app_icon_surface(&raw).ok())
+                    icon_cache::read_cached_raw(cand).and_then(|raw| {
+                        self.dcomp
+                            .create_app_icon_surface(&raw)
+                            .ok()
+                            .map(|surface| (surface, raw))
+                    })
                 }) {
-                    IconCacheProbe::PrimaryHit(surf) => {
-                        self.insert_loaded_icon_surface(key, surf, 0);
+                    IconCacheProbe::PrimaryHit((surf, raw)) => {
+                        self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
                         continue;
                     }
                     IconCacheProbe::FallbackHit {
-                        surface,
+                        surface: (surface, raw),
                         upgrade_prefix_len,
                     } => {
-                        self.insert_loaded_icon_surface(key.clone(), surface, upgrade_prefix_len);
+                        self.insert_loaded_icon_surface(
+                            key.clone(),
+                            surface,
+                            Some(raw),
+                            upgrade_prefix_len,
+                        );
                         let higher = upgrade_candidates[..upgrade_prefix_len].to_vec();
                         if IconRetryState::should_attempt(self.icon_retries.get(&key), &higher, now)
                             && self.in_flight_icons.insert(key.clone())
@@ -124,18 +218,27 @@ impl DockState {
             }
             // Fast synchronous hit from memory/disk cache before spawning a worker.
             match probe_cached_icon_candidates(&candidates, |cand| {
-                icon_cache::read_cached_raw(cand)
-                    .and_then(|raw| self.dcomp.create_app_icon_surface(&raw).ok())
+                icon_cache::read_cached_raw(cand).and_then(|raw| {
+                    self.dcomp
+                        .create_app_icon_surface(&raw)
+                        .ok()
+                        .map(|surface| (surface, raw))
+                })
             }) {
-                IconCacheProbe::PrimaryHit(surf) => {
-                    self.insert_loaded_icon_surface(key, surf, 0);
+                IconCacheProbe::PrimaryHit((surf, raw)) => {
+                    self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
                     continue;
                 }
                 IconCacheProbe::FallbackHit {
-                    surface,
+                    surface: (surface, raw),
                     upgrade_prefix_len,
                 } => {
-                    self.insert_loaded_icon_surface(key.clone(), surface, upgrade_prefix_len);
+                    self.insert_loaded_icon_surface(
+                        key.clone(),
+                        surface,
+                        Some(raw),
+                        upgrade_prefix_len,
+                    );
                     let upgrade_candidates = candidates[..upgrade_prefix_len].to_vec();
                     if IconRetryState::should_attempt(
                         self.icon_retries.get(&key),
@@ -175,37 +278,45 @@ impl DockState {
             .spawn(move || {
                 let mut results = Vec::with_capacity(missing.len());
                 for req in missing {
-                    let resolved =
-                        icon_cache::resolve_first_valid(&req.candidates, icon_cache::ICON_PX)
-                            .or_else(|| {
-                                req.rep_hwnd.filter(|&hwnd| hwnd != 0).and_then(|hwnd| {
-                                    icon_cache::extract_hwnd_icon_bgra(hwnd, icon_cache::ICON_PX)
-                                })
-                            })
-                            .or_else(|| {
-                                req.candidates.iter().find_map(|c| {
-                                    let path = Path::new(c);
-                                    // Prefer a real icon from an executable target over the
-                                    // generic shell "unknown file" (globe) icon.
-                                    if path
-                                        .extension()
-                                        .and_then(|ext| ext.to_str())
-                                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                                        && let Some(icon) = icon_cache::resolve_first_valid(
-                                            std::slice::from_ref(c),
-                                            icon_cache::ICON_PX,
-                                        )
-                                    {
-                                        return Some(icon);
-                                    }
-                                    icon_cache::instant_generic_icon_for_path(path, false)
-                                })
-                            })
-                            .map(|(width, height, pixels)| RawIcon {
-                                width,
-                                height,
-                                pixels: Arc::from(pixels),
-                            });
+                    let window_icon = || {
+                        req.rep_hwnd.filter(|&hwnd| hwnd != 0).and_then(|hwnd| {
+                            icon_cache::extract_hwnd_icon_bgra(hwnd, icon_cache::ICON_PX)
+                        })
+                    };
+                    let candidate_icon =
+                        || icon_cache::resolve_first_valid(&req.candidates, icon_cache::ICON_PX);
+                    let resolved = if req.key.starts_with("hwnd:") {
+                        window_icon().or_else(candidate_icon)
+                    } else {
+                        candidate_icon().or_else(window_icon)
+                    }
+                    .or_else(|| {
+                        req.candidates.iter().find_map(|c| {
+                            if c.starts_with("guid:") {
+                                return None;
+                            }
+                            let path = Path::new(c);
+                            // Prefer a real icon from an executable target over the
+                            // generic shell "unknown file" (globe) icon.
+                            if path
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                                && let Some(icon) = icon_cache::resolve_first_valid(
+                                    std::slice::from_ref(c),
+                                    icon_cache::ICON_PX,
+                                )
+                            {
+                                return Some(icon);
+                            }
+                            icon_cache::instant_generic_icon_for_path(path, false)
+                        })
+                    })
+                    .map(|(width, height, pixels)| RawIcon {
+                        width,
+                        height,
+                        pixels: Arc::from(pixels),
+                    });
                     results.push(IconLoadResult {
                         key: req.key,
                         signature: req.candidates,
@@ -243,7 +354,7 @@ impl DockState {
                 if let Some(raw) = item.icon
                     && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
                 {
-                    self.insert_loaded_icon_surface(item.key, surface, 0);
+                    self.insert_loaded_icon_surface(item.key, surface, Some(raw), 0);
                 } else {
                     let next = IconRetryState::record_failure(
                         self.icon_retries.get(&item.key),

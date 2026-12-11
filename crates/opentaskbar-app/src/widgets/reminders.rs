@@ -32,20 +32,21 @@ const MAX_POLL_SLEEP: Duration = Duration::from_mins(1);
 const DEFAULT_MINUTE: u32 = 9 * 60;
 const LAST_MINUTE: u32 = 24 * 60 - 1;
 
-/// Calendar flyout click ids owned by the reminder panel.
+/// Calendar flyout click ids owned by the reminder / day-note panel.
+pub const CREATE_NOTE_ID: u32 = 19;
 pub const CREATE_ID: u32 = 20;
 pub const TEXT_ID: u32 = 21;
 pub const TIME_ID: u32 = 22;
 const SAVE_ID: u32 = 23;
 const CANCEL_ID: u32 = 24;
 const DELETE_ID: u32 = 25;
-/// Reminder rows of the selected day are `ROW_BASE + index`.
+/// Reminder/note rows of the selected day are `ROW_BASE + index`.
 const ROW_BASE: u32 = 200;
 const MAX_ROWS: u32 = 50;
 
 /// `true` for a click id owned by [`ReminderPanel`].
 pub fn owns(id: u32) -> bool {
-    (CREATE_ID..=DELETE_ID).contains(&id) || (ROW_BASE..ROW_BASE + MAX_ROWS).contains(&id)
+    (CREATE_NOTE_ID..=DELETE_ID).contains(&id) || (ROW_BASE..ROW_BASE + MAX_ROWS).contains(&id)
 }
 
 /// Parses a local time-of-day string (`HH:MM`, `H:MM`, or `h:MM AM/PM`) into minute-of-day (`0..1440`).
@@ -127,9 +128,20 @@ impl LocalMoment {
     }
 }
 
+/// Distinguishes a timed toast reminder from a timeless all-day calendar note.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EntryKind {
+    /// Timeless day note (shown on the calendar day, never triggers a toast).
+    Note,
+    /// Timed reminder (triggers a Windows toast at `at`).
+    #[default]
+    Reminder,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reminder {
     pub id: u64,
+    pub kind: EntryKind,
     pub at: LocalMoment,
     pub text: String,
     /// The toast was shown; the reminder stays on its day until deleted.
@@ -178,13 +190,21 @@ impl JsonDocument for ReminderBook {
             .iter()
             .map(|r| {
                 let (year, month, day) = r.at.date;
-                json!({
-                    "id": r.id,
-                    "date": format!("{year:04}-{month:02}-{day:02}"),
-                    "time": format!("{:02}:{:02}", r.at.minute / 60, r.at.minute % 60),
-                    "text": r.text,
-                    "shown": r.shown,
-                })
+                match r.kind {
+                    EntryKind::Note => json!({
+                        "id": r.id,
+                        "kind": "note",
+                        "date": format!("{year:04}-{month:02}-{day:02}"),
+                        "text": r.text,
+                    }),
+                    EntryKind::Reminder => json!({
+                        "id": r.id,
+                        "date": format!("{year:04}-{month:02}-{day:02}"),
+                        "time": format!("{:02}:{:02}", r.at.minute / 60, r.at.minute % 60),
+                        "text": r.text,
+                        "shown": r.shown,
+                    }),
+                }
             })
             .collect();
         let root = json!({ "version": FORMAT_VERSION, "reminders": reminders });
@@ -196,7 +216,7 @@ impl JsonDocument for ReminderBook {
         let root: Value = serde_json::from_str(text).ok()?;
         let entries = root.get("reminders")?.as_array()?;
         let mut reminders: Vec<Reminder> = entries.iter().filter_map(parse_entry).collect();
-        reminders.sort_by_key(|r| (r.at, r.id));
+        reminders.sort_by_key(|r| (r.at.date, r.kind, r.at.minute, r.id));
         reminders.dedup_by_key(|r| r.id);
         Some(Self { reminders })
     }
@@ -214,11 +234,32 @@ impl ReminderBook {
         let id = self.reminders.iter().map(|r| r.id).max().unwrap_or(0) + 1;
         self.reminders.push(Reminder {
             id,
+            kind: EntryKind::Reminder,
             at,
             text: text.to_owned(),
             shown: false,
         });
-        self.reminders.sort_by_key(|r| (r.at, r.id));
+        self.reminders
+            .sort_by_key(|r| (r.at.date, r.kind, r.at.minute, r.id));
+        Ok(id)
+    }
+
+    /// Adds a timeless day note to any calendar date (past, today, or future).
+    pub fn add_note(&mut self, date: LocalDate, text: &str) -> Result<u64, AddError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AddError::EmptyText);
+        }
+        let id = self.reminders.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        self.reminders.push(Reminder {
+            id,
+            kind: EntryKind::Note,
+            at: LocalMoment { date, minute: 0 },
+            text: text.to_owned(),
+            shown: true,
+        });
+        self.reminders
+            .sort_by_key(|r| (r.at.date, r.kind, r.at.minute, r.id));
         Ok(id)
     }
 
@@ -228,7 +269,7 @@ impl ReminderBook {
         self.reminders.len() != before
     }
 
-    /// Reminders on `date`, earliest first.
+    /// Entries (notes first, then timed reminders earliest first) on `date`.
     pub fn on_day(&self, date: LocalDate) -> impl Iterator<Item = &Reminder> {
         self.reminders.iter().filter(move |r| r.at.date == date)
     }
@@ -237,21 +278,29 @@ impl ReminderBook {
         self.on_day(date).next().is_some()
     }
 
-    /// The earliest reminder whose toast has not been shown.
+    pub fn has_note_on(&self, date: LocalDate) -> bool {
+        self.on_day(date).any(|r| r.kind == EntryKind::Note)
+    }
+
+    pub fn has_reminder_on(&self, date: LocalDate) -> bool {
+        self.on_day(date).any(|r| r.kind == EntryKind::Reminder)
+    }
+
+    /// The earliest timed reminder whose toast has not been shown.
     pub fn next_due(&self) -> Option<LocalMoment> {
         self.reminders
             .iter()
-            .filter(|r| !r.shown)
+            .filter(|r| r.kind == EntryKind::Reminder && !r.shown)
             .map(|r| r.at)
             .min()
     }
 
-    /// Marks every unshown reminder due at or before `now` as shown and returns them.
+    /// Marks every unshown timed reminder due at or before `now` as shown and returns them.
     pub fn take_due(&mut self, now: LocalMoment) -> Vec<DueReminder> {
         let now_minutes = now.absolute_minutes();
         self.reminders
             .iter_mut()
-            .filter(|r| !r.shown && r.at <= now)
+            .filter(|r| r.kind == EntryKind::Reminder && !r.shown && r.at <= now)
             .map(|r| {
                 r.shown = true;
                 DueReminder {
@@ -267,19 +316,36 @@ impl ReminderBook {
 fn parse_entry(entry: &Value) -> Option<Reminder> {
     let text = entry.get("text")?.as_str()?.trim();
     let (year, month, day) = parse_date(entry.get("date")?.as_str()?)?;
-    let (hour, minute) = entry.get("time")?.as_str()?.split_once(':')?;
-    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
-    if text.is_empty() || hour > 23 || minute > 59 {
+    if text.is_empty() {
         return None;
     }
+    let kind = match entry.get("kind").and_then(Value::as_str) {
+        Some("note") => EntryKind::Note,
+        _ => EntryKind::Reminder,
+    };
+    let (minute, shown) = match kind {
+        EntryKind::Note => (0, true),
+        EntryKind::Reminder => {
+            let (hour, minute) = entry.get("time")?.as_str()?.split_once(':')?;
+            let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+            if hour > 23 || minute > 59 {
+                return None;
+            }
+            (
+                hour * 60 + minute,
+                entry.get("shown").and_then(Value::as_bool).unwrap_or(false),
+            )
+        }
+    };
     Some(Reminder {
         id: entry.get("id")?.as_u64()?,
+        kind,
         at: LocalMoment {
             date: (year, month, day),
-            minute: hour * 60 + minute,
+            minute,
         },
         text: text.to_owned(),
-        shown: entry.get("shown").and_then(Value::as_bool).unwrap_or(false),
+        shown,
     })
 }
 
@@ -342,6 +408,15 @@ impl ReminderService {
         now: LocalMoment,
     ) -> Result<std::io::Result<()>, AddError> {
         self.file.get().add(at, text, now)?;
+        Ok(self.save())
+    }
+
+    pub fn add_note(
+        &mut self,
+        date: LocalDate,
+        text: &str,
+    ) -> Result<std::io::Result<()>, AddError> {
+        self.file.get().add_note(date, text)?;
         Ok(self.save())
     }
 
@@ -409,7 +484,7 @@ fn wait_until(now: LocalMoment, second: u32, due: LocalMoment) -> Duration {
 }
 
 fn day_text((_, month, day): LocalDate) -> String {
-    format!("{day} {}", telemetry::month_name(month))
+    telemetry::format_month_day(loc::language(), month, day, false)
 }
 
 fn moment_text(at: LocalMoment, use_24_hour: bool) -> String {
@@ -434,6 +509,9 @@ enum Notice {
 enum Mode {
     #[default]
     Viewing,
+    CreatingNote {
+        text: String,
+    },
     Creating {
         text: String,
         minute: u32,
@@ -441,7 +519,7 @@ enum Mode {
     ConfirmDelete(u64),
 }
 
-/// The reminder section under the calendar for the selected day.
+/// The day-notes and reminders section under the calendar for the selected day.
 #[derive(Debug, Default)]
 pub struct ReminderPanel {
     mode: Mode,
@@ -449,7 +527,7 @@ pub struct ReminderPanel {
 }
 
 impl ReminderPanel {
-    /// A newly selected day starts by listing its reminders.
+    /// A newly selected day starts by listing its notes and reminders.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -463,6 +541,12 @@ impl ReminderPanel {
         now: LocalMoment,
     ) {
         match id {
+            CREATE_NOTE_ID => {
+                self.mode = Mode::CreatingNote {
+                    text: String::new(),
+                };
+                self.notice = Notice::None;
+            }
             CREATE_ID => {
                 let minute = if day == now.date {
                     let ahead = (now.minute + 1).min(LAST_MINUTE);
@@ -499,50 +583,74 @@ impl ReminderPanel {
 
     /// Takes the text typed into the panel's [`TEXT_ID`] or [`TIME_ID`] field.
     pub fn commit(&mut self, id: u32, typed: &str) {
-        let Mode::Creating { text, minute } = &mut self.mode else {
-            return;
-        };
-        match id {
-            TEXT_ID => {
-                typed.trim().clone_into(text);
-                if self.notice == Notice::EmptyText {
-                    self.notice = Notice::None;
+        match &mut self.mode {
+            Mode::CreatingNote { text } => {
+                if id == TEXT_ID {
+                    typed.trim().clone_into(text);
+                    if self.notice == Notice::EmptyText {
+                        self.notice = Notice::None;
+                    }
                 }
             }
-            TIME_ID => match parse_time(typed) {
-                Some(parsed) => {
-                    *minute = parsed;
-                    self.notice = Notice::None;
+            Mode::Creating { text, minute } => match id {
+                TEXT_ID => {
+                    typed.trim().clone_into(text);
+                    if self.notice == Notice::EmptyText {
+                        self.notice = Notice::None;
+                    }
                 }
-                None => self.notice = Notice::InvalidTime,
+                TIME_ID => match parse_time(typed) {
+                    Some(parsed) => {
+                        *minute = parsed;
+                        self.notice = Notice::None;
+                    }
+                    None => self.notice = Notice::InvalidTime,
+                },
+                _ => {}
             },
-            _ => {}
+            Mode::Viewing | Mode::ConfirmDelete(_) => {}
         }
     }
 
     fn save(&mut self, day: LocalDate, service: &mut ReminderService, now: LocalMoment) {
-        let Mode::Creating { text, minute } = &self.mode else {
-            return;
-        };
-        let at = LocalMoment {
-            date: day,
-            minute: *minute,
-        };
-        self.notice = match service.add(at, text, now) {
-            Ok(Ok(())) => {
-                self.mode = Mode::Viewing;
-                Notice::None
+        match &self.mode {
+            Mode::CreatingNote { text } => {
+                self.notice = match service.add_note(day, text) {
+                    Ok(Ok(())) => {
+                        self.mode = Mode::Viewing;
+                        Notice::None
+                    }
+                    Ok(Err(_)) => {
+                        self.mode = Mode::Viewing;
+                        Notice::SaveFailed
+                    }
+                    Err(AddError::EmptyText) => Notice::EmptyText,
+                    Err(AddError::InThePast) => Notice::None,
+                };
             }
-            Ok(Err(_)) => {
-                self.mode = Mode::Viewing;
-                Notice::SaveFailed
+            Mode::Creating { text, minute } => {
+                let at = LocalMoment {
+                    date: day,
+                    minute: *minute,
+                };
+                self.notice = match service.add(at, text, now) {
+                    Ok(Ok(())) => {
+                        self.mode = Mode::Viewing;
+                        Notice::None
+                    }
+                    Ok(Err(_)) => {
+                        self.mode = Mode::Viewing;
+                        Notice::SaveFailed
+                    }
+                    Err(AddError::EmptyText) => Notice::EmptyText,
+                    Err(AddError::InThePast) => Notice::InThePast,
+                };
             }
-            Err(AddError::EmptyText) => Notice::EmptyText,
-            Err(AddError::InThePast) => Notice::InThePast,
-        };
+            Mode::Viewing | Mode::ConfirmDelete(_) => {}
+        }
     }
 
-    /// The panel's blocks: the day's reminders and the create form or controls.
+    /// The panel's blocks: the day's notes & reminders and the create form or controls.
     pub fn blocks(
         &self,
         day: LocalDate,
@@ -551,31 +659,59 @@ impl ReminderPanel {
         is_dark: bool,
     ) -> Vec<FlyoutBlock> {
         let pal = design::palette(is_dark);
+        let day_entries: Vec<&Reminder> = book.on_day(day).take(MAX_ROWS as usize).collect();
+        let count_badge = if day_entries.is_empty() {
+            String::new()
+        } else {
+            day_entries.len().to_string()
+        };
         let mut blocks = vec![FlyoutBlock::StatRow {
-            label: loc::t_fmt("ReminderDayHeading", &[&day_text(day)]),
-            value: String::new(),
+            label: day_text(day),
+            value: count_badge,
         }];
-        for (index, reminder) in book.on_day(day).take(MAX_ROWS as usize).enumerate() {
+        for (index, entry) in day_entries.iter().enumerate() {
+            let (glyph, glyph_color, subtitle) = match entry.kind {
+                EntryKind::Note => (0xE70B, pal.accent, loc::t("CalendarDayNote")),
+                EntryKind::Reminder => (
+                    0xEA8F,
+                    if entry.shown {
+                        pal.text_secondary
+                    } else {
+                        pal.warning
+                    },
+                    time_of_day_text(entry.at.minute, use_24_hour),
+                ),
+            };
             blocks.push(FlyoutBlock::GlyphActionRow {
                 id: ROW_BASE + index as u32,
-                glyph: 0xEA8F,
-                glyph_color: if reminder.shown {
-                    pal.text_secondary
-                } else {
-                    pal.accent
-                },
-                title: reminder.text.clone(),
-                subtitle: Some(time_of_day_text(reminder.at.minute, use_24_hour)),
-                badge: (self.mode == Mode::ConfirmDelete(reminder.id))
+                glyph,
+                glyph_color,
+                title: entry.text.clone(),
+                subtitle: Some(subtitle),
+                badge: (self.mode == Mode::ConfirmDelete(entry.id))
                     .then(|| loc::t("ReminderDelete")),
             });
         }
         match &self.mode {
-            Mode::Viewing => blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                CREATE_ID,
-                loc::t("ReminderCreate"),
-                true,
-            )])),
+            Mode::Viewing => blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(CREATE_NOTE_ID, loc::t("CalendarAddNote"), true),
+                FlyoutButton::new(CREATE_ID, loc::t("ReminderCreate"), false),
+            ])),
+            Mode::CreatingNote { text } => {
+                blocks.push(FlyoutBlock::TextInput {
+                    id: TEXT_ID,
+                    label: loc::t("CalendarNotePlaceholder"),
+                    value: text.clone(),
+                    numeric: false,
+                    password: false,
+                    min: 0.0,
+                    max: 0.0,
+                });
+                blocks.push(FlyoutBlock::ButtonBar(vec![
+                    FlyoutButton::new(SAVE_ID, loc::t("ReminderSave"), true),
+                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false),
+                ]));
+            }
             Mode::Creating { text, minute } => {
                 blocks.push(FlyoutBlock::TextInput {
                     id: TEXT_ID,

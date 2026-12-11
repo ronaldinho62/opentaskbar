@@ -26,6 +26,13 @@ const PUBLISH_INTERVAL_MS: u32 = 1_000;
 const DOCK_CHECK_TICKS: u32 = 5;
 /// Ticks between dropping the counters of processes that have exited.
 const PRUNE_TICKS: u32 = 30;
+/// Idle poll while the dock is gone: one owner check per minute keeps the
+/// watch effectively free (a mutex probe and two directory reads).
+const OWNER_POLL_MS: u32 = 60_000;
+/// Consecutive minute checks with no owner signal before self-cleanup.
+/// Two absent checks (~2 minutes after the trace stops) cover a Store
+/// update's transient package replacement and a portable exe being moved.
+const OWNER_ABSENT_POLLS: u32 = 2;
 
 fn dock_running() -> bool {
     let name = wide(DOCK_MUTEX_NAME);
@@ -109,8 +116,8 @@ pub fn run() -> i32 {
         return 1;
     };
     let counters: Arc<Counters> = Arc::new(Mutex::new(HashMap::new()));
-    let session = match Session::start(Arc::clone(&counters)) {
-        Ok(session) => session,
+    let mut session = match Session::start(Arc::clone(&counters)) {
+        Ok(session) => Some(session),
         Err(status) => {
             log::warn(format!(
                 "Network monitor: the trace did not start ({status})."
@@ -122,17 +129,39 @@ pub fn run() -> i32 {
     writer.publish(&[]);
     let mut tick = 0u32;
     // SAFETY: `stop` is a live event handle.
-    while unsafe { WaitForSingleObject(stop.0, PUBLISH_INTERVAL_MS) } == WAIT_TIMEOUT {
+    'outer: while unsafe { WaitForSingleObject(stop.0, PUBLISH_INTERVAL_MS) } == WAIT_TIMEOUT {
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(DOCK_CHECK_TICKS) && !dock_running() {
-            break;
+            // Dock closed or gone: stop the trace first (no idle ETW cost),
+            // then watch for the owner before deciding anything.
+            drop(session.take());
+            writer.publish(&[]);
+            let mut absent_polls = 0u32;
+            loop {
+                // SAFETY: `stop` is a live event handle.
+                if unsafe { WaitForSingleObject(stop.0, OWNER_POLL_MS) } != WAIT_TIMEOUT {
+                    // Explicit stop (disable/uninstall flow owns cleanup).
+                    break 'outer;
+                }
+                if dock_running() || super::setup::owner_present() {
+                    // The dock is back (or was never uninstalled): leave the
+                    // task and files intact; the dock restarts us via the task.
+                    break 'outer;
+                }
+                absent_polls += 1;
+                if absent_polls >= OWNER_ABSENT_POLLS {
+                    log::info("Network monitor: owner absent; running self-cleanup.");
+                    super::setup::cleanup_if_unowned();
+                    break 'outer;
+                }
+            }
         }
         if tick.is_multiple_of(PRUNE_TICKS) {
             prune_exited(&counters);
         }
         writer.publish(&snapshot(&counters));
     }
-    drop(session);
+    drop(session.take());
     log::info("Network monitor stopped.");
     0
 }

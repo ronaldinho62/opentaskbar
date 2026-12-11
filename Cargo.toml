@@ -20,7 +20,7 @@ license = "MIT"
 repository = "https://github.com/alztrk/opentaskbar"
 
 [workspace.dependencies]
-base64 = "0.22"
+base64 = "0.23"
 cc = "1.11"
 # Windows application manifest is embedded via crates/opentaskbar-app/resources/opentaskbar.rc.
 gpui = { version = "0.2.2", default-features = false }

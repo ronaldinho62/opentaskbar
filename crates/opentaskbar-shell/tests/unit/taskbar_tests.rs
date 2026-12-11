@@ -202,6 +202,55 @@ fn end_replacement_order_tears_down_session_before_restore() {
 }
 
 #[test]
+fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
+    // Regression (live incident): one stray TaskbarCreated reconcile zeroed
+    // the reserved strip, its ABM_REMOVE did not land, and every later
+    // ABM_NEW then failed against Explorer's stale registration — the
+    // degraded loop exhausted its budget with the work area stranded at
+    // zero thickness until the dock restarted. The commit path must fall
+    // through ABM_NEW failure to QUERYPOS/SETPOS and re-track on success,
+    // and clearing must restore tracking when REMOVE fails.
+    let src = include_str!("../../src/taskbar.rs");
+    let commit_start = src
+        .find("fn commit_bottom_appbar(")
+        .expect("bottom appbar commit path");
+    let commit_end = src[commit_start..]
+        .find("pub fn register_bottom_appbar(")
+        .map_or(src.len(), |offset| commit_start + offset);
+    let commit_body = &src[commit_start..commit_end];
+    assert!(
+        commit_body.contains("appbar::send(appbar::ABM_NEW"),
+        "commit path must attempt ABM_NEW"
+    );
+    assert!(
+        !commit_body.contains("ABM_NEW, &mut abd, \"Register\") == 0"),
+        "ABM_NEW failure must fall through to QUERYPOS/SETPOS, not abort the commit"
+    );
+    let setpos = commit_body
+        .find("Register/SETPOS")
+        .expect("commit path must SETPOS the strip");
+    let retrack = commit_body[setpos..]
+        .find("REGISTERED_APPBAR.store(dock_hwnd")
+        .expect("successful SETPOS must re-track the dock HWND");
+    assert!(retrack > 0);
+
+    let clear_start = src
+        .find("pub fn clear_appbar_registration()")
+        .expect("clear registration path");
+    let clear_end = src[clear_start..]
+        .find("/// Pure classification")
+        .map_or(src.len(), |offset| clear_start + offset);
+    let clear_body = &src[clear_start..clear_end];
+    let remove = clear_body
+        .find("ClearRegistration/REMOVE")
+        .expect("clear path must ABM_REMOVE");
+    let restore = clear_body[remove..]
+        .find("REGISTERED_APPBAR.store(hwnd")
+        .expect("failed ABM_REMOVE must restore local tracking");
+    assert!(restore > 0);
+}
+
+#[test]
 fn a_session_baseline_beats_the_dock_own_auto_hide() {
     // The dock's ABS_AUTOHIDE (1) seen on a visible tray must not replace the
     // normal taskbar (0) this session recorded when it started.

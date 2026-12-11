@@ -209,6 +209,7 @@ impl SettingsView {
                 })),
                 match self.settings.clock_date_layout {
                     ClockDateLayout::Beside => loc::t("ClockDateLayoutBeside"),
+                    ClockDateLayout::DateFirst => loc::t("ClockDateLayoutDateFirst"),
                     ClockDateLayout::Below => loc::t("ClockDateLayoutBelow"),
                 }
             )),

@@ -247,6 +247,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
             &[
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
+                ("hwnd", format!("{:#x}", data.hWnd as usize)),
                 ("cause", "no-taskbar".to_owned()),
             ],
         );
@@ -259,6 +260,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
             &[
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
+                ("hwnd", format!("{:#x}", data.hWnd as usize)),
                 ("cause", "explorer-hung".to_owned()),
                 ("pid", taskbar.pid.to_string()),
             ],
@@ -285,6 +287,8 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("seq", sequence.to_string()),
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
+                ("hwnd", format!("{:#x}", data.hWnd as usize)),
+                ("edge", data.uEdge.to_string()),
                 ("result", result.to_string()),
                 ("pid", taskbar.pid.to_string()),
                 ("rc", format!("{rc_left},{rc_top},{rc_right},{rc_bottom}")),
@@ -297,6 +301,8 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
                 ("seq", sequence.to_string()),
                 ("reason", reason.to_owned()),
                 ("message", message.to_string()),
+                ("hwnd", format!("{:#x}", data.hWnd as usize)),
+                ("edge", data.uEdge.to_string()),
                 ("result", result.to_string()),
                 ("pid", taskbar.pid.to_string()),
             ],

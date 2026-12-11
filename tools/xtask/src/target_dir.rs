@@ -1146,6 +1146,9 @@ mod tests {
             if std::os::windows::fs::symlink_dir(target, link).is_ok() {
                 true
             } else {
+                // mklink interprets forward slashes in paths as switches.
+                let link = link.components().collect::<PathBuf>();
+                let target = target.components().collect::<PathBuf>();
                 std::process::Command::new("cmd")
                     .args(["/c", "mklink", "/J"])
                     .arg(link)

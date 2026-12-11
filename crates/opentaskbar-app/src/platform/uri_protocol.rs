@@ -5,9 +5,10 @@
 //! Command Palettes (PowerToys Command Palette, Flow Launcher, Raycast) and Windows Run
 //! can invoke `opentaskbar://...` links directly without admin privileges.
 //!
-//! Microsoft Store (`feature = "store"`) builds compile only read-only/manifest-friendly
-//! stubs so Store policy is strictly respected (protocol activation in MSIX is declared in
-//! the package manifest, never via direct HKCU registry writes).
+//! Packaged builds (Store feature, or any unpackaged-feature binary running
+//! inside an MSIX) declare the protocol in the package manifest
+//! (`windows.protocol`) instead of writing HKCU keys; the user-visible
+//! capability and security validation are identical in every channel.
 
 use std::path::Path;
 
@@ -82,6 +83,27 @@ pub fn command_matches_exe(command: &str, expected_exe: Option<&Path>) -> bool {
 #[must_use]
 pub const fn scheme_name() -> &'static str {
     URI_SCHEME
+}
+
+/// Whether any process argument is an `opentaskbar://` deep link (as opposed
+/// to a `--command` CLI invocation). Case-insensitive on the scheme prefix,
+/// matching `parse_cli_action`.
+#[must_use]
+pub fn is_uri_argument(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg.get(..URI_SCHEME.len() + 3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("opentaskbar://"))
+    })
+}
+
+/// Reads the shared `UriProtocolEnabled` preference (default on) straight
+/// from `settings.json` without starting the settings layer. Used by the
+/// thin binary entry point before any UI exists. Identical in every channel.
+#[must_use]
+pub fn uri_enabled_from_settings() -> bool {
+    let path = opentaskbar_core::paths::settings_path();
+    opentaskbar_core::settings::try_load_from(&path)
+        .map_or(true, |settings| settings.uri_protocol_enabled())
 }
 
 #[cfg(not(feature = "store"))]
@@ -196,18 +218,22 @@ mod imp {
         }
     }
 
-    /// Returns `true` when user-scoped HKCU protocol registration is available (unpackaged builds).
+    /// Returns `true` when the `opentaskbar://` capability is available in
+    /// this channel: via HKCU registration when unpackaged, or via the
+    /// package manifest's `windows.protocol` extension when packaged
+    /// (feature parity: the capability exists in every channel, only the
+    /// registration mechanism differs).
     #[must_use]
     pub fn is_supported() -> bool {
-        !opentaskbar_platform::app_identity::is_packaged()
+        true
     }
 
-    /// Returns `true` when `HKCU\Software\Classes\opentaskbar\shell\open\command` is currently
-    /// registered for OpenTaskBar.
+    /// Returns `true` when the protocol is currently registered: the HKCU
+    /// command key unpackaged, or the installed package manifest packaged.
     #[must_use]
     pub fn is_registered() -> bool {
-        if !is_supported() {
-            return false;
+        if opentaskbar_platform::app_identity::is_packaged() {
+            return true;
         }
         let Some(key) = open_key_read(PROTOCOL_COMMAND_SUBKEY) else {
             return false;
@@ -225,8 +251,10 @@ mod imp {
     }
 
     /// Registers `HKCU\Software\Classes\opentaskbar` pointing to the current `OpenTaskBar.exe`.
+    /// Packaged installs register via the manifest instead, so HKCU writes
+    /// are refused there (they would land in the virtualized package hive).
     pub fn register() -> Result<(), &'static str> {
-        if !is_supported() {
+        if opentaskbar_platform::app_identity::is_packaged() {
             return Err("UriProtocolStoreManaged");
         }
         let exe = current_exe_path().ok_or("UriProtocolWriteError")?;
@@ -269,8 +297,9 @@ mod imp {
     }
 
     /// Removes `HKCU\Software\Classes\opentaskbar` and its child subkeys.
+    /// Packaged installs are manifest-managed; HKCU deletion is refused.
     pub fn unregister() -> Result<(), &'static str> {
-        if !is_supported() {
+        if opentaskbar_platform::app_identity::is_packaged() {
             return Err("UriProtocolStoreManaged");
         }
         // Delete child keys bottom-up so `RegDeleteKeyW` succeeds without requiring `RegDeleteTreeW`.
@@ -295,16 +324,20 @@ mod imp {
 
 #[cfg(feature = "store")]
 mod imp {
-    /// Store builds declare URI protocols via MSIX manifest; direct HKCU writes are disabled.
+    /// Store builds declare the protocol in the MSIX manifest
+    /// (`windows.protocol` extension in `AppxManifest.Rust.xml`), so the
+    /// capability is supported in this channel exactly as in unpackaged
+    /// builds — only the registration mechanism differs. Direct HKCU writes
+    /// stay disabled (they would be virtualized into the package hive).
     #[must_use]
     pub const fn is_supported() -> bool {
-        false
+        true
     }
 
-    /// Store builds do not write or inspect HKCU protocol keys directly.
+    /// Manifest registration is active while the package is installed.
     #[must_use]
-    pub const fn is_registered() -> bool {
-        false
+    pub fn is_registered() -> bool {
+        opentaskbar_platform::app_identity::is_packaged()
     }
 
     /// Store builds never write to `HKCU\Software\Classes`.

@@ -943,6 +943,7 @@ fn clock_weekday_redundancy_and_percent_helpers() {
     assert!(clock_weekday_is_redundant("Cum, 27 Kas", "cum"));
     assert!(clock_weekday_is_redundant("27.11.2026", ""));
     assert!(!clock_weekday_is_redundant("27.11.2026", "Cum"));
+    assert!(!clock_weekday_is_redundant("12月13日", "日"));
     let pct = format_percent(42);
     assert!(pct.contains("42"));
     assert!(pct.contains('%'));
@@ -1280,7 +1281,7 @@ fn per_widget_density_drives_weather_and_storage_compact_widths() {
         .insert("storage".to_owned(), WidgetDensityMode::Compact);
     assert_eq!(
         runtime.widget_width_dips_with_settings("weather", &settings),
-        84.0
+        120.0
     );
     assert!(runtime.widget_width_dips_with_settings("storage", &settings) < full_storage);
     let WidgetChipSpec::Storage { drives } = runtime.chip_spec("storage", &settings, true) else {
@@ -1354,6 +1355,34 @@ fn widget_width_applies_density_without_preview_floor() {
 }
 
 #[test]
+fn weather_icon_only_switch_is_independent_of_density() {
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    for (density_mode, normal_width) in [
+        (WidgetDensityMode::Full, 196.0),
+        (WidgetDensityMode::Compact, 120.0),
+    ] {
+        settings.global_widget_density = density_mode;
+        let density = opentaskbar_core::settings::widget_density_for(&settings, "weather");
+        for (icon_only, expected) in [(false, normal_width), (true, 90.0), (false, normal_width)] {
+            set_setting(
+                &mut settings,
+                "WeatherCompactMode",
+                serde_json::json!(icon_only),
+            );
+            assert_eq!(
+                runtime.widget_width_dips_for_density("weather", &settings, density),
+                expected
+            );
+            assert!(matches!(
+                runtime.chip_spec("weather", &settings, true),
+                WidgetChipSpec::Weather { icon_only: actual, .. } if actual == icon_only
+            ));
+        }
+    }
+}
+
+#[test]
 fn semantic_compact_widgets_do_not_double_compact_under_compact_density() {
     let runtime = WidgetRuntime::default();
     let settings = DockSettings {
@@ -1362,9 +1391,9 @@ fn semantic_compact_widgets_do_not_double_compact_under_compact_density() {
     };
 
     for (id, expected) in [
-        ("weather", 84.0_f32),
+        ("weather", 120.0_f32),
         ("prayer", 90.0_f32),
-        ("netspeed", 96.0_f32),
+        ("netspeed", 88.0_f32),
     ] {
         let density = opentaskbar_core::settings::widget_density_for(&settings, id);
         let width = runtime.widget_width_dips_for_density(id, &settings, density);
@@ -1572,6 +1601,7 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
             2026,
             12,
             None,
+            flyout::CalendarView::Days,
             &reminders::ReminderBook::default(),
             None,
             true,
@@ -1673,7 +1703,11 @@ fn sky_motif_requires_space_after_measured_localized_content() {
         settings.clock_show_seconds = seconds;
         for style in [ClockDateStyle::Hidden, ClockDateStyle::DayAndShortDate] {
             settings.date_style = style;
-            for layout in [ClockDateLayout::Beside, ClockDateLayout::Below] {
+            for layout in [
+                ClockDateLayout::Beside,
+                ClockDateLayout::DateFirst,
+                ClockDateLayout::Below,
+            ] {
                 settings.clock_date_layout = layout;
                 let width = clock_width_dips(&settings);
                 assert!(!chip_motif_fits(width, width - 35.0, ChipChrome::Card));
@@ -1690,11 +1724,7 @@ fn sky_motif_requires_space_after_measured_localized_content() {
     assert!(!chip_motif_fits(width, width - 35.0, ChipChrome::Card));
     assert!(!chip_motif_fits(width, 0.0, ChipChrome::Bare));
     // The icon-only compact chip has no room for the sky motif.
-    assert!(!chip_motif_fits(
-        weather_width_dips(true),
-        0.0,
-        ChipChrome::Card
-    ));
+    assert!(!chip_motif_fits(90.0, 0.0, ChipChrome::Card));
 }
 
 #[test]

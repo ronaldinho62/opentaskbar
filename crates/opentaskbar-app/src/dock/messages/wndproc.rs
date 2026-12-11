@@ -8,7 +8,7 @@ use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_COPYDATA,
-    WM_MOUSEACTIVATE,
+    WM_ENDSESSION, WM_MOUSEACTIVATE, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_THEMECHANGED,
 };
 
 /// Returns `true` when clicking the dock should activate it on `WM_MOUSEACTIVATE`
@@ -186,6 +186,27 @@ unsafe extern "system" fn dock_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Session-end handshake. On QUERY we only consent: restoring here would
+    // be wrong if the user cancels the shutdown (the query is per-window;
+    // a later veto elsewhere leaves us running untouched). On ENDSESSION
+    // the session is really ending (wparam != 0), so run the same restore
+    // sequence as WM_CLOSE before the watchdog heartbeat stops.
+    // `end_replacement` is idempotent (atomic DONE flag + journal restore),
+    // so multiple dock windows and a concurrent WM_CLOSE cannot double-run
+    // it. MSIX deployment does not guarantee these messages (it terminates
+    // package processes for servicing), which is why the watchdog/journal
+    // remain the fallback — this handler only improves the graceful path.
+    if msg == WM_QUERYENDSESSION {
+        return 1;
+    }
+    if msg == WM_ENDSESSION && wparam != 0 {
+        crate::ui::flyout::dismiss_active_flyout();
+        crate::ui::menu::dismiss_active_menu();
+        REBUILD_DOCKS.store(false, Ordering::SeqCst);
+        opentaskbar_shell::taskbar::end_replacement();
+        unsafe { PostQuitMessage(0) };
+        return 0;
+    }
     // A flyout pumps messages while the dock handler that opened it owns the state.
     // Handle shutdown before the reentrancy guard without accessing that state.
     if msg == WM_CLOSE {
@@ -228,6 +249,10 @@ unsafe extern "system" fn dock_wnd_proc(
             let _ = PostMessageW(hwnd, WM_APP_EXTERNAL_COMMAND, 0, 0);
         }
         return 1;
+    }
+    if msg == WM_APP_TRAY_ACTIVATE {
+        tray::finish_window_activation(hwnd as usize, wparam);
+        return 0;
     }
     let Some(_guard) = DockWndProcGuard::try_enter(hwnd as usize) else {
         // If an external Command Palette / launcher activates while a modal flyout or
@@ -289,6 +314,17 @@ unsafe extern "system" fn dock_wnd_proc(
     }
     let state = unsafe { &mut *ptr };
 
+    // Windows can broadcast several notifications for one appearance change.
+    // Rebuild each dock only when its effective light/dark mode has changed.
+    if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED)
+        && state.is_dark != resolve_is_dark(state.settings.theme)
+    {
+        // SAFETY: the dock HWND belongs to this thread.
+        if unsafe { PostMessageW(hwnd, WM_APP_SYSTEM_THEME_CHANGED, 0, 0) } == 0 {
+            opentaskbar_core::log::error("Could not queue system theme change");
+        }
+    }
+
     if msg != 0 && msg == state.reload_msg {
         if wparam != state.hwnd {
             state.reload_settings_live();
@@ -321,6 +357,13 @@ unsafe extern "system" fn dock_wnd_proc(
     }
 
     match msg {
+        WM_APP_SYSTEM_THEME_CHANGED => {
+            if state.is_dark != resolve_is_dark(state.settings.theme) {
+                crate::ui::flyout::dismiss_active_flyout();
+                state.reload_settings_live();
+            }
+            0
+        }
         WM_NCHITTEST => {
             let mut pt = POINT {
                 x: loword_i16(lparam) as i32,
@@ -332,7 +375,15 @@ unsafe extern "system" fn dock_wnd_proc(
             let mx = pt.x as f32 / state.dpi;
             let my = pt.y as f32 / state.dpi;
             let right_capture = RBUTTON_CAPTURE_OWNER.with(|owner| owner.get() == hwnd as usize);
-            let over_dock = state.hit_test_dips(mx, my);
+            // While a screen-capture overlay owns the foreground, the dock
+            // must not claim the hit test: returning HTTRANSPARENT here keeps
+            // the selection drag (and hover/magnification) out of the dock
+            // even before the WS_EX_TRANSPARENT style transition lands.
+            // A button gesture already captured by the dock keeps its hit.
+            let capture_active = !right_capture
+                && CAPTURED_BUTTONS.with(|buttons| buttons.get() == 0)
+                && crate::platform::win32::capture_overlay_present(&state.monitor);
+            let over_dock = !capture_active && state.hit_test_dips(mx, my);
             if !over_dock && state.pointer_over_content {
                 // An HTTRANSPARENT point gets no WM_MOUSEMOVE or reliable leave, so this
                 // is the only notice that the pointer left the dock for the headroom.
@@ -388,6 +439,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     clear_escape_click_latch();
                     return 0;
                 }
+                state.clear_keyboard_navigation(true);
                 state.handle_lbutton_down(mx, my);
                 if crate::platform::start_menu_state::is_open() {
                     crate::platform::start_menu_state::on_dock_activated();
@@ -467,6 +519,7 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
+            state.clear_keyboard_navigation(true);
             state.handle_lbutton_down(mx, my);
             // The dock can take focus while WS_EX_NOACTIVATE suppresses the
             // foreground hook; tell WS-B so Start's cached state is refreshed
@@ -493,6 +546,7 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_MBUTTONDOWN => {
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
+            state.clear_keyboard_navigation(true);
             state.handle_mbutton_down(mx, my);
             0
         }
@@ -528,6 +582,7 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_RBUTTONDOWN => {
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
+            state.clear_keyboard_navigation(true);
             state.disarm_hover_intent();
             state.hover_flyout_pending = None;
             // Hit-test from the press coordinates: a stale hover target after a
@@ -555,7 +610,21 @@ unsafe extern "system" fn dock_wnd_proc(
                 if state.scroll_pan.take().is_some() {
                     changed = true;
                 }
+                if state.pressed_shell.take().is_some()
+                    || state.pressed_idx.take().is_some()
+                    || state.pressed_stack.take().is_some()
+                    || state.pressed_widget.take().is_some()
+                    || state.pressed_scroll.take().is_some()
+                    || state.pressed_tray_pin.take().is_some()
+                    || std::mem::take(&mut state.pressed_tray)
+                    || std::mem::take(&mut state.pressed_bin)
+                {
+                    state.pressed_shell_start_was_open = false;
+                    state.pressed_shell_search_was_open = false;
+                    changed = true;
+                }
                 if changed {
+                    state.ensure_animation();
                     state.evaluate_auto_hide();
                     state.update_visuals();
                 }
@@ -581,6 +650,14 @@ unsafe extern "system" fn dock_wnd_proc(
                 crate::platform::start_menu_state::on_dock_activated();
             }
             state.reconcile_pointer_after_interaction();
+            0
+        }
+        WM_TOUCH => {
+            let events =
+                unsafe { crate::touch::win32::decode_wm_touch(hwnd, wparam, lparam, state.dpi) };
+            for decoded in events {
+                state.handle_touch(decoded);
+            }
             0
         }
         WM_DROPFILES => {
@@ -1459,7 +1536,7 @@ impl DockState {
                 wid,
                 secondary_label,
                 &self.all_monitors,
-                false,
+                None,
                 can_move_earlier,
                 can_move_later,
                 &self.settings,
@@ -1495,7 +1572,7 @@ impl DockState {
                 }
                 WidgetContextAction::PlaceOnDisplay(idx) => {
                     if let Some(mon) = self.all_monitors.get(idx) {
-                        let device = mon.device_name.clone();
+                        let device = mon.settings_id().to_owned();
                         self.settings.dynamic_island_placements.retain(|k, _| {
                             !opentaskbar_core::dynamic_island::same_widget_id(k, wid)
                         });
@@ -1584,7 +1661,9 @@ impl DockState {
                 }
                 WidgetContextAction::OpenSettings => spawn_settings_for_widget(wid),
                 WidgetContextAction::Dock(act) => self.execute_context_action(act),
-                WidgetContextAction::None => {}
+                WidgetContextAction::ToggleIslandDetails
+                | WidgetContextAction::ToggleIslandPin
+                | WidgetContextAction::None => {}
             }
             return;
         }
@@ -1593,10 +1672,15 @@ impl DockState {
             // `handle_rbutton_up` wraps this in `with_explicit_menu_origin`
             // with the click point and the *clicked button cell* anchor from
             // `menu_anchor_for_click`, so the menu opens on the Start button.
+            let scheduled_shutdown = self
+                .widget_runtime
+                .shutdown_timer
+                .pending_label(Instant::now(), self.settings.clock_24_hour);
             let act = win32::show_start_context_menu(
                 self.hwnd,
                 self.is_dark,
                 &self.settings,
+                scheduled_shutdown,
                 self.dock_menu_anchor(),
             );
             self.reassert_taskbar_hidden_after_modal();
@@ -1742,8 +1826,11 @@ impl DockState {
                     }
                 }
                 AppContextAction::Close => {
-                    for w in &slot.windows {
-                        tracker::close_window_verified(w.hwnd, w.pid);
+                    let genie_handled = matches!(slot.windows.as_slice(), [only] if self.close_dock_window(idx, only.hwnd, only.pid));
+                    if !genie_handled {
+                        for w in &slot.windows {
+                            tracker::close_window_verified(w.hwnd, w.pid);
+                        }
                     }
                 }
                 AppContextAction::Terminate => {
@@ -1899,6 +1986,11 @@ impl DockState {
             }
             ContextAction::ShutDownComputer => {
                 pins::launch_with_args("shutdown.exe".to_owned(), "/s /t 0".to_owned());
+            }
+            ContextAction::ScheduleShutdown => {
+                self.widget_runtime.shutdown_timer.open_section();
+                self.request_flyout_anchor(FlyoutKind::ControlCenter);
+                opentaskbar_shell::taskbar::open_control_center();
             }
             ContextAction::SleepComputer => {
                 if let Err(error) = std::thread::Builder::new()
@@ -2069,6 +2161,28 @@ impl DockState {
             .find(|cell| cell.token == token)
     }
 
+    /// Ends the active keyboard-navigation session, clearing the focus token and hiding
+    /// the keyboard focus ring. When `preserve_pointer_hover` is `false`, any hover state
+    /// owned by keyboard navigation is also cleared; when `true`, pointer-owned hover stays
+    /// intact so normal mouse interaction continues seamlessly.
+    pub(crate) fn clear_keyboard_navigation(&mut self, preserve_pointer_hover: bool) -> bool {
+        if self.keyboard_focus.is_none() && self.keyboard_hovered_app.is_none() {
+            return false;
+        }
+        self.keyboard_focus = None;
+        if let Some(index) = self.keyboard_hovered_app.take()
+            && !preserve_pointer_hover
+            && self.hovered_idx == Some(index)
+        {
+            self.hovered_idx = None;
+            self.hover_mouse_x = None;
+            self.sync_preview_hover();
+        }
+        self.keyboard_focus_scroll_node.hide();
+        self.keyboard_focus_pill_node.hide();
+        true
+    }
+
     fn set_keyboard_focus_cell(&mut self, cell: Option<layout::ContentCell>, reveal: bool) {
         if let Some(index) = self.keyboard_hovered_app.take()
             && self.hovered_idx == Some(index)
@@ -2113,6 +2227,7 @@ impl DockState {
         let Some(cell) = self.current_keyboard_focus_cell() else {
             return;
         };
+        self.clear_keyboard_navigation(false);
         match cell.item {
             layout::ContentItem::App(index) => self.activate_keyboard_app(index),
             layout::ContentItem::Stack(index) => self.open_stack_flyout(index),
@@ -2173,9 +2288,14 @@ impl DockState {
             self.hide_tooltip_for_flyout();
             self.flyout_focus_return = 0;
         }
-        let outcome =
-            self.widget_runtime
-                .handle_direct_click(id, width * 0.5, width, &mut self.settings);
+        let rel_x = layout::widget_direct_click_x(
+            id,
+            width * 0.5,
+            layout::is_vertical(effective_edge(&self.settings)),
+        );
+        let outcome = self
+            .widget_runtime
+            .handle_direct_click(id, rel_x, width, &mut self.settings);
         match outcome {
             widgets::DirectClickOutcome::SettingsChanged => {
                 if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -2357,8 +2477,7 @@ impl DockState {
                     == InputDisposition::PassThrough
                 {
                     self.hide_preview_now();
-                    self.keyboard_focus = None;
-                    self.keyboard_hovered_app = None;
+                    self.clear_keyboard_navigation(false);
                     closed_transient = true;
                 }
                 if closed_transient && self.flyout_focus_return != 0 {

@@ -12,7 +12,7 @@ impl DynamicIslandWindow {
         }
         self.settings
             .dynamic_island_widget_orders
-            .insert(self.monitor.device_name.clone(), moved);
+            .insert(self.monitor.settings_id().to_owned(), moved);
         self.save_and_broadcast();
     }
 
@@ -301,6 +301,17 @@ pub unsafe extern "system" fn island_wnd_proc(
                 return 0;
             }
             state.handle_rbutton_up();
+            0
+        }
+        WM_TOUCH => {
+            if is_modal_flyout_active() || state.input_passthrough {
+                return 0;
+            }
+            let events =
+                unsafe { crate::touch::win32::decode_wm_touch(hwnd, wparam, lparam, state.dpi()) };
+            for decoded in events {
+                state.handle_touch(decoded);
+            }
             0
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

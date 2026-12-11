@@ -507,7 +507,7 @@ fn reference_settings_fields_round_trip() {
             }"#,
     )
     .unwrap();
-    let settings = load_from(&path);
+    let mut settings = load_from(&path);
     assert_eq!(settings.language, "de-DE");
     assert!(!settings.clock_24_hour);
     assert!(settings.clock_show_seconds);
@@ -537,6 +537,15 @@ fn reference_settings_fields_round_trip() {
         "\"CheckUpdates\"",
     ] {
         assert!(raw.contains(key), "missing {key} in {raw}");
+    }
+    for layout in [
+        ClockDateLayout::Beside,
+        ClockDateLayout::DateFirst,
+        ClockDateLayout::Below,
+    ] {
+        settings.clock_date_layout = layout;
+        save_to(&path, &settings).unwrap();
+        assert_eq!(load_from(&path).clock_date_layout, layout);
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1002,10 +1011,15 @@ fn save_uses_unique_guid_temporary_files() {
 
     save_to(&path, &DockSettings::default()).unwrap();
     assert!(!dir.join("settings.json.tmp").exists());
+    let mut entries: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    entries.sort();
     assert_eq!(
-        fs::read_dir(&dir).unwrap().flatten().count(),
-        1,
-        "no temporary file may be left behind"
+        entries,
+        [".settings.json.lock", "settings.json"].map(std::ffi::OsString::from),
+        "only the settings file and its persistent lock may remain"
     );
     let _ = fs::remove_dir_all(&dir);
 }

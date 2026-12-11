@@ -4,6 +4,25 @@ use crate::settings::*;
 pub const DISPLAY_DOCK_SCALE_KEY: &str = "DisplayDockScale";
 /// Smallest and largest per-display dock size multiplier.
 pub const DISPLAY_DOCK_SCALE_RANGE: (f64, f64) = (0.5, 1.5);
+
+pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> bool {
+    if reference.trim().is_empty() {
+        return false;
+    }
+    let id = reference
+        .split_once(':')
+        .filter(|(prefix, _)| {
+            prefix.eq_ignore_ascii_case("dock") || prefix.eq_ignore_ascii_case("both")
+        })
+        .map_or(reference, |(_, id)| id);
+    if let Some(encoded) = id.strip_prefix("monitor-") {
+        return id.len() <= 512
+            && !encoded.is_empty()
+            && encoded.len().is_multiple_of(2)
+            && encoded.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    reference.len() <= legacy_max
+}
 /// Markets available through Kraken's unauthenticated Spot OHLC endpoint.
 pub const CRYPTO_ASSET_SYMBOLS: &[&str] = &["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE"];
 pub const CRYPTO_QUOTE_SYMBOLS: &[&str] = &["USD", "EUR", "GBP", "USDT"];
@@ -429,7 +448,7 @@ impl DockSettings {
 
     pub fn set_dynamic_island_display_enabled(&mut self, device: &str, enabled: bool) {
         let key = Self::island_position_key(device);
-        if key.is_empty() || key.len() > 64 {
+        if !valid_monitor_reference(&key, 64) {
             return;
         }
         let mut map = self
@@ -480,7 +499,7 @@ impl DockSettings {
     /// Stores a display's dock size; the native size removes the entry.
     pub fn set_display_dock_scale(&mut self, device: &str, scale: f64) {
         let key = Self::island_position_key(device);
-        if key.is_empty() || key.len() > 64 {
+        if !valid_monitor_reference(&key, 64) {
             return;
         }
         let mut map = self
@@ -527,7 +546,7 @@ impl DockSettings {
             return None;
         }
         let device = item.get("device")?.as_str()?.trim().to_owned();
-        if device.is_empty() || device.len() > 64 {
+        if !valid_monitor_reference(&device, 64) {
             return None;
         }
         let as_f32 = |field: &str| -> Option<f32> {
@@ -547,7 +566,11 @@ impl DockSettings {
         dy: f32,
     ) {
         let key = Self::island_position_key(key);
-        if key.is_empty() || device.trim().is_empty() || !dx.is_finite() || !dy.is_finite() {
+        if !valid_monitor_reference(&key, 64)
+            || !valid_monitor_reference(device, 64)
+            || !dx.is_finite()
+            || !dy.is_finite()
+        {
             return;
         }
         let mut positions = self
@@ -1054,6 +1077,25 @@ impl DockSettings {
             0,
             u32::MAX,
         );
+    }
+
+    // ---- URI / deep-link enablement ----
+    //
+    // One cross-channel preference ("UriProtocolEnabled", default on) that
+    // gates *honouring* `opentaskbar://` invocations. It exists in both
+    // channels identically: in unpackaged builds it complements the HKCU
+    // registration toggle, and in packaged builds — where the manifest
+    // registration cannot be withdrawn at runtime — it is the supported
+    // way for the user to disable deep-link activation. Registration and
+    // enablement are separate concepts; this flag controls enablement.
+
+    /// Whether `opentaskbar://` deep links are honoured. Default: enabled.
+    pub fn uri_protocol_enabled(&self) -> bool {
+        self.extra_bool("UriProtocolEnabled", true)
+    }
+
+    pub fn set_uri_protocol_enabled(&mut self, enabled: bool) {
+        self.set_extra_bool("UriProtocolEnabled", enabled);
     }
 
     // ---- N3 Clipboard History ----

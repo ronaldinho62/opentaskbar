@@ -9,6 +9,7 @@ fn monitor() -> MonitorInfo {
     MonitorInfo {
         handle: 1,
         device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
         left: 0,
         top: 0,
         right: 1920,
@@ -2121,9 +2122,14 @@ fn tray_group_trails_only_behind_every_visible_widget() {
         &order(&["widget:Clock", "tray-group", "widget:Audio"]),
         &widgets
     ));
-    // An unlisted visible widget resolves after the group.
-    assert!(!tray_group_trails(
+    // An unlisted visible widget joins before the group, retaining divider room.
+    assert!(tray_group_trails(
         &order(&["widget:Clock", "tray-group"]),
+        &widgets
+    ));
+    // A widget explicitly placed after the group still moves it inline.
+    assert!(!tray_group_trails(
+        &order(&["tray-group", "widget:Audio"]),
         &widgets
     ));
 }
@@ -2232,7 +2238,7 @@ fn widget_order_is_canonical_and_case_insensitive() {
 }
 
 #[test]
-fn quick_settings_has_four_equal_zones_with_the_chevron_last() {
+fn quick_settings_has_six_zones_with_the_chevron_last() {
     assert_eq!(quick_settings_zone(0.0, 216.0), 0);
     assert_eq!(quick_settings_zone(20.0, 216.0), 0);
     assert_eq!(quick_settings_zone(54.0, 216.0), 1);
@@ -2291,6 +2297,16 @@ fn quick_chip_selection_keeps_flyout_order_and_caps_at_three() {
         QuickChipItem::Wifi.state_glyph(true),
         QuickChipItem::Wifi.glyph()
     );
+}
+
+#[test]
+fn portrait_quick_settings_keeps_its_single_wifi_action() {
+    for x in [1.0, 19.0, 37.0] {
+        let rel_x = widget_direct_click_x("quicksettings", x, true);
+        assert_eq!(quick_settings_zone(rel_x, 38.0), 0);
+        assert_eq!(widget_direct_click_x("quicksettings", x, false), x);
+        assert_eq!(widget_direct_click_x("weather", x, true), x);
+    }
 }
 
 #[test]
@@ -2647,6 +2663,17 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
     assert_eq!(
         ordered(cells, &["widget:Clock"]),
         ["widget:Clock", "widget:Audio", "tray-group"]
+    );
+
+    // A newly visible clock also joins before an explicitly saved trailing tray.
+    let cells = vec![
+        cell(ContentItem::Widget(0), "widget:Audio", 0.0),
+        cell(ContentItem::Widget(1), "widget:Clock", 10.0),
+        cell(ContentItem::Tray, TRAY_GROUP_TOKEN, 20.0),
+    ];
+    assert_eq!(
+        ordered(cells, &["widget:Audio", "tray-group"]),
+        ["widget:Audio", "widget:Clock", "tray-group"]
     );
 }
 

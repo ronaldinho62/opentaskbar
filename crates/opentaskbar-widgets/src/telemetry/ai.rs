@@ -983,11 +983,23 @@ pub fn env_token(names: &[&str]) -> Option<String> {
 
 /// Reads a GitHub token from the `gh` CLI keyring when no stored credential is present,
 /// bounded by a 4-second timeout so a wedged `gh` shim can never hang the worker thread.
+///
+/// The executable is resolved to an absolute `.exe` path on `PATH` first:
+/// spawning the bare name would let `CreateProcess` search the application
+/// and current directories, where an unrelated `gh.exe` planted next to a
+/// shortcut target could otherwise be picked up. Relative or non-`.exe`
+/// candidates (including `.cmd`/`.bat` shims) are rejected.
 pub fn gh_cli_token() -> Option<String> {
     use std::io::Read as _;
     use std::process::Stdio;
 
-    let mut child = Command::new("gh")
+    let gh = find_executable_on_path("gh").filter(|path| {
+        path.is_absolute()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    })?;
+    let mut child = Command::new(gh)
         .args(["auth", "token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

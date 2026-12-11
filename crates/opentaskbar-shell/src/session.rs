@@ -412,7 +412,12 @@ pub fn reconcile_once(
         reason,
         true,
         false,
-        &[("ms", log::elapsed_ms(start).to_string())],
+        &[
+            ("ms", log::elapsed_ms(start).to_string()),
+            ("dock_hwnd", format!("{dock_hwnd:#x}")),
+            ("desired_total_px", desired_total_px.to_string()),
+            ("auto_hide", auto_hide.to_string()),
+        ],
     );
     true
 }
@@ -421,12 +426,27 @@ pub fn reconcile_once(
 /// the bounded degraded worker tries again instead of handing the taskbar back.
 fn retry_reconcile_later(reason: &str, start: std::time::Instant) {
     taskbar::ensure_hidden();
+    let (attempt, dock_hwnd, desired_total_px, auto_hide) = {
+        let state = runtime();
+        (
+            state.degraded_attempts,
+            state.config.dock_hwnd,
+            state.config.desired_total_px,
+            state.config.auto_hide,
+        )
+    };
     log::result(
         "Reconcile",
         reason,
         false,
         false,
-        &[("ms", log::elapsed_ms(start).to_string())],
+        &[
+            ("ms", log::elapsed_ms(start).to_string()),
+            ("attempt", attempt.to_string()),
+            ("dock_hwnd", format!("{dock_hwnd:#x}")),
+            ("desired_total_px", desired_total_px.to_string()),
+            ("auto_hide", auto_hide.to_string()),
+        ],
     );
     start_degraded_reconcile(reason);
 }
@@ -772,13 +792,16 @@ pub fn run_degraded_reconcile_step() -> RetryDecision {
     degraded_step_decision(decision, reconciled)
 }
 
-fn start_degraded_reconcile(_reason: &str) {
+fn start_degraded_reconcile(reason: &str) {
     if !replacement_active() {
         return;
     }
     if DEGRADED_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
+    // One start record per degraded episode: which failure path armed the
+    // bounded retry loop is the first question after a lost reservation.
+    log::event("DegradedStart", &[("reason", reason.to_owned())]);
     if thread::Builder::new()
         .name("opentaskbar-degraded-reconcile".into())
         .spawn(|| {
@@ -873,17 +896,34 @@ fn on_shell_tray_change() {
         start_degraded_reconcile("ShellChange");
         return;
     };
-    let replaced = {
+    let (replaced, old_hwnd, old_pid) = {
         let state = runtime();
-        should_re_register_taskbar(
-            state.registered_hwnd != 0,
+        (
+            should_re_register_taskbar(
+                state.registered_hwnd != 0,
+                state.registered_hwnd,
+                state.registered_pid,
+                tray.hwnd,
+                tray.pid,
+            ),
             state.registered_hwnd,
             state.registered_pid,
-            tray.hwnd,
-            tray.pid,
         )
     };
     if replaced {
+        // The trigger matters forensically: a tray identity change is what
+        // makes the reconcile below clear and re-register the AppBar, and
+        // without the old/new pair a lost work-area reservation cannot be
+        // attributed after the fact.
+        log::event(
+            "TrayIdentityChanged",
+            &[
+                ("old_hwnd", format!("{old_hwnd:#x}")),
+                ("old_pid", old_pid.to_string()),
+                ("new_hwnd", format!("{:#x}", tray.hwnd)),
+                ("new_pid", tray.pid.to_string()),
+            ],
+        );
         note_taskbar_identity(tray.hwnd, tray.pid);
         let _ = reconcile_after_taskbar_created();
     } else {
