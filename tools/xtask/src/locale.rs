@@ -971,6 +971,12 @@ fn validate_msix_languages(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Fork: only en-US and tr-TR must carry every key; the other catalogs may leave
+/// out fork-only strings, which then show in English.
+fn fork_partial_locale(lang: &str) -> bool {
+    !matches!(lang, "en-US" | "tr-TR")
+}
+
 pub fn run() -> Result<String, Vec<String>> {
     let root = repo_root();
     let reference_dir = root.join("tests/reference/locales");
@@ -1052,12 +1058,17 @@ pub fn run() -> Result<String, Vec<String>> {
             .into_iter()
             .map(|(path, _)| path)
             .collect();
-        if paths
-            != catalog_paths(rust_en)
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect::<Vec<_>>()
-        {
+        let en_paths: Vec<String> = catalog_paths(rust_en)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if fork_partial_locale(lang) {
+            // Fork: these catalogs may leave out fork-only keys (runtime falls back
+            // to en-US), but never carry a key en-US does not have.
+            if let Some(extra) = paths.iter().find(|path| !en_paths.contains(path)) {
+                failures.push(format!("Rust {lang} has a key en-US lacks: {extra}"));
+            }
+        } else if paths != en_paths {
             failures.push(format!("Rust key set differs for {lang}"));
         }
         for &key in REQUIRED {

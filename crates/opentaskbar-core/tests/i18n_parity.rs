@@ -419,11 +419,24 @@ fn fifteen_languages_are_supported() {
     assert!(!i18n::is_supported("xx-YY"));
 }
 
+/// Fork: only en-US and tr-TR must carry every key; the other catalogs may leave
+/// out fork-only strings (they fall back to en-US at runtime).
+fn fork_partial_locale(tag: &str) -> bool {
+    !matches!(tag, "en-US" | "tr-TR")
+}
+
 #[test]
 fn every_catalog_has_the_same_key_count() {
     let reference = i18n::key_count(DEFAULT_LANGUAGE);
     assert!(reference > 0, "{DEFAULT_LANGUAGE} has an empty catalog");
     for tag in LANGS {
+        if fork_partial_locale(tag) {
+            assert!(
+                i18n::key_count(tag) <= reference,
+                "{tag} has more keys than {DEFAULT_LANGUAGE}",
+            );
+            continue;
+        }
         assert_eq!(
             i18n::key_count(tag),
             reference,
@@ -440,10 +453,19 @@ fn every_catalog_has_the_identical_key_set() {
         "{DEFAULT_LANGUAGE} has an empty catalog"
     );
     for tag in LANGS {
+        let keys = i18n::keys(tag);
+        if fork_partial_locale(tag) {
+            for key in &keys {
+                assert!(
+                    reference.contains(key),
+                    "{tag} has {key}, which {DEFAULT_LANGUAGE} lacks"
+                );
+            }
+            continue;
+        }
         assert_eq!(
-            i18n::keys(tag),
-            reference,
-            "{tag} key set differs from {DEFAULT_LANGUAGE}",
+            keys, reference,
+            "{tag} key set differs from {DEFAULT_LANGUAGE}"
         );
     }
 }

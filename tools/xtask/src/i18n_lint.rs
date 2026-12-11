@@ -635,6 +635,11 @@ pub fn run() -> Result<String, Vec<String>> {
             checked_keys += 1;
             let path = crate::locale_groups::path_for(&key);
             for (locale, entries) in &catalogs {
+                // Fork: only en-US and tr-TR must carry every key; the others fall
+                // back to en-US for fork-only strings.
+                if !matches!(locale.as_str(), "en-US" | "tr-TR") {
+                    continue;
+                }
                 if !entries.iter().any(|(name, _)| name == &path) {
                     errors.push(format!("{display}: missing i18n key `{key}` in {locale}"));
                 }
