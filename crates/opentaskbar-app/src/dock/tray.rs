@@ -1371,12 +1371,14 @@ pub(crate) fn merge_live_and_registry_apps(
             let same_guid = reg_guid.is_some()
                 && live.tray_guid.as_deref().map(str::to_ascii_lowercase) == reg_guid;
             let same_exe = !reg_exe.is_empty() && exe_lower(&live.exe_path) == reg_exe;
-            let same_exe_and_uid = same_exe
-                && match (live.tray_uid, reg.tray_uid) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => true,
-                };
-            same_guid || same_exe_and_uid
+            // Some apps (MSI Afterburner, RTSS) pass a per-run value such as
+            // their window handle as the icon uid, so the registry keeps the
+            // uid of an earlier run. A live icon of the same executable already
+            // represents the app; only two distinct GUIDs mark a second icon.
+            let distinct_guids = reg_guid.is_some()
+                && live.tray_guid.is_some()
+                && live.tray_guid.as_deref().map(str::to_ascii_lowercase) != reg_guid;
+            same_guid || (same_exe && !distinct_guids)
         });
         if !already_live {
             out.push(reg);
@@ -1838,6 +1840,17 @@ fn activate_background_app(
     if registered_first && post_registered() {
         return;
     }
+    // A Qt tray receiver is found by the verified pid, so it goes before the
+    // label search in Explorer's tray. That search matches by name and can hit
+    // a system button that mentions the app, such as the microphone-in-use
+    // indicator while OBS records, which opens the privacy settings instead.
+    if !use_double_click {
+        for &pid in &pids {
+            if activation_is_current(generation) && activate_qt_tray_icon(pid) {
+                return;
+            }
+        }
+    }
     if !use_double_click
         && !multiple_icons
         && activation_is_current(generation)
@@ -1878,11 +1891,6 @@ fn activate_background_app(
             show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
         }
         return;
-    }
-    for &pid in &pids {
-        if activation_is_current(generation) && activate_qt_tray_icon(pid) {
-            return;
-        }
     }
     if let Some((window, pid)) = hidden_window
         && try_window_activation(owner, window, pid, &app.exe_path, generation)

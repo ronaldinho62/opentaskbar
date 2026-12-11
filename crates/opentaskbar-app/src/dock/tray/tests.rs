@@ -779,6 +779,29 @@ fn merge_live_and_registry_apps_preserves_unobserved_apps_without_duplicating_li
     assert_eq!(merged[1].pid, 6940);
 }
 
+#[test]
+fn merge_live_and_registry_apps_ignores_stale_registry_uid_of_live_app() {
+    let live = vec![BackgroundApp {
+        name: "MSIAfterburner".into(),
+        exe_path: r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe".into(),
+        pid: 4100,
+        tray_hwnd: 0x2002,
+        tray_uid: Some(0x0004_1A2C),
+        callback_message: 0x8001,
+        ..Default::default()
+    }];
+    let registry = vec![BackgroundApp {
+        name: "MSIAfterburner".into(),
+        exe_path: r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe".into(),
+        pid: 4100,
+        tray_uid: Some(0x0033_0468),
+        ..Default::default()
+    }];
+    let merged = merge_live_and_registry_apps(live, registry);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].tray_hwnd, 0x2002);
+}
+
 #[cfg(not(feature = "store"))]
 #[test]
 fn merge_background_apps_keeps_unpromoted_registry_apps() {
