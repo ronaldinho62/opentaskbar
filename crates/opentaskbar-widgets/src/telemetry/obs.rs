@@ -428,6 +428,7 @@ fn run_worker(commands: &Receiver<(ObsCommand, Option<ObsExpect>)>) {
                 failed = true;
                 break;
             }
+            c.refresh_slow_requests();
             if let Some(wanted) = wanted {
                 expect = Some((wanted, Instant::now()));
             }
@@ -513,10 +514,12 @@ fn run_worker(commands: &Receiver<(ObsCommand, Option<ObsExpect>)>) {
         };
         match commands.recv_timeout(wait) {
             Ok((command, wanted)) => {
-                if let Some(c) = conn.as_mut()
-                    && c.request(command.request_type()).is_err()
-                {
-                    conn = None;
+                if let Some(c) = conn.as_mut() {
+                    if c.request(command.request_type()).is_err() {
+                        conn = None;
+                    } else {
+                        c.refresh_slow_requests();
+                    }
                 }
                 if let Some(wanted) = wanted {
                     expect = Some((wanted, Instant::now()));
@@ -697,6 +700,13 @@ pub fn ws_encode_text(payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
 struct ObsConnection {
     stream: TcpStream,
     next_id: u64,
+    /// Status readings taken on this connection.
+    polls: u64,
+    /// Values of the slow requests, kept between the readings that skip them.
+    version: String,
+    record_dir: String,
+    replay_last: String,
+    replay_active: bool,
 }
 
 impl ObsConnection {
@@ -709,7 +719,15 @@ impl ObsConnection {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-        let mut conn = Self { stream, next_id: 0 };
+        let mut conn = Self {
+            stream,
+            next_id: 0,
+            polls: 0,
+            version: String::new(),
+            record_dir: String::new(),
+            replay_last: String::new(),
+            replay_active: false,
+        };
         conn.handshake(config.port)
             .map_err(|_| ObsError::Unavailable)?;
         let hello = conn.read_message().map_err(|_| ObsError::Unavailable)?;
@@ -868,7 +886,9 @@ impl ObsConnection {
     fn snapshot(&mut self) -> Result<ObsSnapshot, WsError> {
         self.next_id += 1;
         let id = format!("b{}", self.next_id);
-        let requests: Vec<_> = OBS_STATUS_REQUESTS
+        let names = obs_status_requests(self.polls, self.replay_active);
+        self.polls += 1;
+        let requests: Vec<_> = names
             .iter()
             .map(|r| serde_json::json!({ "requestType": r }))
             .collect();
@@ -884,9 +904,38 @@ impl ObsConnection {
                     .and_then(serde_json::Value::as_str)
                     == Some(id.as_str())
             {
-                return Ok(parse_obs_batch(&message));
+                let mut snap = parse_obs_batch(&message);
+                let asked = |name: &str| names.contains(&name);
+                keep_or_store(asked("GetVersion"), &mut snap.version, &mut self.version);
+                keep_or_store(
+                    asked("GetRecordDirectory"),
+                    &mut snap.record_dir,
+                    &mut self.record_dir,
+                );
+                keep_or_store(
+                    asked("GetLastReplayBufferReplay"),
+                    &mut snap.replay_last,
+                    &mut self.replay_last,
+                );
+                self.replay_active = snap.replay_buffer == Some(true);
+                return Ok(snap);
             }
         }
+    }
+
+    /// Makes the next reading include the slow requests (after a command such as
+    /// saving a replay, whose result they report).
+    fn refresh_slow_requests(&mut self) {
+        self.polls = 0;
+    }
+}
+
+/// Stores a freshly read value, or fills a skipped one from the stored copy.
+fn keep_or_store(asked: bool, value: &mut String, stored: &mut String) {
+    if asked {
+        stored.clone_from(value);
+    } else {
+        value.clone_from(stored);
     }
 }
 
@@ -905,18 +954,34 @@ enum WsError {
     Closed(u16),
 }
 
-/// The requests of one status reading.
-const OBS_STATUS_REQUESTS: [&str; 9] = [
-    "GetVersion",
+/// The requests every status reading makes.
+const OBS_STATUS_REQUESTS: [&str; 6] = [
     "GetRecordStatus",
     "GetStreamStatus",
     "GetStats",
     "GetCurrentProgramScene",
     "GetReplayBufferStatus",
     "GetVirtualCamStatus",
-    "GetRecordDirectory",
-    "GetLastReplayBufferReplay",
 ];
+
+/// Readings between two asks for values that rarely change (version, folder).
+const OBS_SLOW_EVERY: u64 = 30;
+
+/// Requests of the `poll`-th reading on a connection: the live status every
+/// time, the OBS version and recording folder on the first reading and then
+/// every [`OBS_SLOW_EVERY`] readings, and the last saved replay only while the
+/// replay buffer runs (or with the slow requests).
+pub fn obs_status_requests(poll: u64, replay_active: bool) -> Vec<&'static str> {
+    let mut names = OBS_STATUS_REQUESTS.to_vec();
+    let slow = poll.is_multiple_of(OBS_SLOW_EVERY);
+    if slow {
+        names.extend(["GetVersion", "GetRecordDirectory"]);
+    }
+    if slow || replay_active {
+        names.push("GetLastReplayBufferReplay");
+    }
+    names
+}
 
 /// Reads a `RequestBatchResponse` (op 9) into a snapshot; failed requests leave
 /// their fields at the default.

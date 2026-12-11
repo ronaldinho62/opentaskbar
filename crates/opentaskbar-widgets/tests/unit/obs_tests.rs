@@ -100,3 +100,20 @@ fn running_timers_advance_between_readings() {
     assert_eq!(snap.record_ms_now(), 10_000);
     assert!(!snap.is_ticking());
 }
+
+#[test]
+fn status_requests_ask_rare_values_only_now_and_then() {
+    let first = obs_status_requests(0, false);
+    assert!(first.contains(&"GetVersion"));
+    assert!(first.contains(&"GetRecordDirectory"));
+    assert!(first.contains(&"GetLastReplayBufferReplay"));
+
+    let later = obs_status_requests(1, false);
+    assert!(later.contains(&"GetRecordStatus"));
+    assert!(!later.contains(&"GetVersion"));
+    assert!(!later.contains(&"GetRecordDirectory"));
+    assert!(!later.contains(&"GetLastReplayBufferReplay"));
+
+    assert!(obs_status_requests(1, true).contains(&"GetLastReplayBufferReplay"));
+    assert!(obs_status_requests(OBS_SLOW_EVERY, false).contains(&"GetVersion"));
+}
