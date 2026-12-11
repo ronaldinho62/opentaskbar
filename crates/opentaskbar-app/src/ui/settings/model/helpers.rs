@@ -510,6 +510,8 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "ClockFormat24Hour" => "SettingDescClockFormat24Hour",
         "ClockShowSeconds" => "SettingDescClockShowSeconds",
         "ClockReligiousDays" => "SettingDescClockReligiousDays",
+        "ClockNationalDays" => "SettingDescClockNationalDays",
+        "ClockWorldDays" => "SettingDescClockWorldDays",
         "DateStyleDayShort" => "SettingDescDateStyleDayShort",
         "ClockDateLayout" => "SettingDescClockDateLayout",
         "ClockDateFormat" => "SettingDescClockDateFormat",

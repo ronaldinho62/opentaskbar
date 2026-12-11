@@ -1495,6 +1495,7 @@ impl DcompEngine {
                     date,
                     weekday,
                     special_day,
+                    civic_day,
                     ..
                 } => {
                     use opentaskbar_core::settings::ClockDateLayout;
@@ -1507,12 +1508,20 @@ impl DcompEngine {
                     let steady_time = stable_clock_time(time);
                     // A kandil swaps the clock face for a gold crescent.
                     let kandil = *special_day == Some(crate::dock::dynamic_island::SpecialDayMotif::Kandil);
-                    let clock_glyph = if kandil {
-                        "\u{E708}"
+                    // A national or world day shows its own glyph in its colour.
+                    let civic = civic_day.filter(|_| !kandil);
+                    let clock_glyph: String = if kandil {
+                        "\u{E708}".to_owned()
+                    } else if let Some(day) = civic {
+                        char::from_u32(u32::from(day.glyph())).map_or_else(String::new, String::from)
                     } else {
-                        icons::named_glyph("Clock").unwrap_or("\u{E823}")
+                        icons::named_glyph("Clock").unwrap_or("\u{E823}").to_owned()
                     };
-                    let kandil_gold = kandil.then_some(KANDIL_GOLD);
+                    let kandil_gold = if kandil {
+                        Some(KANDIL_GOLD)
+                    } else {
+                        civic.map(crate::widgets::civic_days::CivicDay::color)
+                    };
                     let draw_clock_glyph = |r: D2D_RECT_F, size: f32, col: Rgb, alpha: f32| -> Result<()> {
                         use crate::dock::dcomp::text::{fluent_glyph_format, text_ink_center_offset};
                         let (col, alpha) = system_colors.map_or((col, alpha), |(ink, _)| (ink, 1.0));

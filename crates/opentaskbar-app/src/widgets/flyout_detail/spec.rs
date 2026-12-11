@@ -1355,9 +1355,14 @@ impl WidgetRuntime {
             book,
             panel_blocks,
             settings.clock_religious_days,
+            crate::widgets::civic_days::active_civic_day(
+                settings.clock_national_days,
+                settings.clock_world_days,
+            ),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_calendar_spec(
         shown_y: i32,
         shown_m: u32,
@@ -1366,6 +1371,7 @@ impl WidgetRuntime {
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
         religious_days: bool,
+        civic_day: Option<crate::widgets::civic_days::CivicDay>,
     ) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
@@ -1406,6 +1412,15 @@ impl WidgetRuntime {
                 color: KANDIL_GOLD,
                 label: kind.localized(),
                 value: loc::t("PrayerKandilGreeting"),
+            });
+        }
+        // A national or world day gets the same kind of band.
+        if let Some(day) = civic_day {
+            blocks.push(FlyoutBlock::HighlightRow {
+                glyph: day.glyph(),
+                color: day.color(),
+                label: day.localized(),
+                value: day.greeting(),
             });
         }
         blocks.extend([FlyoutBlock::CalendarGrid {

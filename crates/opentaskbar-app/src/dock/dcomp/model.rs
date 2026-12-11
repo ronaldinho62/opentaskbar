@@ -284,6 +284,8 @@ pub enum WidgetChipSpec {
         weekday: String,
         /// A religious special day is under way: its sky (and, on a kandil, a gold crescent).
         special_day: Option<crate::dock::dynamic_island::SpecialDayMotif>,
+        /// A national or world day under way: its glyph replaces the clock face.
+        civic_day: Option<crate::widgets::civic_days::CivicDay>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {

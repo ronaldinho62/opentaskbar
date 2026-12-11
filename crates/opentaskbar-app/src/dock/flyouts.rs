@@ -1457,20 +1457,25 @@ impl DockState {
                 .get(index)
                 .map_or(0.0, |sv| icon_size * (sv.scale - 1.0).max(0.0));
             Some((Cow::Owned(text), cx, (pill_top - lift).min(pill_top) - 8.0))
-        } else if let Some(wid) = self.hovered_widget {
-            let cx = content
-                .iter()
-                .find_map(|cell| {
-                    let layout::ContentItem::Widget(index) = cell.item else {
-                        return None;
-                    };
-                    let widget = &self.widget_visuals[index];
-                    (widget.id == wid).then(|| {
-                        let (main_start, main_end) = axis.main_span(cell.rect);
-                        (main_start + widget.slide_x + main_end + widget.slide_x) * 0.5
-                    })
+        } else if let Some(wid) = self.hovered_widget
+            && let Some((span_start, span_end)) = content.iter().find_map(|cell| {
+                let layout::ContentItem::Widget(index) = cell.item else {
+                    return None;
+                };
+                let widget = &self.widget_visuals[index];
+                (widget.id == wid).then(|| {
+                    let (main_start, main_end) = axis.main_span(cell.rect);
+                    (main_start + widget.slide_x, main_end + widget.slide_x)
                 })
-                .unwrap_or(pill_left + pill_w - 60.0);
+            })
+            // A fast sweep can leave the hovered chip behind the pointer (chips that
+            // resize or slide under a still cursor are not hit-tested again): never
+            // show one chip's label while the pointer is over another.
+            && self
+                .cursor_main_dips(axis)
+                .is_none_or(|main| main >= span_start - 1.0 && main <= span_end + 1.0)
+        {
+            let cx = (span_start + span_end) * 0.5;
             let settings = &self.settings;
             let label = self
                 .widget_runtime
@@ -1782,6 +1787,18 @@ impl DockState {
             menu::invoke_native_app_command(target_hwnd, original);
         }
         true
+    }
+
+    /// The pointer's main-axis position in dock client DIPs, read live from the OS.
+    fn cursor_main_dips(&self, axis: layout::DockAxis) -> Option<f32> {
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: plain Win32 calls on the dock's own window handle.
+        unsafe {
+            if GetCursorPos(&mut pt) == 0 || ScreenToClient(self.hwnd as HWND, &mut pt) == 0 {
+                return None;
+            }
+        }
+        Some(axis.main_coordinate(pt.x as f32 / self.dpi, pt.y as f32 / self.dpi))
     }
 
     pub(crate) fn hide_tooltip_for_flyout(&mut self) {

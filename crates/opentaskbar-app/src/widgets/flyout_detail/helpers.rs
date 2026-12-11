@@ -50,6 +50,10 @@ impl WidgetRuntime {
                     self.reminders.book(),
                     None,
                     settings.clock_religious_days,
+                    crate::widgets::civic_days::active_civic_day(
+                        settings.clock_national_days,
+                        settings.clock_world_days,
+                    ),
                 )
             }
             "stats" => {

@@ -82,6 +82,8 @@ pub struct ObsSnapshot {
     pub stream_frames: u64,
     /// `None` when the replay buffer is not set up in OBS.
     pub replay_buffer: Option<bool>,
+    /// File of the last replay saved from the buffer during this OBS session.
+    pub replay_last: String,
     pub virtual_cam: Option<bool>,
     pub cpu_percent: f64,
     pub memory_mb: f64,
@@ -129,13 +131,14 @@ impl ObsSnapshot {
         (self.recording && !self.record_paused) || self.streaming
     }
 
-    fn state_key(&self) -> (bool, bool, bool, bool, &str) {
+    fn state_key(&self) -> (bool, bool, bool, bool, Option<bool>, String) {
         (
             self.recording,
             self.record_paused,
             self.streaming,
             self.stream_reconnecting,
-            self.scene.as_str(),
+            self.replay_buffer,
+            format!("{}\u{1f}{}", self.scene, self.replay_last),
         )
     }
 }
@@ -183,6 +186,7 @@ enum ObsExpect {
     Recording(bool),
     Paused(bool),
     Streaming(bool),
+    Replay(bool),
 }
 
 impl ObsExpect {
@@ -191,6 +195,10 @@ impl ObsExpect {
             Self::Recording(on) => snap.recording == on,
             Self::Paused(on) => !snap.recording || snap.record_paused == on,
             Self::Streaming(on) => snap.streaming == on,
+            Self::Replay(on) => match snap.replay_buffer {
+                Some(active) => active == on,
+                None => true,
+            },
         }
     }
 
@@ -217,6 +225,13 @@ impl ObsExpect {
                 snap.stream_ms = 0;
                 snap.stream_kbps = 0.0;
                 snap.record_ms = now_record;
+            }
+            Self::Replay(on) => {
+                if snap.replay_buffer.is_some() {
+                    snap.replay_buffer = Some(on);
+                }
+                snap.record_ms = now_record;
+                snap.stream_ms = now_stream;
             }
         }
     }
@@ -260,15 +275,12 @@ fn notify_obs_change() {
 /// Replaces the cache under `update` and tells the listeners if the visible state
 /// changed.
 fn publish(update: impl FnOnce(&mut ObsCache)) {
-    type StateKey = (Option<(bool, bool, bool, bool, String)>, Option<ObsError>);
+    type StateKey = (
+        Option<(bool, bool, bool, bool, Option<bool>, String)>,
+        Option<ObsError>,
+    );
     fn key(cache: &ObsCache) -> StateKey {
-        (
-            cache.data.as_ref().map(|d| {
-                let (a, b, c, e, scene) = d.state_key();
-                (a, b, c, e, scene.to_owned())
-            }),
-            cache.error,
-        )
+        (cache.data.as_ref().map(ObsSnapshot::state_key), cache.error)
     }
     let mut cache = obs_cache()
         .lock()
@@ -348,6 +360,9 @@ pub fn obs_command(command: ObsCommand) {
         }
         ObsCommand::StartStream => Some(ObsExpect::Streaming(true)),
         ObsCommand::StopStream => Some(ObsExpect::Streaming(false)),
+        ObsCommand::ToggleReplayBuffer => {
+            snap.replay_buffer.map(|active| ObsExpect::Replay(!active))
+        }
         _ => None,
     });
     let sent = {
@@ -453,6 +468,7 @@ fn run_worker(commands: &Receiver<(ObsCommand, Option<ObsExpect>)>) {
                                     shown.record_ms_now(),
                                     shown.streaming,
                                     shown.stream_ms_now(),
+                                    shown.replay_buffer,
                                 );
                                 *shown = ObsSnapshot {
                                     recording: keep.0,
@@ -460,6 +476,7 @@ fn run_worker(commands: &Receiver<(ObsCommand, Option<ObsExpect>)>) {
                                     record_ms: keep.2,
                                     streaming: keep.3,
                                     stream_ms: keep.4,
+                                    replay_buffer: keep.5,
                                     ..snap
                                 };
                             }
@@ -889,7 +906,7 @@ enum WsError {
 }
 
 /// The requests of one status reading.
-const OBS_STATUS_REQUESTS: [&str; 8] = [
+const OBS_STATUS_REQUESTS: [&str; 9] = [
     "GetVersion",
     "GetRecordStatus",
     "GetStreamStatus",
@@ -898,6 +915,7 @@ const OBS_STATUS_REQUESTS: [&str; 8] = [
     "GetReplayBufferStatus",
     "GetVirtualCamStatus",
     "GetRecordDirectory",
+    "GetLastReplayBufferReplay",
 ];
 
 /// Reads a `RequestBatchResponse` (op 9) into a snapshot; failed requests leave
@@ -982,6 +1000,7 @@ pub fn parse_obs_batch(message: &serde_json::Value) -> ObsSnapshot {
             "GetReplayBufferStatus" => snap.replay_buffer = ok.then(|| b("outputActive")),
             "GetVirtualCamStatus" => snap.virtual_cam = ok.then(|| b("outputActive")),
             "GetRecordDirectory" if ok => snap.record_dir = s("recordDirectory"),
+            "GetLastReplayBufferReplay" if ok => snap.replay_last = s("savedReplayPath"),
             _ => {}
         }
     }

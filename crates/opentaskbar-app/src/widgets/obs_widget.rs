@@ -25,6 +25,11 @@ pub const OBS_RECORD_ID: u32 = 1;
 pub const OBS_PAUSE_ID: u32 = 2;
 pub const OBS_STREAM_ID: u32 = 3;
 pub const OBS_FOLDER_ID: u32 = 4;
+pub const OBS_REPLAY_TOGGLE_ID: u32 = 5;
+pub const OBS_REPLAY_SAVE_ID: u32 = 6;
+/// Replay buffer glyph (history) of its row, button and chip state.
+const REPLAY_GLYPH: u16 = 0xE81C;
+const REPLAY_GREEN: crate::design::Rgb = (0x22, 0xc5, 0x5e);
 
 /// The stream button asks for a second click before going live.
 pub static OBS_STREAM_ARMED: AtomicBool = AtomicBool::new(false);
@@ -84,7 +89,12 @@ pub fn obs_chip_spec(accent: crate::design::Rgb) -> crate::widgets::WidgetChipSp
             } else {
                 snap.scene.clone()
             },
-            accent,
+            // A running replay buffer keeps the last minutes: the logo turns green.
+            if snap.replay_buffer == Some(true) {
+                REPLAY_GREEN
+            } else {
+                accent
+            },
         ),
         None => (
             "OBS".to_owned(),
@@ -126,7 +136,10 @@ pub fn obs_tooltip() -> String {
                     obs_duration_text(snap.stream_ms_now())
                 ));
             }
-            if !snap.recording && !snap.streaming {
+            if snap.replay_buffer == Some(true) {
+                parts.push(loc::t("ObsReplayBuffer"));
+            }
+            if !snap.recording && !snap.streaming && snap.replay_buffer != Some(true) {
                 parts.push(loc::t("ObsIdle"));
             }
             parts.join(" · ")
@@ -206,6 +219,27 @@ fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
         label: loc::t("ObsStreaming"),
         value: stream_value,
     });
+    if let Some(active) = snap.replay_buffer {
+        let value = if active {
+            let file = std::path::Path::new(&snap.replay_last)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if file.is_empty() {
+                loc::t("ObsOn")
+            } else {
+                loc::t_fmt("ObsReplaySaved", &[file])
+            }
+        } else {
+            loc::t("ObsOff")
+        };
+        blocks.push(FlyoutBlock::HighlightRow {
+            glyph: REPLAY_GLYPH,
+            color: if active { REPLAY_GREEN } else { IDLE_GREY },
+            label: loc::t("ObsReplayBuffer"),
+            value,
+        });
+    }
 }
 
 fn push_performance_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
@@ -241,9 +275,6 @@ fn push_performance_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
     }
     if let Some(on) = snap.virtual_cam {
         row("ObsVirtualCam", on_off(on));
-    }
-    if let Some(on) = snap.replay_buffer {
-        row("ObsReplayBuffer", on_off(on));
     }
     if !snap.version.is_empty() {
         row("ObsVersion", snap.version.clone());
@@ -312,6 +343,26 @@ pub fn obs_flyout() -> FlyoutSpec {
             },
             FlyoutButton::new(OBS_FOLDER_ID, loc::t("ObsOpenFolder"), false).with_glyph(0xE838),
         ]));
+        // Only when a replay buffer is set up in OBS (Settings → Output).
+        if let Some(active) = snap.replay_buffer {
+            let mut buttons = Vec::with_capacity(2);
+            if active {
+                buttons.push(
+                    FlyoutButton::new(OBS_REPLAY_SAVE_ID, loc::t("ObsReplaySave"), true)
+                        .with_glyph(0xE74E),
+                );
+                buttons.push(
+                    FlyoutButton::new(OBS_REPLAY_TOGGLE_ID, loc::t("ObsReplayStop"), false)
+                        .with_glyph(0xE71A),
+                );
+            } else {
+                buttons.push(
+                    FlyoutButton::new(OBS_REPLAY_TOGGLE_ID, loc::t("ObsReplayStart"), false)
+                        .with_glyph(REPLAY_GLYPH),
+                );
+            }
+            blocks.push(FlyoutBlock::ButtonBar(buttons));
+        }
         atmosphere = if snap.recording && !snap.record_paused {
             Some(SurfaceAtmosphere::MediaCover {
                 rgb: (0xb9, 0x1c, 0x1c),
@@ -364,6 +415,12 @@ pub fn obs_click(id: u32) -> bool {
             } else {
                 OBS_STREAM_ARMED.store(true, Ordering::Relaxed);
             }
+        }
+        OBS_REPLAY_TOGGLE_ID if snap.replay_buffer.is_some() => {
+            obs_command(ObsCommand::ToggleReplayBuffer);
+        }
+        OBS_REPLAY_SAVE_ID if snap.replay_buffer == Some(true) => {
+            obs_command(ObsCommand::SaveReplayBuffer);
         }
         OBS_FOLDER_ID if !snap.record_dir.is_empty() => {
             crate::dock::open_folder_in_explorer(&snap.record_dir);

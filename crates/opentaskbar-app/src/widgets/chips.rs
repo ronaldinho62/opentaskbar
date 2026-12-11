@@ -2647,6 +2647,10 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         } else {
             None
         },
+        civic_day: crate::widgets::civic_days::active_civic_day(
+            settings.clock_national_days,
+            settings.clock_world_days,
+        ),
     }
 }
 

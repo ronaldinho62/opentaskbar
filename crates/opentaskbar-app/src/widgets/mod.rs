@@ -28,6 +28,7 @@
 pub mod ai_flyout;
 pub mod awake;
 pub mod catalog_ops;
+pub mod civic_days;
 pub mod colorpicker;
 pub mod custom_widgets;
 pub mod focus_break;

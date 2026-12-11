@@ -945,6 +945,10 @@ pub struct DockSettings {
     pub clock_show_seconds: bool,
     /// Kandils and other religious days restyle the Clock widget (off by default).
     pub clock_religious_days: bool,
+    /// National holidays of Türkiye restyle the Clock widget (off by default).
+    pub clock_national_days: bool,
+    /// Widely observed world days (New Year, Mother's Day, ...) restyle the Clock widget.
+    pub clock_world_days: bool,
     pub date_style: ClockDateStyle,
     pub date_format: ClockDateFormat,
     pub clock_date_layout: ClockDateLayout,
@@ -1302,6 +1306,8 @@ impl Default for DockSettings {
             clock_24_hour: true,
             clock_show_seconds: false,
             clock_religious_days: false,
+            clock_national_days: false,
+            clock_world_days: false,
             date_style: ClockDateStyle::DayAndShortDate,
             date_format: ClockDateFormat::System,
             clock_date_layout: ClockDateLayout::Beside,

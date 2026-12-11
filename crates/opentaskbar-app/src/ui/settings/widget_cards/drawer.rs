@@ -308,6 +308,32 @@ impl SettingsView {
                     ),
                 ),
                 self.target_row(
+                    "ClockNationalDays",
+                    t,
+                    Some("\u{E7C1}"),
+                    loc::t("ClockNationalDays"),
+                    self.bool_switch(
+                        "sw-national-days",
+                        t,
+                        self.settings.clock_national_days,
+                        |s| &mut s.clock_national_days,
+                        cx,
+                    ),
+                ),
+                self.target_row(
+                    "ClockWorldDays",
+                    t,
+                    Some("\u{E735}"),
+                    loc::t("ClockWorldDays"),
+                    self.bool_switch(
+                        "sw-world-days",
+                        t,
+                        self.settings.clock_world_days,
+                        |s| &mut s.clock_world_days,
+                        cx,
+                    ),
+                ),
+                self.target_row(
                     "DateStyleDayShort",
                     t,
                     Some("\u{E787}"),
