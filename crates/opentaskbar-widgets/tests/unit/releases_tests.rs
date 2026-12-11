@@ -81,6 +81,7 @@ fn only_releases_after_the_seen_one_count_as_new() {
         no_releases: tag.is_none(),
         error: None,
         fetched: true,
+        avatar: None,
     };
     let repos = vec![
         repo("a", Some("v2")),

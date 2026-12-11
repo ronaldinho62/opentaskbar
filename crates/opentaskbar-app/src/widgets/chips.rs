@@ -1205,13 +1205,16 @@ impl WidgetRuntime {
                 super::releases_widget::ensure_dock_listener();
                 super::releases_widget::releases_chip_spec(
                     settings,
-                    design::active_palette(is_dark).widget_accent,
+                    crisp_icon_ink(design::active_palette(is_dark).widget_accent, is_dark),
                 )
             }
             "obs" => {
                 telemetry::refresh_obs();
                 super::obs_widget::ensure_dock_listener();
-                super::obs_widget::obs_chip_spec(design::active_palette(is_dark).widget_accent)
+                super::obs_widget::obs_chip_spec(crisp_icon_ink(
+                    design::active_palette(is_dark).widget_accent,
+                    is_dark,
+                ))
             }
             "yt_studio" => {
                 let cache = telemetry::yt_studio_cache()

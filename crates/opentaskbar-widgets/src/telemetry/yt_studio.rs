@@ -796,7 +796,7 @@ fn exact_subscribers(token: &str, today: i64, rounded: u64) -> Option<u64> {
 const AVATAR_PX: u32 = 112;
 
 /// Downloads the channel picture and cuts it to an anti-aliased circle.
-fn fetch_avatar(url: &str) -> Option<std::sync::Arc<(u32, u32, Vec<u8>)>> {
+pub(crate) fn fetch_avatar(url: &str) -> Option<std::sync::Arc<(u32, u32, Vec<u8>)>> {
     let rest = url.strip_prefix("https://")?;
     let (host, path) = rest.split_at(rest.find('/')?);
     let mut cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);

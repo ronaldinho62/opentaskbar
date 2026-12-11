@@ -2540,16 +2540,15 @@ impl FlyoutState<'_> {
                         );
                         y += h + s(5.0);
                     }
-                    FlyoutBlock::GlyphActionRowWithButton {
+                    FlyoutBlock::RichActionRow {
                         id,
                         glyph,
                         glyph_color,
+                        icon,
                         title,
                         subtitle,
                         badge,
-                        button_id,
-                        button_glyph,
-                        button_color,
+                        button,
                     } => {
                         let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
                         let hf = h as f32;
@@ -2567,23 +2566,38 @@ impl FlyoutState<'_> {
                         let well = sf(28.0);
                         let wl = pad_f + sf(8.0);
                         let wt = yf + (hf - well) * 0.5;
-                        d2d.fill_rrect(
-                            wl,
-                            wt,
-                            wl + well,
-                            wt + well,
-                            sf(7.0),
-                            d2d_rgba(*glyph_color, if is_dark { 0.16 } else { 0.13 }),
-                        );
-                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E8B7}');
-                        d2d.draw_glyph(
-                            ch,
-                            d2d_rect(wl, wt, wl + well, wt + well),
-                            sf(14.0),
-                            d2d_rgba(*glyph_color, 1.0),
-                        );
+                        if let Some(ic) = icon {
+                            icon_bitmaps.draw_revision_icon(
+                                d2d,
+                                ic.width,
+                                ic.height,
+                                &ic.bgra,
+                                d2d_rect(wl, wt, wl + well, wt + well),
+                            );
+                        } else {
+                            d2d.fill_rrect(
+                                wl,
+                                wt,
+                                wl + well,
+                                wt + well,
+                                sf(7.0),
+                                d2d_rgba(*glyph_color, if is_dark { 0.16 } else { 0.13 }),
+                            );
+                            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E8B7}');
+                            d2d.draw_glyph(
+                                ch,
+                                d2d_rect(wl, wt, wl + well, wt + well),
+                                sf(14.0),
+                                d2d_rgba(*glyph_color, 1.0),
+                            );
+                        }
                         let text_l = wl + well + sf(10.0);
-                        let right_reserve = if badge.is_some() { sf(112.0) } else { sf(44.0) };
+                        let button_w = if button.is_some() { sf(44.0) } else { sf(22.0) };
+                        let right_reserve = if badge.is_some() {
+                            button_w + sf(68.0)
+                        } else {
+                            button_w + sf(2.0)
+                        };
                         let text_r = (pad_f + content_wf - right_reserve).max(text_l + sf(40.0));
                         if let Some(sub) = subtitle {
                             d2d.draw_text(
@@ -2618,7 +2632,7 @@ impl FlyoutState<'_> {
                         if let Some(b) = badge {
                             d2d.draw_text(
                                 b,
-                                d2d_rect(text_r, yf, pad_f + content_wf - sf(44.0), yf + hf),
+                                d2d_rect(text_r, yf, pad_f + content_wf - button_w, yf + hf),
                                 sf(11.0),
                                 DWRITE_FONT_WEIGHT_MEDIUM,
                                 TextAlign::Right,
@@ -2626,34 +2640,48 @@ impl FlyoutState<'_> {
                                 true,
                             );
                         }
-                        let (bl, bt, br, bb) = crate::ui::flyout::layout::glyph_row_button_rect(
-                            pad, y, content_w, h, dpi,
-                        );
-                        let button_hovered =
-                            hovered_id == Some(*button_id) || focused_id == Some(*button_id);
-                        d2d.fill_rrect(
-                            bl as f32,
-                            bt as f32,
-                            br as f32,
-                            bb as f32,
-                            sf(14.0),
-                            d2d_rgba(
-                                *button_color,
-                                if button_hovered {
-                                    0.32
-                                } else if is_dark {
-                                    0.18
-                                } else {
-                                    0.14
-                                },
-                            ),
-                        );
-                        d2d.draw_glyph(
-                            char::from_u32(u32::from(*button_glyph)).unwrap_or('\u{E896}'),
-                            d2d_rect(bl as f32, bt as f32, br as f32, bb as f32),
-                            sf(12.0),
-                            d2d_rgba(*button_color, 1.0),
-                        );
+                        if let Some((button_id, button_glyph, button_color)) = *button {
+                            let (bl, bt, br, bb) = crate::ui::flyout::layout::glyph_row_button_rect(
+                                pad, y, content_w, h, dpi,
+                            );
+                            let button_hovered =
+                                hovered_id == Some(button_id) || focused_id == Some(button_id);
+                            d2d.fill_rrect(
+                                bl as f32,
+                                bt as f32,
+                                br as f32,
+                                bb as f32,
+                                sf(14.0),
+                                d2d_rgba(
+                                    button_color,
+                                    if button_hovered {
+                                        0.32
+                                    } else if is_dark {
+                                        0.18
+                                    } else {
+                                        0.14
+                                    },
+                                ),
+                            );
+                            d2d.draw_glyph(
+                                char::from_u32(u32::from(button_glyph)).unwrap_or('\u{E896}'),
+                                d2d_rect(bl as f32, bt as f32, br as f32, bb as f32),
+                                sf(12.0),
+                                d2d_rgba(button_color, 1.0),
+                            );
+                        } else {
+                            d2d.draw_glyph(
+                                '\u{E76C}',
+                                d2d_rect(
+                                    pad_f + content_wf - sf(22.0),
+                                    yf,
+                                    pad_f + content_wf - sf(6.0),
+                                    yf + hf,
+                                ),
+                                sf(10.0),
+                                if hovered { text_fg } else { muted_fg },
+                            );
+                        }
                         y += h + s(5.0);
                     }
                     FlyoutBlock::WifiNetworkRow {

@@ -55,14 +55,135 @@ pub fn release_update_script(settings: &DockSettings, repo: &RepoRef) -> Option<
         .find_map(|(k, path)| (k == key).then_some(path))
 }
 
-/// The tag an update script last installed: the first line of the file named like
-/// the script with the extension `.installed` (`worldsmith.ps1` ->
-/// `worldsmith.installed`), which the script writes. `None` when there is none.
+/// Installed versions reported by the update scripts, by script path.
+fn probed() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static PROBED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    PROBED.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// When the scripts were last asked, and whether they are being asked now.
+static PROBE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks each PowerShell update script for the version installed now
+/// (`-InstalledVersion`, first line of its output), in the background and hidden,
+/// when the last answer is older than `max_age`. This sees updates made outside the
+/// script too, such as by an app's own launcher. Listeners are told when an answer
+/// changes.
+pub fn probe_installed_versions(settings: &DockSettings, max_age: std::time::Duration) {
+    use std::sync::atomic::Ordering;
+    let scripts: Vec<String> = release_update_scripts(settings)
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| {
+            std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
+        })
+        .collect();
+    if scripts.is_empty() {
+        return;
+    }
+    {
+        let Ok(mut at) = PROBE_AT.lock() else {
+            return;
+        };
+        if at.is_some_and(|t| t.elapsed() < max_age) || PROBING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        *at = Some(std::time::Instant::now());
+    }
+    let spawned = std::thread::Builder::new()
+        .name("otb-release-probe".to_owned())
+        .spawn(move || {
+            let mut changed = false;
+            for script in scripts {
+                let Some(version) = run_version_probe(&script) else {
+                    continue;
+                };
+                if let Ok(mut map) = probed().lock()
+                    && map.get(&script) != Some(&version)
+                {
+                    map.insert(script, version);
+                    changed = true;
+                }
+            }
+            PROBING.store(false, Ordering::Release);
+            if changed {
+                crate::widgets::telemetry::notify_releases();
+            }
+        });
+    if spawned.is_err() {
+        PROBING.store(false, Ordering::Release);
+    }
+}
+
+fn run_version_probe(script: &str) -> Option<String> {
+    let mut command = std::process::Command::new("powershell.exe");
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        script,
+        "-InstalledVersion",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.trim_start_matches('\u{feff}').lines().next()?.trim();
+    (!line.is_empty() && line.len() <= 64).then(|| line.to_owned())
+}
+
+/// The version an update script reports as installed: its `-InstalledVersion`
+/// answer, else the first line of the file named like the script with the
+/// extension `.installed` (`worldsmith.ps1` -> `worldsmith.installed`), which the
+/// script writes after an update. `None` when neither is known.
 pub fn installed_tag(script: &str) -> Option<String> {
+    if let Some(version) = probed()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(script).cloned())
+    {
+        return Some(version);
+    }
     let path = std::path::Path::new(script).with_extension("installed");
     let text = std::fs::read_to_string(path).ok()?;
     let tag = text.trim_start_matches('\u{feff}').lines().next()?.trim();
     (!tag.is_empty()).then(|| tag.to_owned())
+}
+
+/// Whether the latest release of `latest_tag` differs from what `script` installed.
+fn update_available(script: &str, latest_tag: &str) -> bool {
+    installed_tag(script).is_none_or(|tag| !tag.eq_ignore_ascii_case(latest_tag))
+}
+
+/// How many followed repositories with an update script have a newer release.
+fn pending_updates(settings: &DockSettings, cache: &ReleasesCache) -> usize {
+    let scripts = release_update_scripts(settings);
+    cache
+        .repos
+        .iter()
+        .filter(|entry| {
+            let key = entry.repo.key();
+            entry.latest.as_ref().is_some_and(|latest| {
+                scripts
+                    .iter()
+                    .any(|(k, path)| *k == key && update_available(path, &latest.tag))
+            })
+        })
+        .count()
 }
 
 /// Runs an update script in its own console window, so its progress shows. A
@@ -127,6 +248,17 @@ pub fn releases_chip_spec(settings: &DockSettings, accent: Rgb) -> crate::widget
     let cache = cache();
     let unseen = releases_unseen_keys().len();
     let newest = cache.sorted().into_iter().find(|r| r.latest.is_some());
+    probe_installed_versions(settings, std::time::Duration::from_mins(10));
+    let updates = pending_updates(settings, &cache);
+    // The second line says whether there is anything to update: an installable
+    // update, or a release not seen yet.
+    let status = if updates > 0 {
+        loc::t_fmt("ReleasesUpdatesCount", &[&updates.to_string()])
+    } else if unseen > 0 {
+        loc::t("ReleasesUpdateAvailable")
+    } else {
+        loc::t("ReleasesNoUpdate")
+    };
     let (top, bottom, color) = if repos.is_empty() {
         (
             loc::t("ReleasesChipTitle"),
@@ -136,7 +268,7 @@ pub fn releases_chip_spec(settings: &DockSettings, accent: Rgb) -> crate::widget
     } else if unseen > 0 {
         (
             loc::t_fmt("ReleasesNewCount", &[&unseen.to_string()]),
-            newest.map_or_else(String::new, |r| r.repo.name.clone()),
+            status,
             NEW_GREEN,
         )
     } else if let Some(newest) = newest {
@@ -144,7 +276,7 @@ pub fn releases_chip_spec(settings: &DockSettings, accent: Rgb) -> crate::widget
             .latest
             .as_ref()
             .map_or_else(String::new, |l| l.tag.clone());
-        (latest, newest.repo.name.clone(), accent)
+        (latest, status, if updates > 0 { NEW_GREEN } else { accent })
     } else {
         (
             loc::t("ReleasesChipTitle"),
@@ -294,36 +426,36 @@ pub fn releases_flyout(
             let subtitle = (!parts.is_empty()).then(|| parts.join(" · "));
             let key = entry.repo.key();
             // The update button shows only while the latest release is not the one
-            // the script last installed.
+            // the script installed.
             let script = scripts
                 .iter()
                 .find_map(|(k, path)| (*k == key).then(|| path.clone()))
                 .filter(|path| {
-                    entry.latest.as_ref().is_some_and(|latest| {
-                        installed_tag(path).is_none_or(|tag| !tag.eq_ignore_ascii_case(&latest.tag))
-                    })
+                    entry
+                        .latest
+                        .as_ref()
+                        .is_some_and(|latest| update_available(path, &latest.tag))
                 });
-            blocks.push(if script.is_some() {
-                FlyoutBlock::GlyphActionRowWithButton {
-                    id,
-                    glyph: RELEASES_GLYPH,
-                    glyph_color,
-                    title,
-                    subtitle,
-                    badge,
-                    button_id: RELEASES_UPDATE_BASE + (id - RELEASES_ROW_BASE),
-                    button_glyph: UPDATE_GLYPH,
-                    button_color: NEW_GREEN,
-                }
-            } else {
-                FlyoutBlock::GlyphActionRow {
-                    id,
-                    glyph: RELEASES_GLYPH,
-                    glyph_color,
-                    title,
-                    subtitle,
-                    badge,
-                }
+            blocks.push(FlyoutBlock::RichActionRow {
+                id,
+                glyph: RELEASES_GLYPH,
+                glyph_color,
+                icon: entry.avatar.as_ref().map(|avatar| {
+                    let (width, height, bgra) = avatar.as_ref();
+                    crate::ui::flyout::FlyoutIcon {
+                        width: *width,
+                        height: *height,
+                        bgra: bgra.clone(),
+                    }
+                }),
+                title,
+                subtitle,
+                badge,
+                button: script.is_some().then_some((
+                    RELEASES_UPDATE_BASE + (id - RELEASES_ROW_BASE),
+                    UPDATE_GLYPH,
+                    NEW_GREEN,
+                )),
             });
             row_scripts.push(script);
         }

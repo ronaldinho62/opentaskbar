@@ -236,6 +236,59 @@ pub struct RepoReleases {
     pub error: Option<ReleaseError>,
     /// Whether any reading finished for this repository.
     pub fetched: bool,
+    /// The repository's picture (its own, else its owner's) as premultiplied BGRA.
+    pub avatar: Option<Avatar>,
+}
+
+/// A decoded picture: width, height and premultiplied BGRA pixels.
+pub type Avatar = Arc<(u32, u32, Vec<u8>)>;
+
+/// Pictures by repository key; `None` once a download failed. Kept for the session.
+fn avatars() -> &'static Mutex<HashMap<String, Option<Avatar>>> {
+    static AVATARS: OnceLock<Mutex<HashMap<String, Option<Avatar>>>> = OnceLock::new();
+    AVATARS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn known_avatar(key: &str) -> Option<Avatar> {
+    avatars().lock().ok()?.get(key).cloned().flatten()
+}
+
+/// The picture URL of `repo`: the GitHub owner's (no API call), or for Gitea /
+/// Forgejo the repository's own picture, else its owner's.
+fn avatar_url(repo: &RepoRef) -> Option<String> {
+    if repo.is_github() {
+        return Some(format!("https://github.com/{}.png?size=64", repo.owner));
+    }
+    let path = format!("/api/v1/repos/{}/{}", repo.owner, repo.name);
+    let (status, body) = winhttp_get(&repo.host, &path, &[("Accept", "application/json")])?;
+    if !(200..=299).contains(&status) {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&body).ok()?;
+    let own = value
+        .get("avatar_url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let owner = value
+        .pointer("/owner/avatar_url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let url = if own.is_empty() { owner } else { own };
+    url.starts_with("https://").then(|| url.to_owned())
+}
+
+/// Downloads the pictures not tried yet this session.
+fn fetch_missing_avatars(repos: &[RepoRef]) {
+    for repo in repos {
+        let key = repo.key();
+        if avatars().lock().is_ok_and(|map| map.contains_key(&key)) {
+            continue;
+        }
+        let avatar = avatar_url(repo).and_then(|url| super::yt_studio::fetch_avatar(&url));
+        if let Ok(mut map) = avatars().lock() {
+            map.insert(key, avatar);
+        }
+    }
 }
 
 /// Shared release tracker state.
@@ -289,7 +342,8 @@ pub fn subscribe_releases_updates(listener: &Arc<ReleasesListener>) {
     }
 }
 
-fn notify_releases() {
+/// Calls every subscribed listener (also used when installed versions change).
+pub fn notify_releases() {
     let live: Vec<_> = {
         let mut list = listener_slot()
             .lock()
@@ -334,6 +388,7 @@ pub fn refresh_releases(repos: &[RepoRef], max_age: Duration) {
                         no_releases: false,
                         error: None,
                         fetched: false,
+                        avatar: known_avatar(&repo.key()),
                     })
                 })
                 .collect();
@@ -379,6 +434,7 @@ fn fetch_all(repos: &[RepoRef], generation: u64) {
         }
         results.push((repo.key(), outcome));
     }
+    fetch_missing_avatars(repos);
     {
         let mut guard = cache
             .lock()
@@ -393,6 +449,7 @@ fn fetch_all(repos: &[RepoRef], generation: u64) {
                 continue;
             };
             entry.fetched = true;
+            entry.avatar = known_avatar(&key);
             match outcome {
                 Ok(releases) => {
                     entry.error = None;

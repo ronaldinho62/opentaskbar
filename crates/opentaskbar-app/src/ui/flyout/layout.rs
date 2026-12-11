@@ -737,7 +737,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }
         FlyoutBlock::GlyphStatRow { .. } => s(30.0),
         FlyoutBlock::GlyphActionRow { subtitle, .. }
-        | FlyoutBlock::GlyphActionRowWithButton { subtitle, .. } => {
+        | FlyoutBlock::RichActionRow { subtitle, .. } => {
             (if subtitle.is_some() { s(44.0) } else { s(38.0) }) + s(5.0)
         }
         FlyoutBlock::WifiNetworkRow { .. } => s(44.0),
@@ -1132,16 +1132,18 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += h + s(5.0);
             }
-            FlyoutBlock::GlyphActionRowWithButton {
+            FlyoutBlock::RichActionRow {
                 id,
                 subtitle,
-                button_id,
+                button,
                 ..
             } => {
                 let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
                 // The button first: the first target under the pointer wins.
-                let (bl, bt, br, bb) = glyph_row_button_rect(pad, y, content_w, h, dpi);
-                targets.push(HitTarget::click(*button_id, rect_i32(bl, bt, br, bb)));
+                if let Some((button_id, _, _)) = button {
+                    let (bl, bt, br, bb) = glyph_row_button_rect(pad, y, content_w, h, dpi);
+                    targets.push(HitTarget::click(*button_id, rect_i32(bl, bt, br, bb)));
+                }
                 targets.push(HitTarget::click(
                     *id,
                     rect_i32(pad, y, pad + content_w, y + h),
@@ -1314,7 +1316,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
     (content_top_px, (y - content_top_px).max(s(24.0)), targets)
 }
 
-/// The round button of a [`FlyoutBlock::GlyphActionRowWithButton`] row whose card
+/// The round button of a [`FlyoutBlock::RichActionRow`] row whose card
 /// spans `left..left + width` and `top..top + height`: `(left, top, right, bottom)`.
 pub(crate) fn glyph_row_button_rect(
     left: i32,

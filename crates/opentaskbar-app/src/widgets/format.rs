@@ -200,6 +200,15 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
     }
 }
 
+/// Ink for an accent-coloured icon on its accent-tinted tile: the accent pushed
+/// towards white (dark theme) or black (light), so the icon reads crisply, as the
+/// active Quick Settings toggles do.
+pub fn crisp_icon_ink(accent: Rgb, is_dark: bool) -> Rgb {
+    let (toward, t) = if is_dark { (255.0, 0.55) } else { (0.0, 0.30) };
+    let mix = |v: u8| (f32::from(v) + (toward - f32::from(v)) * t).round() as u8;
+    (mix(accent.0), mix(accent.1), mix(accent.2))
+}
+
 /// Formats a minute-of-day (`0..1440`) as `HH:MM` or `h:MM AM/PM`.
 pub(crate) fn time_of_day_text(minutes: u32, clock_24_hour: bool) -> String {
     let total = minutes % 1440;

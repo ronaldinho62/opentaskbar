@@ -1851,6 +1851,8 @@ impl WidgetRuntime {
                 let mut new_keys = telemetry::releases_unseen_keys();
                 telemetry::mark_releases_seen();
                 telemetry::refresh_releases(&repos, telemetry::RELEASES_OPEN_REFRESH);
+                // An app may have been updated by its own launcher since.
+                rw::probe_installed_versions(settings, Duration::from_secs(3));
                 let (init, mut urls, mut scripts) = rw::releases_flyout(settings, &new_keys);
                 show_live!("releases", init, |ev| match ev {
                     LiveEvent::Click(rw::RELEASES_REFRESH_ID) => {
