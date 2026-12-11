@@ -93,8 +93,11 @@ pub fn ai_provider_meta(id: &str) -> Option<&'static AiProviderMeta> {
 /// user's explicit consent (see [`ai_local_consent_granted`]); a manually
 /// pasted DPAPI key never does. API-key-only providers (DeepSeek, Kimi,
 /// Ollama, OpenRouter) read no local credential files and are not listed.
+///
+/// Fork: Claude is not listed. The fork's Claude widget reads every signed-in
+/// Claude Code folder (two accounts, wheel switching) without this consent;
+/// upstream changes to the Claude widget are never merged into the fork.
 pub const AI_LOCAL_CREDENTIAL_PROVIDERS: &[&str] = &[
-    "aiusage_claude",
     "aiusage_codex",
     "aiusage_opencode",
     "aiusage_copilot",
@@ -1820,22 +1823,13 @@ fn read_provider_token_inner(
             }
         }
         // Fork: an account the user scrolled to on the chip reads that folder's sign-in.
-        "aiusage_claude" if local_allowed && claude_account_pick().is_some() => {
+        "aiusage_claude" if claude_account_pick().is_some() => {
             read_claude_token_in(&claude_account_pick()?, unix_now_ms())
         }
-        "aiusage_claude" => {
-            if local_allowed {
-                if let Some(key) = env_token(&["ANTHROPIC_API_KEY"]) {
-                    return Some((key, None));
-                }
-                if let Some(home) = home
-                    && let Some(token) = read_active_claude_token(home, unix_now_ms())
-                {
-                    return Some(token);
-                }
-            }
-            read_dpapi_secret("api-key:claude").map(|key| (key, None))
-        }
+        "aiusage_claude" => env_token(&["ANTHROPIC_API_KEY"])
+            .map(|key| (key, None))
+            .or_else(|| read_active_claude_token(home?, unix_now_ms()))
+            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
         "aiusage_codex" => {
             if local_allowed {
                 if let Some(key) = env_token(&["CODEX_API_KEY"]) {

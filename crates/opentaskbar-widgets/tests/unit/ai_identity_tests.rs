@@ -94,10 +94,14 @@ fn local_consent_starts_unrecorded_and_is_recorded_per_provider() {
         assert!(ai_requires_local_consent(provider), "{provider}");
         assert!(!ai_local_consent_granted(&settings, provider), "{provider}");
     }
-    assert!(record_ai_local_consent(&mut settings, "claude"));
-    assert!(ai_local_consent_granted(&settings, "aiusage_claude"));
+    assert!(record_ai_local_consent(&mut settings, "codex"));
+    assert!(ai_local_consent_granted(&settings, "aiusage_codex"));
+    assert!(ai_local_consent_granted(&settings, "Codex"));
+    assert!(!ai_local_consent_granted(&settings, "aiusage_copilot"));
+
+    // Fork: the Claude widget (two accounts) never asks for this consent.
+    assert!(!ai_requires_local_consent("aiusage_claude"));
     assert!(ai_local_consent_granted(&settings, "Claude"));
-    assert!(!ai_local_consent_granted(&settings, "aiusage_codex"));
 
     // API-key-only providers never need local consent.
     for provider in [
@@ -146,31 +150,6 @@ fn codex_file_token_is_read_only_with_consent() {
     assert_eq!(
         allowed,
         Some(("file-token".to_owned(), Some("acct-1".to_owned())))
-    );
-    let _ = std::fs::remove_dir_all(&home);
-}
-
-#[test]
-fn claude_file_token_is_read_only_with_consent() {
-    let home = temp_home_with("claude");
-    let claude_dir = home.join(".claude");
-    std::fs::create_dir_all(&claude_dir).unwrap();
-    std::fs::write(
-        claude_dir.join(".credentials.json"),
-        r#"{"claudeAiOauth":{"accessToken":"claude-file-token","subscriptionType":"max"}}"#,
-    )
-    .unwrap();
-
-    let denied = read_provider_token_inner("aiusage_claude", Some(&home), None, false);
-    assert_ne!(
-        denied.as_ref().map(|(token, _)| token.as_str()),
-        Some("claude-file-token")
-    );
-
-    let allowed = read_provider_token_inner("aiusage_claude", Some(&home), None, true);
-    assert_eq!(
-        allowed.map(|(token, _)| token),
-        Some("claude-file-token".to_owned())
     );
     let _ = std::fs::remove_dir_all(&home);
 }
