@@ -1659,7 +1659,7 @@ impl DcompEngine {
                             let l = start + ICON_W + ICON_GAP;
                             // The icon sits a little past halfway between the chip's left edge
                             // and the text, which reads as centred next to the bold time.
-                            let icon_cx = l * 0.5 + 7.125;
+                            let icon_cx = l * 0.5 + 6.125;
                             draw_clock_glyph(
                                 rect(
                                     icon_cx - ICON_W * 0.5,
