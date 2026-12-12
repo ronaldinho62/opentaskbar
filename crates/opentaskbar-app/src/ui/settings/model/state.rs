@@ -223,6 +223,7 @@ impl SettingsView {
             .chain([widgets::TWITCH_CHANNELS_SETTING])
             .chain([widgets::telemetry::RELEASE_REPOS_SETTING])
             .chain([CALENDAR_SOURCE_INPUT_KEY, widgets::KICK_CHANNELS_SETTING])
+            .chain([crate::widgets::kick_loot::KICK_LOOT_CHANNELS_SETTING])
             .chain([
                 widgets::telemetry::YT_STUDIO_CLIENT_ID_KEY,
                 widgets::telemetry::YT_STUDIO_CLIENT_SECRET_KEY,

@@ -1140,6 +1140,13 @@ pub(crate) fn catalog(
             "ai usage ring quota highest session weekly",
         ),
         (
+            "kick_loot",
+            "KickLootChannelsLabel",
+            "WidgetKickLoot",
+            "KickLootChannels",
+            "kick loot case reward drop watch stream channel kasa izle",
+        ),
+        (
             "releases",
             "ReleasesReposLabel",
             "WidgetReleases",

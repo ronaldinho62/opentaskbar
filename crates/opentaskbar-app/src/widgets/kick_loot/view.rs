@@ -1,0 +1,229 @@
+//! Dock chip, tooltip and flyout of the Kick Loot widget.
+
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+
+use super::{ChallengeStatus, LootState, Phase, channels, state};
+use crate::design::Rgb;
+use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutButton, FlyoutSpec};
+use crate::widgets::WidgetIcon;
+
+/// Glyph of the flyout header (game controller).
+pub const KICK_LOOT_GLYPH: u16 = 0xE7FC;
+const KICK_GREEN: Rgb = (0x53, 0xfc, 0x18);
+const READY_AMBER: Rgb = (0xf5, 0x9e, 0x0b);
+const DONE_GREEN: Rgb = (0x22, 0xc5, 0x5e);
+const IDLE_GREY: Rgb = (0x94, 0xa3, 0xb8);
+const ERROR_RED: Rgb = (0xef, 0x44, 0x44);
+
+/// Flyout button ids.
+pub const KICK_LOOT_REFRESH_ID: u32 = 1;
+pub const KICK_LOOT_LOGIN_ID: u32 = 2;
+pub const KICK_LOOT_SETTINGS_ID: u32 = 3;
+
+/// What the player is doing, in one short line.
+fn phase_text(state: &LootState) -> String {
+    if state.login_open {
+        return loc::t("KickLootLoginOpen");
+    }
+    match state.phase {
+        Phase::Off => loc::t("KickLootAddChannels"),
+        Phase::Starting => loc::t("KickLootStarting"),
+        Phase::NeedLogin => loc::t("KickLootSignIn"),
+        Phase::Searching => loc::t("KickLootSearching"),
+        Phase::Watching => state.channel.as_ref().map_or_else(
+            || loc::t("KickLootSearching"),
+            |channel| loc::t_fmt("KickLootWatching", &[channel]),
+        ),
+        Phase::AllOffline => loc::t("KickLootAllOffline"),
+        Phase::Failed => loc::t("KickLootFailed"),
+    }
+}
+
+/// The case summary: a case to open, the closest one, or all done.
+fn cases_text(state: &LootState) -> String {
+    if state.fetched_at.is_none() {
+        return loc::t("KickLootChecking");
+    }
+    if state
+        .challenges
+        .iter()
+        .any(|c| c.status == ChallengeStatus::Claimable)
+    {
+        return loc::t("KickLootCaseReady");
+    }
+    let next = state
+        .challenges
+        .iter()
+        .filter(|c| c.status == ChallengeStatus::InProgress && c.threshold > 0)
+        .min_by_key(|c| state.estimated_remaining(c));
+    match next {
+        Some(case) => format!(
+            "{} · {}",
+            case.name,
+            loc::t_fmt(
+                "KickLootMinutesLeft",
+                &[&state.estimated_remaining(case).to_string()]
+            )
+        ),
+        None if state.challenges.is_empty() => loc::t("KickLootNoCases"),
+        None => loc::t("KickLootAllClaimed"),
+    }
+}
+
+fn phase_color(state: &LootState) -> Rgb {
+    match state.phase {
+        Phase::Watching => KICK_GREEN,
+        Phase::NeedLogin => READY_AMBER,
+        Phase::Failed => ERROR_RED,
+        _ => IDLE_GREY,
+    }
+}
+
+/// Dock chip: the channel playing (or why none) over the case summary.
+pub fn kick_loot_chip_spec(settings: &DockSettings) -> crate::widgets::WidgetChipSpec {
+    let state = state();
+    let (top, bottom) = if channels(settings).is_empty() {
+        (loc::t("WidgetKickLoot"), loc::t("KickLootAddChannels"))
+    } else {
+        (phase_text(&state), cases_text(&state))
+    };
+    crate::widgets::WidgetChipSpec::Simple {
+        icon: crate::design::brand_paths::brand_path_data("kick")
+            .map_or(WidgetIcon::Glyph(KICK_LOOT_GLYPH), |path| {
+                WidgetIcon::PathData(path.to_owned())
+            }),
+        icon_color: phase_color(&state),
+        top,
+        bottom,
+    }
+}
+
+/// Tooltip of the chip.
+pub fn kick_loot_tooltip(settings: &DockSettings) -> String {
+    let state = state();
+    if channels(settings).is_empty() {
+        return format!(
+            "{} · {}",
+            loc::t("WidgetKickLoot"),
+            loc::t("KickLootAddChannels")
+        );
+    }
+    format!(
+        "{} · {} · {}",
+        loc::t("WidgetKickLoot"),
+        phase_text(&state),
+        cases_text(&state)
+    )
+}
+
+/// The flyout: player status, then one card per case.
+pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
+    let state = state();
+    let configured = !channels(settings).is_empty();
+    let ready = state
+        .challenges
+        .iter()
+        .filter(|c| c.status == ChallengeStatus::Claimable)
+        .count();
+    let subtitle = if configured && state.phase == Phase::Watching {
+        format!("{} · {}", phase_text(&state), loc::t("KickLootQuality"))
+    } else if configured {
+        phase_text(&state)
+    } else {
+        loc::t("KickLootAddChannels")
+    };
+    let mut blocks = vec![FlyoutBlock::HeroHeader {
+        glyph: KICK_LOOT_GLYPH,
+        glyph_color: phase_color(&state),
+        title: loc::t("WidgetKickLoot"),
+        subtitle: Some(subtitle),
+        right_value: (ready > 0).then(|| loc::t("KickLootCaseReady")),
+    }];
+    if !configured {
+        blocks.push(FlyoutBlock::Note(loc::t("KickLootUnconfigured")));
+    } else if state.fetched_at.is_none() {
+        blocks.push(FlyoutBlock::Note(loc::t("KickLootChecking")));
+    } else if state.challenges.is_empty() {
+        blocks.push(FlyoutBlock::Note(loc::t("KickLootNoCases")));
+    }
+    for case in &state.challenges {
+        match case.status {
+            ChallengeStatus::Claimed => blocks.push(FlyoutBlock::HighlightRow {
+                glyph: 0xE73E,
+                color: DONE_GREEN,
+                label: case.name.clone(),
+                value: loc::t("KickLootClaimed"),
+            }),
+            ChallengeStatus::Claimable => blocks.push(FlyoutBlock::HighlightRow {
+                glyph: KICK_LOOT_GLYPH,
+                color: READY_AMBER,
+                label: case.name.clone(),
+                value: loc::t("KickLootClaiming"),
+            }),
+            ChallengeStatus::InProgress => {
+                let progress = state.estimated_progress(case);
+                let left = state.estimated_remaining(case);
+                let ratio = if case.threshold > 0 {
+                    (progress as f32 / case.threshold as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                blocks.push(FlyoutBlock::ProgressBar {
+                    label: case.name.clone(),
+                    value_text: format!(
+                        "{} · {}",
+                        loc::t_fmt(
+                            "KickLootProgress",
+                            &[&progress.to_string(), &case.threshold.to_string()]
+                        ),
+                        loc::t_fmt("KickLootMinutesLeft", &[&left.to_string()])
+                    ),
+                    ratio,
+                    tone: BarTone::Accent,
+                });
+            }
+        }
+    }
+    if let Some(at) = state.fetched_at {
+        let minutes = at.elapsed().as_secs() / 60;
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("KickLootLastCheck"),
+            value: if minutes == 0 {
+                loc::t("KickLootCheckedNow")
+            } else {
+                loc::t_fmt("KickLootCheckedAgo", &[&minutes.to_string()])
+            },
+        });
+    }
+    if let Some(last) = state.claimed.last() {
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("KickLootLastOpened"),
+            value: last.clone(),
+        });
+    }
+    if let Some(error) = state
+        .error
+        .as_ref()
+        .filter(|_| state.phase != Phase::Watching || state.fetched_at.is_none())
+    {
+        blocks.push(FlyoutBlock::Note(error.clone()));
+    }
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        FlyoutButton::new(KICK_LOOT_REFRESH_ID, loc::t("KickLootRefresh"), true).with_glyph(0xE72C),
+        FlyoutButton::new(KICK_LOOT_LOGIN_ID, loc::t("KickLootLogin"), false).with_glyph(0xE77B),
+        FlyoutButton::new(
+            KICK_LOOT_SETTINGS_ID,
+            loc::t("KickLootChannelsButton"),
+            false,
+        )
+        .with_glyph(0xE713),
+    ]));
+    FlyoutSpec {
+        atmosphere: None,
+        title: loc::t("WidgetKickLoot"),
+        subtitle: None,
+        width_dips: 380.0,
+        blocks,
+    }
+}

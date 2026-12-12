@@ -954,6 +954,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         ShrinkPriority::Normal,
     ),
     catalog_wd(
+        "kick_loot",
+        "Kick Loot",
+        "WidgetKickLoot",
+        "Productivity",
+        130.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
         "social_kick",
         "Kick Followers",
         "WidgetSocialKick",

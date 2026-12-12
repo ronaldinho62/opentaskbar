@@ -1303,6 +1303,7 @@ impl WidgetRuntime {
                     crisp_icon_ink(design::active_palette(is_dark).widget_accent, is_dark),
                 )
             }
+            "kick_loot" => super::kick_loot::kick_loot_chip_spec(settings),
             "obs" => {
                 telemetry::refresh_obs();
                 super::obs_widget::ensure_dock_listener();
@@ -2024,6 +2025,7 @@ impl WidgetRuntime {
                 }
             }
             "obs" => super::obs_widget::obs_tooltip(),
+            "kick_loot" => super::kick_loot::kick_loot_tooltip(settings),
             "releases" => super::releases_widget::releases_tooltip(settings),
             "yt_studio" => {
                 let cache = telemetry::yt_studio_cache()
@@ -2558,6 +2560,7 @@ impl WidgetRuntime {
             | "social_youtube"
             | "yt_studio"
             | "obs"
+            | "kick_loot"
             | "releases"
             | "social_twitch"
             | "social_kick"

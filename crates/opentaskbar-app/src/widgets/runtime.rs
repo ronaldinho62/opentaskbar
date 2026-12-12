@@ -1759,6 +1759,8 @@ impl WidgetRuntime {
         if settings.is_widget_enabled(telemetry::OBS_ID) {
             telemetry::refresh_obs();
         }
+        // Starts or stops the hidden Kick player with the widget and its channels.
+        super::kick_loot::sync(settings);
         if settings.is_widget_enabled(telemetry::RELEASES_ID) {
             telemetry::refresh_releases(
                 &super::releases_widget::release_repos(settings),

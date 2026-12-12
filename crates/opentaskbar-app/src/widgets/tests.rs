@@ -65,6 +65,7 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("social_youtube", "Productivity"),
     ("yt_studio", "Productivity"),
     ("obs", "Productivity"),
+    ("kick_loot", "Productivity"),
     ("releases", "Developer"),
     ("social_twitch", "Productivity"),
     ("social_kick", "Productivity"),

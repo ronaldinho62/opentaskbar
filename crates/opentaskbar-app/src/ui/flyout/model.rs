@@ -396,6 +396,7 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "colorpicker"
                 | "privacy"
                 | "obs"
+                | "kick_loot"
         )
 }
 

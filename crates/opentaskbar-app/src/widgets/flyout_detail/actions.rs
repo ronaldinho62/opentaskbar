@@ -1896,6 +1896,39 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Unchanged,
                 });
             }
+            "kick_loot" => {
+                use crate::widgets::kick_loot;
+                let handle = flyout::LiveUpdateHandle::new();
+                let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                    let handle = handle.clone();
+                    std::sync::Arc::new(move || handle.notify())
+                };
+                kick_loot::subscribe(&listener);
+                flyout::set_next_live_update_handle(Some(handle));
+                // Opening the flyout reads the cases when the last read is a while ago.
+                kick_loot::refresh(std::time::Duration::from_mins(5));
+                show_live!(
+                    "kick_loot",
+                    kick_loot::kick_loot_flyout(settings),
+                    |ev| match ev {
+                        LiveEvent::Click(kick_loot::KICK_LOOT_REFRESH_ID) => {
+                            kick_loot::refresh(std::time::Duration::from_secs(30));
+                            LiveOutcome::Unchanged
+                        }
+                        LiveEvent::Click(kick_loot::KICK_LOOT_LOGIN_ID) => {
+                            kick_loot::open_login();
+                            LiveOutcome::Close
+                        }
+                        LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {
+                            crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
+                            LiveOutcome::Close
+                        }
+                        LiveEvent::Update =>
+                            LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                        _ => LiveOutcome::Unchanged,
+                    }
+                );
+            }
             "obs" => {
                 use crate::widgets::obs_widget;
                 telemetry::refresh_obs();

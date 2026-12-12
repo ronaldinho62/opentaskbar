@@ -61,6 +61,7 @@ impl WidgetRuntime {
             "social_youtube" => self.social_youtube_flyout(settings),
             "yt_studio" => self.yt_studio_flyout(settings),
             "obs" => crate::widgets::obs_widget::obs_flyout(),
+            "kick_loot" => crate::widgets::kick_loot::kick_loot_flyout(settings),
             "releases" => crate::widgets::releases_widget::releases_flyout(settings, &[]).0,
             "social_twitch" => {
                 self.social_follower_flyout(telemetry::SocialFollowerPlatform::Twitch, settings)

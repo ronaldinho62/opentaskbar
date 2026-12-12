@@ -616,7 +616,8 @@ fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
                     "crates/opentaskbar-app/src/widgets/shutdown_timer.rs",
                     "shutdown.exe"
                 ) | (
-                    "crates/opentaskbar-app/src/widgets/releases_widget.rs",
+                    "crates/opentaskbar-app/src/widgets/releases_widget.rs"
+                        | "crates/opentaskbar-app/src/widgets/kick_loot/host.rs",
                     "powershell.exe"
                 )
             );

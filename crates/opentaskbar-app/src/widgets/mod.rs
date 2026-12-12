@@ -32,6 +32,7 @@ pub mod civic_days;
 pub mod colorpicker;
 pub mod custom_widgets;
 pub mod focus_break;
+pub mod kick_loot;
 mod local_store;
 pub(crate) mod local_widgets;
 mod media_flyout;
