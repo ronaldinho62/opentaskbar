@@ -1660,10 +1660,19 @@ impl DcompEngine {
                             (6.0, width_dips - 6.0, &fmt_14_b_c, &fmt_10_c)
                         };
                         draw_text(time, t_fmt, rect(l, (mid - 15.5).max(2.0), r, mid + 1.0), &p_brush);
+                        let (sub_l, sub_r, s_fmt) = if show_icon {
+                            // Fork: the date sits centred under the time, not flush left.
+                            let time_w = measure_text_w(&steady_time, &fmt_14_b_l);
+                            let sub_w = measure_text_w(&sub_line, &fmt_10_l);
+                            let left = (l + (time_w - sub_w) * 0.5).max(l);
+                            (left, (left + sub_w + 2.0).min(r).max(left), &fmt_10_l)
+                        } else {
+                            (l, r, s_fmt)
+                        };
                         draw_text(
                             &sub_line,
                             s_fmt,
-                            rect(l, mid - 0.5, r, (mid + 13.0).min(height_dips - 2.0)),
+                            rect(sub_l, mid - 0.5, sub_r, (mid + 13.0).min(height_dips - 2.0)),
                             &s_brush,
                         );
                     } else {
