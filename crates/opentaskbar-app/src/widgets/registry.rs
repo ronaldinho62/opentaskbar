@@ -1281,7 +1281,7 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
                 ClockDateStyle::ShortDateOnly => 48.0,
                 _ => 66.0,
             };
-            (20.0 + time_w.max(below_date_w) + 9.0).clamp(92.0, 128.0)
+            (18.75 + time_w.max(below_date_w) + 9.0).clamp(92.0, 128.0)
         }
         ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
             (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
