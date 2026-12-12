@@ -630,9 +630,9 @@ fn claude_accounts_merge_one_account_per_id_and_keep_a_fixed_name_order() {
     let accounts = order_claude_accounts(
         &[yedek.clone(), plain.clone()],
         vec![
-            (ana.clone(), "account-b".to_owned()),
-            (plain, "account-a".to_owned()),
-            (yedek.clone(), "account-a".to_owned()),
+            (ana.clone(), "account-b".to_owned(), true),
+            (plain.clone(), "account-a".to_owned(), true),
+            (yedek.clone(), "account-a".to_owned(), true),
         ],
     );
     let dirs: Vec<_> = accounts.iter().map(|a| a.dir.clone()).collect();
@@ -648,6 +648,31 @@ fn claude_accounts_merge_one_account_per_id_and_keep_a_fixed_name_order() {
         1
     );
     assert_eq!(shown_claude_account_index(&accounts, Some(&ana)), 0);
+}
+
+#[test]
+fn claude_account_prefers_a_live_named_folder_over_plain_dot_claude() {
+    let home = PathBuf::from("home");
+    let ana = home.join(".claude-ana");
+    let plain = home.join(".claude");
+    let yedek = home.join(".claude-yedek");
+    let order = |plain_live: bool, yedek_live: bool| {
+        order_claude_accounts(
+            &[ana.clone(), plain.clone()],
+            vec![
+                (ana.clone(), "a".to_owned(), true),
+                (plain.clone(), "y".to_owned(), plain_live),
+                (yedek.clone(), "y".to_owned(), yedek_live),
+            ],
+        )
+        .into_iter()
+        .map(|account| account.dir)
+        .collect::<Vec<_>>()
+    };
+    // Both live: the named folder stands for the account, not `~/.claude`.
+    assert_eq!(order(true, true), [ana.clone(), yedek.clone()]);
+    // Only `~/.claude` has a live token: it is the one that can be read.
+    assert_eq!(order(true, false), [ana.clone(), plain.clone()]);
 }
 
 #[test]

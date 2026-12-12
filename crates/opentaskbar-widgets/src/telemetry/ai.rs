@@ -1528,22 +1528,31 @@ fn claude_account_key(dir: &Path, home: &Path) -> String {
     .unwrap_or_else(|| dir.to_string_lossy().to_lowercase())
 }
 
-/// Orders the found sign-ins (`(folder, account key)`): one entry per account, the folder
-/// Claude Code uses standing for its account, then sorted by name so the wheel order stays
-/// fixed whichever account is active (scrolling up always reaches the same account).
+/// Orders the found sign-ins (`(folder, account key, live token)`): one entry per account,
+/// then sorted by name so the wheel order stays fixed whichever account is active (scrolling
+/// up always reaches the same account). Of the folders signed in to one account, the one
+/// `CLAUDE_CONFIG_DIR` names wins, then one with a live token, then a named folder
+/// (`.claude-yedek`) over the plain `~/.claude`, then the other active folders.
 pub(crate) fn order_claude_accounts(
     active: &[PathBuf],
-    mut found: Vec<(PathBuf, String)>,
+    mut found: Vec<(PathBuf, String, bool)>,
 ) -> Vec<ClaudeAccount> {
-    found.sort_by_key(|(dir, _)| {
+    found.sort_by_key(|(dir, _, live)| {
+        let position = active.iter().position(|a| a == dir).unwrap_or(usize::MAX);
+        let plain = dir
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".claude"));
         (
-            active.iter().position(|a| a == dir).unwrap_or(usize::MAX),
+            position != 0,
+            !live,
+            plain,
+            position,
             dir.to_string_lossy().to_lowercase(),
         )
     });
     let mut keys: Vec<String> = Vec::new();
     let mut accounts: Vec<ClaudeAccount> = Vec::new();
-    for (dir, key) in found {
+    for (dir, key, _) in found {
         if keys.contains(&key) {
             continue;
         }
@@ -1578,7 +1587,8 @@ fn scan_claude_accounts() -> Vec<ClaudeAccount> {
         .filter(|dir| dir.join(".credentials.json").is_file())
         .map(|dir| {
             let key = claude_account_key(&dir, &home);
-            (dir, key)
+            let live = read_claude_token_in(&dir, unix_now_ms()).is_some();
+            (dir, key, live)
         })
         .collect();
     order_claude_accounts(&active, found)

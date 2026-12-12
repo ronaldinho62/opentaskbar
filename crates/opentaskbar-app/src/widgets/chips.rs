@@ -2901,11 +2901,13 @@ pub fn active_special_day() -> Option<crate::dock::dynamic_island::SpecialDayMot
 pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
     let info = telemetry::local_clock_info();
     let (time, date) = telemetry::format_clock(&info, settings);
+    // Fork: the numeric view shows the date alone, without the weekday next to it.
     let weekday = if clock_weekday_is_redundant(&date, &info.weekday_short)
         || matches!(
             settings.date_style,
             opentaskbar_core::settings::ClockDateStyle::DayAndShortDate
                 | opentaskbar_core::settings::ClockDateStyle::MonthDayWeekday
+                | opentaskbar_core::settings::ClockDateStyle::NumericDate
         ) {
         String::new()
     } else {
