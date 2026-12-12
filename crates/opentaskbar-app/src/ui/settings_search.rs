@@ -1147,6 +1147,13 @@ pub(crate) fn catalog(
             "kick loot case reward drop watch stream channel kasa izle",
         ),
         (
+            "kick_loot",
+            "KickLootAccountLabel",
+            "WidgetKickLoot",
+            "KickLootAccount",
+            "kick loot account sign in login hesap giris",
+        ),
+        (
             "releases",
             "ReleasesReposLabel",
             "WidgetReleases",

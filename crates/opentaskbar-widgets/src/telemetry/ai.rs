@@ -583,6 +583,30 @@ pub struct AiUsageCache {
     /// Readings of the Claude accounts not shown right now, keyed by their config folder.
     /// The `aiusage_claude` entry of `providers` always belongs to the shown account.
     pub claude_accounts: HashMap<PathBuf, AiUsageSnapshot>,
+    /// The Claude account folder the `aiusage_claude` entry of `providers` was read for.
+    /// Kept in step with the shown account by [`align_claude_slot`], whatever changed it
+    /// (wheel, `CLAUDE_CONFIG_DIR`, a sign-in appearing or going away).
+    pub claude_slot: Option<PathBuf>,
+}
+
+/// Makes the `aiusage_claude` entry belong to `shown`: the entry read for another account is
+/// put aside under that account's folder and `shown`'s own readings (if any) come back. Without
+/// this, a change of the shown account outside the wheel showed one account's usage under the
+/// other's badge until the next poll.
+pub fn align_claude_slot(cache: &mut AiUsageCache, shown: Option<&Path>) {
+    if cache.claude_slot.as_deref() == shown {
+        return;
+    }
+    let left = cache.providers.remove("aiusage_claude");
+    if let (Some(dir), Some(left)) = (cache.claude_slot.take(), left) {
+        cache.claude_accounts.insert(dir, left);
+    }
+    if let Some(dir) = shown
+        && let Some(back) = cache.claude_accounts.remove(dir)
+    {
+        cache.providers.insert("aiusage_claude".to_owned(), back);
+    }
+    cache.claude_slot = shown.map(Path::to_path_buf);
 }
 
 /// `AiSecretStore.EntropyBytes` — must never change or old blobs become unreadable.
@@ -1657,13 +1681,7 @@ fn show_claude_account(
         return;
     }
     if let Ok(mut g) = cache.lock() {
-        if let Some(left) = g.providers.remove("aiusage_claude") {
-            g.claude_accounts
-                .insert(accounts[current].dir.clone(), left);
-        }
-        if let Some(shown) = g.claude_accounts.remove(&accounts[target].dir) {
-            g.providers.insert("aiusage_claude".to_owned(), shown);
-        }
+        align_claude_slot(&mut g, Some(&accounts[target].dir));
     }
     refresh_ai_provider(cache, "aiusage_claude", false);
 }
@@ -1701,6 +1719,28 @@ pub fn reset_claude_account(cache: &Arc<Mutex<AiUsageCache>>) {
         current,
         active_claude_account_index(&accounts),
     );
+}
+
+/// The token of the Claude account in `dir`: that folder's sign-in, or `ANTHROPIC_API_KEY`
+/// for the account Claude Code uses. Without any signed-in folder, the environment key, the
+/// active folders and the saved key are tried in turn.
+fn claude_token_for(dir: Option<&Path>, home: Option<&Path>) -> Option<(String, Option<String>)> {
+    let env_key = || env_token(&["ANTHROPIC_API_KEY"]).map(|key| (key, None));
+    match dir {
+        Some(dir) => {
+            let accounts = claude_accounts();
+            let active = accounts
+                .get(active_claude_account_index(&accounts))
+                .is_some_and(|account| account.dir == dir);
+            active
+                .then(env_key)
+                .flatten()
+                .or_else(|| read_claude_token_in(dir, unix_now_ms()))
+        }
+        None => env_key()
+            .or_else(|| read_active_claude_token(home?, unix_now_ms()))
+            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
+    }
 }
 
 /// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.
@@ -1822,14 +1862,9 @@ fn read_provider_token_inner(
                 None
             }
         }
-        // Fork: an account the user scrolled to on the chip reads that folder's sign-in.
-        "aiusage_claude" if claude_account_pick().is_some() => {
-            read_claude_token_in(&claude_account_pick()?, unix_now_ms())
-        }
-        "aiusage_claude" => env_token(&["ANTHROPIC_API_KEY"])
-            .map(|key| (key, None))
-            .or_else(|| read_active_claude_token(home?, unix_now_ms()))
-            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
+        // Fork: the shown account's own folder only, so one account's token never stands in
+        // for another's.
+        "aiusage_claude" => claude_token_for(shown_claude_account_dir().as_deref(), home),
         "aiusage_codex" => {
             if local_allowed {
                 if let Some(key) = env_token(&["CODEX_API_KEY"]) {
@@ -2203,6 +2238,12 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
 }
 
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
+    fetch_ai_snapshot_with(provider_id, None)
+}
+
+/// [`fetch_ai_snapshot`] for Claude with the token of the account folder `claude_dir`, so the
+/// reading belongs to the account it is stored for even if the shown one changes meanwhile.
+fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsageSnapshot {
     if matches!(provider_id, "aiusage_ollama" | "aiusage_kimi") {
         let detail = fetch_ai_detail(provider_id, false);
         return AiUsageSnapshot {
@@ -2216,11 +2257,22 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             ..Default::default()
         };
     }
-    let Some((token, extra)) = read_provider_token(provider_id) else {
+    let token = match claude_dir {
+        Some(dir) => claude_token_for(
+            Some(dir),
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .as_deref(),
+        ),
+        None => read_provider_token(provider_id),
+    };
+    let Some((token, extra)) = token else {
         return AiUsageSnapshot {
             // An expired Claude sign-in still counts as signed in, so the last readings stay
             // on screen until the user renews it.
-            has_cred: if provider_id == "aiusage_claude" {
+            has_cred: if let Some(dir) = claude_dir {
+                claude_token_expired_in(dir, unix_now_ms())
+            } else if provider_id == "aiusage_claude" {
                 claude_session_expired().is_some()
             } else {
                 ai_provider_detected(provider_id)
@@ -2483,10 +2535,16 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
 ) where
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
 {
+    // The Claude account shown when the fetch starts; the user may scroll to another one
+    // before it ends, and the reading must then land with the account it was made for.
+    let claude_account = (provider_id == "aiusage_claude").then(shown_claude_account_dir);
     let should = {
         let mut g = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(shown) = &claude_account {
+            align_claude_slot(&mut g, shown.as_deref());
+        }
         let entry = g.providers.entry(provider_id.to_owned()).or_default();
         let stale = entry
             .last_fetch
@@ -2502,17 +2560,18 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         return;
     }
     let worker_cache = Arc::clone(cache);
-    // The Claude account shown when the fetch starts; the user may scroll to another one
-    // before it ends, and the reading must then land with the account it was made for.
-    let claude_account = (provider_id == "aiusage_claude").then(shown_claude_account_dir);
     let spawned = spawn(
         format!("otb-{provider_id}"),
         Box::new(move || {
-            let snap = fetch_ai_snapshot(provider_id);
+            let snap = fetch_ai_snapshot_with(
+                provider_id,
+                claude_account.as_ref().and_then(|dir| dir.as_deref()),
+            );
             if let Ok(mut g) = worker_cache.lock() {
+                // The entry may belong to another account by now (see `align_claude_slot`).
                 let moved_on = claude_account
                     .as_ref()
-                    .is_some_and(|account| *account != shown_claude_account_dir());
+                    .is_some_and(|account| *account != g.claude_slot);
                 if let (true, Some(Some(dir))) = (moved_on, claude_account) {
                     let merged =
                         merge_ai_snapshot(g.claude_accounts.get(&dir), snap, unix_now_ms());

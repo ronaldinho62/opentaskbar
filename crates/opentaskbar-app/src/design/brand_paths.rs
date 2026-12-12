@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_QUADRATIC_BEZIER_SEGMENT,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1PathGeometry, ID2D1StrokeStyle,
+    ID2D1Factory1, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -82,7 +82,7 @@ pub const OBS_STUDIO_PATH: &str = "F1 M12,24C5.383,24,0,18.617,0,12S5.383,0,12,0
 pub fn brand_path_data(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "twitch" | "social_twitch" => Some(TWITCH_PATH),
-        "kick" | "social_kick" => Some(KICK_PATH),
+        "kick" | "social_kick" | "kick_loot" => Some(KICK_PATH),
         "social_instagram" => Some(SOCIAL_INSTAGRAM_PATH),
         "social_x" => Some(SOCIAL_X_PATH),
         "aiusage_claude" => Some(
@@ -748,7 +748,7 @@ pub unsafe fn draw_brand_logo(
 /// Used by built-in brand logos and by user-supplied widget icons; no SVG crate needed.
 pub unsafe fn draw_path_data_logo(
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     data: &str,
     dest: D2D_RECT_F,
     color: Rgb,

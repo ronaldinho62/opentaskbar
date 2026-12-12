@@ -450,11 +450,25 @@ impl SettingsView {
                         vec![
                             (loc::t("DateFormatSystem"), ClockDateFormat::System),
                             (loc::t("DateFormatDdMmYyyy"), ClockDateFormat::DdMmYyyy),
+                            (loc::t("DateFormatDdMmYyDots"), ClockDateFormat::DdMmYyDots),
+                            (
+                                loc::t("DateFormatDdMmYyyyDots"),
+                                ClockDateFormat::DdMmYyyyDots,
+                            ),
                             (loc::t("DateFormatYyyyMmDd"), ClockDateFormat::YyyyMmDd),
                         ],
                         self.settings.date_format,
                         |this, fmt, cx| {
                             this.settings.date_format = fmt;
+                            // A chosen format only shows in the numeric date view.
+                            if fmt != ClockDateFormat::System
+                                && !matches!(
+                                    this.settings.date_style,
+                                    ClockDateStyle::NumericDate | ClockDateStyle::Hidden
+                                )
+                            {
+                                this.settings.date_style = ClockDateStyle::NumericDate;
+                            }
                             this.auto_save(cx);
                         },
                         cx,
@@ -2189,15 +2203,38 @@ impl SettingsView {
                             this.auto_save(cx);
                         }),
                     ));
-                vec![self.setting_row(
-                    Some("KickLootChannels"),
-                    t,
-                    Some("\u{E7FC}"),
-                    loc::t("KickLootChannelsLabel"),
-                    Some(loc::t("SettingDescKickLootChannels").into()),
-                    controls,
-                    SettingRowLayout::Inline,
-                )]
+                let account = div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(button_with_state(
+                        SharedString::from("kick-loot-login"),
+                        t,
+                        loc::t("KickLootLogin"),
+                        ButtonVariant::Secondary,
+                        true,
+                        cx.listener(|_, _, _, _| crate::widgets::kick_loot::open_login()),
+                    ));
+                vec![
+                    self.setting_row(
+                        Some("KickLootChannels"),
+                        t,
+                        Some("\u{E7FC}"),
+                        loc::t("KickLootChannelsLabel"),
+                        Some(loc::t("SettingDescKickLootChannels").into()),
+                        controls,
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("KickLootAccount"),
+                        t,
+                        Some("\u{E77B}"),
+                        loc::t("KickLootAccountLabel"),
+                        Some(loc::t("SettingDescKickLootAccount").into()),
+                        account,
+                        SettingRowLayout::Inline,
+                    ),
+                ]
             }
             "countdown" => vec![self.setting_row(
                 Some("CountdownDefaultMinutes"),

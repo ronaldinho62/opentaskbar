@@ -629,6 +629,7 @@ pub fn format_date_parts(year: i32, month: u32, day: u32, format: ClockDateForma
         ClockDateFormat::MmDdYyyy => format!("{month:02}/{day:02}/{year:04}"),
         ClockDateFormat::YyyyMmDd => format!("{year:04}-{month:02}-{day:02}"),
         ClockDateFormat::DdMmYyyyDots => format!("{day:02}.{month:02}.{year:04}"),
+        ClockDateFormat::DdMmYyDots => format!("{day:02}.{month:02}.{:02}", year % 100),
         ClockDateFormat::System | ClockDateFormat::Unknown => {
             let lang = loc::language().to_ascii_lowercase();
             if lang.starts_with("en-us") {

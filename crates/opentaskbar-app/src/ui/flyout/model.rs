@@ -759,6 +759,8 @@ pub enum FlyoutBlock {
         right_meta: Option<String>,
     },
     /// Integrated horizontal header with tinted Fluent icon well, title/subtitle, and bold right value.
+    /// `glyph` may be a brand mark from [`hero_brand_path`] instead of a Fluent code point, and a
+    /// `right_value` with a line break paints its second line smaller under the first.
     HeroHeader {
         glyph: u16,
         glyph_color: Rgb,
@@ -1060,6 +1062,18 @@ pub struct FlyoutSpec {
     pub subtitle: Option<String>,
     pub width_dips: f32,
     pub blocks: Vec<FlyoutBlock>,
+}
+
+/// Brand mark for a `HeroHeader` well: the Kick logo instead of a Fluent glyph.
+pub const HERO_BRAND_KICK: u16 = 0x0001;
+
+/// The brand path behind a `HeroHeader` brand mark, `None` for a Fluent glyph.
+#[must_use]
+pub fn hero_brand_path(glyph: u16) -> Option<&'static str> {
+    match glyph {
+        HERO_BRAND_KICK => Some(crate::design::brand_paths::KICK_PATH),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

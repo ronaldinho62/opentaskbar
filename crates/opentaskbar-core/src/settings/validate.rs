@@ -22,6 +22,7 @@ pub fn clock_date_format_name(format: ClockDateFormat) -> &'static str {
         ClockDateFormat::MmDdYyyy => "MmDdYyyy",
         ClockDateFormat::YyyyMmDd => "YyyyMmDd",
         ClockDateFormat::DdMmYyyyDots => "DdMmYyyyDots",
+        ClockDateFormat::DdMmYyDots => "DdMmYyDots",
     }
 }
 
@@ -839,6 +840,7 @@ impl DockSettings {
             "MmDdYyyy",
             "YyyyMmDd",
             "DdMmYyyyDots",
+            "DdMmYyDots",
         ]
         .iter()
         .any(|valid| date_format.eq_ignore_ascii_case(valid))

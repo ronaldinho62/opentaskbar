@@ -395,6 +395,7 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "DateFormatYyyyMmDd",
     "DateFormatDdMmYy",
     "DateFormatDdMmYyyyDots",
+    "DateFormatDdMmYyDots",
     "WeatherWindSpeedMph",
     "SpeedTestServerLine",
     "SystemInfoGpuDriver",

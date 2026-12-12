@@ -651,6 +651,45 @@ fn claude_accounts_merge_one_account_per_id_and_keep_a_fixed_name_order() {
 }
 
 #[test]
+fn claude_slot_follows_the_shown_account_whatever_changed_it() {
+    let ana = PathBuf::from("home/.claude-ana");
+    let yedek = PathBuf::from("home/.claude-yedek");
+    let reading = |id: &str| AiUsageSnapshot {
+        credential_id: id.to_owned(),
+        ..Default::default()
+    };
+    let mut cache = AiUsageCache::default();
+    align_claude_slot(&mut cache, Some(&ana));
+    cache
+        .providers
+        .insert("aiusage_claude".to_owned(), reading("ana"));
+
+    // The shown account changed without the wheel: Ana's reading is put aside, not shown
+    // under Yedek's badge.
+    align_claude_slot(&mut cache, Some(&yedek));
+    assert!(!cache.providers.contains_key("aiusage_claude"));
+    assert_eq!(cache.claude_accounts[&ana].credential_id, "ana");
+    cache
+        .providers
+        .insert("aiusage_claude".to_owned(), reading("yedek"));
+
+    align_claude_slot(&mut cache, Some(&ana));
+    assert_eq!(cache.providers["aiusage_claude"].credential_id, "ana");
+    assert_eq!(cache.claude_accounts[&yedek].credential_id, "yedek");
+    // Aligning again changes nothing.
+    align_claude_slot(&mut cache, Some(&ana));
+    assert_eq!(cache.providers["aiusage_claude"].credential_id, "ana");
+}
+
+#[test]
+fn clock_numeric_date_with_two_digit_year_and_dots() {
+    assert_eq!(
+        format_date_parts(2026, 12, 12, ClockDateFormat::DdMmYyDots),
+        "12.12.26"
+    );
+}
+
+#[test]
 fn claude_wheel_stops_at_the_first_and_last_account() {
     // Up from the second of two reaches the first and stays there.
     assert_eq!(claude_wheel_target(1, 2, false), 0);

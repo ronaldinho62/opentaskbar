@@ -126,7 +126,9 @@ fn brand_logo(provider_id: &str) -> Option<std::sync::Arc<BrandLogo>> {
         "dev_github_activity"
     } else if provider_id.eq_ignore_ascii_case("social_twitch") {
         "twitch"
-    } else if provider_id.eq_ignore_ascii_case("social_kick") {
+    } else if provider_id.eq_ignore_ascii_case("social_kick")
+        || provider_id.eq_ignore_ascii_case("kick_loot")
+    {
         "kick"
     } else {
         provider_id
@@ -395,7 +397,7 @@ pub fn ai_brand_badge_sized(
         "social_youtube" => "YT",
         "yt_studio" => "YS",
         "social_twitch" => "TW",
-        "social_kick" => "K",
+        "social_kick" | "kick_loot" => "K",
         "social_instagram" => "IG",
         "social_x" => "X",
         "kick" => "K",

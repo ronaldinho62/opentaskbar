@@ -674,13 +674,32 @@ impl FlyoutState<'_> {
                             well_stroke,
                             1.0,
                         );
-                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
-                        d2d.draw_glyph(
-                            ch,
-                            d2d_rect(pad_f, yf, pad_f + well, yf + well),
-                            sf(22.0),
-                            d2d_rgba(icon_rgb, 1.0),
-                        );
+                        if let Some(path) = crate::ui::flyout::hero_brand_path(*glyph) {
+                            let inset = sf(11.0);
+                            let _ = unsafe {
+                                crate::design::brand_paths::draw_path_data_logo(
+                                    d2d.factory(),
+                                    d2d.target(),
+                                    path,
+                                    d2d_rect(
+                                        pad_f + inset,
+                                        yf + inset,
+                                        pad_f + well - inset,
+                                        yf + well - inset,
+                                    ),
+                                    icon_rgb,
+                                    1.0,
+                                )
+                            };
+                        } else {
+                            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
+                            d2d.draw_glyph(
+                                ch,
+                                d2d_rect(pad_f, yf, pad_f + well, yf + well),
+                                sf(22.0),
+                                d2d_rgba(icon_rgb, 1.0),
+                            );
+                        }
 
                         let art_reserve = 0.0;
                         // Size the right-hand value by measurement: the largest face whose
@@ -689,6 +708,7 @@ impl FlyoutState<'_> {
                         let right_cap = content_wf * 0.5;
                         let (rv_size, right_w) =
                             right_value.as_deref().map_or((sf(26.0), 0.0), |rv| {
+                                let rv = rv.split('\n').next().unwrap_or(rv);
                                 let sizes = [26.0, 20.0, 16.0, 13.0];
                                 let mut chosen = (sf(sizes[sizes.len() - 1]), right_cap);
                                 for size in sizes {
@@ -765,6 +785,29 @@ impl FlyoutState<'_> {
                                 TextAlign::Center,
                                 hero_fg,
                                 false,
+                            );
+                        } else if let Some((top, under)) =
+                            right_value.as_deref().and_then(|rv| rv.split_once('\n'))
+                        {
+                            // Main value raised, a smaller line under it.
+                            let split = yf + well * 0.66;
+                            d2d.draw_text(
+                                top,
+                                d2d_rect(value_l, yf - sf(4.0), pad_f + content_wf, split),
+                                rv_size.min(sf(24.0)),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                TextAlign::Right,
+                                hero_fg,
+                                true,
+                            );
+                            d2d.draw_text(
+                                under,
+                                d2d_rect(value_l, split, pad_f + content_wf, yf + well + sf(4.0)),
+                                sf(13.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Right,
+                                hero_sub,
+                                true,
                             );
                         } else if let Some(rv) = right_value {
                             d2d.draw_text(

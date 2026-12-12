@@ -212,6 +212,8 @@ pub enum ClockDateFormat {
     MmDdYyyy,
     YyyyMmDd,
     DdMmYyyyDots,
+    /// `31.12.26`: day, month and two-digit year with dots.
+    DdMmYyDots,
     /// Unrecognised value written by another build; behaves as the default.
     #[serde(other)]
     Unknown,

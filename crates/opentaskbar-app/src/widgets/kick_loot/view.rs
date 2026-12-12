@@ -134,16 +134,20 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         loc::t("KickLootAddChannels")
     };
     let mut blocks = vec![FlyoutBlock::HeroHeader {
-        glyph: KICK_LOOT_GLYPH,
+        glyph: crate::ui::flyout::HERO_BRAND_KICK,
         glyph_color: phase_color(&state),
         title: loc::t("WidgetKickLoot"),
         subtitle: Some(subtitle),
         right_value: if ready > 0 {
             Some(loc::t("KickLootCaseReady"))
         } else {
-            state
-                .level
-                .map(|level| loc::t_fmt("KickLootLevelShort", &[&level.number.to_string()]))
+            state.level.map(|level| {
+                format!(
+                    "{}\n%{}",
+                    loc::t_fmt("KickLootLevelShort", &[&level.number.to_string()]),
+                    (level.ratio() * 100.0).floor() as u32
+                )
+            })
         },
     }];
     if let Some(level) = state.level {
@@ -154,7 +158,6 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
                 &[
                     &group_digits(level.progress_xp),
                     &group_digits(level.progress_xp + level.xp_to_next),
-                    &group_digits(level.xp_to_next),
                 ],
             ),
             ratio: level.ratio(),
@@ -243,16 +246,25 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     {
         blocks.push(FlyoutBlock::Note(error.clone()));
     }
-    blocks.push(FlyoutBlock::ButtonBar(vec![
+    let mut buttons = vec![
         FlyoutButton::new(KICK_LOOT_REFRESH_ID, loc::t("KickLootRefresh"), true).with_glyph(0xE72C),
-        FlyoutButton::new(KICK_LOOT_LOGIN_ID, loc::t("KickLootLogin"), false).with_glyph(0xE77B),
+    ];
+    // Signed in: the sign-in button only lives in the settings drawer.
+    if !signed_in(&state) {
+        buttons.push(
+            FlyoutButton::new(KICK_LOOT_LOGIN_ID, loc::t("KickLootLogin"), false)
+                .with_glyph(0xE77B),
+        );
+    }
+    buttons.push(
         FlyoutButton::new(
             KICK_LOOT_SETTINGS_ID,
             loc::t("KickLootChannelsButton"),
             false,
         )
         .with_glyph(0xE713),
-    ]));
+    );
+    blocks.push(FlyoutBlock::ButtonBar(buttons));
     FlyoutSpec {
         atmosphere: None,
         title: loc::t("WidgetKickLoot"),
@@ -260,6 +272,17 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         width_dips: 380.0,
         blocks,
     }
+}
+
+/// Kick answered for a signed-in account (level or cases read, or a stream playing).
+fn signed_in(state: &LootState) -> bool {
+    state.phase != Phase::NeedLogin
+        && (state.level.is_some()
+            || state.fetched_at.is_some()
+            || matches!(
+                state.phase,
+                Phase::Watching | Phase::AllOffline | Phase::Searching
+            ))
 }
 
 /// `12345` → `12.345`-style grouping with the locale's separator.

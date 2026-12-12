@@ -321,7 +321,8 @@
     "SettingDescTwitchChannels": "Canlı yayınları izlemek için virgülle ayrılmış Twitch kanal adları. Hesap veya giriş gerekmez.",
     "SettingDescReleaseRepos": "Depo bağlantılarını yapıştırın (GitHub, git.gtahub.st gibi Gitea/Forgejo) ya da GitHub için sahip/ad yazın. Birden fazlasını virgülle ayırın.",
     "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın.",
-    "SettingDescKickLootChannels": "Virgülle ayrılmış, tercih sırasıyla. Biri kapanınca sıradaki canlı kanal oynar."
+    "SettingDescKickLootChannels": "Virgülle ayrılmış, tercih sırasıyla. Biri kapanınca sıradaki canlı kanal oynar.",
+    "SettingDescKickLootAccount": "Kick giriş penceresini açar. Oturum yalnız bu widget'ın gizli oynatıcısında saklanır."
   },
   "other": {
     "CivicDayCanakkale": "Çanakkale Zaferi ve Şehitleri Anma Günü",
@@ -611,6 +612,7 @@
     "DateFormatMmDdYyyy": "AA/GG/YYYY (12/31/2026)",
     "DateFormatDdMmYy": "GG/AA/YY (31/12/26)",
     "DateFormatDdMmYyyyDots": "GG.AA.YYYY (31.12.2026)",
+    "DateFormatDdMmYyDots": "GG.AA.YY (31.12.26)",
     "DateFormatSystem": "Sistem varsayılanı",
     "DateFormatDdMmYyyy": "GG/AA/YYYY (31/12/2026)",
     "TemperatureFahrenheit": "Fahrenhayt (°F)",
@@ -2162,12 +2164,13 @@
     "KickLootChannelsButton": "Kanallar",
     "KickLootUnconfigured": "İzlenecek Kick kanallarını ayarlardan tercih sırasıyla ekle. Canlı olan ilk kanal gizli, sessiz ve 160p olarak oynar; kazanılan kasalar otomatik açılır.",
     "KickLootChannelsLabel": "İzlenecek kanallar",
+    "KickLootAccountLabel": "Kick hesabı",
     "KickLootChannelsPlaceholder": "kanal1, kanal2",
     "KickLootSave": "Kaydet",
     "KickLootClear": "Temizle",
     "KickLootLevelShort": "Sv {0}",
     "KickLootLevel": "Seviye {0}",
-    "KickLootXp": "{0} / {1} XP · {2} kaldı",
+    "KickLootXp": "{0} / {1} XP",
     "KickLootTotalXp": "Toplam XP",
     "KickLootStreak": "Günlük seri",
     "KickLootStreakDays": "{0} gün",

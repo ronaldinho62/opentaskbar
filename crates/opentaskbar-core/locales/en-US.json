@@ -321,7 +321,8 @@
     "SettingDescTwitchChannels": "Comma-separated Twitch channel names to watch for live streams. No account or login required.",
     "SettingDescReleaseRepos": "Paste repository links (GitHub, Gitea, Forgejo such as git.gtahub.st) or owner/name for GitHub. Separate several with commas.",
     "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city.",
-    "SettingDescKickLootChannels": "Comma-separated, in order of preference. When one goes offline, the next live one plays."
+    "SettingDescKickLootChannels": "Comma-separated, in order of preference. When one goes offline, the next live one plays.",
+    "SettingDescKickLootAccount": "Opens the Kick sign-in window. The session is kept only in this widget's hidden player."
   },
   "other": {
     "CivicDayCanakkale": "Çanakkale Victory and Martyrs' Day",
@@ -611,6 +612,7 @@
     "DateFormatMmDdYyyy": "MM/DD/YYYY (12/31/2026)",
     "DateFormatDdMmYy": "DD/MM/YY (31/12/26)",
     "DateFormatDdMmYyyyDots": "DD.MM.YYYY (31.12.2026)",
+    "DateFormatDdMmYyDots": "DD.MM.YY (31.12.26)",
     "DateFormatSystem": "System default",
     "DateFormatDdMmYyyy": "DD/MM/YYYY (31/12/2026)",
     "TemperatureFahrenheit": "Fahrenheit (°F)",
@@ -2162,12 +2164,13 @@
     "KickLootChannelsButton": "Channels",
     "KickLootUnconfigured": "Add the Kick channels to watch in settings, in order of preference. The first live one plays hidden and muted at 160p, and earned cases are opened automatically.",
     "KickLootChannelsLabel": "Channels to watch",
+    "KickLootAccountLabel": "Kick account",
     "KickLootChannelsPlaceholder": "channel1, channel2",
     "KickLootSave": "Save",
     "KickLootClear": "Clear",
     "KickLootLevelShort": "Lv {0}",
     "KickLootLevel": "Level {0}",
-    "KickLootXp": "{0} / {1} XP · {2} to go",
+    "KickLootXp": "{0} / {1} XP",
     "KickLootTotalXp": "Total XP",
     "KickLootStreak": "Daily streak",
     "KickLootStreakDays": "{0} days",
