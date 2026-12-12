@@ -27,6 +27,13 @@ pub const OBS_STREAM_ID: u32 = 3;
 pub const OBS_FOLDER_ID: u32 = 4;
 pub const OBS_REPLAY_TOGGLE_ID: u32 = 5;
 pub const OBS_REPLAY_SAVE_ID: u32 = 6;
+pub const OBS_PLACE_MAIN_ID: u32 = 7;
+pub const OBS_PLACE_SECOND_ID: u32 = 8;
+pub const OBS_SAVE_MAIN_ID: u32 = 9;
+pub const OBS_SAVE_SECOND_ID: u32 = 10;
+const MONITOR_GLYPH: u16 = 0xE7F4;
+const SAVE_GLYPH: u16 = 0xE74E;
+const CHECK_GLYPH: u16 = 0xE73E;
 /// Replay buffer glyph (history) of its row, button and chip state.
 const REPLAY_GLYPH: u16 = 0xE81C;
 const REPLAY_GREEN: crate::design::Rgb = (0x22, 0xc5, 0x5e);
@@ -384,6 +391,7 @@ pub fn obs_flyout() -> FlyoutSpec {
             blocks.push(FlyoutBlock::Note(loc::t("ObsAuthFailedHelp")));
         }
     }
+    push_window_rows(&mut blocks);
     FlyoutSpec {
         atmosphere,
         title: loc::t("WidgetObs"),
@@ -393,8 +401,56 @@ pub fn obs_flyout() -> FlyoutSpec {
     }
 }
 
+/// Buttons that put OBS's window on either monitor, and save where it is now
+/// for each of them.
+fn push_window_rows(blocks: &mut Vec<FlyoutBlock>) {
+    use crate::widgets::obs_window::{self, ObsSlot};
+    blocks.push(FlyoutBlock::Separator);
+    let running = obs_window::obs_window_exists();
+    let saved_main = obs_window::has_saved(ObsSlot::Main);
+    let saved_second = obs_window::has_saved(ObsSlot::Second);
+    if running && !saved_main && !saved_second {
+        blocks.push(FlyoutBlock::Note(loc::t("ObsWindowHint")));
+    }
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        FlyoutButton::new(OBS_PLACE_MAIN_ID, loc::t("ObsWindowMain"), false)
+            .with_glyph(MONITOR_GLYPH),
+        FlyoutButton::new(OBS_PLACE_SECOND_ID, loc::t("ObsWindowSecond"), false)
+            .with_glyph(MONITOR_GLYPH),
+    ]));
+    if running {
+        let save = |id, slot, key| {
+            if obs_window::recently_saved(slot) {
+                FlyoutButton::new(id, loc::t("ObsWindowSaved"), true).with_glyph(CHECK_GLYPH)
+            } else {
+                FlyoutButton::new(id, loc::t(key), false).with_glyph(SAVE_GLYPH)
+            }
+        };
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            save(OBS_SAVE_MAIN_ID, ObsSlot::Main, "ObsWindowSaveMain"),
+            save(OBS_SAVE_SECOND_ID, ObsSlot::Second, "ObsWindowSaveSecond"),
+        ]));
+    }
+}
+
+/// Handles a window button; `None` when `id` is not one.
+fn window_click(id: u32) -> Option<bool> {
+    use crate::widgets::obs_window::{self, ObsSlot};
+    match id {
+        OBS_PLACE_MAIN_ID => obs_window::place(ObsSlot::Main),
+        OBS_PLACE_SECOND_ID => obs_window::place(ObsSlot::Second),
+        OBS_SAVE_MAIN_ID => return Some(obs_window::save_current(ObsSlot::Main)),
+        OBS_SAVE_SECOND_ID => return Some(obs_window::save_current(ObsSlot::Second)),
+        _ => return None,
+    }
+    Some(false)
+}
+
 /// Handles a flyout button; `true` when the flyout should be rebuilt.
 pub fn obs_click(id: u32) -> bool {
+    if let Some(rebuild) = window_click(id) {
+        return rebuild;
+    }
     let snap = cache().data;
     let Some(snap) = snap else { return false };
     if id != OBS_STREAM_ID {

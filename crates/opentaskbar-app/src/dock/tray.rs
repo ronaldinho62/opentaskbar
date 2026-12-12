@@ -1548,7 +1548,7 @@ const NIN_SELECT: u32 = WM_USER;
 /// on its real tray icon would. Qt does not notice a hidden main window being
 /// shown with `ShowWindow` and leaves it unpainted (a blank white frame), so
 /// the app has to un-hide itself through its own tray handler.
-fn activate_qt_tray_icon(pid: u32) -> bool {
+pub(crate) fn activate_qt_tray_icon(pid: u32) -> bool {
     // The process check below keeps either title from firing on a foreign app.
     [QT_TRAY_WINDOW_TITLE, WECHAT_TRAY_WINDOW_TITLE]
         .into_iter()
