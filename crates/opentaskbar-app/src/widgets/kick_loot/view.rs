@@ -138,8 +138,39 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         glyph_color: phase_color(&state),
         title: loc::t("WidgetKickLoot"),
         subtitle: Some(subtitle),
-        right_value: (ready > 0).then(|| loc::t("KickLootCaseReady")),
+        right_value: if ready > 0 {
+            Some(loc::t("KickLootCaseReady"))
+        } else {
+            state
+                .level
+                .map(|level| loc::t_fmt("KickLootLevelShort", &[&level.number.to_string()]))
+        },
     }];
+    if let Some(level) = state.level {
+        blocks.push(FlyoutBlock::ProgressBar {
+            label: loc::t_fmt("KickLootLevel", &[&level.number.to_string()]),
+            value_text: loc::t_fmt(
+                "KickLootXp",
+                &[
+                    &group_digits(level.progress_xp),
+                    &group_digits(level.progress_xp + level.xp_to_next),
+                    &group_digits(level.xp_to_next),
+                ],
+            ),
+            ratio: level.ratio(),
+            tone: BarTone::Level,
+        });
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("KickLootTotalXp"),
+            value: group_digits(level.total_xp),
+        });
+    }
+    if let Some(streak) = state.streak {
+        blocks.push(FlyoutBlock::StatRow {
+            label: loc::t("KickLootStreak"),
+            value: loc::t_fmt("KickLootStreakDays", &[&streak.to_string()]),
+        });
+    }
     if !configured {
         blocks.push(FlyoutBlock::Note(loc::t("KickLootUnconfigured")));
     } else if state.fetched_at.is_none() {
@@ -153,7 +184,10 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
                 glyph: 0xE73E,
                 color: DONE_GREEN,
                 label: case.name.clone(),
-                value: loc::t("KickLootClaimed"),
+                value: case
+                    .reward
+                    .as_ref()
+                    .map_or_else(|| loc::t("KickLootClaimed"), reward_text),
             }),
             ChallengeStatus::Claimable => blocks.push(FlyoutBlock::HighlightRow {
                 glyph: KICK_LOOT_GLYPH,
@@ -225,5 +259,38 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         subtitle: None,
         width_dips: 380.0,
         blocks,
+    }
+}
+
+/// `12345` → `12.345`-style grouping with the locale's separator.
+fn group_digits(value: u64) -> String {
+    let digits = value.to_string();
+    let separator = loc::t("KickLootThousands");
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push_str(&separator);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// What an opened case gave: item name and rarity, or the rarity alone.
+fn reward_text(reward: &super::Reward) -> String {
+    let rarity = match reward.rarity.as_str() {
+        "common" => loc::t("KickLootRarityCommon"),
+        "uncommon" => loc::t("KickLootRarityUncommon"),
+        "rare" => loc::t("KickLootRarityRare"),
+        "epic" => loc::t("KickLootRarityEpic"),
+        "legendary" => loc::t("KickLootRarityLegendary"),
+        "mythic" | "myth" => loc::t("KickLootRarityMythic"),
+        _ => String::new(),
+    };
+    match (&reward.name, rarity.is_empty()) {
+        (Some(name), false) => format!("{name} · {rarity}"),
+        (Some(name), true) => name.clone(),
+        (None, false) => format!("{} · {rarity}", loc::t("KickLootClaimed")),
+        (None, true) => loc::t("KickLootClaimed"),
     }
 }

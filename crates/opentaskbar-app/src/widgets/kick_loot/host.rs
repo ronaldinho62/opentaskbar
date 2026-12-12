@@ -707,8 +707,26 @@ fn run_due() {
             "(async () => {{ {AUTH_JS}
               let msg;
               try {{
-                const r = await fetch('https://web.kick.com/api/v1/gamification/challenges', {{ credentials: 'include', headers: h }});
-                msg = {{ kind: 'ch', status: r.status, logged: !!m, body: r.ok ? await r.json() : null }};
+                const base = 'https://web.kick.com/api/v1/gamification/';
+                const get = async (path) => {{
+                  try {{ const x = await fetch(base + path, {{ credentials: 'include', headers: h }}); return x.ok ? await x.json() : null; }}
+                  catch (e) {{ return null; }}
+                }};
+                const r = await fetch(base + 'challenges', {{ credentials: 'include', headers: h }});
+                const body = r.ok ? await r.json() : null;
+                let level = null, streak = null, collect = [];
+                if (body) {{
+                  [level, streak] = await Promise.all([get('user/level'), get('streak')]);
+                  // Only rewards the case answer leaves unnamed need the collectibles list.
+                  const list = Array.isArray(body) ? body : (body.data || body.challenges || []);
+                  const ids = new Set(list.map(c => c && c.winner).filter(w => w && w.id && !w.card_url && !(w.thumbnail_url || '').includes('/skins/')).map(w => w.id));
+                  if (ids.size) {{
+                    const all = await get('collectibles');
+                    const items = all ? (Array.isArray(all) ? all : (all.data || [])) : [];
+                    collect = items.filter(c => c && ids.has(c.id));
+                  }}
+                }}
+                msg = {{ kind: 'ch', status: r.status, logged: !!m, body, level, streak, collect }};
               }} catch (e) {{ msg = {{ kind: 'ch', status: 0, logged: !!m, body: null, error: String(e) }}; }}
               chrome.webview.postMessage(JSON.stringify(msg));
             }})()"
@@ -824,10 +842,23 @@ fn on_live(message: &Value) {
 fn on_challenges(message: &Value) {
     let status = message.get("status").and_then(Value::as_u64).unwrap_or(0);
     let logged = message.get("logged").and_then(Value::as_bool);
+    let collectibles = message
+        .get("collect")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let list = message
         .get("body")
         .filter(|body| !body.is_null())
-        .map(parse::challenges_from_json);
+        .map(|body| parse::challenges_with_rewards(body, &collectibles));
+    let level = message
+        .get("level")
+        .filter(|v| !v.is_null())
+        .and_then(parse::level_from_json);
+    let streak = message
+        .get("streak")
+        .filter(|v| !v.is_null())
+        .and_then(parse::streak_from_json);
     let watching = with_app(|app| {
         app.fetch_pending = false;
         if logged.is_some() {
@@ -859,6 +890,12 @@ fn on_challenges(message: &Value) {
         .collect();
     update(|s| {
         s.challenges = list;
+        if level.is_some() {
+            s.level = level;
+        }
+        if streak.is_some() {
+            s.streak = streak;
+        }
         s.fetched_at = Some(Instant::now());
         s.watched_secs_since_fetch = 0;
         s.error = None;

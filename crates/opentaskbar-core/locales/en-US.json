@@ -2164,7 +2164,20 @@
     "KickLootChannelsLabel": "Channels to watch",
     "KickLootChannelsPlaceholder": "channel1, channel2",
     "KickLootSave": "Save",
-    "KickLootClear": "Clear"
+    "KickLootClear": "Clear",
+    "KickLootLevelShort": "Lv {0}",
+    "KickLootLevel": "Level {0}",
+    "KickLootXp": "{0} / {1} XP · {2} to go",
+    "KickLootTotalXp": "Total XP",
+    "KickLootStreak": "Daily streak",
+    "KickLootStreakDays": "{0} days",
+    "KickLootThousands": ",",
+    "KickLootRarityCommon": "Common",
+    "KickLootRarityUncommon": "Uncommon",
+    "KickLootRarityRare": "Rare",
+    "KickLootRarityEpic": "Epic",
+    "KickLootRarityLegendary": "Legendary",
+    "KickLootRarityMythic": "Mythic"
   },
   "common": {
     "SearchButtonColor": "Search icon color",

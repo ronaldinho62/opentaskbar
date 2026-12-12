@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use opentaskbar_core::settings::DockSettings;
 
-pub use parse::{Challenge, ChallengeStatus};
+pub use parse::{Challenge, ChallengeStatus, Level, Reward};
 pub use view::*;
 
 /// Widget id.
@@ -62,6 +62,10 @@ pub struct LootState {
     pub error: Option<String>,
     /// The sign-in window is open.
     pub login_open: bool,
+    /// Account level and XP, from the last read.
+    pub level: Option<Level>,
+    /// Daily reward streak in days, from the last read.
+    pub streak: Option<u32>,
 }
 
 impl LootState {

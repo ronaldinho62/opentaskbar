@@ -2164,7 +2164,20 @@
     "KickLootChannelsLabel": "İzlenecek kanallar",
     "KickLootChannelsPlaceholder": "kanal1, kanal2",
     "KickLootSave": "Kaydet",
-    "KickLootClear": "Temizle"
+    "KickLootClear": "Temizle",
+    "KickLootLevelShort": "Sv {0}",
+    "KickLootLevel": "Seviye {0}",
+    "KickLootXp": "{0} / {1} XP · {2} kaldı",
+    "KickLootTotalXp": "Toplam XP",
+    "KickLootStreak": "Günlük seri",
+    "KickLootStreakDays": "{0} gün",
+    "KickLootThousands": ".",
+    "KickLootRarityCommon": "Sıradan",
+    "KickLootRarityUncommon": "Az bulunur",
+    "KickLootRarityRare": "Nadir",
+    "KickLootRarityEpic": "Epik",
+    "KickLootRarityLegendary": "Efsanevi",
+    "KickLootRarityMythic": "Mitik"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",
