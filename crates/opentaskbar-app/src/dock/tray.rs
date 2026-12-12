@@ -2162,6 +2162,30 @@ fn pack_point_wparam(point: POINT) -> usize {
 /// protocol `version`). Works universally for Steam, NVIDIA, Wallpaper Engine,
 /// Tailscale, Discord, OBS, Microsoft 365, and all standard Win32/v4 tray apps.
 fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayContextMenuResult {
+    post_live_tray_context_menu_as(app, click_point, app.tray_version)
+}
+
+/// Last resort for a registration whose protocol version was never observed
+/// (the app added its icon before OpenTaskbar started): deliver the legacy
+/// `WM_RBUTTONDOWN`/`WM_RBUTTONUP` pair, which apps that never call
+/// `NIM_SETVERSION` (WinForms `NotifyIcon`, PowerShell tray scripts) expect and
+/// answer with their own menu at the cursor. Only used after the pid-verified
+/// framework receivers and Explorer's tray could not take the click.
+fn post_unknown_version_tray_context_menu(
+    app: &BackgroundApp,
+    click_point: POINT,
+) -> TrayContextMenuResult {
+    if app.tray_version.is_some() {
+        return TrayContextMenuResult::Unavailable;
+    }
+    post_live_tray_context_menu_as(app, click_point, Some(0))
+}
+
+fn post_live_tray_context_menu_as(
+    app: &BackgroundApp,
+    click_point: POINT,
+    version: Option<u32>,
+) -> TrayContextMenuResult {
     if app.tray_hwnd == 0 || app.callback_message == 0 {
         return TrayContextMenuResult::Unavailable;
     }
@@ -2170,7 +2194,7 @@ fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayC
         uid: app.tray_uid.unwrap_or(0),
         guid: app.tray_guid.clone(),
         callback_message: app.callback_message,
-        version: app.tray_version,
+        version,
         tooltip: app.tooltip.clone().unwrap_or_default(),
         image: None,
         hidden: false,
@@ -2362,17 +2386,15 @@ pub(super) fn show_pinned_app_menu(
     // uID, uCallbackMessage, and version), then the app's button in Explorer's
     // own tray via UI Automation (the Store route; a community fallback when
     // `live_tray` missed the icon).
-    if let Some(ref live_app) = app {
-        if post_live_tray_context_menu(live_app, placement.point) == TrayContextMenuResult::Posted {
-            return false;
-        }
-        if forward_explorer_tray_menu(live_app) {
-            place_external_menu_at(live_app.pid, placement.point, Vec::new());
-            return false;
-        }
+    if let Some(ref live_app) = app
+        && post_live_tray_context_menu(live_app, placement.point) == TrayContextMenuResult::Posted
+    {
+        return false;
     }
 
-    // 3) External framework tray menus (Walk/Tailscale, Qt/OBS, Electron/Chromium).
+    // 2) External framework tray menus (Walk/Tailscale, Qt/OBS, Electron/Chromium).
+    // They are found by the verified pid and open at the click point, so they go
+    // before Explorer's tray, whose button sits where the hidden taskbar was.
     if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(pid) {
         place_external_menu_at(pid, placement.point, existing_popup_hwnds);
         return false;
@@ -2382,6 +2404,20 @@ pub(super) fn show_pinned_app_menu(
     }
     if !exe_path.is_empty() && post_electron_tray_menu(&exe_path) {
         return false;
+    }
+
+    // 3) The app's button in Explorer's tray, then the legacy protocol for an
+    // icon registered before OpenTaskbar observed its version.
+    if let Some(ref live_app) = app {
+        if forward_explorer_tray_menu(live_app) {
+            place_external_menu_at(live_app.pid, placement.point, Vec::new());
+            return false;
+        }
+        if post_unknown_version_tray_context_menu(live_app, placement.point)
+            == TrayContextMenuResult::Posted
+        {
+            return false;
+        }
     }
 
     // 4) Fallback dock menu so every pinned background icon stays actionable
@@ -3068,16 +3104,11 @@ pub(super) fn open_background_apps_flyout(
             }
         }
         if let Some(app) = hydrated_live.as_ref().or(live_app) {
-            // 2) The app's button in Explorer's own tray via UI Automation (the
-            // Store route; a community fallback when `live_tray` missed the icon).
-            if forward_explorer_tray_menu(app) {
-                flyout::hold_external_context_menu();
-                place_external_menu_at(app.pid, click_point, Vec::new());
-                return false;
-            }
-
-            // 3) Framework fallbacks for apps whose `NIM_ADD` pre-dated the spy
-            // and that ignored the startup `TaskbarCreated` broadcast.
+            // 2) Framework receivers for apps whose `NIM_ADD` pre-dated the spy
+            // and that ignored the startup `TaskbarCreated` broadcast. They are
+            // found by the verified pid and open the app's own menu at the click
+            // point, so they go before Explorer's tray, whose button sits where
+            // the replaced taskbar was (the menu would open at the screen corner).
             if let Some(existing_popup_hwnds) = post_walk_tray_context_menu(app.pid) {
                 flyout::hold_external_context_menu();
                 place_external_menu_at(app.pid, click_point, existing_popup_hwnds);
@@ -3086,6 +3117,22 @@ pub(super) fn open_background_apps_flyout(
             let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
                 || post_electron_tray_menu(&app.exe_path);
             if posted {
+                flyout::hold_external_context_menu();
+                return false;
+            }
+
+            // 3) The app's button in Explorer's own tray via UI Automation (the
+            // Store route; a community fallback when `live_tray` missed the icon).
+            if forward_explorer_tray_menu(app) {
+                flyout::hold_external_context_menu();
+                place_external_menu_at(app.pid, click_point, Vec::new());
+                return false;
+            }
+
+            // 4) Legacy protocol for an icon whose version was never observed.
+            if post_unknown_version_tray_context_menu(app, click_point)
+                == TrayContextMenuResult::Posted
+            {
                 flyout::hold_external_context_menu();
                 return false;
             }

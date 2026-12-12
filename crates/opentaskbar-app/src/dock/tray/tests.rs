@@ -1088,3 +1088,28 @@ fn opentaskbar_self_pid_descendants_and_current_exe_are_filtered() {
         &parents,
     ));
 }
+
+#[test]
+fn legacy_context_menu_fallback_only_for_unknown_versions() {
+    // A known protocol version is posted by the regular live route; the legacy
+    // fallback must not post a second, differently shaped right-click.
+    let known = BackgroundApp {
+        tray_hwnd: 0x1234,
+        callback_message: WM_APP + 7,
+        tray_version: Some(4),
+        ..Default::default()
+    };
+    assert_eq!(
+        post_unknown_version_tray_context_menu(&known, POINT { x: 0, y: 0 }),
+        TrayContextMenuResult::Unavailable
+    );
+    // Without an owner window or callback there is nothing to post to.
+    let unknown_without_owner = BackgroundApp {
+        tray_version: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        post_unknown_version_tray_context_menu(&unknown_without_owner, POINT { x: 0, y: 0 }),
+        TrayContextMenuResult::Unavailable
+    );
+}
