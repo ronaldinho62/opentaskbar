@@ -1656,13 +1656,20 @@ impl DcompEngine {
                             const ICON_GAP: f32 = -2.0;
                             let group_w = ICON_W + ICON_GAP + text_width;
                             let start = ((width_dips - group_w) * 0.5).max(6.0);
+                            let l = start + ICON_W + ICON_GAP;
+                            // The icon sits halfway between the chip's left edge and the text.
+                            let icon_cx = l * 0.5;
                             draw_clock_glyph(
-                                rect(start, cy - 8.0, start + ICON_W, cy + 8.0),
+                                rect(
+                                    icon_cx - ICON_W * 0.5,
+                                    cy - 8.0,
+                                    icon_cx + ICON_W * 0.5,
+                                    cy + 8.0,
+                                ),
                                 14.0,
                                 clock_icon_col,
                                 0.88,
                             )?;
-                            let l = start + ICON_W + ICON_GAP;
                             (l, (l + text_width + 2.0).min(width_dips - 4.0), &fmt_14_b_c, &fmt_10_c)
                         } else {
                             (6.0, width_dips - 6.0, &fmt_14_b_c, &fmt_10_c)
