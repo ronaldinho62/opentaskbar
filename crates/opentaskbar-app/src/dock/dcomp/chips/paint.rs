@@ -1649,14 +1649,21 @@ impl DcompEngine {
                             .max(measure_text_w(&sub_line, &fmt_10_l));
                         let width_dips = reserve_motif(29.0 + text_width)?;
                         let (l, r, t_fmt, s_fmt) = if show_icon {
+                            // Fork: the icon and the time/date column are centred together in
+                            // the chip, so the gaps left and right match; time and date share
+                            // one centred column, so they line up.
+                            const ICON_W: f32 = 15.0;
+                            const ICON_GAP: f32 = 7.0;
+                            let group_w = ICON_W + ICON_GAP + text_width;
+                            let start = ((width_dips - group_w) * 0.5).max(6.0);
                             draw_clock_glyph(
-                                rect(9.0, cy - 8.0, 24.0, cy + 8.0),
+                                rect(start, cy - 8.0, start + ICON_W, cy + 8.0),
                                 14.0,
                                 clock_icon_col,
                                 0.88,
                             )?;
-                            // Fork: time and date share one centred column, so they line up.
-                            (29.0, width_dips - 8.0, &fmt_14_b_c, &fmt_10_c)
+                            let l = start + ICON_W + ICON_GAP;
+                            (l, (l + text_width + 2.0).min(width_dips - 4.0), &fmt_14_b_c, &fmt_10_c)
                         } else {
                             (6.0, width_dips - 6.0, &fmt_14_b_c, &fmt_10_c)
                         };
