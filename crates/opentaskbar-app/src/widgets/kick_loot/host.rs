@@ -58,6 +58,11 @@ const REFETCH_TIMER: usize = 2;
 const TICK: Duration = Duration::from_secs(60);
 /// How often the channel list is asked who is live.
 const LIVE_CHECK_EVERY: Duration = Duration::from_mins(5);
+/// A live check or case read whose answer has not come back after this long is
+/// treated as lost (the page navigated away or the request hung) and runs again.
+const PENDING_TIMEOUT: Duration = Duration::from_secs(90);
+/// Ticks without the video moving before the player page is loaded again.
+const STALL_RELOAD_TICKS: u32 = 3;
 /// A read of the cases after claiming waits this long.
 const AFTER_CLAIM: Duration = Duration::from_secs(10);
 
@@ -151,13 +156,20 @@ struct App {
     channels: Vec<String>,
     /// The channel whose player page is loaded and live.
     current: Option<String>,
+    /// The channel whose player page was last navigated to.
+    loaded: Option<String>,
     /// The loaded page finished loading, so scripts can run in it.
     page_ready: bool,
     page_loaded: bool,
     live_checked: Option<Instant>,
-    live_pending: bool,
+    /// When the live check now running was started.
+    live_pending: Option<Instant>,
     fetched: Option<Instant>,
-    fetch_pending: bool,
+    /// When the case read now running was started.
+    fetch_pending: Option<Instant>,
+    /// Video position at the last tick, and ticks it has not moved since.
+    video_time: Option<f64>,
+    video_stalls: u32,
     next_fetch: Instant,
     claims_pending: usize,
     login: bool,
@@ -280,7 +292,7 @@ fn handle_cmd(cmd: Cmd) {
         Cmd::Refresh(min_age) => {
             let due = with_app(|app| {
                 !app.login
-                    && !app.fetch_pending
+                    && !is_pending(app.fetch_pending)
                     && app.fetched.is_none_or(|at| at.elapsed() >= min_age)
             })
             .unwrap_or(false);
@@ -337,12 +349,15 @@ fn start() -> Result<(), String> {
                 webview,
                 channels: Vec::new(),
                 current: None,
+                loaded: None,
                 page_ready: false,
                 page_loaded: false,
                 live_checked: None,
-                live_pending: false,
+                live_pending: None,
                 fetched: None,
-                fetch_pending: false,
+                fetch_pending: None,
+                video_time: None,
+                video_stalls: 0,
                 next_fetch: Instant::now(),
                 claims_pending: 0,
                 login: false,
@@ -380,6 +395,7 @@ fn teardown() {
         }
         s.channel = None;
         s.login_open = false;
+        s.playing = None;
     });
 }
 
@@ -648,6 +664,12 @@ fn navigate(url: &str) {
     let Some(webview) = with_app(|app| {
         app.page_ready = false;
         app.page_loaded = true;
+        app.loaded = None;
+        // Scripts of the page being left never answer: run them again on the new one.
+        app.live_pending = None;
+        app.fetch_pending = None;
+        app.video_time = None;
+        app.video_stalls = 0;
         app.webview.clone()
     }) else {
         return;
@@ -660,6 +682,13 @@ fn navigate(url: &str) {
 
 fn navigate_player(channel: &str) {
     navigate(&format!("https://player.kick.com/{channel}"));
+    with_app(|app| app.loaded = Some(channel.to_owned()));
+    update(|s| s.playing = None);
+}
+
+/// A request started at `started` is still waiting for its answer.
+fn is_pending(started: Option<Instant>) -> bool {
+    started.is_some_and(|at| at.elapsed() < PENDING_TIMEOUT)
 }
 
 /// Runs the live check and the case read when they are due and a page can run
@@ -669,17 +698,17 @@ fn run_due() {
         if !app.page_ready || app.login {
             return (None, false);
         }
-        let live = !app.live_pending
+        let live = !is_pending(app.live_pending)
             && !app.channels.is_empty()
             && app
                 .live_checked
                 .is_none_or(|at| at.elapsed() >= LIVE_CHECK_EVERY);
-        let fetch = !app.fetch_pending && Instant::now() >= app.next_fetch;
+        let fetch = !is_pending(app.fetch_pending) && Instant::now() >= app.next_fetch;
         if live {
-            app.live_pending = true;
+            app.live_pending = Some(Instant::now());
         }
         if fetch {
-            app.fetch_pending = true;
+            app.fetch_pending = Some(Instant::now());
         }
         (live.then(|| app.channels.clone()), fetch)
     })
@@ -740,6 +769,7 @@ fn on_page_message(message: &Value) {
         Some("live") => on_live(message),
         Some("ch") => on_challenges(message),
         Some("claim") => on_claim(message),
+        Some("video") => on_video(message),
         _ => {}
     }
 }
@@ -805,7 +835,9 @@ fn on_live(message: &Value) {
         == message.get("total").and_then(Value::as_u64)
         && message.get("total").and_then(Value::as_u64).unwrap_or(0) > 0;
     let switch_to = with_app(|app| {
-        app.live_pending = false;
+        app.live_pending = None;
+        let rechecked = app.live_checked.is_some();
+        let was_live = app.current.is_some();
         app.live_checked = Some(Instant::now());
         if logged.is_some() {
             app.logged_in = logged;
@@ -815,9 +847,13 @@ fn on_live(message: &Value) {
             return None;
         }
         app.watching = live.is_some();
+        // The page already playing that channel is kept (at start the first channel
+        // is loaded before the check confirms it is live).
+        // A channel that just came back online gets a fresh page too, since the
+        // offline player does not start by itself.
         let switch = live
             .clone()
-            .filter(|slug| app.current.as_ref() != Some(slug));
+            .filter(|slug| app.loaded.as_ref() != Some(slug) || (rechecked && !was_live));
         app.current.clone_from(&live);
         switch
     })
@@ -825,6 +861,9 @@ fn on_live(message: &Value) {
     let watching = with_app(|app| (app.watching, app.logged_in)).unwrap_or((false, None));
     update(|s| {
         s.channel.clone_from(&live);
+        if !watching.0 {
+            s.playing = None;
+        }
         s.phase = match watching {
             (_, Some(false)) => Phase::NeedLogin,
             (true, _) => Phase::Watching,
@@ -860,7 +899,7 @@ fn on_challenges(message: &Value) {
         .filter(|v| !v.is_null())
         .and_then(parse::streak_from_json);
     let watching = with_app(|app| {
-        app.fetch_pending = false;
+        app.fetch_pending = None;
         if logged.is_some() {
             app.logged_in = logged;
         }
@@ -973,11 +1012,54 @@ fn on_claim(message: &Value) {
 }
 
 fn on_tick() {
-    let watching = with_app(|app| app.watching && !app.login).unwrap_or(false);
+    let watching = with_app(|app| app.watching && !app.login && app.page_ready).unwrap_or(false);
     if watching {
         update(|s| s.watched_secs_since_fetch += TICK.as_secs());
+        // Asks the player whether the video moves; a paused one is nudged to play.
+        execute(
+            "(() => { const v = document.querySelector('video');
+              if (v && v.paused) { try { v.muted = true; v.play().catch(() => {}); } catch (e) {} }
+              chrome.webview.postMessage(JSON.stringify({ kind: 'video', found: !!v,
+                t: v ? v.currentTime : 0, paused: v ? v.paused : true, ready: v ? v.readyState : 0 })); })()",
+        );
     }
     run_due();
+}
+
+/// The player's video state, once a tick: playing when its position moved since
+/// the last tick; a video stuck for a few ticks gets its page loaded again.
+fn on_video(message: &Value) {
+    let time = message.get("t").and_then(Value::as_f64).unwrap_or(0.0);
+    let found = message
+        .get("found")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reload = with_app(|app| {
+        if !app.watching || app.login {
+            return (None, None);
+        }
+        let moved = found && app.video_time.is_some_and(|last| (time - last).abs() > 1.0);
+        let first = app.video_time.is_none();
+        app.video_time = Some(time);
+        if moved {
+            app.video_stalls = 0;
+        } else if !first {
+            app.video_stalls += 1;
+        }
+        let playing = if first { None } else { Some(moved) };
+        let reload = (app.video_stalls >= STALL_RELOAD_TICKS)
+            .then(|| app.loaded.clone())
+            .flatten();
+        (playing, reload)
+    })
+    .unwrap_or((None, None));
+    let (playing, reload) = reload;
+    if playing.is_some() {
+        update(|s| s.playing = playing);
+    }
+    if let Some(channel) = reload {
+        navigate_player(&channel);
+    }
 }
 
 fn begin_login() {

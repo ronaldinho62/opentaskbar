@@ -33,7 +33,13 @@ fn phase_text(state: &LootState) -> String {
         Phase::Searching => loc::t("KickLootSearching"),
         Phase::Watching => state.channel.as_ref().map_or_else(
             || loc::t("KickLootSearching"),
-            |channel| loc::t_fmt("KickLootWatching", &[channel]),
+            |channel| {
+                if state.playing == Some(false) {
+                    loc::t_fmt("KickLootStalled", &[channel])
+                } else {
+                    loc::t_fmt("KickLootWatching", &[channel])
+                }
+            },
         ),
         Phase::AllOffline => loc::t("KickLootAllOffline"),
         Phase::Failed => loc::t("KickLootFailed"),
@@ -126,7 +132,7 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         .iter()
         .filter(|c| c.status == ChallengeStatus::Claimable)
         .count();
-    let subtitle = if configured && state.phase == Phase::Watching {
+    let subtitle = if configured && state.phase == Phase::Watching && state.playing != Some(false) {
         format!("{} · {}", phase_text(&state), loc::t("KickLootQuality"))
     } else if configured {
         phase_text(&state)

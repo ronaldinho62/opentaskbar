@@ -2147,6 +2147,7 @@
     "KickLootFailed": "Oynatıcı başlatılamadı",
     "KickLootWatching": "{0} izleniyor",
     "KickLootQuality": "160p, sessiz, sohbetsiz",
+    "KickLootStalled": "{0} · video duruyor",
     "KickLootCaseReady": "Kasa hazır",
     "KickLootAllClaimed": "Tüm kasalar açıldı",
     "KickLootChecking": "Kasalar kontrol ediliyor…",

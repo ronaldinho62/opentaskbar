@@ -66,6 +66,9 @@ pub struct LootState {
     pub level: Option<Level>,
     /// Daily reward streak in days, from the last read.
     pub streak: Option<u32>,
+    /// Whether the hidden player's video moved during the last minute (`None`
+    /// until it has been measured on the page playing now).
+    pub playing: Option<bool>,
 }
 
 impl LootState {

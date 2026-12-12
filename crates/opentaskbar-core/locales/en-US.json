@@ -2147,6 +2147,7 @@
     "KickLootFailed": "The player could not start",
     "KickLootWatching": "Watching {0}",
     "KickLootQuality": "160p, muted, no chat",
+    "KickLootStalled": "{0} · video stalled",
     "KickLootCaseReady": "Case ready",
     "KickLootAllClaimed": "All cases opened",
     "KickLootChecking": "Checking the cases…",
