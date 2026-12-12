@@ -2406,7 +2406,7 @@ pub(super) fn show_pinned_app_menu(
         return false;
     }
     if let Some(ref live_app) = app
-        && live_app.callback_message == 0
+        && live_app.tray_version.is_none()
         && post_winforms_tray_context_menu(live_app)
     {
         return false;
@@ -2507,9 +2507,11 @@ fn is_winforms_window_class(class: &str) -> bool {
 
 /// Posts a right-click to a Windows Forms `NotifyIcon` (also PowerShell tray
 /// scripts and their exe wrappers) so the app shows its own `ContextMenuStrip`
-/// at the cursor. Used when `live_tray` never saw the icon's registration, so
-/// its callback message is unknown: the owner is confirmed through the Shell's
-/// registration of `(hwnd, uID)` and the WinForms window class.
+/// at the cursor. Used when the icon's protocol version is unknown (WinForms
+/// never calls `NIM_SETVERSION`) or its registration was never seen: the owner
+/// is confirmed through the Shell's registration of `(hwnd, uID)` and the
+/// WinForms window class, so the click never detours through Explorer's tray
+/// (a slow UI Automation walk that also opens the system tray overflow).
 fn post_winforms_tray_context_menu(app: &BackgroundApp) -> bool {
     if app.pid == 0 {
         return false;
@@ -2572,6 +2574,11 @@ fn post_winforms_tray_context_menu(app: &BackgroundApp) -> bool {
     let Some((hwnd, uid)) = target else {
         return false;
     };
+    let callback = if app.callback_message != 0 && app.tray_hwnd == hwnd {
+        app.callback_message
+    } else {
+        WINFORMS_TRAY_CALLBACK_MESSAGE
+    };
     // SAFETY: the window belongs to the verified process and holds the Shell
     // registration `(hwnd, uid)`; NotifyIcon reads `uID` from wParam and the
     // mouse message from lParam, then shows its menu at the cursor.
@@ -2579,13 +2586,13 @@ fn post_winforms_tray_context_menu(app: &BackgroundApp) -> bool {
         AllowSetForegroundWindow(app.pid);
         PostMessageW(
             hwnd as HWND,
-            WINFORMS_TRAY_CALLBACK_MESSAGE,
+            callback,
             uid as usize,
             WM_RBUTTONDOWN_CODE as isize,
         ) != 0
             && PostMessageW(
                 hwnd as HWND,
-                WINFORMS_TRAY_CALLBACK_MESSAGE,
+                callback,
                 uid as usize,
                 WM_RBUTTONUP_CODE as isize,
             ) != 0
@@ -3224,7 +3231,7 @@ pub(super) fn open_background_apps_flyout(
             }
             let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
                 || post_electron_tray_menu(&app.exe_path)
-                || (app.callback_message == 0 && post_winforms_tray_context_menu(app));
+                || (app.tray_version.is_none() && post_winforms_tray_context_menu(app));
             if posted {
                 flyout::hold_external_context_menu();
                 return false;
