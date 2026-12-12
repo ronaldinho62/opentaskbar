@@ -1617,7 +1617,42 @@ impl DockState {
             let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_SHOW);
             let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_HIDE);
             let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_WATCH);
+            let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_AIM);
         }
+    }
+
+    /// Records the cursor for `pointer_heading_to_preview`; repeats are skipped
+    /// so a resting pointer keeps its last direction.
+    pub(crate) fn note_preview_aim_sample(&mut self) {
+        let Some(pt) = self.screen_cursor() else {
+            return;
+        };
+        let trail = &mut self.preview_aim_trail;
+        if trail[3].is_some_and(|last| last.x == pt.x && last.y == pt.y) {
+            return;
+        }
+        trail.rotate_left(1);
+        trail[3] = Some(pt);
+    }
+
+    /// Whether the pointer is moving toward the open preview popup.
+    fn pointer_heading_to_preview(&self) -> bool {
+        let Some(rect) = self
+            .preview
+            .as_deref()
+            .and_then(|p| p.try_borrow().ok())
+            .and_then(|p| p.window_rect())
+        else {
+            return false;
+        };
+        let Some(to) = self.preview_aim_trail[3] else {
+            return false;
+        };
+        let Some(from) = self.preview_aim_trail.iter().flatten().next().copied() else {
+            return false;
+        };
+        let slack = (12.0 * self.dpi).round() as i32;
+        preview::pointer_aims_at_rect(from, to, rect, slack)
     }
 
     pub(crate) fn is_cursor_over_dock_or_preview(&self) -> bool {
@@ -1680,6 +1715,12 @@ impl DockState {
     }
 
     pub(crate) fn sync_preview_hover(&mut self) {
+        self.sync_preview_hover_with_aim(true);
+    }
+
+    /// `allow_aim`: defer swapping an open preview to another running icon while
+    /// the pointer is heading for the popup (re-checked by `TIMER_PREVIEW_AIM`).
+    pub(crate) fn sync_preview_hover_with_aim(&mut self, allow_aim: bool) {
         if self.drag.is_some() || !self.settings.previews_enabled {
             self.hide_preview_now();
             return;
@@ -1706,6 +1747,17 @@ impl DockState {
                 .as_deref()
                 .and_then(|p| p.try_borrow().ok())
                 .is_some_and(|p| p.is_visible());
+            if preview_open && allow_aim && self.pointer_heading_to_preview() {
+                self.preview_pending_idx = None;
+                unsafe {
+                    let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_SHOW);
+                    SetTimer(self.hwnd as HWND, TIMER_PREVIEW_AIM, PREVIEW_AIM_MS, None);
+                }
+                return;
+            }
+            unsafe {
+                let _ = KillTimer(self.hwnd as HWND, TIMER_PREVIEW_AIM);
+            }
             self.preview_pending_idx = Some(idx);
             if preview_open {
                 self.show_preview_for_slot(idx);

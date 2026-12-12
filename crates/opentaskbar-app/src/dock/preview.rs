@@ -33,7 +33,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
@@ -180,6 +180,48 @@ pub fn side_preview_origin(
     let x = unclamped_x.clamp(margin, (screen.0 - width - margin).max(margin));
     let y = (center_y - height / 2).clamp(margin, (screen.1 - height - margin).max(margin));
     (x, y)
+}
+
+/// Whether a pointer moving from `from` to `to` is heading into `rect`
+/// (inflated by `slack` px): the ray from `from` through `to` crosses it.
+/// Lets a diagonal move from a dock icon to a far preview card cross other
+/// icons on the way without swapping the popup out from under the pointer.
+pub fn pointer_aims_at_rect(from: POINT, to: POINT, rect: RECT, slack: i32) -> bool {
+    let dx = f64::from(to.x - from.x);
+    let dy = f64::from(to.y - from.y);
+    if dx.hypot(dy) < 3.0 {
+        return false;
+    }
+    let bounds = [
+        (
+            f64::from(from.x),
+            dx,
+            f64::from(rect.left - slack),
+            f64::from(rect.right + slack),
+        ),
+        (
+            f64::from(from.y),
+            dy,
+            f64::from(rect.top - slack),
+            f64::from(rect.bottom + slack),
+        ),
+    ];
+    let (mut t_min, mut t_max) = (0.0_f64, f64::INFINITY);
+    for (origin, dir, lo, hi) in bounds {
+        if dir.abs() < f64::EPSILON {
+            if origin < lo || origin > hi {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo - origin) / dir, (hi - origin) / dir);
+        t_min = t_min.max(t0.min(t1));
+        t_max = t_max.min(t0.max(t1));
+        if t_min > t_max {
+            return false;
+        }
+    }
+    true
 }
 
 /// Physical card size bounded by the work area when margins and gaps fit.

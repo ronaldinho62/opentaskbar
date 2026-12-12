@@ -211,6 +211,10 @@ const TIMER_CLOCK_SECOND: usize = 16;
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
+/// One-shot re-check of a preview swap deferred while the pointer was heading
+/// for the open preview popup across other running icons.
+const TIMER_PREVIEW_AIM: usize = 18;
+const PREVIEW_AIM_MS: u32 = 250;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

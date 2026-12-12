@@ -1115,6 +1115,15 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_TIMER if wparam == TIMER_PREVIEW_AIM => {
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_PREVIEW_AIM);
+            }
+            if !state.is_suspended() {
+                state.sync_preview_hover_with_aim(false);
+            }
+            0
+        }
         WM_TIMER if wparam == TIMER_PREVIEW_WATCH => {
             if state.is_suspended() {
                 unsafe {
@@ -1291,6 +1300,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 KillTimer(hwnd, TIMER_PREVIEW_SHOW);
                 KillTimer(hwnd, TIMER_PREVIEW_HIDE);
                 KillTimer(hwnd, TIMER_PREVIEW_WATCH);
+                KillTimer(hwnd, TIMER_PREVIEW_AIM);
                 KillTimer(hwnd, TIMER_WIDGETS);
                 KillTimer(hwnd, TIMER_WIDGET_ANIM);
                 KillTimer(hwnd, TIMER_REVEALED_GUARD);

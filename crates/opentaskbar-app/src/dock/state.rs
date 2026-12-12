@@ -978,6 +978,9 @@ pub struct DockState {
     pub(crate) tooltip_cache: Option<TooltipCache>,
     pub(crate) preview: Option<Rc<RefCell<PreviewPopup>>>,
     pub(crate) preview_pending_idx: Option<usize>,
+    /// Recent screen cursor samples (oldest first) used to tell whether the
+    /// pointer is heading for the open preview popup.
+    pub(crate) preview_aim_trail: [Option<POINT>; 4],
     pub(crate) hover_mouse_x: Option<f32>,
     pub(crate) hovered_idx: Option<usize>,
     pub(crate) hovered_shell: Option<ShellButton>,
@@ -1598,6 +1601,7 @@ impl DockState {
             tooltip_cache: None,
             preview,
             preview_pending_idx: None,
+            preview_aim_trail: [None; 4],
             hover_mouse_x: None,
             hovered_idx: None,
             hovered_shell: None,

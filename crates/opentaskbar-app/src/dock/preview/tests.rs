@@ -168,3 +168,26 @@ fn preview_grace_is_short_but_nonzero() {
 fn peek_waits_briefly_on_a_card_before_showing() {
     assert!((200..=800).contains(&super::PEEK_HOVER_DELAY_MS));
 }
+
+#[test]
+fn pointer_aim_follows_the_ray_toward_the_popup() {
+    let p = |x, y| POINT { x, y };
+    // Popup to the upper right of the hovered icon (screen px).
+    let popup = RECT {
+        left: 360,
+        top: 50,
+        right: 700,
+        bottom: 290,
+    };
+    // Diagonal move up and to the right, still over the dock: heading in.
+    assert!(pointer_aims_at_rect(p(180, 340), p(230, 320), popup, 0));
+    // Flat sideways move along the dock row: not heading in.
+    assert!(!pointer_aims_at_rect(p(180, 340), p(260, 340), popup, 0));
+    // Moving away (down/left) never counts, even though the line crosses it.
+    assert!(!pointer_aims_at_rect(p(230, 320), p(180, 340), popup, 0));
+    // Jitter below the minimum distance is ignored.
+    assert!(!pointer_aims_at_rect(p(180, 340), p(181, 339), popup, 0));
+    // Slack widens the target for a near miss.
+    assert!(!pointer_aims_at_rect(p(300, 340), p(300, 330), popup, 0));
+    assert!(pointer_aims_at_rect(p(300, 340), p(300, 330), popup, 64));
+}
