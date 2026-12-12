@@ -1653,7 +1653,7 @@ impl DcompEngine {
                             // the chip, so the gaps left and right match; time and date share
                             // one centred column, so they line up.
                             const ICON_W: f32 = 15.0;
-                            const ICON_GAP: f32 = 7.0;
+                            const ICON_GAP: f32 = 2.0;
                             let group_w = ICON_W + ICON_GAP + text_width;
                             let start = ((width_dips - group_w) * 0.5).max(6.0);
                             draw_clock_glyph(
