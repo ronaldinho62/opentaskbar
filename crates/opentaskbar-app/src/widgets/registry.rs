@@ -1269,7 +1269,20 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
         ClockDateStyle::MonthDayWeekday => 78.0,
     };
     match settings.clock_date_layout {
-        ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
+        ClockDateLayout::Below => {
+            // Fork: the stacked date is drawn at 10 px, far narrower than the beside
+            // estimate above, so size the chip to it and leave no empty strip on the right.
+            use opentaskbar_core::settings::ClockDateFormat;
+            let below_date_w: f32 = match settings.date_style {
+                ClockDateStyle::NumericDate => match settings.date_format {
+                    ClockDateFormat::DdMmYy | ClockDateFormat::DdMmYyDots => 46.0,
+                    _ => 56.0,
+                },
+                ClockDateStyle::ShortDateOnly => 48.0,
+                _ => 66.0,
+            };
+            (29.0 + time_w.max(below_date_w) + 9.0).clamp(92.0, 128.0)
+        }
         ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
             (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
         }
