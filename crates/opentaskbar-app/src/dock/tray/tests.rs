@@ -1113,3 +1113,13 @@ fn legacy_context_menu_fallback_only_for_unknown_versions() {
         TrayContextMenuResult::Unavailable
     );
 }
+
+#[test]
+fn winforms_tray_receiver_matches_only_windows_forms_classes() {
+    assert!(is_winforms_window_class(
+        "WindowsForms10.Window.0.app.0.30d1501_r6_ad1"
+    ));
+    assert!(!is_winforms_window_class("QTrayIconMessageWindowClass"));
+    assert!(!is_winforms_window_class("Electron_NotifyIconHostWindow"));
+    assert_eq!(WINFORMS_TRAY_CALLBACK_MESSAGE, 0x0800);
+}

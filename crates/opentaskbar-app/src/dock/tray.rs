@@ -2405,6 +2405,12 @@ pub(super) fn show_pinned_app_menu(
     if !exe_path.is_empty() && post_electron_tray_menu(&exe_path) {
         return false;
     }
+    if let Some(ref live_app) = app
+        && live_app.callback_message == 0
+        && post_winforms_tray_context_menu(live_app)
+    {
+        return false;
+    }
 
     // 3) The app's button in Explorer's tray, then the legacy protocol for an
     // icon registered before OpenTaskbar observed its version.
@@ -2482,6 +2488,108 @@ fn post_qt_tray_context_menu(pid: u32, click_point: POINT) -> bool {
         }
     }
     false
+}
+
+/// Windows Forms `NotifyIcon` callback (`WM_TRAYMOUSEMESSAGE`, `WM_USER + 1024`
+/// in both .NET Framework and .NET). The component never calls
+/// `NIM_SETVERSION`, so its window expects the legacy `uID` / mouse-message pair.
+const WINFORMS_TRAY_CALLBACK_MESSAGE: u32 = WM_USER + 1024;
+/// Highest `uID` probed when the row carries none; WinForms numbers icons from 1.
+const WINFORMS_MAX_PROBED_UID: u32 = 16;
+const WM_RBUTTONUP_CODE: u32 = 0x0205;
+
+/// Pure: whether `class` names a Windows Forms native window, which hosts a
+/// `NotifyIcon`'s tray callback.
+#[must_use]
+fn is_winforms_window_class(class: &str) -> bool {
+    class.starts_with("WindowsForms10.Window.")
+}
+
+/// Posts a right-click to a Windows Forms `NotifyIcon` (also PowerShell tray
+/// scripts and their exe wrappers) so the app shows its own `ContextMenuStrip`
+/// at the cursor. Used when `live_tray` never saw the icon's registration, so
+/// its callback message is unknown: the owner is confirmed through the Shell's
+/// registration of `(hwnd, uID)` and the WinForms window class.
+fn post_winforms_tray_context_menu(app: &BackgroundApp) -> bool {
+    if app.pid == 0 {
+        return false;
+    }
+    let mut candidates = Vec::new();
+    if app.tray_hwnd != 0 {
+        candidates.push(app.tray_hwnd);
+    } else {
+        struct Search {
+            pid: u32,
+            hwnds: Vec<usize>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: EnumWindows invokes this synchronously while Search is alive.
+            unsafe {
+                let search = &mut *(lparam as *mut Search);
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid == search.pid {
+                    search.hwnds.push(hwnd as usize);
+                }
+            }
+            1
+        }
+        let mut search = Search {
+            pid: app.pid,
+            hwnds: Vec::new(),
+        };
+        // SAFETY: the callback only reads window PIDs and writes to `search`.
+        unsafe { EnumWindows(Some(visit), (&raw mut search) as LPARAM) };
+        candidates = search.hwnds;
+    }
+    let uids: Vec<u32> = app
+        .tray_uid
+        .map_or_else(|| (1..=WINFORMS_MAX_PROBED_UID).collect(), |uid| vec![uid]);
+    let mut target = None;
+    for hwnd in candidates {
+        let mut owner_pid = 0;
+        // SAFETY: read-only PID query on a candidate window handle.
+        unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut owner_pid) };
+        if owner_pid != app.pid {
+            continue;
+        }
+        let mut class = [0u16; 256];
+        // SAFETY: Windows validates the HWND and writes into the buffer.
+        let len = unsafe { GetClassNameW(hwnd as HWND, class.as_mut_ptr(), class.len() as i32) };
+        if !is_winforms_window_class(&String::from_utf16_lossy(&class[..len.max(0) as usize])) {
+            continue;
+        }
+        for &uid in &uids {
+            if tray_host::notification_icon_exists(hwnd, Some(uid), None) {
+                if target.is_some() {
+                    // Several icons: the row cannot say which one was clicked.
+                    return false;
+                }
+                target = Some((hwnd, uid));
+            }
+        }
+    }
+    let Some((hwnd, uid)) = target else {
+        return false;
+    };
+    // SAFETY: the window belongs to the verified process and holds the Shell
+    // registration `(hwnd, uid)`; NotifyIcon reads `uID` from wParam and the
+    // mouse message from lParam, then shows its menu at the cursor.
+    unsafe {
+        AllowSetForegroundWindow(app.pid);
+        PostMessageW(
+            hwnd as HWND,
+            WINFORMS_TRAY_CALLBACK_MESSAGE,
+            uid as usize,
+            WM_RBUTTONDOWN_CODE as isize,
+        ) != 0
+            && PostMessageW(
+                hwnd as HWND,
+                WINFORMS_TRAY_CALLBACK_MESSAGE,
+                uid as usize,
+                WM_RBUTTONUP_CODE as isize,
+            ) != 0
+    }
 }
 
 /// Electron/Chromium tray callback message and the first icon id the host
@@ -3115,7 +3223,8 @@ pub(super) fn open_background_apps_flyout(
                 return false;
             }
             let posted = (app.pid != 0 && post_qt_tray_context_menu(app.pid, click_point))
-                || post_electron_tray_menu(&app.exe_path);
+                || post_electron_tray_menu(&app.exe_path)
+                || (app.callback_message == 0 && post_winforms_tray_context_menu(app));
             if posted {
                 flyout::hold_external_context_menu();
                 return false;
