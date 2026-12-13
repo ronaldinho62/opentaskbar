@@ -1086,7 +1086,14 @@ fn campaign_done(state: &super::DropsState, id: &str) {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
-    match parse::pick_next(&state.campaigns, &skip, now_unix(), seed) {
+    match parse::pick_next(
+        &state.campaigns,
+        &skip,
+        &state.queue,
+        &state.hidden_games,
+        now_unix(),
+        seed,
+    ) {
         Some(next) => super::select(Some(next)),
         None => set_phase(Phase::Done),
     }

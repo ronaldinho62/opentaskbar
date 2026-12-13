@@ -2230,6 +2230,42 @@ impl SettingsView {
                             true,
                             cx.listener(|_, _, _, _| crate::widgets::twitch_drops::open_login()),
                         ));
+                // Hidden Twitch games: one button per game shows it again.
+                let hidden = crate::widgets::twitch_drops::hidden_games();
+                let mut hidden_list = div().flex().flex_wrap().items_center().gap(px(6.0));
+                if hidden.is_empty() {
+                    hidden_list = hidden_list.child(
+                        div()
+                            .text_color(rgba(t.text_secondary))
+                            .child(loc::t("TwitchDropsNoHidden")),
+                    );
+                } else {
+                    for (index, game) in hidden.iter().enumerate() {
+                        let game = game.clone();
+                        hidden_list = hidden_list.child(button_with_state(
+                            SharedString::from(format!("twitch-hidden-{index}")),
+                            t,
+                            format!("{game}  \u{2715}"),
+                            ButtonVariant::Secondary,
+                            true,
+                            cx.listener(move |_, _, _, cx| {
+                                crate::widgets::twitch_drops::set_game_hidden(&game, false);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    hidden_list = hidden_list.child(button_with_state(
+                        SharedString::from("twitch-hidden-all"),
+                        t,
+                        loc::t("TwitchDropsShowAll"),
+                        ButtonVariant::Primary,
+                        true,
+                        cx.listener(|_, _, _, cx| {
+                            crate::widgets::twitch_drops::show_all_games();
+                            cx.notify();
+                        }),
+                    ));
+                }
                 vec![
                     self.setting_row(
                         Some("KickLootChannels"),
@@ -2257,6 +2293,15 @@ impl SettingsView {
                         Some(loc::t("SettingDescTwitchDropsAccount").into()),
                         twitch_account,
                         SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("TwitchDropsHiddenGames"),
+                        t,
+                        Some("\u{ED1A}"),
+                        loc::t("TwitchDropsHiddenGamesLabel"),
+                        Some(loc::t("SettingDescTwitchDropsHiddenGames").into()),
+                        hidden_list,
+                        SettingRowLayout::Stack,
                     ),
                 ]
             }

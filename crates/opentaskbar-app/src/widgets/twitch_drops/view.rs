@@ -31,7 +31,7 @@ pub const TWITCH_DROPS_BUTTON_BASE: u32 = 12_000;
 /// Rows of the drops of the started campaign (not clickable).
 const DROP_ROW_BASE: u32 = 13_000;
 /// Most campaigns listed.
-const MAX_LISTED: usize = 30;
+const MAX_LISTED: usize = 200;
 
 /// Campaign ids of the rows last drawn, in row order.
 static ROWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -42,9 +42,10 @@ pub fn row_campaign(index: u32) -> Option<String> {
     ROWS.lock().ok()?.get(usize::try_from(index).ok()?).cloned()
 }
 
-/// The campaigns the flyout lists, in order: the started one, those with
-/// progress, those whose game account is linked, then the rest; each group by
-/// the closest end. Finished and not yet started campaigns are left out.
+/// The campaigns the flyout lists, in order: the started one, the queued ones
+/// in queue order, those with progress, those whose game account is linked,
+/// then the rest; the last three by the closest end. Finished, not yet
+/// started and hidden games' campaigns are left out.
 #[must_use]
 pub fn listed_campaigns(state: &DropsState) -> Vec<&Campaign> {
     let now = now_unix();
@@ -53,20 +54,25 @@ pub fn listed_campaigns(state: &DropsState) -> Vec<&Campaign> {
         .iter()
         .filter(|c| {
             state.selected.as_deref() == Some(c.id.as_str())
-                || (!c.finished() && c.starts.is_none_or(|at| at <= now))
+                || state.queue_position(&c.id).is_some()
+                || (!c.finished()
+                    && c.starts.is_none_or(|at| at <= now)
+                    && !state.game_hidden(&c.game))
         })
         .collect();
     list.sort_by_key(|c| {
-        let group = if state.selected.as_deref() == Some(c.id.as_str()) {
-            0
+        let (group, order) = if state.selected.as_deref() == Some(c.id.as_str()) {
+            (0, 0)
+        } else if let Some(position) = state.queue_position(&c.id) {
+            (1, i64::try_from(position).unwrap_or(0))
         } else if c.drops.iter().any(|d| d.watched > 0 && !d.claimed) {
-            1
+            (2, c.ends.unwrap_or(i64::MAX))
         } else if c.connected {
-            2
+            (3, c.ends.unwrap_or(i64::MAX))
         } else {
-            3
+            (4, c.ends.unwrap_or(i64::MAX))
         };
-        (group, c.ends.unwrap_or(i64::MAX))
+        (group, order)
     });
     list.truncate(MAX_LISTED);
     list
@@ -261,13 +267,9 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
             } else {
                 (
                     format!(
-                        "{} / {} · {}",
+                        "{} / {}",
                         duration_text(watched),
-                        duration_text(drop.required),
-                        loc::t_fmt(
-                            "TwitchDropsLeft",
-                            &[&duration_text(drop.required.saturating_sub(watched))]
-                        )
+                        duration_text(drop.required)
                     ),
                     (drop.required > 0).then(|| {
                         format!(
@@ -353,6 +355,12 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
         }
         let badge = if active {
             Some(loc::t("TwitchDropsActive"))
+        } else if let Some(position) = state.queue_position(&campaign.id) {
+            // Queue numbers count the started campaign as the first.
+            Some(format!(
+                "{}.",
+                position + 1 + usize::from(state.selected_campaign().is_some())
+            ))
         } else if !campaign.connected {
             Some(loc::t("TwitchDropsNotLinked"))
         } else if watched > 0 && required > 0 {
@@ -457,6 +465,76 @@ pub fn twitch_drops_click(id: u32) -> Option<bool> {
             false
         }
     })
+}
+
+/// Right-click on a campaign row: a small menu to start or stop it, queue it
+/// or hide its game. Returns whether the flyout should close.
+pub fn twitch_drops_secondary(
+    id: u32,
+    owner_hwnd: usize,
+    is_dark: bool,
+    border: crate::ui::menu::BorderStyle,
+) -> bool {
+    use crate::ui::menu::{self, MenuEntry, MenuIcon};
+    const START: u32 = 1;
+    const QUEUE: u32 = 2;
+    const HIDE: u32 = 3;
+    let index = if (TWITCH_DROPS_BUTTON_BASE..DROP_ROW_BASE).contains(&id) {
+        id - TWITCH_DROPS_BUTTON_BASE
+    } else if (TWITCH_DROPS_ROW_BASE..TWITCH_DROPS_BUTTON_BASE).contains(&id) {
+        id - TWITCH_DROPS_ROW_BASE
+    } else {
+        return false;
+    };
+    let Some(campaign_id) = row_campaign(index) else {
+        return false;
+    };
+    let current = state();
+    let Some(campaign) = current.campaigns.iter().find(|c| c.id == campaign_id) else {
+        return false;
+    };
+    let active = current.selected.as_deref() == Some(campaign_id.as_str());
+    let queued = current.queue_position(&campaign_id).is_some();
+    let mut entries = vec![if active {
+        MenuEntry::item(START, MenuIcon::Close, loc::t("TwitchDropsStop"))
+    } else {
+        MenuEntry::item(START, MenuIcon::Play, loc::t("TwitchDropsStart"))
+    }];
+    if !active {
+        entries.push(if queued {
+            MenuEntry::item(QUEUE, MenuIcon::Close, loc::t("TwitchDropsUnqueue"))
+        } else {
+            MenuEntry::item(QUEUE, MenuIcon::Layers, loc::t("TwitchDropsQueue"))
+        });
+    }
+    if !campaign.game.trim().is_empty() {
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::item(
+            HIDE,
+            MenuIcon::Trash,
+            loc::t_fmt("TwitchDropsHideGame", &[campaign.game.trim()]),
+        ));
+    }
+    let game = campaign.game.clone();
+    // The menu opens at the click, read before the cursor can move.
+    let mut point = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: `point` is a valid out parameter for the cursor position.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut point) };
+    let chosen = menu::with_explicit_menu_origin(point, None, || {
+        menu::show_popup_menu_with_anchor(owner_hwnd, is_dark, &entries, border, None)
+    });
+    match chosen {
+        Some(START) => super::select((!active).then_some(campaign_id)),
+        Some(QUEUE) => super::toggle_queued(&campaign_id),
+        Some(HIDE) => {
+            if active {
+                super::select(None);
+            }
+            super::set_game_hidden(&game, true);
+        }
+        _ => {}
+    }
+    false
 }
 
 #[cfg(test)]

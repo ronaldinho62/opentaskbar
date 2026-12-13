@@ -79,9 +79,30 @@ pub struct DropsState {
     pub playing: Option<bool>,
     /// Box art and reward pictures, by URL.
     pub pictures: HashMap<String, Picture>,
+    /// Games whose campaigns the list leaves out and never starts by itself.
+    pub hidden_games: Vec<String>,
+    /// Campaigns to start, in order, after the started one is done.
+    pub queue: Vec<String>,
 }
 
 impl DropsState {
+    /// Whether `game`'s campaigns are hidden.
+    #[must_use]
+    pub fn game_hidden(&self, game: &str) -> bool {
+        let game = game.trim();
+        !game.is_empty()
+            && self
+                .hidden_games
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(game))
+    }
+
+    /// Position of `campaign` in the queue, from 0.
+    #[must_use]
+    pub fn queue_position(&self, campaign: &str) -> Option<usize> {
+        self.queue.iter().position(|id| id == campaign)
+    }
+
     /// The started campaign, when it is in the list.
     #[must_use]
     pub fn selected_campaign(&self) -> Option<&Campaign> {
@@ -118,8 +139,11 @@ pub fn now_unix() -> i64 {
 fn state_cell() -> &'static Mutex<DropsState> {
     static STATE: std::sync::OnceLock<Mutex<DropsState>> = std::sync::OnceLock::new();
     STATE.get_or_init(|| {
+        let prefs = load_prefs();
         Mutex::new(DropsState {
-            selected: load_selection(),
+            selected: prefs.campaign,
+            hidden_games: prefs.hidden_games,
+            queue: prefs.queue,
             ..DropsState::default()
         })
     })
@@ -183,17 +207,116 @@ fn selection_file() -> Option<PathBuf> {
     )
 }
 
-fn load_selection() -> Option<String> {
-    let raw = std::fs::read_to_string(selection_file()?).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    value
-        .get("campaign")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+/// Games hidden until the user shows them again: ones the user does not play.
+const DEFAULT_HIDDEN_GAMES: [&str; 62] = [
+    "Madden NFL 27",
+    "Teamfight Tactics",
+    "Riftbound",
+    "EA Sports College Football 27",
+    "League of Legends",
+    "Poco Loco",
+    "ARKNIGHTS: ENDFIELD",
+    "Infinity Nikki",
+    "Predecessor",
+    "Kakele Online - MMORPG",
+    "Last Pirates - Die Together",
+    "Old School Runescape",
+    "Hold Your Horses",
+    "Wolvesville",
+    "Doomsday: Last Survivors",
+    "Lords Mobile",
+    "Prism TCG",
+    "Two Point Museum",
+    "Rivals of Aether II",
+    "Coin Pusher Live",
+    "Zenless Zone Zero",
+    "Blue Protocol: Star Resonance",
+    "DK Online",
+    "ACE COMBAT 8: WINGS OF THEVE",
+    "Freestyle Football 2",
+    "Voyagers of Nera",
+    "Krunker",
+    "GRAIN ROT",
+    "Shroud of the Avatar: Forsaken Virtues",
+    "West Hunt",
+    "Mobile Dungeon",
+    "Modern Warships",
+    "Legion TD 2",
+    "DOFUS Touch",
+    "WAKFU",
+    "Dofus",
+    "Out of the Park Baseball 27",
+    "Shakes and Fidget",
+    "MARVEL Strike Force",
+    "Rewinding Cadence",
+    "Night Crows",
+    "Ravendawn",
+    "Super Animal Royale",
+    "Palia",
+    "STALZONE",
+    "Aniimo",
+    "XFL",
+    "Star Citizen",
+    "Drive UP: Together",
+    "Petit Planet",
+    "World of Tanks Console",
+    "Mir Korabley",
+    "Infestation: The New Z",
+    "Caliber",
+    "MARVEL Contest of Champions",
+    "Marbles on Stream",
+    "Splinterlands",
+    "Stonestorm",
+    "Hunt Club On Stream",
+    "The Quinfall",
+    "Tanki Online",
+    "Coryphaeus Championships",
+];
+
+/// What `twitch_drops.json` keeps.
+#[derive(Default)]
+struct Prefs {
+    campaign: Option<String>,
+    hidden_games: Vec<String>,
+    queue: Vec<String>,
 }
 
-fn save_selection(campaign: Option<&str>) {
+fn strings(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
+    value.and_then(serde_json::Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// The saved choices; a file without a hidden list gets the default one.
+fn load_prefs() -> Prefs {
+    let value: serde_json::Value = selection_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let mut hidden = strings(value.get("hidden_games")).unwrap_or_else(|| {
+        DEFAULT_HIDDEN_GAMES
+            .iter()
+            .map(|g| (*g).to_owned())
+            .collect()
+    });
+    let mut seen = std::collections::HashSet::new();
+    hidden.retain(|g| seen.insert(g.to_lowercase()));
+    Prefs {
+        campaign: value
+            .get("campaign")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        hidden_games: hidden,
+        queue: strings(value.get("queue")).unwrap_or_default(),
+    }
+}
+
+fn save_prefs(state: &DropsState) {
     let Some(file) = selection_file() else {
         return;
     };
@@ -202,8 +325,66 @@ fn save_selection(campaign: Option<&str>) {
     }
     let _ = std::fs::write(
         file,
-        serde_json::json!({ "campaign": campaign }).to_string(),
+        serde_json::json!({
+            "campaign": state.selected,
+            "hidden_games": state.hidden_games,
+            "queue": state.queue,
+        })
+        .to_string(),
     );
+}
+
+/// Changes the state, saves the choices and wakes the views.
+fn update_prefs(change: impl FnOnce(&mut DropsState)) {
+    if let Ok(mut guard) = state_cell().lock() {
+        change(&mut guard);
+        save_prefs(&guard);
+    }
+    notify();
+}
+
+/// The hidden games, in the order they were hidden.
+#[must_use]
+pub fn hidden_games() -> Vec<String> {
+    state().hidden_games
+}
+
+/// Hides (`true`) or shows `game`'s campaigns.
+pub fn set_game_hidden(game: &str, hidden: bool) {
+    let game = game.trim().to_owned();
+    if game.is_empty() {
+        return;
+    }
+    update_prefs(|s| {
+        s.hidden_games.retain(|g| !g.eq_ignore_ascii_case(&game));
+        if hidden {
+            s.hidden_games.push(game.clone());
+            // A queued campaign of a hidden game leaves the queue.
+            let gone: Vec<String> = s
+                .campaigns
+                .iter()
+                .filter(|c| c.game.eq_ignore_ascii_case(&game))
+                .map(|c| c.id.clone())
+                .collect();
+            s.queue.retain(|id| !gone.contains(id));
+        }
+    });
+}
+
+/// Shows every hidden game again.
+pub fn show_all_games() {
+    update_prefs(|s| s.hidden_games.clear());
+}
+
+/// Adds `campaign` to the end of the queue, or takes it out.
+pub fn toggle_queued(campaign: &str) {
+    update_prefs(|s| {
+        if s.queue.iter().any(|id| id == campaign) {
+            s.queue.retain(|id| id != campaign);
+        } else if s.selected.as_deref() != Some(campaign) {
+            s.queue.push(campaign.to_owned());
+        }
+    });
 }
 
 /// Starts or stops the hidden pages with the widget. Cheap when nothing
@@ -238,9 +419,11 @@ pub fn open_login() {
 
 /// Starts watching for `campaign`, or stops with `None`.
 pub fn select(campaign: Option<String>) {
-    save_selection(campaign.as_deref());
-    update(|s| {
+    update_prefs(|s| {
         s.selected.clone_from(&campaign);
+        if let Some(id) = &campaign {
+            s.queue.retain(|queued| queued != id);
+        }
         s.channel = None;
         s.playing = None;
     });

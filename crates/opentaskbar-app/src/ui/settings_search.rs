@@ -1161,6 +1161,13 @@ pub(crate) fn catalog(
             "twitch drops campaign reward watch stream account sign in login kampanya odul hesap giris",
         ),
         (
+            "kick_loot",
+            "TwitchDropsHiddenGamesLabel",
+            "WidgetKickLoot",
+            "TwitchDropsHiddenGames",
+            "twitch drops hidden games hide show campaign gizli oyun gizle goster kampanya",
+        ),
+        (
             "releases",
             "ReleasesReposLabel",
             "WidgetReleases",

@@ -602,22 +602,42 @@ pub fn preferred_rank(game: &str) -> Option<usize> {
         .position(|names| names.iter().any(|name| game == *name))
 }
 
-/// The campaign to start after the started one is done: a running, linked,
-/// unfinished watch campaign other than those in `skip`; a preferred game's
-/// first (the earliest ending among equals), else a random one (`seed`).
+/// Whether `campaign` can still be watched for a drop now.
+fn watchable(campaign: &Campaign, now: i64) -> bool {
+    !campaign.finished()
+        && campaign.starts.is_none_or(|at| at <= now)
+        && campaign.ends.is_none_or(|at| at > now + 600)
+        && campaign
+            .drops
+            .iter()
+            .any(|d| !d.claimed && d.required > 0 && d.open_at(now))
+}
+
+/// The campaign to start after the current one is done, other than those in
+/// `skip`: the first watchable one of `queue`; else a linked, unfinished one
+/// whose game is not in `hidden`, a preferred game's first (the earliest
+/// ending among equals), else a random one (`seed`).
 #[must_use]
-pub fn pick_next(campaigns: &[Campaign], skip: &[String], now: i64, seed: u64) -> Option<String> {
+pub fn pick_next(
+    campaigns: &[Campaign],
+    skip: &[String],
+    queue: &[String],
+    hidden: &[String],
+    now: i64,
+    seed: u64,
+) -> Option<String> {
+    if let Some(next) = queue.iter().find(|id| {
+        !skip.contains(id) && campaigns.iter().any(|c| &c.id == *id && watchable(c, now))
+    }) {
+        return Some(next.clone());
+    }
     let open: Vec<&Campaign> = campaigns
         .iter()
         .filter(|c| {
             !skip.contains(&c.id)
                 && c.connected
-                && !c.finished()
-                && c.starts.is_none_or(|at| at <= now)
-                && c.ends.is_none_or(|at| at > now + 600)
-                && c.drops
-                    .iter()
-                    .any(|d| !d.claimed && d.required > 0 && d.open_at(now))
+                && !hidden.iter().any(|g| g.eq_ignore_ascii_case(c.game.trim()))
+                && watchable(c, now)
         })
         .collect();
     if let Some(best) = open
@@ -828,10 +848,24 @@ mod tests {
             open("rl", "Rocket League", 9_000),
             open("gta", "Grand Theft Auto V", 8_000),
         ];
-        assert_eq!(pick_next(&list, &[], 0, 7).as_deref(), Some("gta"));
+        assert_eq!(
+            pick_next(&list, &[], &[], &[], 0, 7).as_deref(),
+            Some("gta")
+        );
         let skip = vec!["gta".to_owned(), "rl".to_owned()];
-        assert_eq!(pick_next(&list, &skip, 0, 7).as_deref(), Some("other"));
+        assert_eq!(
+            pick_next(&list, &skip, &[], &[], 0, 7).as_deref(),
+            Some("other")
+        );
         assert_eq!(preferred_rank("Diablo IV"), Some(7));
+        // The queue goes first; a hidden game is never picked by itself.
+        let queue = vec!["gone".to_owned(), "other".to_owned()];
+        assert_eq!(
+            pick_next(&list, &[], &queue, &[], 0, 7).as_deref(),
+            Some("other")
+        );
+        let hidden = vec!["some game".to_owned()];
+        assert_eq!(pick_next(&list, &skip, &[], &hidden, 0, 7), None);
     }
 
     #[test]

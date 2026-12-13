@@ -1915,39 +1915,56 @@ impl WidgetRuntime {
                 // read is a while ago.
                 kick_loot::refresh(std::time::Duration::from_mins(5));
                 twitch_drops::refresh(std::time::Duration::from_mins(10));
-                show_live!(
+                // Right-click on a Twitch campaign: start, queue or hide its game.
+                let menu_border = BorderStyle::from_menu_settings(is_dark, settings);
+                let mut on_secondary = |id: u32| {
+                    twitch_drops::twitch_drops_secondary(id, owner_hwnd, is_dark, menu_border)
+                };
+                let handler = |ev| match ev {
+                    LiveEvent::Click(kick_loot::KICK_LOOT_REFRESH_ID) => {
+                        kick_loot::refresh(std::time::Duration::from_secs(30));
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::Click(kick_loot::KICK_LOOT_LOGIN_ID) => {
+                        kick_loot::open_login();
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {
+                        crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(
+                        id
+                        @ (kick_loot::KICK_LOOT_TAB_KICK_ID | kick_loot::KICK_LOOT_TAB_TWITCH_ID),
+                    ) => {
+                        kick_loot::show_twitch_tab(id == kick_loot::KICK_LOOT_TAB_TWITCH_ID);
+                        LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
+                    }
+                    LiveEvent::Click(id) => match twitch_drops::twitch_drops_click(id) {
+                        Some(true) => LiveOutcome::Close,
+                        Some(false) => LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                        None => LiveOutcome::Unchanged,
+                    },
+                    LiveEvent::Update => LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                    _ => LiveOutcome::Unchanged,
+                };
+                flyout::show_flyout_interactive_live_with_options(
                     "kick_loot",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
                     kick_loot::kick_loot_flyout(settings),
-                    |ev| match ev {
-                        LiveEvent::Click(kick_loot::KICK_LOOT_REFRESH_ID) => {
-                            kick_loot::refresh(std::time::Duration::from_secs(30));
+                    Some(&mut on_secondary),
+                    border,
+                    options.with_background_events(),
+                    &mut |ev| match ev {
+                        LiveEvent::Background => {
+                            self.background_refresh(background_id, settings, is_dark, refresh_all);
                             LiveOutcome::Unchanged
                         }
-                        LiveEvent::Click(kick_loot::KICK_LOOT_LOGIN_ID) => {
-                            kick_loot::open_login();
-                            LiveOutcome::Close
-                        }
-                        LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {
-                            crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
-                            LiveOutcome::Close
-                        }
-                        LiveEvent::Click(
-                            id @ (kick_loot::KICK_LOOT_TAB_KICK_ID
-                            | kick_loot::KICK_LOOT_TAB_TWITCH_ID),
-                        ) => {
-                            kick_loot::show_twitch_tab(id == kick_loot::KICK_LOOT_TAB_TWITCH_ID);
-                            LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
-                        }
-                        LiveEvent::Click(id) => match twitch_drops::twitch_drops_click(id) {
-                            Some(true) => LiveOutcome::Close,
-                            Some(false) =>
-                                LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
-                            None => LiveOutcome::Unchanged,
-                        },
-                        LiveEvent::Update =>
-                            LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
-                        _ => LiveOutcome::Unchanged,
-                    }
+                        ev => handler(ev),
+                    },
                 );
             }
             "obs" => {
