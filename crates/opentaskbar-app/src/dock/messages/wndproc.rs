@@ -2441,7 +2441,12 @@ impl DockState {
                 self.reload_settings_live();
             }
             widgets::DirectClickOutcome::Handled => {
-                self.refresh_widgets_throttled();
+                if id == "quicksettings" {
+                    let _ = self.refresh_widgets();
+                    self.tooltip_cache = None;
+                } else {
+                    self.refresh_widgets_throttled();
+                }
                 self.update_visuals();
             }
             widgets::DirectClickOutcome::Failed => self.update_visuals(),

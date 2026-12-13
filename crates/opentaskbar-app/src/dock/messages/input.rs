@@ -1213,7 +1213,14 @@ impl DockState {
                         self.reload_settings_live();
                     }
                     widgets::DirectClickOutcome::Handled => {
-                        self.refresh_widgets_throttled();
+                        // A Quick Settings toggle (mute, night light…) repaints at once;
+                        // the throttle would keep the old state until the next refresh.
+                        if wid == "quicksettings" {
+                            let _ = self.refresh_widgets();
+                            self.tooltip_cache = None;
+                        } else {
+                            self.refresh_widgets_throttled();
+                        }
                         self.update_visuals();
                     }
                     widgets::DirectClickOutcome::Failed => {

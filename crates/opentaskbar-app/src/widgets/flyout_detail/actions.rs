@@ -3819,6 +3819,7 @@ impl WidgetRuntime {
                             });
                         }
                     }
+                    blocks.extend(Self::app_mixer_blocks());
                     blocks.push(FlyoutBlock::Spacer(10.0));
                     blocks.push(FlyoutBlock::ButtonBar(vec![
                         FlyoutButton::new(5, loc::t("QuickSoundSettings"), false)
@@ -3832,7 +3833,7 @@ impl WidgetRuntime {
                         blocks,
                     }
                 };
-                options = options.with_wheel_slider(2, 0.01);
+                options = options.with_wheel_any_slider(0.01);
                 show_live!(id, build(), |ev| match ev {
                     LiveEvent::Click(1) => {
                         toggle_audio_mute();
@@ -3859,6 +3860,30 @@ impl WidgetRuntime {
                         let devices = audio_output_devices();
                         if let Some((device_id, _)) = devices.get((id - 200) as usize) {
                             crate::platform::core_audio::set_default_device(device_id);
+                        }
+                        LiveOutcome::Update(build())
+                    }
+                    // Per-app mixer: mute 100 + 2i, slider 101 + 2i.
+                    LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
+                        toggle_app_mute(((id - 100) / 2) as usize);
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Slider { id, ratio } if (101..200).contains(&id) && id % 2 == 1 => {
+                        set_app_vol(((id - 101) / 2) as usize, ratio);
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Wheel { id, step, delta }
+                        if (101..200).contains(&id) && id % 2 == 1 =>
+                    {
+                        let index = ((id - 101) / 2) as usize;
+                        if let Some(session) = media_ext::list_app_sessions().get(index)
+                            && let Some(next) = crate::ui::flyout::wheel_next_ratio(
+                                session.volume as f32 / 100.0,
+                                step,
+                                delta,
+                            )
+                        {
+                            set_app_vol(index, next);
                         }
                         LiveOutcome::Update(build())
                     }

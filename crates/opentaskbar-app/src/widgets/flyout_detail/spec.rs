@@ -1415,6 +1415,46 @@ impl WidgetRuntime {
             "UTC".to_owned()
         }
     }
+    /// Per-app volume rows (mute ids `100 + 2i`, slider ids `101 + 2i`), shared by the
+    /// Sound widget flyout and the Quick Settings volume picker.
+    pub(crate) fn app_mixer_blocks() -> Vec<FlyoutBlock> {
+        // Per-app rows are deduplicated in `diagnostics` and rendered as compact cards with real
+        // process icons under a single section header.
+        let mut blocks = Vec::new();
+        let sessions = media_ext::list_app_sessions();
+        if !sessions.is_empty() {
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t("AudioApps"),
+                value: String::new(),
+            });
+            for (index, session) in sessions.iter().take(6).enumerate() {
+                let icon = session
+                    .exe_path
+                    .as_deref()
+                    .and_then(crate::platform::icon_cache::process_flyout_icon);
+                blocks.push(FlyoutBlock::AudioSliderSection {
+                    label: String::new(),
+                    device_name: Self::friendly_app_session_name(&session.app_name),
+                    value_text: if session.muted {
+                        loc::t("AudioMuted")
+                    } else {
+                        format_percent(session.volume)
+                    },
+                    ratio: session.volume as f32 / 100.0,
+                    muted: session.muted,
+                    mute_id: 100 + index as u32 * 2,
+                    slider_id: 101 + index as u32 * 2,
+                    icon,
+                    compact: true,
+                });
+            }
+            if sessions.len() > 6 {
+                blocks.push(FlyoutBlock::Note(format!("+{}", sessions.len() - 6)));
+            }
+        }
+        blocks
+    }
 
     pub(crate) fn friendly_app_session_name(app_name: &str) -> String {
         let trimmed = app_name.trim();
@@ -1637,40 +1677,7 @@ impl WidgetRuntime {
                 }
             }));
         }
-        // Per-app rows are deduplicated in `diagnostics` and rendered as compact cards with real
-        // process icons under a single section header.
-        let sessions = media_ext::list_app_sessions();
-        if !sessions.is_empty() {
-            blocks.push(FlyoutBlock::Separator);
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("AudioApps"),
-                value: String::new(),
-            });
-            for (index, session) in sessions.iter().take(6).enumerate() {
-                let icon = session
-                    .exe_path
-                    .as_deref()
-                    .and_then(crate::platform::icon_cache::process_flyout_icon);
-                blocks.push(FlyoutBlock::AudioSliderSection {
-                    label: String::new(),
-                    device_name: Self::friendly_app_session_name(&session.app_name),
-                    value_text: if session.muted {
-                        loc::t("AudioMuted")
-                    } else {
-                        format_percent(session.volume)
-                    },
-                    ratio: session.volume as f32 / 100.0,
-                    muted: session.muted,
-                    mute_id: 100 + index as u32 * 2,
-                    slider_id: 101 + index as u32 * 2,
-                    icon,
-                    compact: true,
-                });
-            }
-            if sessions.len() > 6 {
-                blocks.push(FlyoutBlock::Note(format!("+{}", sessions.len() - 6)));
-            }
-        }
+        blocks.extend(Self::app_mixer_blocks());
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::from_output(
                 out_vol, out_muted,
