@@ -192,6 +192,8 @@ fn remap_entries_inner(
                 label,
                 shortcut,
                 destructive,
+                checked,
+                flush,
             } => {
                 commands.push((remapped, id));
                 items.push(MenuEntry::Item {
@@ -201,6 +203,8 @@ fn remap_entries_inner(
                     label,
                     shortcut,
                     destructive,
+                    checked,
+                    flush,
                 });
             }
             MenuEntry::Submenu {

@@ -2238,6 +2238,8 @@ pub fn remap_native_app_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)
                 label,
                 shortcut,
                 destructive,
+                checked,
+                flush,
             } => {
                 commands.push((remapped, id));
                 items.push(MenuEntry::Item {
@@ -2247,6 +2249,8 @@ pub fn remap_native_app_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)
                     label,
                     shortcut,
                     destructive,
+                    checked,
+                    flush,
                 });
             }
             other => items.push(other),

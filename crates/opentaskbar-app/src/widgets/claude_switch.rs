@@ -913,10 +913,6 @@ pub struct AccountMenu {
     accounts: Vec<telemetry::ClaudeAccount>,
 }
 
-fn checked(label: String, on: bool) -> String {
-    if on { format!("✓ {label}") } else { label }
-}
-
 /// Builds the Claude entries: one row per signed-in account (the active one checked, its
 /// quota on the right), the quota details, "Refresh now" and the two options.
 #[must_use]
@@ -938,18 +934,28 @@ pub fn account_menu(settings: &DockSettings) -> AccountMenu {
         let is_active = active
             .as_deref()
             .is_some_and(|dir| same_dir(dir, &account.dir));
-        entries.push(MenuEntry::with_shortcut(
-            MENU_ACCOUNT_BASE + index as u32,
-            MenuIcon::None,
-            checked(account.label.clone(), is_active),
-            quota_summary(quota.as_ref(), now),
-        ));
-        for line in quota_details(quota.as_ref(), now) {
-            details.push(MenuEntry::item(
-                MENU_INFO,
+        entries.push(
+            MenuEntry::with_shortcut(
+                MENU_ACCOUNT_BASE + index as u32,
                 MenuIcon::None,
-                format!("{} · {line}", account.label),
-            ));
+                account.label.clone(),
+                quota_summary(quota.as_ref(), now),
+            )
+            .flush()
+            .checked(is_active),
+        );
+        if index > 0 {
+            details.push(MenuEntry::Separator);
+        }
+        for line in quota_details(quota.as_ref(), now) {
+            details.push(
+                MenuEntry::item(
+                    MENU_INFO,
+                    MenuIcon::None,
+                    format!("{} · {line}", account.label),
+                )
+                .flush(),
+            );
         }
     }
     entries.push(MenuEntry::submenu(
@@ -962,19 +968,18 @@ pub fn account_menu(settings: &DockSettings) -> AccountMenu {
         MenuIcon::Refresh,
         loc::t("ClaudeRefreshNow"),
     ));
-    entries.push(MenuEntry::item(
-        MENU_AUTO_START,
-        MenuIcon::Play,
-        checked(
+    entries.push(
+        MenuEntry::item(
+            MENU_AUTO_START,
+            MenuIcon::Play,
             loc::t("ClaudeAutoStartWindow"),
-            auto_start_enabled(settings),
-        ),
-    ));
-    entries.push(MenuEntry::item(
-        MENU_QUOTA_ALERT,
-        MenuIcon::Bell,
-        checked(loc::t("ClaudeQuotaAlert"), quota_alert_enabled(settings)),
-    ));
+        )
+        .checked(auto_start_enabled(settings)),
+    );
+    entries.push(
+        MenuEntry::item(MENU_QUOTA_ALERT, MenuIcon::Bell, loc::t("ClaudeQuotaAlert"))
+            .checked(quota_alert_enabled(settings)),
+    );
     AccountMenu { entries, accounts }
 }
 

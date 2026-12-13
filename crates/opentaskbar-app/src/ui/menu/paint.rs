@@ -197,14 +197,29 @@ pub fn compute_menu_width_dips_with(
     for entry in entries {
         let row_w = match entry {
             MenuEntry::Item {
-                label, shortcut, ..
+                label,
+                shortcut,
+                checked,
+                flush,
+                ..
             } => {
                 let label_w = measure_label(label);
+                let chrome = item_chrome
+                    + if *flush {
+                        MENU_FLUSH_LEFT_DIPS - 36.0
+                    } else {
+                        0.0
+                    }
+                    + if *checked {
+                        MENU_CHECK_COLUMN_DIPS
+                    } else {
+                        0.0
+                    };
                 match shortcut.as_deref() {
                     Some(sc) if !sc.is_empty() => {
-                        item_chrome + label_w + MENU_LABEL_SHORTCUT_GAP_DIPS + measure_hint(sc)
+                        chrome + label_w + MENU_LABEL_SHORTCUT_GAP_DIPS + measure_hint(sc)
                     }
-                    _ => item_chrome + label_w,
+                    _ => chrome + label_w,
                 }
             }
             MenuEntry::Submenu { label, .. } => submenu_chrome + measure_label(label),
@@ -339,6 +354,40 @@ fn draw_menu_item_image(
 }
 
 /// Draws the Fluent glyph for a row, unless the row intentionally has no icon.
+/// Fork: left inset of a flush item's label (no icon column).
+const MENU_FLUSH_LEFT_DIPS: f32 = 12.0;
+/// Fork: width reserved at the right end of a checked item for its check mark.
+const MENU_CHECK_COLUMN_DIPS: f32 = 24.0;
+
+/// Fork: the green check mark at the right end of a checked item.
+fn draw_menu_check(
+    rt: &ID2D1RenderTarget,
+    fmts: &MenuTextFormats,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    brush: &ID2D1SolidColorBrush,
+) {
+    let glyph: Vec<u16> = "\u{E73E}".encode_utf16().collect();
+    // SAFETY: `rt`, `fmts.icon_fmt` and `brush` are live D2D objects borrowed
+    // from the active render pass; the rect is in finite DIP coordinates.
+    unsafe {
+        rt.DrawText(
+            &glyph,
+            &fmts.icon_fmt,
+            &D2D_RECT_F {
+                left: right - 6.0 - MENU_CHECK_COLUMN_DIPS,
+                top,
+                right: right - 6.0,
+                bottom,
+            },
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
+
 fn draw_menu_icon_glyph(
     rt: &ID2D1RenderTarget,
     fmts: &MenuTextFormats,
@@ -437,6 +486,11 @@ pub fn draw_menu_entries_rt(
     let danger_idle_col = col(pal.danger_fg, 0.86);
     let sep_col = col(pal.sep_rgb, if transparent_glass_bg { 0.85 } else { 1.0 });
     let accent_col = col(pal.accent, 1.0);
+    let check_col = if is_dark {
+        rgba_f(0x4a, 0xde, 0x80, 1.0)
+    } else {
+        rgba_f(0x16, 0xa3, 0x4a, 1.0)
+    };
 
     let dpi = dpi.max(0.5);
     let inv_dpi = 1.0 / dpi;
@@ -463,6 +517,7 @@ pub fn draw_menu_entries_rt(
         let danger_idle_br = rt.CreateSolidColorBrush(&danger_idle_col, None)?;
         let sep_br = rt.CreateSolidColorBrush(&sep_col, None)?;
         let accent_br = rt.CreateSolidColorBrush(&accent_col, None)?;
+        let check_br = rt.CreateSolidColorBrush(&check_col, None)?;
 
         let draw_section = |range: std::ops::Range<usize>,
                             section_scroll_dips: f32,
@@ -487,6 +542,8 @@ pub fn draw_menu_entries_rt(
                         label,
                         shortcut,
                         destructive,
+                        checked,
+                        flush,
                         ..
                     } => {
                         let (left, top_content, right, bottom_content) =
@@ -556,19 +613,30 @@ pub fn draw_menu_entries_rt(
                         } else {
                             &icon_br
                         };
-                        if let Some(image) = image.as_ref().filter(|img| img.is_usable()) {
+                        if *flush {
+                            // Fork: no icon column.
+                        } else if let Some(image) = image.as_ref().filter(|img| img.is_usable()) {
                             draw_menu_item_image(rt, image, left, top, bottom, dpi);
                         } else {
                             draw_menu_icon_glyph(rt, fmts, *icon, left, top, bottom, glyph_brush);
                         }
 
                         let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let text_left = left + if *flush { MENU_FLUSH_LEFT_DIPS } else { 36.0 };
+                        let check_w = if *checked {
+                            MENU_CHECK_COLUMN_DIPS
+                        } else {
+                            0.0
+                        };
                         let text_rect = D2D_RECT_F {
-                            left: left + 36.0,
+                            left: text_left,
                             top,
-                            right: (right - 10.0).max(left + 36.0),
+                            right: (right - 10.0 - check_w).max(text_left),
                             bottom,
                         };
+                        if *checked {
+                            draw_menu_check(rt, fmts, right, top, bottom, &check_br);
+                        }
                         let label_right = match shortcut.as_deref() {
                             Some(sc) if !sc.is_empty() => {
                                 let sc_w =
