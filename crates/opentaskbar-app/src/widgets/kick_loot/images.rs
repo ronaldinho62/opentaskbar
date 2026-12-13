@@ -23,8 +23,9 @@ fn cache_dir() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("OpenTaskbar").join("kick_rewards"))
 }
 
-/// Picture types the flyout can draw, as saved file extensions.
-const EXTENSIONS: [&str; 4] = ["png", "gif", "webp", "jpg"];
+/// Picture types kept in the cache, as file extensions. A GIF is saved as the
+/// PNG of its fullest frame.
+const EXTENSIONS: [&str; 3] = ["png", "webp", "jpg"];
 
 /// File name stem of a picture: a hash of its URL.
 fn stem(url: &str) -> String {
@@ -114,10 +115,11 @@ fn prune(dir: &Path, urls: &[String]) {
     let keep: HashSet<String> = urls.iter().map(|url| stem(url)).collect();
     for entry in entries.flatten() {
         let path = entry.path();
-        let valid = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| keep.contains(s))
+        let valid = path.extension().and_then(|e| e.to_str()) != Some("gif")
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| keep.contains(s))
             && std::fs::read(&path).ok().as_deref().and_then(sniff)
                 == path.extension().and_then(|e| e.to_str());
         if !valid {
@@ -148,7 +150,11 @@ fn download(url: &str, dir: &Path) -> Option<PathBuf> {
     if status != Some(200) || body.len() >= MAX_BYTES {
         return None;
     }
-    let ext = sniff(&body)?;
+    let mut ext = sniff(&body)?;
+    if ext == "gif" {
+        body = fullest_gif_frame(&body)?;
+        ext = "png";
+    }
     let file = dir.join(format!("{}.{ext}", stem(url)));
     // Written under a temporary name first, so a half-written file is never drawn.
     let partial = file.with_extension("part");
@@ -158,9 +164,28 @@ fn download(url: &str, dir: &Path) -> Option<PathBuf> {
     .then_some(file)
 }
 
+/// The PNG of the GIF frame with the most visible pixels: an animated emote may
+/// start empty (it walks in), and only the first frame would be drawn.
+fn fullest_gif_frame(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::AnimationDecoder as _;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut best: Option<(usize, image::RgbaImage)> = None;
+    for frame in decoder.into_frames().take(300) {
+        let buffer = frame.ok()?.into_buffer();
+        let visible = buffer.pixels().filter(|p| p.0[3] > 128).count();
+        if best.as_ref().is_none_or(|(most, _)| visible > *most) {
+            best = Some((visible, buffer));
+        }
+    }
+    let (_, image) = best?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{sniff, stem};
+    use super::{fullest_gif_frame, sniff, stem};
 
     #[test]
     fn picture_type_comes_from_the_bytes() {
@@ -169,6 +194,35 @@ mod tests {
         assert_eq!(sniff(b"RIFF\x18\xeb\x00\x00WEBPVP8 "), Some("webp"));
         assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
         assert_eq!(sniff(b"<html>"), None);
+    }
+
+    #[test]
+    fn gif_keeps_its_fullest_frame() {
+        use image::codecs::gif::GifEncoder;
+        use image::{Delay, Frame, Rgba, RgbaImage};
+        let empty = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 0]));
+        let mut full = empty.clone();
+        for x in 0..4 {
+            full.put_pixel(x, 1, Rgba([255, 0, 0, 255]));
+        }
+        let mut gif = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut gif);
+            for image in [empty.clone(), full, empty] {
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        image,
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(100, 1),
+                    ))
+                    .expect("frame");
+            }
+        }
+        let png = fullest_gif_frame(&gif).expect("png");
+        assert_eq!(sniff(&png), Some("png"));
+        let decoded = image::load_from_memory(&png).expect("decode").to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 1).0[3], 255);
     }
 
     #[test]
