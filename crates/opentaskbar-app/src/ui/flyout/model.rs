@@ -1068,12 +1068,15 @@ pub struct FlyoutSpec {
 
 /// Brand mark for a `HeroHeader` well: the Kick logo instead of a Fluent glyph.
 pub const HERO_BRAND_KICK: u16 = 0x0001;
+/// Brand mark for a `HeroHeader` well: the Twitch logo.
+pub const HERO_BRAND_TWITCH: u16 = 0x0002;
 
 /// The brand path behind a `HeroHeader` brand mark, `None` for a Fluent glyph.
 #[must_use]
 pub fn hero_brand_path(glyph: u16) -> Option<&'static str> {
     match glyph {
         HERO_BRAND_KICK => Some(crate::design::brand_paths::KICK_PATH),
+        HERO_BRAND_TWITCH => Some(crate::design::brand_paths::TWITCH_PATH),
         _ => None,
     }
 }

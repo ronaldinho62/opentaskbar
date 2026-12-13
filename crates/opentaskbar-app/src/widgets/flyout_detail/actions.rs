@@ -1902,16 +1902,19 @@ impl WidgetRuntime {
                 });
             }
             "kick_loot" => {
-                use crate::widgets::kick_loot;
+                use crate::widgets::{kick_loot, twitch_drops};
                 let handle = flyout::LiveUpdateHandle::new();
                 let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
                     let handle = handle.clone();
                     std::sync::Arc::new(move || handle.notify())
                 };
                 kick_loot::subscribe(&listener);
+                twitch_drops::subscribe(&listener);
                 flyout::set_next_live_update_handle(Some(handle));
-                // Opening the flyout reads the cases when the last read is a while ago.
+                // Opening the flyout reads the cases and campaigns when the last
+                // read is a while ago.
                 kick_loot::refresh(std::time::Duration::from_mins(5));
+                twitch_drops::refresh(std::time::Duration::from_mins(10));
                 show_live!(
                     "kick_loot",
                     kick_loot::kick_loot_flyout(settings),
@@ -1928,6 +1931,12 @@ impl WidgetRuntime {
                             crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
                             LiveOutcome::Close
                         }
+                        LiveEvent::Click(id) => match twitch_drops::twitch_drops_click(id) {
+                            Some(true) => LiveOutcome::Close,
+                            Some(false) =>
+                                LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                            None => LiveOutcome::Unchanged,
+                        },
                         LiveEvent::Update =>
                             LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
                         _ => LiveOutcome::Unchanged,

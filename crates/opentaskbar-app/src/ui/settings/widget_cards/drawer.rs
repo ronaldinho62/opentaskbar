@@ -2217,6 +2217,19 @@ impl SettingsView {
                         true,
                         cx.listener(|_, _, _, _| crate::widgets::kick_loot::open_login()),
                     ));
+                let twitch_account =
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(button_with_state(
+                            SharedString::from("twitch-drops-login"),
+                            t,
+                            loc::t("TwitchDropsLogin"),
+                            ButtonVariant::Secondary,
+                            true,
+                            cx.listener(|_, _, _, _| crate::widgets::twitch_drops::open_login()),
+                        ));
                 vec![
                     self.setting_row(
                         Some("KickLootChannels"),
@@ -2234,6 +2247,15 @@ impl SettingsView {
                         loc::t("KickLootAccountLabel"),
                         Some(loc::t("SettingDescKickLootAccount").into()),
                         account,
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("TwitchDropsAccount"),
+                        t,
+                        Some("\u{E77B}"),
+                        loc::t("TwitchDropsAccountLabel"),
+                        Some(loc::t("SettingDescTwitchDropsAccount").into()),
+                        twitch_account,
                         SettingRowLayout::Inline,
                     ),
                 ]

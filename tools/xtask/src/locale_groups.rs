@@ -82,6 +82,7 @@ const RULES: &[(&str, &[&str])] = &[
             "YtStudio",
             "Obs",
             "KickLoot",
+            "TwitchDrops",
             "Releases",
             "QuickNotes",
             "Currency",

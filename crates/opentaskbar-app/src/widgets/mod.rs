@@ -46,6 +46,7 @@ pub mod speedtest;
 mod stats_meters;
 pub mod sticky_notes;
 mod system_info;
+pub mod twitch_drops;
 pub mod uptime;
 pub mod widget_icons;
 pub mod widget_screenshot;

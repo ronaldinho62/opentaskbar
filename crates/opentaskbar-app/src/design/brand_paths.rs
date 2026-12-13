@@ -82,7 +82,7 @@ pub const OBS_STUDIO_PATH: &str = "F1 M12,24C5.383,24,0,18.617,0,12S5.383,0,12,0
 pub fn brand_path_data(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "twitch" | "social_twitch" => Some(TWITCH_PATH),
-        "kick" | "social_kick" | "kick_loot" => Some(KICK_PATH),
+        "kick" | "social_kick" => Some(KICK_PATH),
         "social_instagram" => Some(SOCIAL_INSTAGRAM_PATH),
         "social_x" => Some(SOCIAL_X_PATH),
         "aiusage_claude" => Some(

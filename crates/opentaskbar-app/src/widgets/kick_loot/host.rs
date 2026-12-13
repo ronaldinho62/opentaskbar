@@ -429,7 +429,7 @@ unsafe fn create_window() -> windows::core::Result<HWND> {
     }
 }
 
-unsafe fn set_cloaked(hwnd: HWND, cloaked: bool) {
+pub(crate) unsafe fn set_cloaked(hwnd: HWND, cloaked: bool) {
     let value: BOOL = cloaked.into();
     // SAFETY: `value` outlives the call and has the size passed.
     unsafe {
@@ -443,18 +443,28 @@ unsafe fn set_cloaked(hwnd: HWND, cloaked: bool) {
 }
 
 unsafe fn create_environment(dir: &std::path::Path) -> Result<ICoreWebView2Environment, String> {
+    // SAFETY: same contract as the shared helper.
+    unsafe { create_environment_with(dir, BROWSER_ARGS) }
+}
+
+/// Opens the WebView2 environment of the profile in `dir` with `args`, retrying
+/// while a browser process of an earlier run still holds the profile.
+pub(crate) unsafe fn create_environment_with(
+    dir: &std::path::Path,
+    args: &str,
+) -> Result<ICoreWebView2Environment, String> {
     let mut last_error = String::new();
     for attempt in 0..4 {
         if attempt > 0 {
             // A browser process of an earlier run may still hold the profile.
             if attempt == 2 {
-                stop_stale_browsers();
+                stop_stale_browsers(dir);
             }
             std::thread::sleep(Duration::from_secs(2));
         }
         let options = CoreWebView2EnvironmentOptions::default();
         // SAFETY: the options object is not shared yet.
-        unsafe { options.set_additional_browser_arguments(BROWSER_ARGS.to_owned()) };
+        unsafe { options.set_additional_browser_arguments(args.to_owned()) };
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let dir = HSTRING::from(dir.as_os_str());
         let (tx, rx) = mpsc::channel();
@@ -488,12 +498,9 @@ unsafe fn create_environment(dir: &std::path::Path) -> Result<ICoreWebView2Envir
     Err(last_error)
 }
 
-/// Ends WebView2 processes still running on this widget's profile (left over
+/// Ends WebView2 processes still running on the profile in `dir` (left over
 /// when OpenTaskbar was killed), so a new player can open it.
-fn stop_stale_browsers() {
-    let Some(dir) = profile_dir() else {
-        return;
-    };
+fn stop_stale_browsers(dir: &std::path::Path) {
     let pattern = dir.to_string_lossy().replace('\'', "''");
     let script = format!(
         "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | \
@@ -510,7 +517,7 @@ fn stop_stale_browsers() {
     let _ = command.output();
 }
 
-unsafe fn create_controller(
+pub(crate) unsafe fn create_controller(
     env: &ICoreWebView2Environment,
     hwnd: HWND,
 ) -> Result<ICoreWebView2Controller, String> {

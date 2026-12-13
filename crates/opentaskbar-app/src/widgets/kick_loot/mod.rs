@@ -8,7 +8,7 @@
 //! Sign-in happens once, in a window of the same WebView2 profile
 //! (`%LOCALAPPDATA%\OpenTaskbar\kick_webview`).
 
-mod host;
+pub(crate) mod host;
 mod images;
 pub mod parse;
 mod view;

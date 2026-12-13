@@ -1762,6 +1762,8 @@ impl WidgetRuntime {
         }
         // Starts or stops the hidden Kick player with the widget and its channels.
         super::kick_loot::sync(settings);
+        // The same widget also opens or closes the hidden Twitch pages.
+        super::twitch_drops::sync(settings);
         if settings.is_widget_enabled(telemetry::RELEASES_ID) {
             telemetry::refresh_releases(
                 &super::releases_widget::release_repos(settings),

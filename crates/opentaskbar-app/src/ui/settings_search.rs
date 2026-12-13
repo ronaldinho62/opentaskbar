@@ -1144,7 +1144,7 @@ pub(crate) fn catalog(
             "KickLootChannelsLabel",
             "WidgetKickLoot",
             "KickLootChannels",
-            "kick loot case reward drop watch stream channel kasa izle",
+            "kick twitch loot drops case reward drop watch stream channel kasa izle",
         ),
         (
             "kick_loot",
@@ -1152,6 +1152,13 @@ pub(crate) fn catalog(
             "WidgetKickLoot",
             "KickLootAccount",
             "kick loot account sign in login hesap giris",
+        ),
+        (
+            "kick_loot",
+            "TwitchDropsAccountLabel",
+            "WidgetKickLoot",
+            "TwitchDropsAccount",
+            "twitch drops campaign reward watch stream account sign in login kampanya odul hesap giris",
         ),
         (
             "releases",

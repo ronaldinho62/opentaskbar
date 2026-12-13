@@ -34,7 +34,7 @@ store = [
 [dependencies]
 base64.workspace = true
 gpui.workspace = true
-image = { workspace = true, features = ["gif"] }
+image = { workspace = true, features = ["gif", "jpeg"] }
 opentaskbar-core = { path = "../opentaskbar-core" }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
 raw-window-handle.workspace = true

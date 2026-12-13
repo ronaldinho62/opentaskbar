@@ -955,7 +955,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
     ),
     catalog_wd(
         "kick_loot",
-        "Kick Loot",
+        "Kick & Twitch Drops",
         "WidgetKickLoot",
         "Productivity",
         130.0,

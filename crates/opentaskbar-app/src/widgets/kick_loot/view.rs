@@ -1,4 +1,5 @@
-//! Dock chip, tooltip and flyout of the Kick Loot widget.
+//! Dock chip, tooltip and flyout of the Kick & Twitch Drops widget (the
+//! Twitch section comes from `twitch_drops`).
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -8,7 +9,7 @@ use crate::design::Rgb;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutButton, FlyoutSpec};
 use crate::widgets::WidgetIcon;
 
-/// Glyph of the flyout header (game controller).
+/// Icon of the widget (game controller); the flyout sections show the brand marks.
 pub const KICK_LOOT_GLYPH: u16 = 0xE7FC;
 const KICK_GREEN: Rgb = (0x53, 0xfc, 0x18);
 const READY_AMBER: Rgb = (0xf5, 0x9e, 0x0b);
@@ -86,44 +87,54 @@ fn phase_color(state: &LootState) -> Rgb {
     }
 }
 
-/// Dock chip: the channel playing (or why none) over the case summary.
+/// Dock chip: what plays (or why nothing does) over its progress. A Kick
+/// stream that plays wins over Twitch, a Twitch stream that plays over an idle
+/// Kick player; with neither, Kick's state when it has channels, else Twitch's.
 pub fn kick_loot_chip_spec(settings: &DockSettings) -> crate::widgets::WidgetChipSpec {
     let state = state();
-    let (top, bottom) = if channels(settings).is_empty() {
-        (loc::t("WidgetKickLoot"), loc::t("KickLootAddChannels"))
-    } else {
-        (phase_text(&state), cases_text(&state))
+    let configured = !channels(settings).is_empty();
+    let kick = || (phase_text(&state), cases_text(&state), phase_color(&state));
+    let twitch = crate::widgets::twitch_drops::chip_lines();
+    let (top, bottom, icon_color) = match twitch {
+        _ if configured && state.phase == Phase::Watching => kick(),
+        Some(lines) if crate::widgets::twitch_drops::watching() || !configured => lines,
+        _ if configured => kick(),
+        _ => (
+            loc::t("WidgetKickLoot"),
+            loc::t("KickLootPickSomething"),
+            IDLE_GREY,
+        ),
     };
     crate::widgets::WidgetChipSpec::Simple {
-        icon: crate::design::brand_paths::brand_path_data("kick")
-            .map_or(WidgetIcon::Glyph(KICK_LOOT_GLYPH), |path| {
-                WidgetIcon::PathData(path.to_owned())
-            }),
-        icon_color: phase_color(&state),
+        icon: WidgetIcon::Glyph(KICK_LOOT_GLYPH),
+        icon_color,
         top,
         bottom,
     }
 }
 
-/// Tooltip of the chip.
+/// Tooltip of the chip: one line for Kick, one for Twitch.
 pub fn kick_loot_tooltip(settings: &DockSettings) -> String {
     let state = state();
-    if channels(settings).is_empty() {
-        return format!(
+    let kick = if channels(settings).is_empty() {
+        format!(
             "{} · {}",
-            loc::t("WidgetKickLoot"),
+            loc::t("KickLootTitle"),
             loc::t("KickLootAddChannels")
-        );
-    }
-    format!(
-        "{} · {} · {}",
-        loc::t("WidgetKickLoot"),
-        phase_text(&state),
-        cases_text(&state)
-    )
+        )
+    } else {
+        format!(
+            "{} · {} · {}",
+            loc::t("KickLootTitle"),
+            phase_text(&state),
+            cases_text(&state)
+        )
+    };
+    format!("{kick}\n{}", crate::widgets::twitch_drops::tooltip_line())
 }
 
-/// The flyout: player status, then one card per case.
+/// The flyout: the Kick section (player status, then one card per case),
+/// then the Twitch section.
 pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     let state = state();
     let configured = !channels(settings).is_empty();
@@ -142,7 +153,7 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     let mut blocks = vec![FlyoutBlock::HeroHeader {
         glyph: crate::ui::flyout::HERO_BRAND_KICK,
         glyph_color: phase_color(&state),
-        title: loc::t("WidgetKickLoot"),
+        title: loc::t("KickLootTitle"),
         subtitle: Some(subtitle),
         right_value: if ready > 0 {
             Some(loc::t("KickLootCaseReady"))
@@ -277,11 +288,13 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         .with_glyph(0xE713),
     );
     blocks.push(FlyoutBlock::ButtonBar(buttons));
+    blocks.push(FlyoutBlock::Separator);
+    blocks.extend(crate::widgets::twitch_drops::twitch_drops_blocks());
     FlyoutSpec {
         atmosphere: None,
         title: loc::t("WidgetKickLoot"),
         subtitle: None,
-        width_dips: 380.0,
+        width_dips: 400.0,
         blocks,
     }
 }
