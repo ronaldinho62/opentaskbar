@@ -1182,6 +1182,7 @@ impl WidgetRuntime {
                                 QuickChipItem::Microphone => {
                                     telemetry::get_mic_state().is_some_and(|(_, muted)| muted)
                                 }
+                                QuickChipItem::Ethernet => self.ethernet_on,
                                 _ => false,
                             };
                             (item, on)
@@ -1661,6 +1662,15 @@ impl WidgetRuntime {
                             } else {
                                 loc::t("QuickOff")
                             }],
+                        ),
+                        (Some(QuickChipItem::Ethernet), _) => format!(
+                            "{}: {}",
+                            loc::t("QuickEthernet"),
+                            if self.ethernet_on {
+                                loc::t("QuickEthernetConnected")
+                            } else {
+                                loc::t("QuickEthernetDisconnected")
+                            }
                         ),
                         (Some(item), _) => loc::t(item.label_key()),
                         (None, _) => loc::t("WidgetQuickSettings"),

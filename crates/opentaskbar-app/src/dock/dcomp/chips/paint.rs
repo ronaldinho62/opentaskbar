@@ -3747,10 +3747,12 @@ impl DcompEngine {
                         color_rgba(0x00, 0x00, 0x00, 0.04)
                     };
                     dc.FillEllipse(&ell, &dc.CreateSolidColorBrush(&circle_base, None)?);
-                    if active {
+                    // A dropped Ethernet link lights up red although its state is "off".
+                    let warn = item.warns(active);
+                    if active || warn {
                         let tint = if is_night {
                             pal.warning
-                        } else if item.warns_when_on() {
+                        } else if warn {
                             pal.danger
                         } else {
                             pal.accent
@@ -3777,14 +3779,14 @@ impl DcompEngine {
                             item.state_glyph_str(active),
                             rect(night_center - r, cy - side, night_center + r, cy + side),
                             13.0,
-                            if active && item.warns_when_on() {
+                            if warn {
                                 pal.danger
                             } else if active {
                                 active_ink
                             } else {
                                 pal.text_primary
                             },
-                            if active {
+                            if active || warn {
                                 1.0
                             } else if hov {
                                 0.78

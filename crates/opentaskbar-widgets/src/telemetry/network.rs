@@ -154,6 +154,34 @@ pub fn read_total_net_bytes() -> Option<(u64, u64, String)> {
     }
 }
 
+/// Whether a physical wired (Ethernet) adapter has a live link. Virtual, filter and
+/// Wi-Fi interfaces are ignored, so a Hyper-V switch or a VPN never reads as a cable.
+#[must_use]
+pub fn ethernet_connected() -> bool {
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    unsafe {
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return false;
+        }
+        type Row = windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2;
+        let count = std::ptr::addr_of!((*table).NumEntries).read() as usize;
+        let offset = std::mem::offset_of!(MIB_IF_TABLE2, Table);
+        if count > (isize::MAX as usize - offset) / std::mem::size_of::<Row>() {
+            FreeMibTable(table.cast());
+            return false;
+        }
+        let row_ptr = table.cast::<u8>().add(offset).cast::<Row>();
+        let rows = std::slice::from_raw_parts(row_ptr, count);
+        // IF_TYPE_ETHERNET_CSMACD; flag bit 0 = HardwareInterface, bit 1 = FilterInterface.
+        let connected = rows.iter().any(|r| {
+            let flags = r.InterfaceAndOperStatusFlags._bitfield;
+            r.Type == 6 && flags & 0x01 != 0 && flags & 0x02 == 0 && r.OperStatus == IfOperStatusUp
+        });
+        FreeMibTable(table.cast());
+        connected
+    }
+}
+
 pub fn format_speed(bps: u64) -> String {
     if bps >= 1_048_576 {
         format!("{:.1} MB/s", bps as f64 / 1_048_576.0)

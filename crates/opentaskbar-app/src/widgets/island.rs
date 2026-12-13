@@ -449,6 +449,7 @@ pub fn shortcut_uri(id: u32) -> &'static str {
         114 => "ms-settings:network-mobilehotspot",
         115 => "ms-settings:easeofaccess",
         116 => "ms-settings:taskbar",
+        117 => "ms-settings:network-ethernet",
         _ => "ms-settings:",
     }
 }

@@ -3939,6 +3939,7 @@ impl WidgetRuntime {
                                             QuickChipItem::Bluetooth => runtime.bluetooth_on,
                                             QuickChipItem::NightLight => runtime.night_light_on,
                                             QuickChipItem::Microphone => mic_muted,
+                                            QuickChipItem::Ethernet => runtime.ethernet_on,
                                             _ => false,
                                         };
                                         (
@@ -4095,7 +4096,7 @@ impl WidgetRuntime {
                             telemetry::toggle_mic_mute();
                             LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
                         }
-                        LiveEvent::Click(id @ 100..=116) => {
+                        LiveEvent::Click(id @ 100..=117) => {
                             pins::launch(shortcut_uri(id).to_owned());
                             LiveOutcome::Close
                         }

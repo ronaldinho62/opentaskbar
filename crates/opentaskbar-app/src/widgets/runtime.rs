@@ -1703,6 +1703,7 @@ impl WidgetRuntime {
             // C4: platform::radio::{state,set} — WinRT Radio control.
             self.wifi_on = crate::platform::radio::state("wifi");
             self.bluetooth_on = crate::platform::radio::state("bluetooth");
+            self.ethernet_on = telemetry::ethernet_connected();
             // Reconcile a previous toggle: access denied has no refresh at all, a failed write
             // leaves a refresh but the state does not match the requested target (reference ChangeResult).
             if let Some(target) = self.wifi_target.take()

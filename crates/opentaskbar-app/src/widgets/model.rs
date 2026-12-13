@@ -441,6 +441,8 @@ pub struct WidgetRuntime {
     /// Real Wi-Fi / Bluetooth radio states (C4 `platform::radio`).
     pub(crate) wifi_on: bool,
     pub(crate) bluetooth_on: bool,
+    /// Fork: a physical Ethernet adapter has a live link.
+    pub(crate) ethernet_on: bool,
     pub(crate) radio_loading: bool,
     pub(crate) radio_unavailable: bool,
     /// Pending target of a radio toggle, reconciled against the real state on the next poll.
@@ -673,6 +675,7 @@ impl WidgetRuntime {
             night_light_on: telemetry::read_night_light().unwrap_or(false),
             wifi_on: false,
             bluetooth_on: false,
+            ethernet_on: false,
             radio_loading: true,
             radio_unavailable: false,
             wifi_target: None,

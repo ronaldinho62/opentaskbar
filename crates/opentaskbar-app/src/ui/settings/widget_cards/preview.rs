@@ -2095,12 +2095,12 @@ impl SettingsView {
                                 let warn = if item == crate::dock::layout::QuickChipItem::NightLight
                                 {
                                     Some(pal.warning)
-                                } else if item.warns_when_on() {
+                                } else if item.warns(on) {
                                     Some(pal.danger)
                                 } else {
                                     None
                                 };
-                                circle(glyph, on, warn)
+                                circle(glyph, on || item.warns(on), warn)
                             }
                         }))
                         .child(circle("\u{E70E}".to_owned(), false, None)),

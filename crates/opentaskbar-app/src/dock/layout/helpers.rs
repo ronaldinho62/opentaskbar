@@ -614,10 +614,12 @@ pub enum QuickChipItem {
     Project,
     Accessibility,
     Microphone,
+    /// Fork: wired link state; "on" means a cable is connected.
+    Ethernet,
 }
 
 impl QuickChipItem {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::NightLight,
@@ -627,6 +629,7 @@ impl QuickChipItem {
         Self::Project,
         Self::Accessibility,
         Self::Microphone,
+        Self::Ethernet,
     ];
     /// The chip has room for three controls next to the flyout chevron.
     pub const MAX_ON_CHIP: usize = 3;
@@ -649,6 +652,7 @@ impl QuickChipItem {
             Self::Project => "project",
             Self::Accessibility => "accessibility",
             Self::Microphone => "microphone",
+            Self::Ethernet => "ethernet",
         }
     }
 
@@ -672,6 +676,7 @@ impl QuickChipItem {
             Self::Project => "QuickProject",
             Self::Accessibility => "QuickAccessibility",
             Self::Microphone => "Microphone",
+            Self::Ethernet => "QuickEthernet",
         }
     }
 
@@ -688,6 +693,7 @@ impl QuickChipItem {
             Self::Project => 0xEC15,
             Self::Accessibility => 0xE776,
             Self::Microphone => 0xE720,
+            Self::Ethernet => 0xE839,
         }
     }
 
@@ -704,6 +710,7 @@ impl QuickChipItem {
             Self::Project => "\u{EC15}",
             Self::Accessibility => "\u{E776}",
             Self::Microphone => "\u{E720}",
+            Self::Ethernet => "\u{E839}",
         }
     }
 
@@ -712,6 +719,8 @@ impl QuickChipItem {
     pub const fn state_glyph(self, on: bool) -> u16 {
         if on && matches!(self, Self::Microphone) {
             0xEC54
+        } else if !on && matches!(self, Self::Ethernet) {
+            0xEB55
         } else {
             self.glyph()
         }
@@ -722,6 +731,8 @@ impl QuickChipItem {
     pub const fn state_glyph_str(self, on: bool) -> &'static str {
         if on && matches!(self, Self::Microphone) {
             "\u{EC54}"
+        } else if !on && matches!(self, Self::Ethernet) {
+            "\u{EB55}"
         } else {
             self.glyph_str()
         }
@@ -731,6 +742,18 @@ impl QuickChipItem {
     #[must_use]
     pub const fn warns_when_on(self) -> bool {
         matches!(self, Self::Microphone)
+    }
+
+    /// A dropped Ethernet link warns (red) instead of reading as merely off.
+    #[must_use]
+    pub const fn warns_when_off(self) -> bool {
+        matches!(self, Self::Ethernet)
+    }
+
+    /// Whether the control shows its warning color in state `on`.
+    #[must_use]
+    pub const fn warns(self, on: bool) -> bool {
+        (on && self.warns_when_on()) || (!on && self.warns_when_off())
     }
 
     /// Button id of the control in the Quick Settings flyout grid.
@@ -746,6 +769,7 @@ impl QuickChipItem {
             Self::Project => 113,
             Self::Accessibility => 115,
             Self::Microphone => 120,
+            Self::Ethernet => 117,
         }
     }
 
