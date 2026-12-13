@@ -187,7 +187,7 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     } else if state.challenges.is_empty() {
         blocks.push(FlyoutBlock::Note(loc::t("KickLootNoCases")));
     }
-    for case in &state.challenges {
+    for case in ordered_cases(&state) {
         match case.status {
             ChallengeStatus::Claimed => blocks.push(FlyoutBlock::HighlightRow {
                 glyph: 0xE73E,
@@ -280,6 +280,28 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     }
 }
 
+/// The cases in flyout order: a case to open first, then the unfinished ones by
+/// minutes left (fewest first), then the opened ones, the latest opened above the
+/// earlier ones. Kick gives no opening time, so cases opened before this session
+/// keep Kick's order below those opened in it.
+fn ordered_cases(state: &LootState) -> Vec<&super::Challenge> {
+    let mut cases: Vec<&super::Challenge> = state.challenges.iter().collect();
+    cases.sort_by_key(|case| match case.status {
+        ChallengeStatus::Claimable => (0, 0),
+        ChallengeStatus::InProgress => (1, state.estimated_remaining(case)),
+        ChallengeStatus::Claimed => {
+            let opened = state.claimed.iter().rposition(|name| *name == case.name);
+            (
+                2,
+                opened.map_or(u32::MAX, |index| {
+                    u32::try_from(state.claimed.len() - index).unwrap_or(u32::MAX)
+                }),
+            )
+        }
+    });
+    cases
+}
+
 /// Kick answered for a signed-in account (level or cases read, or a stream playing).
 fn signed_in(state: &LootState) -> bool {
     state.phase != Phase::NeedLogin
@@ -321,5 +343,46 @@ fn reward_text(reward: &super::Reward) -> String {
         (Some(name), true) => name.clone(),
         (None, false) => format!("{} · {rarity}", loc::t("KickLootClaimed")),
         (None, true) => loc::t("KickLootClaimed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Challenge, ChallengeStatus, LootState};
+    use super::ordered_cases;
+
+    fn case(name: &str, status: ChallengeStatus, progress: u32, threshold: u32) -> Challenge {
+        Challenge {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            progress,
+            threshold,
+            status,
+            reward: None,
+        }
+    }
+
+    #[test]
+    fn cases_go_ready_then_fewest_minutes_left_then_latest_opened() {
+        let state = LootState {
+            challenges: vec![
+                case("Old", ChallengeStatus::Claimed, 60, 60),
+                case("Christmas", ChallengeStatus::InProgress, 8, 180),
+                case("Weekly", ChallengeStatus::Claimed, 180, 180),
+                case("Daily", ChallengeStatus::InProgress, 50, 60),
+                case("Event", ChallengeStatus::Claimable, 30, 30),
+                case("Monthly", ChallengeStatus::Claimed, 600, 600),
+            ],
+            claimed: vec!["Monthly".to_owned(), "Weekly".to_owned()],
+            ..LootState::default()
+        };
+        let names: Vec<&str> = ordered_cases(&state)
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["Event", "Daily", "Christmas", "Weekly", "Monthly", "Old"]
+        );
     }
 }
