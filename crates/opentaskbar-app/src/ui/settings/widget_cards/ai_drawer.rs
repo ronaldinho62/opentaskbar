@@ -838,6 +838,39 @@ impl SettingsView {
                     .into_any_element(),
                 );
             }
+            // Fork: options of the former Claude Hesap tray app.
+            rows.push(
+                setting_row_desc(
+                    t,
+                    Some("\u{E768}"),
+                    loc::t("ClaudeAutoStartWindow"),
+                    loc::t("SettingDescClaudeAutoStartWindow"),
+                    self.extra_bool_switch(
+                        "sw-ai-claude-auto-start",
+                        t,
+                        widgets::claude_switch::AUTO_START_SETTING,
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                setting_row_desc(
+                    t,
+                    Some("\u{EA8F}"),
+                    loc::t("ClaudeQuotaAlert"),
+                    loc::t("SettingDescClaudeQuotaAlert"),
+                    self.extra_bool_switch(
+                        "sw-ai-claude-quota-alert",
+                        t,
+                        widgets::claude_switch::QUOTA_ALERT_SETTING,
+                        true,
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            );
         }
         rows
     }

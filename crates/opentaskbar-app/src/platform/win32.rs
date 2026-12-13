@@ -788,6 +788,9 @@ const MENU_ISLAND_TOGGLE_DETAILS: u32 = 5104;
 const MENU_ISLAND_TOGGLE_PIN: u32 = 5105;
 const MENU_ISLAND_DISPLAY_BASE: u32 = 5200;
 const MENU_ISLAND_DISPLAY_MAX: u32 = 5299;
+/// Widget-specific entries a caller adds on top of the widget menu (fork: Claude accounts).
+pub const MENU_WIDGET_EXTRA_BASE: u32 = 5300;
+pub const MENU_WIDGET_EXTRA_MAX: u32 = 5399;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetContextAction {
@@ -802,6 +805,8 @@ pub enum WidgetContextAction {
     MoveLater,
     ToggleIslandDetails,
     ToggleIslandPin,
+    /// One of the caller's extra entries (its id, within the extra range).
+    Extra(u32),
     Dock(ContextAction),
 }
 
@@ -966,6 +971,7 @@ fn map_widget_context_action(id: u32) -> WidgetContextAction {
         id @ MENU_ISLAND_DISPLAY_BASE..=MENU_ISLAND_DISPLAY_MAX => {
             WidgetContextAction::PlaceOnDisplay((id - MENU_ISLAND_DISPLAY_BASE) as usize)
         }
+        id @ MENU_WIDGET_EXTRA_BASE..=MENU_WIDGET_EXTRA_MAX => WidgetContextAction::Extra(id),
         id => match map_context_action(id) {
             ContextAction::None => WidgetContextAction::None,
             act => WidgetContextAction::Dock(act),
@@ -986,7 +992,9 @@ pub fn show_widget_context_menu(
     settings: &DockSettings,
     anchor: Option<crate::ui::menu::MenuAnchor>,
 ) -> WidgetContextAction {
-    let entries = widget_menu_entries(
+    show_widget_context_menu_with_extra(
+        hwnd,
+        is_dark,
         widget_id,
         secondary_label,
         monitors,
@@ -994,7 +1002,41 @@ pub fn show_widget_context_menu(
         can_move_earlier,
         can_move_later,
         settings,
-    );
+        anchor,
+        Vec::new(),
+    )
+}
+
+/// [`show_widget_context_menu`] with `extra` entries above the usual ones. Their ids must
+/// lie in `MENU_WIDGET_EXTRA_BASE..=MENU_WIDGET_EXTRA_MAX`; choosing one returns
+/// [`WidgetContextAction::Extra`].
+#[allow(clippy::too_many_arguments)]
+pub fn show_widget_context_menu_with_extra(
+    hwnd: usize,
+    is_dark: bool,
+    widget_id: &str,
+    secondary_label: Option<&str>,
+    monitors: &[MonitorInfo],
+    island_expanded: Option<bool>,
+    can_move_earlier: bool,
+    can_move_later: bool,
+    settings: &DockSettings,
+    anchor: Option<crate::ui::menu::MenuAnchor>,
+    extra: Vec<MenuEntry>,
+) -> WidgetContextAction {
+    let mut entries = extra;
+    if !entries.is_empty() {
+        entries.push(MenuEntry::Separator);
+    }
+    entries.extend(widget_menu_entries(
+        widget_id,
+        secondary_label,
+        monitors,
+        island_expanded,
+        can_move_earlier,
+        can_move_later,
+        settings,
+    ));
     let chosen = menu::show_popup_menu_with_anchor(
         hwnd,
         is_dark,

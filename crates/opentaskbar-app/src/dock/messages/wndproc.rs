@@ -1420,6 +1420,61 @@ impl DockState {
         });
     }
 
+    /// Fork: carries out a choice from the Claude chip's account menu.
+    fn handle_claude_menu_choice(&mut self, choice: widgets::claude_switch::MenuChoice) {
+        use widgets::claude_switch::{self as claude, MenuChoice};
+        let toggle = |this: &mut Self, key: &str, on: bool| {
+            this.settings
+                .extra
+                .insert(key.to_owned(), serde_json::Value::Bool(!on));
+            if let Err(error) = this.save_settings_change(&settings::settings_path()) {
+                opentaskbar_core::log::error(format!(
+                    "Could not save Claude option {key}: {error}"
+                ));
+            }
+            this.reload_settings_live();
+        };
+        match choice {
+            MenuChoice::Switch(account) => {
+                let cache = std::sync::Arc::clone(&self.widget_runtime.ai_usage);
+                if claude::already_active(&account) {
+                    widgets::telemetry::claude_active_account_changed(&cache);
+                } else if !claude::switch_restarts_desktop(&account)
+                    || claude::confirm_switch(self.hwnd, &account)
+                {
+                    claude::switch_to(account, move || {
+                        widgets::telemetry::claude_active_account_changed(&cache);
+                    });
+                }
+                self.tooltip_cache = None;
+                let _ = self.refresh_widgets();
+                self.update_visuals();
+            }
+            MenuChoice::Refresh => {
+                claude::tick_soon();
+                widgets::telemetry::refresh_ai_provider(
+                    &self.widget_runtime.ai_usage,
+                    "aiusage_claude",
+                    true,
+                );
+                let _ = self.refresh_widgets();
+                self.update_visuals();
+            }
+            MenuChoice::ToggleAutoStart => {
+                let on = claude::auto_start_enabled(&self.settings);
+                toggle(self, claude::AUTO_START_SETTING, on);
+                if !on {
+                    claude::tick_soon();
+                }
+            }
+            MenuChoice::ToggleQuotaAlert => {
+                let on = claude::quota_alert_enabled(&self.settings);
+                toggle(self, claude::QUOTA_ALERT_SETTING, on);
+            }
+            MenuChoice::None => {}
+        }
+    }
+
     fn handle_rbutton_up_at(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
         // Cancel and suppress any armed widget hover-intent so right-clicking a widget or
@@ -1504,8 +1559,15 @@ impl DockState {
                 .position(|key| layout::content_token_matches(key, &token));
             let can_move_earlier = position.is_some_and(|pos| pos > 0);
             let can_move_later = position.is_some_and(|pos| pos + 1 < visible.len());
+            // Fork: the Claude chip lists the signed-in accounts above its usual entries.
+            let claude_menu = (registry::canonical_widget_id(wid) == "aiusage_claude")
+                .then(|| widgets::claude_switch::account_menu(&self.settings));
+            let extra = claude_menu
+                .as_ref()
+                .map(|menu| menu.entries.clone())
+                .unwrap_or_default();
             self.hover_flyout_open = true;
-            let action = win32::show_widget_context_menu(
+            let action = win32::show_widget_context_menu_with_extra(
                 self.hwnd,
                 self.is_dark,
                 wid,
@@ -1516,6 +1578,7 @@ impl DockState {
                 can_move_later,
                 &self.settings,
                 self.dock_menu_anchor(),
+                extra,
             );
             self.reassert_taskbar_hidden_after_modal();
             self.hover_flyout_open = false;
@@ -1635,6 +1698,11 @@ impl DockState {
                     }
                 }
                 WidgetContextAction::OpenSettings => spawn_settings_for_widget(wid),
+                WidgetContextAction::Extra(id) => {
+                    if let Some(menu) = claude_menu.as_ref() {
+                        self.handle_claude_menu_choice(menu.choice(id));
+                    }
+                }
                 WidgetContextAction::Dock(act) => self.execute_context_action(act),
                 WidgetContextAction::ToggleIslandDetails
                 | WidgetContextAction::ToggleIslandPin

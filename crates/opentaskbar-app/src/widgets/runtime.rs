@@ -1746,6 +1746,8 @@ impl WidgetRuntime {
                 }
             }
         }
+        // Fork: quota alerts and starting ended 5-hour windows (former Claude Hesap tray app).
+        super::claude_switch::tick(settings);
         for provider in telemetry::ANALYTICS_PROVIDERS {
             if settings.is_widget_enabled(provider.id) {
                 self.refresh_analytics_provider(provider.id, settings, false);

@@ -1282,7 +1282,9 @@ impl DynamicIslandWindow {
             WidgetContextAction::OpenSettings => {
                 crate::dock::spawn_settings_for_widget(&wid);
             }
-            WidgetContextAction::Dock(_) | WidgetContextAction::None => {}
+            WidgetContextAction::Dock(_)
+            | WidgetContextAction::Extra(_)
+            | WidgetContextAction::None => {}
         }
     }
 

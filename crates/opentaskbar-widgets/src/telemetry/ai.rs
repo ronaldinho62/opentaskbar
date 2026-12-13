@@ -1284,7 +1284,7 @@ pub(crate) fn claude_oauth_expired(auth: &serde_json::Value, now_ms: i64) -> boo
 /// `CLAUDE_CONFIG_DIR` as the user's environment holds it now. Read from the
 /// registry rather than this process's environment, which is frozen at launch:
 /// switching Claude accounts by changing the variable must reach a running dock.
-fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
+pub fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (subkey, name) = (wide("Environment"), wide("CLAUDE_CONFIG_DIR"));
@@ -1710,6 +1710,21 @@ pub fn cycle_claude_account(cache: &Arc<Mutex<AiUsageCache>>, down: bool) -> Opt
     Some(accounts[target].clone())
 }
 
+/// Forgets the folder scan and the scrolled-to account after `CLAUDE_CONFIG_DIR` changed, so
+/// the widget shows the newly active account and fetches its readings.
+pub fn claude_active_account_changed(cache: &Arc<Mutex<AiUsageCache>>) {
+    *CLAUDE_ACCOUNT_PICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *CLAUDE_ACCOUNTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    if let Ok(mut g) = cache.lock() {
+        align_claude_slot(&mut g, shown_claude_account_dir().as_deref());
+    }
+    refresh_ai_provider(cache, "aiusage_claude", true);
+}
+
 /// Returns the widget to the account Claude Code uses (the wheel option was turned off).
 pub fn reset_claude_account(cache: &Arc<Mutex<AiUsageCache>>) {
     let Some(pick) = current_claude_pick() else {
@@ -1754,7 +1769,7 @@ fn claude_token_for(dir: Option<&Path>, home: Option<&Path>) -> Option<(String, 
 }
 
 /// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.
-fn claude_cli_program() -> PathBuf {
+pub fn claude_cli_program() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .map(|home| PathBuf::from(home).join(r".local\bin\claude.exe"))
         .filter(|path| path.is_file())
