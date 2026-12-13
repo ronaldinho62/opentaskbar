@@ -150,8 +150,9 @@ pub fn kick_loot_tooltip(settings: &DockSettings) -> String {
 pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
     let twitch = TWITCH_TAB.load(std::sync::atomic::Ordering::Relaxed);
     let mut blocks = vec![FlyoutBlock::ButtonBar(vec![
-        FlyoutButton::new(KICK_LOOT_TAB_KICK_ID, "Kick".to_owned(), !twitch),
-        FlyoutButton::new(KICK_LOOT_TAB_TWITCH_ID, "Twitch".to_owned(), twitch),
+        // U+E000 makes them brand tabs: the brand mark and colour.
+        FlyoutButton::new(KICK_LOOT_TAB_KICK_ID, "\u{E000}Kick".to_owned(), !twitch),
+        FlyoutButton::new(KICK_LOOT_TAB_TWITCH_ID, "\u{E000}Twitch".to_owned(), twitch),
     ])];
     if twitch {
         blocks.extend(crate::widgets::twitch_drops::twitch_drops_blocks());

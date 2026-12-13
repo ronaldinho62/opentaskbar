@@ -664,41 +664,69 @@ impl FlyoutState<'_> {
                         let icon_rgb = system_ink.unwrap_or(*glyph_color);
                         let well_fill = d2d_rgba(icon_rgb, if is_dark { 0.16 } else { 0.13 });
                         let well_stroke = d2d_rgba(icon_rgb, if is_dark { 0.34 } else { 0.28 });
-                        d2d.fill_rrect_bordered(
-                            pad_f,
-                            yf,
-                            pad_f + well,
-                            yf + well,
-                            sf(12.0),
-                            well_fill,
-                            well_stroke,
-                            1.0,
-                        );
-                        if let Some(path) = crate::ui::flyout::hero_brand_path(*glyph) {
-                            let inset = sf(11.0);
+                        if *glyph == crate::ui::flyout::HERO_BRAND_TWITCH {
+                            // The Twitch brand tile: the white mark on the brand purple.
+                            d2d.fill_rrect(
+                                pad_f,
+                                yf,
+                                pad_f + well,
+                                yf + well,
+                                sf(12.0),
+                                d2d_rgba(crate::design::brand_paths::TWITCH_TILE_COLOR, 1.0),
+                            );
+                            let inset = sf(10.0);
                             let _ = unsafe {
                                 crate::design::brand_paths::draw_path_data_logo(
                                     d2d.factory(),
                                     d2d.target(),
-                                    path,
+                                    crate::design::brand_paths::TWITCH_TILE_PATH,
                                     d2d_rect(
                                         pad_f + inset,
                                         yf + inset,
                                         pad_f + well - inset,
                                         yf + well - inset,
                                     ),
-                                    icon_rgb,
+                                    (0xff, 0xff, 0xff),
                                     1.0,
                                 )
                             };
                         } else {
-                            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
-                            d2d.draw_glyph(
-                                ch,
-                                d2d_rect(pad_f, yf, pad_f + well, yf + well),
-                                sf(22.0),
-                                d2d_rgba(icon_rgb, 1.0),
+                            d2d.fill_rrect_bordered(
+                                pad_f,
+                                yf,
+                                pad_f + well,
+                                yf + well,
+                                sf(12.0),
+                                well_fill,
+                                well_stroke,
+                                1.0,
                             );
+                            if let Some(path) = crate::ui::flyout::hero_brand_path(*glyph) {
+                                let inset = sf(11.0);
+                                let _ = unsafe {
+                                    crate::design::brand_paths::draw_path_data_logo(
+                                        d2d.factory(),
+                                        d2d.target(),
+                                        path,
+                                        d2d_rect(
+                                            pad_f + inset,
+                                            yf + inset,
+                                            pad_f + well - inset,
+                                            yf + well - inset,
+                                        ),
+                                        icon_rgb,
+                                        1.0,
+                                    )
+                                };
+                            } else {
+                                let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
+                                d2d.draw_glyph(
+                                    ch,
+                                    d2d_rect(pad_f, yf, pad_f + well, yf + well),
+                                    sf(22.0),
+                                    d2d_rgba(icon_rgb, 1.0),
+                                );
+                            }
                         }
 
                         let art_reserve = 0.0;
@@ -3714,11 +3742,15 @@ impl FlyoutState<'_> {
                             let left = (pad + (i as i32) * (bw + gap)) as f32;
                             let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
                             // A label starting with U+E000 is a brand page tab (YT Studio's
-                            // YouTube / Kick pages): the brand mark and the brand colour.
+                            // YouTube / Kick pages, the drops widget's Kick / Twitch pages):
+                            // the brand mark and the brand colour.
                             if let Some(brand) = label.strip_prefix('\u{E000}') {
                                 let kick = brand == "Kick";
+                                let twitch = brand == "Twitch";
                                 let tone = if kick {
                                     (0x53, 0xfc, 0x18)
+                                } else if twitch {
+                                    (0x91, 0x46, 0xff)
                                 } else {
                                     (0xff, 0x00, 0x33)
                                 };
@@ -3743,8 +3775,8 @@ impl FlyoutState<'_> {
                                     border_w,
                                 );
                                 let mark_alpha = if *primary || hovered { 1.0 } else { 0.55 };
-                                let (lw, lh) = if kick {
-                                    (sf(14.0), sf(14.0))
+                                let (lw, lh) = if kick || twitch {
+                                    (sf(16.0), sf(16.0))
                                 } else {
                                     (sf(17.0), sf(12.0))
                                 };
@@ -3758,24 +3790,48 @@ impl FlyoutState<'_> {
                                     .min(bwf - sf(20.0) - lw);
                                 let lx = left + ((bwf - lw - sf(7.0) - text_w) * 0.5).max(sf(6.0));
                                 let ly = yf + (hf - lh) * 0.5;
+                                let tile = if twitch {
+                                    crate::design::brand_paths::TWITCH_TILE_COLOR
+                                } else {
+                                    tone
+                                };
                                 d2d.fill_rrect(
                                     lx,
                                     ly,
                                     lx + lw,
                                     ly + lh,
                                     sf(3.5),
-                                    d2d_rgba(tone, mark_alpha),
+                                    d2d_rgba(tile, mark_alpha),
                                 );
-                                if kick {
-                                    d2d.draw_text(
-                                        "K",
-                                        d2d_rect(lx, ly, lx + lw, ly + lh),
-                                        sf(10.5),
-                                        DWRITE_FONT_WEIGHT_BOLD,
-                                        TextAlign::Center,
-                                        d2d_rgba((0x0b, 0x0e, 0x0f), 1.0),
-                                        false,
-                                    );
+                                if kick || twitch {
+                                    let (path, ink, inset) = if kick {
+                                        (
+                                            crate::design::brand_paths::KICK_PATH,
+                                            (0x0b, 0x0e, 0x0f),
+                                            sf(3.5),
+                                        )
+                                    } else {
+                                        (
+                                            crate::design::brand_paths::TWITCH_TILE_PATH,
+                                            (0xff, 0xff, 0xff),
+                                            sf(3.0),
+                                        )
+                                    };
+                                    let _ = unsafe {
+                                        crate::design::brand_paths::draw_path_data_logo(
+                                            d2d.factory(),
+                                            d2d.target(),
+                                            path,
+                                            d2d_rect(
+                                                lx + inset,
+                                                ly + inset,
+                                                lx + lw - inset,
+                                                ly + lh - inset,
+                                            ),
+                                            ink,
+                                            mark_alpha,
+                                        )
+                                    };
                                 } else {
                                     d2d.draw_glyph(
                                         '\u{F5B0}',

@@ -26,6 +26,13 @@ M21 15.5V18.5C21 19.88 19.88 21 18.5 21H15.5V19H18.5C18.78 19 19 18.78 19 18.5V1
 M8.5 21H5.5C4.12 21 3 19.88 3 18.5V15.5H5V18.5C5 18.78 5.22 19 5.5 19H8.5V21Z";
 
 /// Twitch glitch mark (24x24 viewBox): speech-bubble silhouette with two eye cut-outs.
+/// The Twitch glitch mark of the brand tile (512 x 512 view box), drawn white on
+/// [`TWITCH_TILE_COLOR`].
+pub const TWITCH_TILE_PATH: &str = "F1 M115 101l-22 56v228h78v42h44l41-42h63l85-85v-199z\
+m260 185l-48 48h-78l-42 42v-42h-65v-204h233zm-48-100v85h-30v-85zm-78 0v85h-29v-85z";
+/// Background of the Twitch brand tile.
+pub const TWITCH_TILE_COLOR: (u8, u8, u8) = (0x64, 0x41, 0xa4);
+
 pub const TWITCH_PATH: &str = "F0 \
 M3 2 L19 2 L21 5 L21 15 L16 20 L13 20 L10 23 L10 20 L3 20 Z \
 M8 7 L10 7 L10 14 L8 14 Z \
