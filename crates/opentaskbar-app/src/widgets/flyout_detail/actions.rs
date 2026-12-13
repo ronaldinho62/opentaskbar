@@ -2419,10 +2419,12 @@ impl WidgetRuntime {
                         (self.audio_vol, self.audio_muted) = get_audio_state();
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
                     }
+                    // Drags only write the level; the flyout draws the thumb and rebuilds
+                    // on `SliderEnd`.
                     LiveEvent::Slider { id: 2, ratio } => {
                         set_audio_volume((ratio * 100.0).round() as u32);
                         (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        LiveOutcome::Unchanged
                     }
                     LiveEvent::SliderEnd { id: 2 } => {
                         play_volume_feedback();
@@ -2434,7 +2436,7 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id: 4, ratio } => {
                         telemetry::set_mic_volume((ratio * 100.0).round() as u32);
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        LiveOutcome::Unchanged
                     }
                     LiveEvent::Click(id @ (6 | 7)) => {
                         let input = id == 7;
@@ -2456,6 +2458,9 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id, ratio } if (101..200).contains(&id) && id % 2 == 1 => {
                         set_app_vol(((id - 101) / 2) as usize, ratio);
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::SliderEnd { .. } => {
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
                     }
                     // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
@@ -3496,6 +3501,8 @@ impl WidgetRuntime {
             // `MediaWidget` live flyout: multi-session SMTC switcher + seek anchor + per-app mixer + N6 lyrics.
             "media" => {
                 let mut settings_changed = false;
+                // Session the volume drag writes to, resolved once per drag.
+                let mut drag_session: Option<Option<String>> = None;
                 let rendered_smtc_ids: std::cell::RefCell<Vec<String>> =
                     std::cell::RefCell::new(Vec::new());
                 telemetry::refresh_media_session(&self.media_session, true);
@@ -3685,7 +3692,11 @@ impl WidgetRuntime {
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(60) => {
-                        toggle_audio_mute();
+                        if let Some(session) = self.media_app_session() {
+                            let _ = media_ext::set_app_mute(&session.session_id, !session.muted);
+                        } else {
+                            toggle_audio_mute();
+                        }
                         (self.audio_vol, self.audio_muted) = get_audio_state();
                         LiveOutcome::Update(build(self, settings))
                     }
@@ -3744,13 +3755,24 @@ impl WidgetRuntime {
                         self.finish_media_drag(ratio);
                         LiveOutcome::Update(build(self, settings))
                     }
+                    // The flyout draws the thumb itself while dragging; only the volume
+                    // is written here, the panel is rebuilt once the drag ends.
                     LiveEvent::Slider { id: 51, ratio } => {
-                        set_audio_volume((ratio * 100.0).round() as u32);
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(build(self, settings))
+                        let pct = (ratio * 100.0).round() as u32;
+                        let target = drag_session
+                            .get_or_insert_with(|| self.media_app_session().map(|s| s.session_id));
+                        if let Some(sid) = target.as_deref() {
+                            let _ = media_ext::set_app_volume(sid, pct);
+                        } else {
+                            set_audio_volume(pct);
+                            (self.audio_vol, self.audio_muted) = get_audio_state();
+                        }
+                        LiveOutcome::Unchanged
                     }
                     LiveEvent::SliderEnd { id: 51 } => {
-                        play_volume_feedback();
+                        if drag_session.take().flatten().is_none() {
+                            play_volume_feedback();
+                        }
                         LiveOutcome::Update(build(self, settings))
                     }
                     // Per-app mixer rows (ids 120..=131) from `media_ext::list_app_sessions`.
@@ -3760,8 +3782,9 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id, ratio } if (121..132).contains(&id) && id % 2 == 1 => {
                         set_app_vol(((id - 121) / 2) as usize, ratio);
-                        LiveOutcome::Update(build(self, settings))
+                        LiveOutcome::Unchanged
                     }
+                    LiveEvent::SliderEnd { .. } => LiveOutcome::Update(build(self, settings)),
                     LiveEvent::Update => {
                         telemetry::refresh_media_session(&self.media_session, false);
                         if let Ok(guard) = self.media_session.lock() {
@@ -3843,7 +3866,7 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id: 2, ratio } => {
                         set_audio_volume((ratio * 100.0).round() as u32);
-                        LiveOutcome::Update(build())
+                        LiveOutcome::Unchanged
                     }
                     LiveEvent::SliderEnd { id: 2 } => {
                         play_volume_feedback();
@@ -3872,8 +3895,9 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id, ratio } if (101..200).contains(&id) && id % 2 == 1 => {
                         set_app_vol(((id - 101) / 2) as usize, ratio);
-                        LiveOutcome::Update(build())
+                        LiveOutcome::Unchanged
                     }
+                    LiveEvent::SliderEnd { .. } => LiveOutcome::Update(build()),
                     LiveEvent::Click(5) => {
                         pins::launch("ms-settings:sound".to_owned());
                         LiveOutcome::Close
@@ -4180,7 +4204,7 @@ impl WidgetRuntime {
                         }
                         LiveEvent::Slider { id: 2, ratio } => {
                             set_audio_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Unchanged
                         }
                         LiveEvent::Click(id @ 200..=299) => {
                             let devices = audio_output_devices();

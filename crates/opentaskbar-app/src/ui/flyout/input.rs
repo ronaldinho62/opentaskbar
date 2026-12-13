@@ -441,6 +441,49 @@ impl FlyoutState<'_> {
         }
     }
 
+    /// Fork: moves a volume / brightness slider's thumb and readout in place, so a drag tracks
+    /// the pointer at once even when the widget answers `Unchanged` and rebuilds only on
+    /// `SliderEnd` (rebuilding the mixer on every move made the thumb lag behind).
+    pub(crate) fn preview_slider(&mut self, slider: u32, ratio: f32) {
+        let ratio = ratio.clamp(0.0, 1.0);
+        let pct = (ratio * 100.0).round() as u32;
+        let mut changed = false;
+        for block in &mut self.spec.blocks {
+            match block {
+                FlyoutBlock::AudioSliderSection {
+                    slider_id,
+                    ratio: r,
+                    value_text,
+                    muted,
+                    ..
+                } if *slider_id == slider => {
+                    *r = ratio;
+                    if !*muted {
+                        *value_text = crate::widgets::format_percent(pct);
+                    }
+                    changed = true;
+                }
+                FlyoutBlock::BrightnessSlider {
+                    slider_id,
+                    ratio: r,
+                    value_text,
+                    ..
+                } if *slider_id == slider => {
+                    *r = ratio;
+                    *value_text = crate::widgets::format_percent(pct);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            // SAFETY: invalidating this thread's flyout HWND.
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
     pub(crate) fn dispatch_live(&mut self, event: LiveEvent) -> bool {
         let is_tick = matches!(event, LiveEvent::Update);
         let outcome = if let Some(cb) = self.on_live.as_deref_mut() {
@@ -848,6 +891,9 @@ impl FlyoutState<'_> {
                 self.sync_dismiss_timer();
                 self.sync_hover_animation();
                 let ratio = self.slider_ratio(x, target.rect);
+                if !target.is_seek {
+                    self.preview_slider(target.id, ratio);
+                }
                 let event = if target.is_seek {
                     LiveEvent::SeekStart {
                         id: target.id,
@@ -901,6 +947,7 @@ impl FlyoutState<'_> {
             let event = if seek {
                 LiveEvent::Seek { id: sid, ratio }
             } else {
+                self.preview_slider(sid, ratio);
                 LiveEvent::Slider { id: sid, ratio }
             };
             self.dispatch_live(event);
@@ -1500,6 +1547,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                                 // Each key press is a complete seek (no held drag state).
                                 state.dispatch_live(LiveEvent::Seek { id, ratio });
                             } else {
+                                state.preview_slider(id, ratio);
                                 state.dispatch_live(LiveEvent::Slider { id, ratio });
                             }
                         }

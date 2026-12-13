@@ -57,7 +57,9 @@ pub use opentaskbar_widgets::{
 };
 
 pub mod media_ext {
-    pub use super::media_flyout::{build_media_flyout, media_cover_atmosphere};
+    pub use super::media_flyout::{
+        build_media_flyout, media_app_session_index, media_cover_atmosphere,
+    };
     pub use opentaskbar_widgets::media_ext::*;
 }
 

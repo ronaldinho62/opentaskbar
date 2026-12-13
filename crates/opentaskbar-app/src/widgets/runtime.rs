@@ -336,6 +336,15 @@ impl WidgetRuntime {
         playing
     }
 
+    /// Fork: the audio session of the app playing in the media flyout, when one matches by name.
+    pub(crate) fn media_app_session(&self) -> Option<media_ext::AudioAppSession> {
+        let snap = self.media_snapshot();
+        let details = media_ext::get_details(&snap, self.audio_vol, self.audio_muted);
+        let sessions = media_ext::list_app_sessions();
+        media_ext::media_app_session_index(&sessions, &details.app_name)
+            .map(|i| sessions[i].clone())
+    }
+
     /// SMTC snapshot with the extrapolated fractional and integer playback positions applied.
     /// While the user drags the media timeline the pointer-owned position wins, so a 1 Hz
     /// provider refresh can never move the thumb away from the pointer.

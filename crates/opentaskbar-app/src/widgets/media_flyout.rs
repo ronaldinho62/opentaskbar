@@ -33,6 +33,24 @@ pub fn media_cover_atmosphere(
         .map(|rgb| SurfaceAtmosphere::MediaCover { rgb })
 }
 
+/// Fork: the audio session of the app that owns the media session, matched by name.
+#[must_use]
+pub fn media_app_session_index(sessions: &[AudioAppSession], app_name: &str) -> Option<usize> {
+    let wanted = app_name.trim().to_lowercase();
+    if wanted.chars().count() < 3 {
+        return None;
+    }
+    sessions
+        .iter()
+        .position(|s| s.app_name.trim().to_lowercase() == wanted)
+        .or_else(|| {
+            sessions.iter().position(|s| {
+                let name = s.app_name.trim().to_lowercase();
+                name.chars().count() >= 3 && (name.contains(&wanted) || wanted.contains(&name))
+            })
+        })
+}
+
 /// Full media flyout: cover + tint header, C2 `SeekSlider`, transport controls, vertical volume
 /// section and interactive per-app sessions.
 pub fn build_media_flyout(
@@ -128,17 +146,29 @@ pub fn build_media_flyout(
     ]));
 
     // Vertical volume popover (`MediaWidget.VolumeFlyout`), stacked as an AudioSliderSection.
+    // Fork: it drives the playing app's own session when one matches, so the name it shows is
+    // the volume it changes; otherwise it is the system output, named after the device.
+    let app_session = media_app_session_index(sessions, &details.app_name).map(|i| &sessions[i]);
+    let (volume, muted, device_name) = match app_session {
+        Some(session) => (session.volume, session.muted, details.app_name.clone()),
+        None => (
+            details.volume,
+            details.muted,
+            opentaskbar_widgets::telemetry::default_audio_device_name(false)
+                .unwrap_or_else(|| loc::t("Speakers")),
+        ),
+    };
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::AudioSliderSection {
         label: loc::t("Volume"),
-        device_name: details.app_name.clone(),
-        value_text: if details.muted {
+        device_name,
+        value_text: if muted {
             loc::t("AudioMuted")
         } else {
-            super::format_percent(details.volume)
+            super::format_percent(volume)
         },
-        ratio: details.volume as f32 / 100.0,
-        muted: details.muted,
+        ratio: volume as f32 / 100.0,
+        muted,
         mute_id: 60,
         slider_id: 51,
         icon: None,
