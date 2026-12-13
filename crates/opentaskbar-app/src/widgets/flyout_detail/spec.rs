@@ -426,6 +426,7 @@ impl WidgetRuntime {
                 color,
                 label: event.kind.localized(),
                 value: telemetry::religious_day_when_text(event),
+                image: None,
             });
         }
         // Bayram prayer: from the first known sunrise, shown from two days before until
@@ -458,6 +459,7 @@ impl WidgetRuntime {
                             &telemetry::religious_day_when_text(event),
                         ],
                     ),
+                    image: None,
                 });
             }
         }
@@ -1505,6 +1507,7 @@ impl WidgetRuntime {
                 color: KANDIL_GOLD,
                 label: kind.localized(),
                 value: loc::t("PrayerKandilGreeting"),
+                image: None,
             });
         }
         // A national or world day gets the same kind of band.
@@ -1514,6 +1517,7 @@ impl WidgetRuntime {
                 color: day.color(),
                 label: day.localized(),
                 value: day.greeting(),
+                image: None,
             });
         }
         blocks.extend([FlyoutBlock::CalendarGrid {

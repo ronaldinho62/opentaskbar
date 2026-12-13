@@ -24,6 +24,8 @@ pub struct Reward {
     pub name: Option<String>,
     /// `common`, `uncommon`, `rare`, `epic`, `legendary` or `mythic`.
     pub rarity: String,
+    /// Picture of the item (skin thumbnail or collectible card), when Kick gives one.
+    pub image_url: Option<String>,
 }
 
 /// Account level from `GET web.kick.com/api/v1/gamification/user/level`.
@@ -118,7 +120,19 @@ fn reward_from_json(winner: &Value, collectibles: &[Value]) -> Option<Reward> {
                 .map(str::to_owned)
         });
     let rarity = text(winner, "rarity").to_ascii_lowercase();
-    (name.is_some() || !rarity.is_empty()).then_some(Reward { name, rarity })
+    let image_url = std::iter::once(winner)
+        .chain(matching)
+        .flat_map(|value| {
+            ["thumbnail_url", "card_url", "image_url"]
+                .into_iter()
+                .map(move |key| text(value, key))
+        })
+        .find(|url| url.starts_with("https://"));
+    (name.is_some() || !rarity.is_empty()).then_some(Reward {
+        name,
+        rarity,
+        image_url,
+    })
 }
 
 /// Reads the level answer, under `data` or bare.
@@ -469,6 +483,25 @@ mod tests {
         );
         assert_eq!(list[2].reward.as_ref().unwrap().rarity, "uncommon");
         assert_eq!(list[3].reward.as_ref().unwrap().rarity, "rare");
+        let images: Vec<_> = list
+            .iter()
+            .map(|c| c.reward.as_ref().and_then(|r| r.image_url.clone()))
+            .collect();
+        assert_eq!(
+            images,
+            [
+                Some(
+                    "https://ext.cdn.kick.com/chat/emotes/cards/peepoWave_Uncommon_card_2e9e.png"
+                        .to_owned()
+                ),
+                Some(
+                    "https://static.kick.com/gamification/skins/forest-lime/thumbnail.webp"
+                        .to_owned()
+                ),
+                Some("https://content.kick.com/public/rewards/thumbnails/01a2.webp".to_owned()),
+                None
+            ]
+        );
         assert_eq!(
             name_from_card_url("https://x/cards/2f9d2b87-fcab.png"),
             None

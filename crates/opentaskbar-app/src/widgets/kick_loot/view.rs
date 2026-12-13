@@ -197,12 +197,18 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
                     .reward
                     .as_ref()
                     .map_or_else(|| loc::t("KickLootClaimed"), reward_text),
+                image: case
+                    .reward
+                    .as_ref()
+                    .and_then(|reward| reward.image_url.as_ref())
+                    .and_then(|url| state.reward_images.get(url).cloned()),
             }),
             ChallengeStatus::Claimable => blocks.push(FlyoutBlock::HighlightRow {
                 glyph: KICK_LOOT_GLYPH,
                 color: READY_AMBER,
                 label: case.name.clone(),
                 value: loc::t("KickLootClaiming"),
+                image: None,
             }),
             ChallengeStatus::InProgress => {
                 let progress = state.estimated_progress(case);
@@ -327,23 +333,12 @@ fn group_digits(value: u64) -> String {
     out
 }
 
-/// What an opened case gave: item name and rarity, or the rarity alone.
+/// What an opened case gave: the item's name (its picture sits beside it).
 fn reward_text(reward: &super::Reward) -> String {
-    let rarity = match reward.rarity.as_str() {
-        "common" => loc::t("KickLootRarityCommon"),
-        "uncommon" => loc::t("KickLootRarityUncommon"),
-        "rare" => loc::t("KickLootRarityRare"),
-        "epic" => loc::t("KickLootRarityEpic"),
-        "legendary" => loc::t("KickLootRarityLegendary"),
-        "mythic" | "myth" => loc::t("KickLootRarityMythic"),
-        _ => String::new(),
-    };
-    match (&reward.name, rarity.is_empty()) {
-        (Some(name), false) => format!("{name} · {rarity}"),
-        (Some(name), true) => name.clone(),
-        (None, false) => format!("{} · {rarity}", loc::t("KickLootClaimed")),
-        (None, true) => loc::t("KickLootClaimed"),
-    }
+    reward
+        .name
+        .clone()
+        .unwrap_or_else(|| loc::t("KickLootClaimed"))
 }
 
 #[cfg(test)]

@@ -926,6 +926,8 @@ pub enum FlyoutBlock {
         color: Rgb,
         label: String,
         value: String,
+        /// Picture file drawn in the glyph's place (fork: Kick reward pictures).
+        image: Option<String>,
     },
     /// A fasting countdown card: what it counts down to (`title`), when (`detail`),
     /// the time left (`value`) and how far the fast or the night has come (`progress`).

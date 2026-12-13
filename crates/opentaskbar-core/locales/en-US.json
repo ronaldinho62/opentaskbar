@@ -2175,13 +2175,7 @@
     "KickLootTotalXp": "Total XP",
     "KickLootStreak": "Daily streak",
     "KickLootStreakDays": "{0} days",
-    "KickLootThousands": ",",
-    "KickLootRarityCommon": "Common",
-    "KickLootRarityUncommon": "Uncommon",
-    "KickLootRarityRare": "Rare",
-    "KickLootRarityEpic": "Epic",
-    "KickLootRarityLegendary": "Legendary",
-    "KickLootRarityMythic": "Mythic"
+    "KickLootThousands": ","
   },
   "common": {
     "SearchButtonColor": "Search icon color",

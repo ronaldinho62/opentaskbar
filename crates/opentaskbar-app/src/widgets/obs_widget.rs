@@ -204,6 +204,7 @@ fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
         },
         label: loc::t("ObsRecording"),
         value: record_value,
+        image: None,
     });
     let stream_value = if snap.streaming {
         let mut parts = vec![obs_duration_text(snap.stream_ms_now())];
@@ -225,6 +226,7 @@ fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
         },
         label: loc::t("ObsStreaming"),
         value: stream_value,
+        image: None,
     });
     if let Some(active) = snap.replay_buffer {
         let value = if active {
@@ -245,6 +247,7 @@ fn push_status_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
             color: if active { REPLAY_GREEN } else { IDLE_GREY },
             label: loc::t("ObsReplayBuffer"),
             value,
+            image: None,
         });
     }
 }

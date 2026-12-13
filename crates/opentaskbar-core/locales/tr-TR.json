@@ -2175,13 +2175,7 @@
     "KickLootTotalXp": "Toplam XP",
     "KickLootStreak": "Günlük seri",
     "KickLootStreakDays": "{0} gün",
-    "KickLootThousands": ".",
-    "KickLootRarityCommon": "Sıradan",
-    "KickLootRarityUncommon": "Az bulunur",
-    "KickLootRarityRare": "Nadir",
-    "KickLootRarityEpic": "Epik",
-    "KickLootRarityLegendary": "Efsanevi",
-    "KickLootRarityMythic": "Mitik"
+    "KickLootThousands": "."
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",

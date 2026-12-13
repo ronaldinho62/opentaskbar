@@ -3198,6 +3198,7 @@ impl FlyoutState<'_> {
                         color,
                         label,
                         value,
+                        image,
                     } => {
                         let h = s(crate::ui::flyout::layout::HIGHLIGHT_ROW_DIPS);
                         let hf = h as f32;
@@ -3237,7 +3238,14 @@ impl FlyoutState<'_> {
                             d2d_rgba(tone, 1.0),
                         );
                         let text_l = wl + well + sf(10.0);
-                        let right = pad_f + content_wf - sf(10.0);
+                        let mut right = pad_f + content_wf - sf(10.0);
+                        // A picture sits at the right end, the value just left of it.
+                        if let Some(path) = image.as_deref().filter(|p| !p.is_empty()) {
+                            let side = well;
+                            let il = pad_f + content_wf - sf(7.0) - side;
+                            d2d.draw_cover_image(path, d2d_rect(il, wt, il + side, wt + side));
+                            right = il - sf(8.0);
+                        }
                         // Step both texts down until they fit side by side; past the
                         // smallest step the label keeps its room and the value is cut.
                         const STEPS: [(f32, f32); 3] = [(14.0, 12.5), (13.0, 12.0), (12.0, 11.5)];

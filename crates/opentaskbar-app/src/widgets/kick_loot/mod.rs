@@ -9,6 +9,7 @@
 //! (`%LOCALAPPDATA%\OpenTaskbar\kick_webview`).
 
 mod host;
+mod images;
 pub mod parse;
 mod view;
 
@@ -69,6 +70,8 @@ pub struct LootState {
     /// Whether the hidden player's video moved during the last minute (`None`
     /// until it has been measured on the page playing now).
     pub playing: Option<bool>,
+    /// Reward pictures saved on disk, by their Kick URL.
+    pub reward_images: std::collections::HashMap<String, String>,
 }
 
 impl LootState {

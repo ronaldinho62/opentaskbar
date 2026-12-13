@@ -37,6 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
+use super::images;
 use super::parse::{self, ChallengeStatus};
 use super::{Phase, update};
 
@@ -922,6 +923,10 @@ fn on_challenges(message: &Value) {
         app.fetched = Some(Instant::now());
         app.next_fetch = Instant::now() + delay;
     });
+    images::fetch_missing(
+        list.iter()
+            .filter_map(|c| c.reward.as_ref()?.image_url.clone()),
+    );
     let claimable: Vec<(String, String)> = list
         .iter()
         .filter(|c| c.status == ChallengeStatus::Claimable)
