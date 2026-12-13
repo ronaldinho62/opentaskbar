@@ -894,7 +894,6 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
         "dayprogress",
         "stopwatch",
         "battery",
-        "quicksettings",
         "keyboard",
         "stickynotes",
         "colorpicker",
