@@ -3523,6 +3523,12 @@ impl DcompEngine {
                     } else {
                         mix(pal.accent, 0x00, 0.30)
                     };
+                    // Same lift for a warning (muted / dropped) control on its red pill.
+                    let warn_ink = if is_dark {
+                        mix(pal.danger, 0xff, 0.55)
+                    } else {
+                        mix(pal.danger, 0x00, 0.30)
+                    };
                     let sz = 32.0_f32.min(height_dips - 10.0);
                     let side = sz * 0.5;
                     let container = D2D1_ROUNDED_RECT {
@@ -3568,7 +3574,7 @@ impl DcompEngine {
                         let warn = item.warns(active);
                         let lit = active || item.always_lit();
                         let tint = if warn { pal.danger } else { pal.accent };
-                        let ink = if warn { pal.danger } else { active_ink };
+                        let ink = if warn { warn_ink } else { active_ink };
                         let accent = color_rgba(tint.0, tint.1, tint.2, 1.0);
 
                         let split_rect = D2D1_ROUNDED_RECT {
@@ -3789,7 +3795,7 @@ impl DcompEngine {
                             rect(night_center - r, cy - side, night_center + r, cy + side),
                             13.0,
                             if warn {
-                                pal.danger
+                                warn_ink
                             } else if active {
                                 active_ink
                             } else {

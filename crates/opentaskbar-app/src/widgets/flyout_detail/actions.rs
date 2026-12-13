@@ -3819,7 +3819,8 @@ impl WidgetRuntime {
                             });
                         }
                     }
-                    blocks.extend(Self::app_mixer_blocks());
+                    // Every app: the flyout scrolls; ids stay below the device rows (200+).
+                    blocks.extend(Self::app_mixer_blocks_limited(48));
                     blocks.push(FlyoutBlock::Spacer(10.0));
                     blocks.push(FlyoutBlock::ButtonBar(vec![
                         FlyoutButton::new(5, loc::t("QuickSoundSettings"), false)
@@ -3833,7 +3834,8 @@ impl WidgetRuntime {
                         blocks,
                     }
                 };
-                options = options.with_wheel_any_slider(0.01);
+                // Only the output slider takes the wheel; app sliders are dragged.
+                options = options.with_wheel_slider(2, 0.01);
                 show_live!(id, build(), |ev| match ev {
                     LiveEvent::Click(1) => {
                         toggle_audio_mute();
@@ -3870,21 +3872,6 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Slider { id, ratio } if (101..200).contains(&id) && id % 2 == 1 => {
                         set_app_vol(((id - 101) / 2) as usize, ratio);
-                        LiveOutcome::Update(build())
-                    }
-                    LiveEvent::Wheel { id, step, delta }
-                        if (101..200).contains(&id) && id % 2 == 1 =>
-                    {
-                        let index = ((id - 101) / 2) as usize;
-                        if let Some(session) = media_ext::list_app_sessions().get(index)
-                            && let Some(next) = crate::ui::flyout::wheel_next_ratio(
-                                session.volume as f32 / 100.0,
-                                step,
-                                delta,
-                            )
-                        {
-                            set_app_vol(index, next);
-                        }
                         LiveOutcome::Update(build())
                     }
                     LiveEvent::Click(5) => {

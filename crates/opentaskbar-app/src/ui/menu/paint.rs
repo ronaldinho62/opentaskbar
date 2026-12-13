@@ -623,7 +623,10 @@ pub fn draw_menu_entries_rt(
 
                         let label_w: Vec<u16> = label.encode_utf16().collect();
                         let text_left = left + if *flush { MENU_FLUSH_LEFT_DIPS } else { 36.0 };
-                        let check_w = if *checked {
+                        // Fork: a flush row (a Claude account) carries its check right after
+                        // the label instead of at the far end, next to the name it marks.
+                        let inline_check = *checked && *flush;
+                        let check_w = if *checked && !inline_check {
                             MENU_CHECK_COLUMN_DIPS
                         } else {
                             0.0
@@ -634,7 +637,22 @@ pub fn draw_menu_entries_rt(
                             right: (right - 10.0 - check_w).max(text_left),
                             bottom,
                         };
-                        if *checked {
+                        if inline_check {
+                            let label_px =
+                                measure_text_width_dwrite(&fmts.dwrite, &fmts.text_fmt, label)
+                                    .unwrap_or_else(|| {
+                                        estimate_text_width_dips(label, fonts::scaled_size(13.0))
+                                    });
+                            let check_left = text_left + label_px + 2.0;
+                            draw_menu_check(
+                                rt,
+                                fmts,
+                                check_left + 6.0 + MENU_CHECK_COLUMN_DIPS,
+                                top,
+                                bottom,
+                                &check_br,
+                            );
+                        } else if *checked {
                             draw_menu_check(rt, fmts, right, top, bottom, &check_br);
                         }
                         let label_right = match shortcut.as_deref() {

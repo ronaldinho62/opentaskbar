@@ -1418,6 +1418,11 @@ impl WidgetRuntime {
     /// Per-app volume rows (mute ids `100 + 2i`, slider ids `101 + 2i`), shared by the
     /// Sound widget flyout and the Quick Settings volume picker.
     pub(crate) fn app_mixer_blocks() -> Vec<FlyoutBlock> {
+        Self::app_mixer_blocks_limited(6)
+    }
+
+    /// [`Self::app_mixer_blocks`] with at most `limit` rows; the rest is a "+N" note.
+    pub(crate) fn app_mixer_blocks_limited(limit: usize) -> Vec<FlyoutBlock> {
         // Per-app rows are deduplicated in `diagnostics` and rendered as compact cards with real
         // process icons under a single section header.
         let mut blocks = Vec::new();
@@ -1428,7 +1433,7 @@ impl WidgetRuntime {
                 label: loc::t("AudioApps"),
                 value: String::new(),
             });
-            for (index, session) in sessions.iter().take(6).enumerate() {
+            for (index, session) in sessions.iter().take(limit).enumerate() {
                 let icon = session
                     .exe_path
                     .as_deref()
@@ -1449,8 +1454,8 @@ impl WidgetRuntime {
                     compact: true,
                 });
             }
-            if sessions.len() > 6 {
-                blocks.push(FlyoutBlock::Note(format!("+{}", sessions.len() - 6)));
+            if sessions.len() > limit {
+                blocks.push(FlyoutBlock::Note(format!("+{}", sessions.len() - limit)));
             }
         }
         blocks
