@@ -3567,19 +3567,23 @@ impl DcompEngine {
                         let x1 = x0 + icon_w + chev_w;
                         let icon_hover = active_sub == Some(icon_zone);
                         let chev_hover = active_sub == Some(icon_zone + 1);
-                        let accent =
-                            color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
+                        // Volume is always lit: accent while audible, red once muted.
+                        let warn = item.warns(active);
+                        let lit = active || item.always_lit();
+                        let tint = if warn { pal.danger } else { pal.accent };
+                        let ink = if warn { pal.danger } else { active_ink };
+                        let accent = color_rgba(tint.0, tint.1, tint.2, 1.0);
 
                         let split_rect = D2D1_ROUNDED_RECT {
                             rect: rect(x0, cy - side, x1, cy + side),
                             radiusX: 10.0,
                             radiusY: 10.0,
                         };
-                        if active {
+                        if lit {
                             let fill = color_rgba(
-                                pal.accent.0,
-                                pal.accent.1,
-                                pal.accent.2,
+                                tint.0,
+                                tint.1,
+                                tint.2,
                                 if is_dark { 0.24 } else { 0.14 },
                             );
                             dc.FillRoundedRectangle(
@@ -3641,8 +3645,8 @@ impl DcompEngine {
                         );
 
                         let center = x0 + icon_w * 0.5;
-                        let icon_color = if active {
-                            color_rgba(active_ink.0, active_ink.1, active_ink.2, 1.0)
+                        let icon_color = if lit {
+                            color_rgba(ink.0, ink.1, ink.2, 1.0)
                         } else if is_dark {
                             color_rgba(
                                 pal.text_primary.0,
@@ -3654,7 +3658,15 @@ impl DcompEngine {
                             color_rgba(0x18, 0x18, 0x1b, if icon_hover { 0.82 } else { 0.50 })
                         };
                         let ib = dc.CreateSolidColorBrush(&icon_color, None)?;
-                        if item == crate::dock::layout::QuickChipItem::Wifi {
+                        if item == crate::dock::layout::QuickChipItem::Volume {
+                            draw_glyph(
+                                item.state_glyph_str(active),
+                                rect(x0, cy - side, x0 + icon_w, cy + side),
+                                13.0,
+                                if lit { ink } else { pal.text_primary },
+                                if lit { 1.0 } else { 0.5 },
+                            )?;
+                        } else if item == crate::dock::layout::QuickChipItem::Wifi {
                             let oy = cy + 4.8;
                             let (a0, a1) = (
                                 -std::f32::consts::FRAC_PI_4 * 3.0,

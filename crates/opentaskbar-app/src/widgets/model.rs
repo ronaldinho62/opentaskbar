@@ -6,6 +6,8 @@ use crate::widgets::*;
 pub enum NetworkPickerFocus {
     Wifi,
     Bluetooth,
+    /// Fork: the Quick Settings volume chevron's output-device picker.
+    Audio,
 }
 
 /// Result of a direct left-click on a dock widget.

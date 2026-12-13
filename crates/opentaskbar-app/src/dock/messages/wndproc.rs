@@ -2387,6 +2387,9 @@ impl DockState {
                     widgets::DirectClickOutcome::OpenNetworkFlyout(
                         widgets::NetworkPickerFocus::Bluetooth,
                     ) => "quicknetworkbt",
+                    widgets::DirectClickOutcome::OpenNetworkFlyout(
+                        widgets::NetworkPickerFocus::Audio,
+                    ) => "quickaudio",
                     _ => id,
                 };
                 if self.open_widget_flyout_at(flyout_id, rect) {

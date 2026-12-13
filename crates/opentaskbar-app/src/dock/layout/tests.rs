@@ -2414,6 +2414,11 @@ fn quick_chip_selection_keeps_flyout_order_and_caps_at_three() {
     );
     assert!(QuickChipItem::Ethernet.warns(false));
     assert!(!QuickChipItem::Ethernet.warns(true));
+    // Volume: a picker chevron, red while muted, and no tile of its own in the flyout grid.
+    assert!(QuickChipItem::Volume.has_picker());
+    assert!(QuickChipItem::Volume.warns(true));
+    assert!(!QuickChipItem::Volume.warns(false));
+    assert!(!QuickChipItem::Volume.in_flyout_grid());
     // A muted microphone is struck through and warns; nothing else changes glyph.
     assert_ne!(
         QuickChipItem::Microphone.state_glyph(true),

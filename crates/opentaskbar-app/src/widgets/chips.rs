@@ -1183,6 +1183,7 @@ impl WidgetRuntime {
                                     telemetry::get_mic_state().is_some_and(|(_, muted)| muted)
                                 }
                                 QuickChipItem::Ethernet => self.ethernet_on,
+                                QuickChipItem::Volume => get_audio_state().1,
                                 _ => false,
                             };
                             (item, on)
@@ -1647,6 +1648,19 @@ impl WidgetRuntime {
                     Some(zone) => match (items.get(usize::from(zone / 2)), zone % 2 == 1) {
                         (Some(QuickChipItem::Wifi), true) => loc::t("QuickAvailableNetworks"),
                         (Some(QuickChipItem::Bluetooth), true) => loc::t("BluetoothDevices"),
+                        (Some(QuickChipItem::Volume), true) => loc::t("AudioOutputDevices"),
+                        (Some(QuickChipItem::Volume), false) => {
+                            let (vol, muted) = get_audio_state();
+                            format!(
+                                "{}: {}",
+                                loc::t("Volume"),
+                                if muted {
+                                    loc::t("AudioMuted")
+                                } else {
+                                    format_percent(vol)
+                                }
+                            )
+                        }
                         (Some(QuickChipItem::Wifi), false) => loc::t_fmt(
                             "RadioWifiStatus",
                             &[&radio_label(self.wifi_on, self.radio_loading)],
@@ -2456,6 +2470,14 @@ impl WidgetRuntime {
                     }
                     (Some(QuickChipItem::Bluetooth), true) => {
                         DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth)
+                    }
+                    (Some(QuickChipItem::Volume), true) => {
+                        DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Audio)
+                    }
+                    (Some(QuickChipItem::Volume), false) => {
+                        toggle_audio_mute();
+                        (self.audio_vol, self.audio_muted) = get_audio_state();
+                        DirectClickOutcome::Handled
                     }
                     (Some(QuickChipItem::Wifi), false) => {
                         self.toggle_radio("wifi");

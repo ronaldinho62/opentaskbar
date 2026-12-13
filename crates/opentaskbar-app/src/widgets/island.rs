@@ -450,6 +450,7 @@ pub fn shortcut_uri(id: u32) -> &'static str {
         115 => "ms-settings:easeofaccess",
         116 => "ms-settings:taskbar",
         117 => "ms-settings:network-ethernet",
+        118 => "ms-settings:sound",
         _ => "ms-settings:",
     }
 }

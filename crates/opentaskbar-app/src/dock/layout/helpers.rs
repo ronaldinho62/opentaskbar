@@ -616,10 +616,12 @@ pub enum QuickChipItem {
     Microphone,
     /// Fork: wired link state; "on" means a cable is connected.
     Ethernet,
+    /// Fork: output volume; "on" means muted. The wheel steps it by 1%.
+    Volume,
 }
 
 impl QuickChipItem {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::NightLight,
@@ -630,6 +632,7 @@ impl QuickChipItem {
         Self::Accessibility,
         Self::Microphone,
         Self::Ethernet,
+        Self::Volume,
     ];
     /// The chip has room for three controls next to the flyout chevron.
     pub const MAX_ON_CHIP: usize = 3;
@@ -653,6 +656,7 @@ impl QuickChipItem {
             Self::Accessibility => "accessibility",
             Self::Microphone => "microphone",
             Self::Ethernet => "ethernet",
+            Self::Volume => "volume",
         }
     }
 
@@ -677,6 +681,7 @@ impl QuickChipItem {
             Self::Accessibility => "QuickAccessibility",
             Self::Microphone => "Microphone",
             Self::Ethernet => "QuickEthernet",
+            Self::Volume => "Volume",
         }
     }
 
@@ -694,6 +699,7 @@ impl QuickChipItem {
             Self::Accessibility => 0xE776,
             Self::Microphone => 0xE720,
             Self::Ethernet => 0xE839,
+            Self::Volume => 0xE767,
         }
     }
 
@@ -711,6 +717,7 @@ impl QuickChipItem {
             Self::Accessibility => "\u{E776}",
             Self::Microphone => "\u{E720}",
             Self::Ethernet => "\u{E839}",
+            Self::Volume => "\u{E767}",
         }
     }
 
@@ -719,6 +726,8 @@ impl QuickChipItem {
     pub const fn state_glyph(self, on: bool) -> u16 {
         if on && matches!(self, Self::Microphone) {
             0xEC54
+        } else if on && matches!(self, Self::Volume) {
+            0xE74F
         } else if !on && matches!(self, Self::Ethernet) {
             0xEB55
         } else {
@@ -731,6 +740,8 @@ impl QuickChipItem {
     pub const fn state_glyph_str(self, on: bool) -> &'static str {
         if on && matches!(self, Self::Microphone) {
             "\u{EC54}"
+        } else if on && matches!(self, Self::Volume) {
+            "\u{E74F}"
         } else if !on && matches!(self, Self::Ethernet) {
             "\u{EB55}"
         } else {
@@ -741,7 +752,19 @@ impl QuickChipItem {
     /// The microphone's "on" state means muted, which warns instead of reading as enabled.
     #[must_use]
     pub const fn warns_when_on(self) -> bool {
-        matches!(self, Self::Microphone)
+        matches!(self, Self::Microphone | Self::Volume)
+    }
+
+    /// Volume always reads as live (accent), and red once muted.
+    #[must_use]
+    pub const fn always_lit(self) -> bool {
+        matches!(self, Self::Volume)
+    }
+
+    /// Whether the flyout grid shows a tile for the control (volume has its own slider).
+    #[must_use]
+    pub const fn in_flyout_grid(self) -> bool {
+        !matches!(self, Self::Volume)
     }
 
     /// A dropped Ethernet link warns (red) instead of reading as merely off.
@@ -770,13 +793,14 @@ impl QuickChipItem {
             Self::Accessibility => 115,
             Self::Microphone => 120,
             Self::Ethernet => 117,
+            Self::Volume => 118,
         }
     }
 
     /// Wi-Fi and Bluetooth carry a picker chevron beside their toggle.
     #[must_use]
     pub const fn has_picker(self) -> bool {
-        matches!(self, Self::Wifi | Self::Bluetooth)
+        matches!(self, Self::Wifi | Self::Bluetooth | Self::Volume)
     }
 }
 

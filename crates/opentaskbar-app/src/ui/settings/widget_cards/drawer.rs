@@ -1074,7 +1074,7 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 );
-                const SWITCH_IDS: [&str; 10] = [
+                const SWITCH_IDS: [&str; 11] = [
                     "sw-qs-chip-wifi",
                     "sw-qs-chip-bluetooth",
                     "sw-qs-chip-nightlight",
@@ -1085,6 +1085,7 @@ impl SettingsView {
                     "sw-qs-chip-accessibility",
                     "sw-qs-chip-microphone",
                     "sw-qs-chip-ethernet",
+                    "sw-qs-chip-volume",
                 ];
                 let mask = widgets::quick_settings_chip_mask(&self.settings);
                 for (item, switch_id) in crate::dock::layout::QuickChipItem::ALL

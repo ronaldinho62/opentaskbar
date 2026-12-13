@@ -144,9 +144,12 @@ fn start_quick_network_scan(update: flyout::LiveUpdateHandle, wifi_on: bool, blu
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let radios_changed = state.radios != (wifi_on, bluetooth_on);
-        let wifi_stale = state
-            .refreshed
-            .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
+        // A denied scan is never reused: the user may have just granted location
+        // access in Settings, and the next open must notice it at once.
+        let wifi_stale = state.wifi_access_denied
+            || state
+                .refreshed
+                .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
         let bluetooth_stale = state
             .bluetooth_refreshed
             .is_none_or(|at| at.elapsed() >= QUICK_NETWORK_CACHE_TTL);
@@ -154,7 +157,7 @@ fn start_quick_network_scan(update: flyout::LiveUpdateHandle, wifi_on: bool, blu
         state.message = None;
         let start_wifi = radios_changed || wifi_stale;
         let start_bluetooth = radios_changed || bluetooth_stale;
-        if start_wifi && state.refreshed.is_none() {
+        if start_wifi && (state.refreshed.is_none() || state.wifi_access_denied) {
             state.loading = true;
         }
         if start_bluetooth && state.bluetooth_refreshed.is_none() {
@@ -555,8 +558,10 @@ impl WidgetRuntime {
     ) -> bool {
         let background_id = id;
         // Media is flyout-free unless its opt-in player flyout is enabled.
-        let has_flyout = matches!(id, "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt")
-            || widget_has_flyout(id)
+        let has_flyout = matches!(
+            id,
+            "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt" | "quickaudio"
+        ) || widget_has_flyout(id)
             || (id == "media" && media_player_flyout_enabled(settings));
         if !has_flyout {
             return false;
@@ -3761,6 +3766,95 @@ impl WidgetRuntime {
                 });
                 return Self::flyout_settings_changed("media", settings_changed);
             }
+            // Fork: the Quick Settings volume chevron, a small output picker.
+            "quickaudio" => {
+                let build = || {
+                    let (vol, muted) = get_audio_state();
+                    let out_name = telemetry::default_audio_device_name(false)
+                        .unwrap_or_else(|| loc::t("Speakers"));
+                    let mut blocks = vec![FlyoutBlock::AudioSliderSection {
+                        label: loc::t("AudioOutput"),
+                        device_name: out_name.clone(),
+                        value_text: if muted {
+                            format_percent(0)
+                        } else {
+                            format_percent(vol)
+                        },
+                        ratio: vol.min(100) as f32 / 100.0,
+                        muted,
+                        mute_id: 1,
+                        slider_id: 2,
+                        icon: None,
+                        compact: false,
+                    }];
+                    let devices = audio_output_devices();
+                    if !devices.is_empty() {
+                        blocks.push(FlyoutBlock::Separator);
+                        blocks.push(FlyoutBlock::StatRow {
+                            label: loc::t("AudioOutputDevices"),
+                            value: String::new(),
+                        });
+                        for (index, (_, name)) in devices.iter().take(8).enumerate() {
+                            blocks.push(FlyoutBlock::BadgeRow {
+                                id: 200 + index as u32,
+                                code: "\u{E7F5}".to_owned(),
+                                title: name.clone(),
+                                active: name.eq_ignore_ascii_case(&out_name),
+                            });
+                        }
+                    }
+                    blocks.push(FlyoutBlock::Spacer(10.0));
+                    blocks.push(FlyoutBlock::ButtonBar(vec![
+                        FlyoutButton::new(5, loc::t("QuickSoundSettings"), false)
+                            .with_glyph(0xE767),
+                    ]));
+                    FlyoutSpec {
+                        atmosphere: None,
+                        title: loc::t("Volume"),
+                        subtitle: None,
+                        width_dips: 320.0,
+                        blocks,
+                    }
+                };
+                options = options.with_wheel_slider(2, 0.01);
+                show_live!(id, build(), |ev| match ev {
+                    LiveEvent::Click(1) => {
+                        toggle_audio_mute();
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Slider { id: 2, ratio } => {
+                        set_audio_volume((ratio * 100.0).round() as u32);
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::SliderEnd { id: 2 } => {
+                        play_volume_feedback();
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Wheel { id: 2, step, delta } => {
+                        let (volume, _) = get_audio_state();
+                        if let Some(next) =
+                            crate::ui::flyout::wheel_next_ratio(volume as f32 / 100.0, step, delta)
+                        {
+                            set_audio_volume((next * 100.0).round() as u32);
+                        }
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Click(id @ 200..=299) => {
+                        let devices = audio_output_devices();
+                        if let Some((device_id, _)) = devices.get((id - 200) as usize) {
+                            crate::platform::core_audio::set_default_device(device_id);
+                        }
+                        LiveOutcome::Update(build())
+                    }
+                    LiveEvent::Click(5) => {
+                        pins::launch("ms-settings:sound".to_owned());
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Update => LiveOutcome::Update(build()),
+                    _ => LiveOutcome::Unchanged,
+                });
+                return false;
+            }
             "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt" => {
                 let focus = if id == "quicknetworkbt" {
                     NetworkPickerFocus::Bluetooth
@@ -3932,6 +4026,7 @@ impl WidgetRuntime {
                                 // One compact 3x3 grid: each control appears exactly once.
                                 buttons: crate::dock::layout::QuickChipItem::ALL
                                     .into_iter()
+                                    .filter(|item| item.in_flyout_grid())
                                     .map(|item| {
                                         use crate::dock::layout::QuickChipItem;
                                         let on = match item {

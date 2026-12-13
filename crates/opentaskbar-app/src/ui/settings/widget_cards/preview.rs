@@ -2090,7 +2090,7 @@ impl SettingsView {
                         .children(pills.iter().map(|&(item, on)| {
                             let glyph = item.state_glyph_str(on).to_owned();
                             if item.has_picker() {
-                                split(glyph, on)
+                                split(glyph, on || item.always_lit())
                             } else {
                                 let warn = if item == crate::dock::layout::QuickChipItem::NightLight
                                 {

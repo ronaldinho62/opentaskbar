@@ -1229,6 +1229,9 @@ impl DockState {
                             widgets::DirectClickOutcome::OpenNetworkFlyout(
                                 widgets::NetworkPickerFocus::Bluetooth,
                             ) => "quicknetworkbt",
+                            widgets::DirectClickOutcome::OpenNetworkFlyout(
+                                widgets::NetworkPickerFocus::Audio,
+                            ) => "quickaudio",
                             _ => wid,
                         };
                         let changed = self.open_widget_flyout_at(flyout_id, *rc);
@@ -1685,8 +1688,39 @@ impl DockState {
     /// on the same frame (unthrottled). Also pushes an instant Dynamic Island HUD
     /// update when the volume HUD is enabled.
     pub(crate) fn apply_volume_wheel(&mut self, delta: i16) {
+        self.apply_volume_wheel_step(delta, widgets::volume_wheel_step(&self.settings));
+    }
+
+    /// Whether `(mx, my)` is over the volume control of a horizontal Quick Settings chip.
+    fn quick_settings_volume_at(&self, mx: f32, my: f32) -> bool {
+        if layout::is_vertical(effective_edge(&self.settings)) {
+            return false;
+        }
+        let (_, _, rects) = self.right_widget_rects_dips();
+        let Some((_, rc)) = rects.into_iter().find(|(id, (l, t, r, b))| {
+            registry::canonical_widget_id(id) == "quicksettings"
+                && mx >= *l
+                && mx <= *r
+                && my >= *t
+                && my <= *b
+        }) else {
+            return false;
+        };
+        let fit = self.widget_fit_scale();
+        let items = layout::quick_chip_items();
+        let zone = layout::quick_settings_zone_for(
+            &items,
+            (mx - rc.0) / fit,
+            ((rc.2 - rc.0) / fit).max(1.0),
+        );
+        zone != layout::QUICK_SETTINGS_PANEL_ZONE
+            && items.get(usize::from(zone / 2)) == Some(&layout::QuickChipItem::Volume)
+    }
+
+    /// [`Self::apply_volume_wheel`] with an explicit step in percent.
+    pub(crate) fn apply_volume_wheel_step(&mut self, delta: i16, step_pct: u32) {
         self.widget_runtime
-            .adjust_volume_wheel(i32::from(delta), widgets::volume_wheel_step(&self.settings));
+            .adjust_volume_wheel(i32::from(delta), step_pct);
         if self.settings.dynamic_island_enable
             && self.settings.hud_volume_enabled()
             && let Some((pct, muted)) = self.widget_runtime.audio_volume_snapshot()
@@ -1732,6 +1766,11 @@ impl DockState {
                 // on scroll. The user can turn the Audio wheel off.
                 Some("audio") if widgets::audio_wheel_volume_enabled(&self.settings) => {
                     self.apply_volume_wheel(delta);
+                    return;
+                }
+                // Fork: the wheel over the Quick Settings volume control steps it by 1%.
+                Some("quicksettings") if self.quick_settings_volume_at(mx, my) => {
+                    self.apply_volume_wheel_step(delta, 1);
                     return;
                 }
                 Some("aiusage_claude")
