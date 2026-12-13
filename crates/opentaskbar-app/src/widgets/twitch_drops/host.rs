@@ -148,6 +148,41 @@ const CLAIM_JS: &str = r"(() => { const words = ['claim', 'claim now', 'şimdi a
   }
   chrome.webview.postMessage(JSON.stringify({ kind: 'claimclick', n })); })()";
 
+/// Reads the reward names and pictures of the campaigns named in `WANTED`
+/// (`[[id, name], ...]`, page order for equal names) from the campaigns page,
+/// with the reward of each "how to earn" line in page order.
+const REWARDS_JS: &str = r#"((wanted) => {
+  const seen = {}; const titles = {};
+  for (const e of document.querySelectorAll('*')) {
+    if (e.childElementCount !== 0) continue;
+    const t = (e.textContent || '').trim();
+    if (t) (titles[t] = titles[t] || []).push(e);
+  }
+  const out = [];
+  for (const [id, name] of wanted) {
+    const n = seen[name] = (seen[name] || 0); seen[name]++;
+    let card = (titles[name] || [])[n];
+    while (card && !card.querySelector('img[src*="quests-assets"]')) card = card.parentElement;
+    if (!card || card === document.body) continue;
+    const rewards = []; const names = [];
+    for (const i of card.querySelectorAll('img[src*="quests-assets"]')) {
+      const a = (i.alt || '').trim();
+      if (a && !names.includes(a)) { names.push(a); rewards.push([a, i.src]); }
+    }
+    const sorted = names.slice().sort((x, y) => y.length - x.length);
+    const order = []; let last = null;
+    for (const e of card.querySelectorAll('*')) {
+      if (e.childElementCount !== 0) continue;
+      const t = (e.innerText || '').trim();
+      if (!/\d/.test(t) || t.length > 240) continue;
+      const hit = sorted.find(x => t.includes(x));
+      if (hit && t !== last) { order.push(hit); last = t; }
+    }
+    out.push({ id, rewards, order });
+  }
+  chrome.webview.postMessage(JSON.stringify({ kind: 'rewards', list: out }));
+})(WANTED)"#;
+
 /// Accepts the mature / content gates, nudges a paused video and reports its
 /// position.
 const VIDEO_JS: &str = r#"(() => {
@@ -253,6 +288,8 @@ struct App {
     video_time: Option<f64>,
     video_stalls: u32,
     claim_tries: u32,
+    /// Campaigns done in this run, never started again automatically.
+    done: Vec<String>,
     login: bool,
     quit: bool,
 }
@@ -427,6 +464,7 @@ fn start() -> Result<(), String> {
                 video_time: None,
                 video_stalls: 0,
                 claim_tries: 0,
+                done: Vec::new(),
                 login: false,
                 quit: false,
             });
@@ -696,12 +734,79 @@ fn on_settled() {
     let step = with_app(|app| app.step).unwrap_or(Step::Idle);
     match step {
         Step::Campaigns => {
+            read_rewards();
             with_app(|app| app.step = Step::Inventory);
             navigate(false, INVENTORY_URL);
         }
         Step::Inventory => finish_cycle(),
         Step::Idle => {}
     }
+}
+
+/// Asks the campaigns page for the reward names and pictures of the listed
+/// campaigns and the started one.
+fn read_rewards() {
+    let state = super::state();
+    let mut wanted: Vec<(String, String)> = super::view::listed_campaigns(&state)
+        .iter()
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect();
+    if let Some(c) = state.selected_campaign()
+        && !wanted.iter().any(|(id, _)| *id == c.id)
+    {
+        wanted.push((c.id.clone(), c.name.clone()));
+    }
+    // Equal names are told apart by their order on the page (the dashboard's),
+    // so every campaign of a wanted name is asked for, in that order.
+    let mut all: Vec<(String, String)> = Vec::new();
+    for campaign in &state.campaigns {
+        if wanted.iter().any(|(_, name)| *name == campaign.name) {
+            all.push((campaign.id.clone(), campaign.name.clone()));
+        }
+    }
+    if all.is_empty() {
+        return;
+    }
+    let list = serde_json::to_string(&all).unwrap_or_else(|_| "[]".to_owned());
+    execute(false, &REWARDS_JS.replace("WANTED", &list));
+}
+
+fn on_rewards(message: &Value) {
+    let Some(list) = message.get("list").and_then(Value::as_array) else {
+        return;
+    };
+    let pairs = |v: Option<&Value>| -> Vec<(String, String)> {
+        v.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some((
+                    p.get(0)?.as_str()?.to_owned(),
+                    p.get(1)?.as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    };
+    update(|s| {
+        for item in list {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(campaign) = s.campaigns.iter_mut().find(|c| c.id == id) else {
+                continue;
+            };
+            let rewards = pairs(item.get("rewards"));
+            let order: Vec<String> = item
+                .get("order")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            parse::apply_rewards(campaign, &rewards, &order);
+        }
+    });
+    fetch_pictures();
 }
 
 fn finish_cycle() {
@@ -724,7 +829,9 @@ fn finish_cycle() {
             } else {
                 REFRESH_IDLE
             };
-        claim && app.logged_in == Some(true)
+        // The page's own claim buttons are pressed on every read, so a drop
+        // earned without the widget seeing its progress is claimed too.
+        app.logged_in == Some(true)
     })
     .unwrap_or(false);
     if claim {
@@ -733,11 +840,24 @@ fn finish_cycle() {
     drive();
 }
 
+/// The inventory page pressed claim buttons: read it again soon.
+fn on_claim_click(message: &Value) {
+    if message.get("n").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        with_app(|app| {
+            app.next_refresh = app
+                .next_refresh
+                .min(Instant::now() + Duration::from_secs(20));
+        });
+    }
+}
+
 fn on_page_message(message: &Value) {
     match message.get("kind").and_then(Value::as_str) {
         Some("who") => on_who(message),
         Some("cap") => on_capture(message),
         Some("video") => on_video(message),
+        Some("rewards") => on_rewards(message),
+        Some("claimclick") => on_claim_click(message),
         _ => {}
     }
 }
@@ -808,6 +928,7 @@ fn on_capture(message: &Value) {
             "Inventory" => {
                 if let Some(user) = current_user {
                     parse::apply_inventory(&mut s.campaigns, user);
+                    parse::apply_earned(&mut s.campaigns, user);
                     s.fetched_at = Some(Instant::now());
                     s.watched_secs_since_fetch = 0;
                 }
@@ -898,16 +1019,14 @@ fn drive() {
     let Some(campaign) = state.campaigns.iter().find(|c| c.id == id) else {
         if state.fetched_at.is_some() && with_app(|app| app.refreshed.is_some()).unwrap_or(false) {
             // Gone from the list: the campaign ended.
-            stop_player();
-            set_phase(Phase::Done);
+            campaign_done(&state, &id);
         } else {
             set_phase(Phase::Starting);
         }
         return;
     };
     if campaign.finished() || campaign.ends.is_some_and(|end| end <= now) {
-        stop_player();
-        set_phase(Phase::Done);
+        campaign_done(&state, &id);
         return;
     }
     if let Some(playing) = channel {
@@ -935,7 +1054,7 @@ fn drive() {
         if switch {
             leave_channel(&playing);
         } else if check {
-            spawn_check(playing, id);
+            spawn_check(playing, campaign.game_id.clone());
         }
         return;
     }
@@ -950,6 +1069,26 @@ fn drive() {
     if search {
         set_phase(Phase::Searching);
         spawn_search(campaign.clone());
+    }
+}
+
+/// The started campaign is done or ended: start the next one (a preferred
+/// game's first, else a random one), or stop when none is left.
+fn campaign_done(state: &super::DropsState, id: &str) {
+    stop_player();
+    let skip = with_app(|app| {
+        if !app.done.iter().any(|d| d == id) {
+            app.done.push(id.to_owned());
+        }
+        app.done.clone()
+    })
+    .unwrap_or_default();
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    match parse::pick_next(&state.campaigns, &skip, now_unix(), seed) {
+        Some(next) => super::select(Some(next)),
+        None => set_phase(Phase::Done),
     }
 }
 
@@ -1094,14 +1233,14 @@ fn gql_public(query: &str) -> Option<Value> {
     answer.get("data").filter(|d| !d.is_null()).cloned()
 }
 
-/// The live channels of `logins` that offer `campaign_id`.
-fn live_offering(logins: &[String], campaign_id: &str) -> Option<Vec<Candidate>> {
+/// The live channels of `logins` that play `game_id`.
+fn live_channels(logins: &[String], game_id: &str) -> Option<Vec<Candidate>> {
     let mut found = Vec::new();
     let mut answered = false;
     for chunk in logins.chunks(20) {
         if let Some(data) = gql_public(&parse::channels_query(chunk)) {
             answered = true;
-            found.extend(parse::channels_offering(&data, chunk.len(), campaign_id));
+            found.extend(parse::channels_live(&data, chunk.len(), game_id));
         }
     }
     answered.then_some(found)
@@ -1116,37 +1255,32 @@ fn spawn_search(campaign: parse::Campaign) {
         });
 }
 
-/// Live channels offering `campaign`, best first: its own channel list when it
-/// has one, otherwise the game's drops-enabled streams.
+/// Live channels for `campaign`, best first: its own channel list when it has
+/// one, otherwise the game's streams that have drops on. Twitch credits a
+/// campaign without a channel list on any such stream of its game.
 fn search(campaign: &parse::Campaign) -> Result<Vec<Candidate>, String> {
-    let logins: Vec<String> = if campaign.channels.is_empty() {
+    let failed = || "Twitch did not answer the channel search".to_owned();
+    let mut list = if campaign.channels.is_empty() {
         if campaign.game_id.is_empty() {
             return Err("The campaign names no game".to_owned());
         }
-        let data = gql_public(&parse::streams_query(&campaign.game_id))
-            .ok_or_else(|| "Twitch did not answer the channel search".to_owned())?;
+        let data = gql_public(&parse::streams_query(&campaign.game_id)).ok_or_else(failed)?;
         parse::candidates_from_streams(data.get("game").unwrap_or(&Value::Null))
-            .into_iter()
-            .map(|c| c.login)
-            .collect()
     } else {
-        campaign.channels.iter().take(100).cloned().collect()
+        let logins: Vec<String> = campaign.channels.iter().take(100).cloned().collect();
+        live_channels(&logins, &campaign.game_id).ok_or_else(failed)?
     };
-    if logins.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut list = live_offering(&logins, &campaign.id)
-        .ok_or_else(|| "Twitch did not answer the channel search".to_owned())?;
     parse::rank_candidates(&mut list, now_unix());
     Ok(list)
 }
 
-fn spawn_check(login: String, campaign_id: String) {
+/// Checks that `login` is still live on `game_id`.
+fn spawn_check(login: String, game_id: String) {
     let _ = std::thread::Builder::new()
         .name("otb-twitch-check".to_owned())
         .spawn(move || {
-            let ok = live_offering(std::slice::from_ref(&login), &campaign_id)
-                .map(|list| !list.is_empty());
+            let ok =
+                live_channels(std::slice::from_ref(&login), &game_id).map(|list| !list.is_empty());
             send(Cmd::Checked(login, ok));
         });
 }

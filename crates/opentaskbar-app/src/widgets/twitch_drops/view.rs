@@ -9,8 +9,8 @@ use super::{Campaign, DropsState, Phase, now_unix, state};
 use crate::design::Rgb;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutButton, FlyoutIcon};
 
-/// Glyph of the widget when the Twitch mark is missing (gift).
-pub const TWITCH_DROPS_GLYPH: u16 = 0xE88C;
+/// Glyph of a drop or campaign row without a picture (game controller).
+pub const TWITCH_DROPS_GLYPH: u16 = 0xE7FC;
 const TWITCH_PURPLE: Rgb = (0xa9, 0x70, 0xff);
 const READY_AMBER: Rgb = (0xf5, 0x9e, 0x0b);
 const DONE_GREEN: Rgb = (0x22, 0xc5, 0x5e);
@@ -337,7 +337,7 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
         let active = state.selected.as_deref() == Some(campaign.id.as_str());
         let (watched, required) = campaign.totals();
         let mut parts = vec![campaign.name.clone()];
-        let rewards = if campaign.drops_known {
+        let rewards = if campaign.drops.iter().any(|d| d.benefit.is_some()) {
             campaign.rewards_text()
         } else {
             String::new()

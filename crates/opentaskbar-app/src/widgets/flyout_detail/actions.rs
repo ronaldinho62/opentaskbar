@@ -1931,6 +1931,13 @@ impl WidgetRuntime {
                             crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
                             LiveOutcome::Close
                         }
+                        LiveEvent::Click(
+                            id @ (kick_loot::KICK_LOOT_TAB_KICK_ID
+                            | kick_loot::KICK_LOOT_TAB_TWITCH_ID),
+                        ) => {
+                            kick_loot::show_twitch_tab(id == kick_loot::KICK_LOOT_TAB_TWITCH_ID);
+                            LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
+                        }
                         LiveEvent::Click(id) => match twitch_drops::twitch_drops_click(id) {
                             Some(true) => LiveOutcome::Close,
                             Some(false) =>

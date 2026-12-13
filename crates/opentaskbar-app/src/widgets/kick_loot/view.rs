@@ -17,6 +17,18 @@ const DONE_GREEN: Rgb = (0x22, 0xc5, 0x5e);
 const IDLE_GREY: Rgb = (0x94, 0xa3, 0xb8);
 const ERROR_RED: Rgb = (0xef, 0x44, 0x44);
 
+/// Flyout tab buttons: the Kick page and the Twitch page.
+pub const KICK_LOOT_TAB_KICK_ID: u32 = 20_001;
+pub const KICK_LOOT_TAB_TWITCH_ID: u32 = 20_002;
+
+/// The flyout page shown: `true` for Twitch. Kept for the whole run.
+static TWITCH_TAB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Shows the Twitch page (`true`) or the Kick page of the flyout.
+pub fn show_twitch_tab(twitch: bool) {
+    TWITCH_TAB.store(twitch, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Flyout button ids.
 pub const KICK_LOOT_REFRESH_ID: u32 = 1;
 pub const KICK_LOOT_LOGIN_ID: u32 = 2;
@@ -133,9 +145,30 @@ pub fn kick_loot_tooltip(settings: &DockSettings) -> String {
     format!("{kick}\n{}", crate::widgets::twitch_drops::tooltip_line())
 }
 
-/// The flyout: the Kick section (player status, then one card per case),
-/// then the Twitch section.
+/// The flyout: Kick and Twitch tabs over the page of the one chosen. Both
+/// keep running whichever page shows.
 pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
+    let twitch = TWITCH_TAB.load(std::sync::atomic::Ordering::Relaxed);
+    let mut blocks = vec![FlyoutBlock::ButtonBar(vec![
+        FlyoutButton::new(KICK_LOOT_TAB_KICK_ID, "Kick".to_owned(), !twitch),
+        FlyoutButton::new(KICK_LOOT_TAB_TWITCH_ID, "Twitch".to_owned(), twitch),
+    ])];
+    if twitch {
+        blocks.extend(crate::widgets::twitch_drops::twitch_drops_blocks());
+    } else {
+        blocks.extend(kick_blocks(settings));
+    }
+    FlyoutSpec {
+        atmosphere: None,
+        title: loc::t("WidgetKickLoot"),
+        subtitle: None,
+        width_dips: 400.0,
+        blocks,
+    }
+}
+
+/// The Kick page: player status, then one card per case.
+fn kick_blocks(settings: &DockSettings) -> Vec<FlyoutBlock> {
     let state = state();
     let configured = !channels(settings).is_empty();
     let ready = state
@@ -288,15 +321,7 @@ pub fn kick_loot_flyout(settings: &DockSettings) -> FlyoutSpec {
         .with_glyph(0xE713),
     );
     blocks.push(FlyoutBlock::ButtonBar(buttons));
-    blocks.push(FlyoutBlock::Separator);
-    blocks.extend(crate::widgets::twitch_drops::twitch_drops_blocks());
-    FlyoutSpec {
-        atmosphere: None,
-        title: loc::t("WidgetKickLoot"),
-        subtitle: None,
-        width_dips: 400.0,
-        blocks,
-    }
+    blocks
 }
 
 /// The cases in flyout order: a case to open first, then the unfinished ones by

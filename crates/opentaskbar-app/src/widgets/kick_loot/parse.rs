@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(list[1].status, ChallengeStatus::Claimable);
         assert_eq!(list[2].progress, 154);
         assert_eq!(list[2].remaining(), 446);
-        assert!(challenges_from_json(&serde_json::json!([])).is_empty());
+        assert_eq!(challenges_from_json(&serde_json::json!([])).len(), 0);
     }
 
     #[test]

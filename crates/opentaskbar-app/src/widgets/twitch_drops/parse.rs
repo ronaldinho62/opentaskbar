@@ -75,7 +75,7 @@ impl Campaign {
     /// Every drop is claimed.
     #[must_use]
     pub fn finished(&self) -> bool {
-        self.drops_known && !self.drops.is_empty() && self.drops.iter().all(|d| d.claimed)
+        !self.drops.is_empty() && self.drops.iter().all(|d| d.claimed)
     }
 
     /// The drop being earned now: the unclaimed open one closest to done.
@@ -145,7 +145,7 @@ pub fn streams_query(game_id: &str) -> String {
     )
 }
 
-/// Live state, game and offered drop campaigns of `logins`, one alias each.
+/// Live state and game of `logins`, one alias each.
 #[must_use]
 pub fn channels_query(logins: &[String]) -> String {
     let mut out = String::from("query { ");
@@ -153,8 +153,7 @@ pub fn channels_query(logins: &[String]) -> String {
         let login = serde_json::to_string(login).unwrap_or_default();
         let _ = write!(
             out,
-            "u{index}: user(login: {login}) {{ login stream {{ createdAt viewersCount game {{ id }} }} }} \
-             c{index}: channel(name: {login}) {{ viewerDropCampaigns {{ id }} }} "
+            "u{index}: user(login: {login}) {{ login stream {{ createdAt viewersCount game {{ id }} }} }} "
         );
     }
     out.push('}');
@@ -321,6 +320,16 @@ pub fn campaigns_from_dashboard(current_user: &Value, previous: &[Campaign]) -> 
         })
         .unwrap_or_default();
     for campaign in &mut list {
+        if let Some(old) = previous.iter().find(|old| old.id == campaign.id) {
+            for drop in &mut campaign.drops {
+                if let Some(before) = old.drops.iter().find(|d| d.id == drop.id) {
+                    drop.benefit.clone_from(&before.benefit);
+                    drop.image_url.clone_from(&before.image_url);
+                    drop.claimed |= before.claimed;
+                    drop.watched = drop.watched.max(before.watched);
+                }
+            }
+        }
         if let Some(old) = previous.iter().find(|old| old.id == campaign.id)
             && old.drops_known
         {
@@ -481,23 +490,19 @@ pub fn candidates_from_streams(game: &Value) -> Vec<Candidate> {
         .unwrap_or_default()
 }
 
-/// The channels of a channels answer (`data`) that are live and offer
-/// `campaign_id`, in the order asked.
+/// The channels of a channels answer (`data`) that are live and play the game
+/// `game_id` (any game when it is empty), in the order asked.
 #[must_use]
-pub fn channels_offering(data: &Value, count: usize, campaign_id: &str) -> Vec<Candidate> {
+pub fn channels_live(data: &Value, count: usize, game_id: &str) -> Vec<Candidate> {
     (0..count)
         .filter_map(|index| {
             let user = data.get(format!("u{index}")).filter(|v| !v.is_null())?;
             let stream = user.get("stream").filter(|v| !v.is_null())?;
-            let offers = data
-                .get(format!("c{index}"))
-                .and_then(|c| c.get("viewerDropCampaigns"))
-                .and_then(Value::as_array)
-                .is_some_and(|list| {
-                    list.iter()
-                        .any(|c| c.get("id").and_then(Value::as_str) == Some(campaign_id))
-                });
-            offers.then(|| Candidate {
+            let game = stream
+                .get("game")
+                .and_then(|g| text(g, "id"))
+                .unwrap_or_default();
+            (game_id.is_empty() || game == game_id).then(|| Candidate {
                 login: text(user, "login").unwrap_or_default().to_ascii_lowercase(),
                 since: time(stream, "createdAt"),
                 viewers: stream
@@ -508,6 +513,125 @@ pub fn channels_offering(data: &Value, count: usize, campaign_id: &str) -> Vec<C
         })
         .filter(|c| !c.login.is_empty())
         .collect()
+}
+
+/// Puts the reward names and pictures read from the campaigns page on the
+/// drops of `campaign`. `rewards` are `(name, picture URL)`; `order` names the
+/// reward of each drop from the shortest watch to the longest, as the page's
+/// "how to earn" lines list them.
+pub fn apply_rewards(campaign: &mut Campaign, rewards: &[(String, String)], order: &[String]) {
+    let mut by_time: Vec<usize> = (0..campaign.drops.len()).collect();
+    by_time.sort_by_key(|&i| campaign.drops[i].required);
+    let names: Vec<&String> = if order.len() == campaign.drops.len() {
+        order.iter().collect()
+    } else if rewards.len() == campaign.drops.len() && campaign.drops.len() == 1 {
+        rewards.iter().map(|(name, _)| name).collect()
+    } else {
+        return;
+    };
+    for (slot, name) in by_time.into_iter().zip(names) {
+        let drop = &mut campaign.drops[slot];
+        drop.benefit = Some(name.clone());
+        if let Some((_, url)) = rewards.iter().find(|(n, _)| n == name) {
+            drop.image_url = Some(url.clone());
+        }
+    }
+}
+
+/// Marks the drops whose reward the inventory lists as earned since the
+/// campaign started (matched by picture, else by name) as claimed.
+pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
+    let earned: Vec<(String, String, Option<i64>)> = current_user
+        .get("inventory")
+        .and_then(|inv| inv.get("gameEventDropsConnection"))
+        .and_then(|c| c.get("edges"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|edge| {
+            let node = edge.get("node")?;
+            Some((
+                text(node, "imageURL").unwrap_or_default(),
+                text(node, "name").unwrap_or_default(),
+                time(node, "lastAwardedAt"),
+            ))
+        })
+        .collect();
+    for campaign in campaigns {
+        let since = campaign.starts.unwrap_or(0);
+        for drop in &mut campaign.drops {
+            if drop.claimed || (drop.image_url.is_none() && drop.benefit.is_none()) {
+                continue;
+            }
+            let hit = earned.iter().any(|(image, name, at)| {
+                at.is_none_or(|at| at >= since)
+                    && match &drop.image_url {
+                        Some(url) => url == image,
+                        None => drop.benefit.as_deref() == Some(name.as_str()),
+                    }
+            });
+            if hit {
+                drop.claimed = true;
+                drop.watched = drop.watched.max(drop.required);
+            }
+        }
+    }
+}
+
+/// Games whose campaigns are started first when the started one is done,
+/// most wanted first; matched against the game name in lower case.
+pub const PREFERRED_GAMES: [&[&str]; 10] = [
+    &["grand theft auto vi", "gta vi", "gta 6"],
+    &["grand theft auto v", "gta v", "gta 5"],
+    &["rocket league"],
+    &["battlefield 6"],
+    &["arc raiders"],
+    &["the witcher 3", "witcher 3"],
+    &["the witcher 4", "witcher 4", "the witcher iv"],
+    &["diablo iv", "diablo 4"],
+    &["007 first light"],
+    &["sea of thieves"],
+];
+
+/// Rank of `game` in [`PREFERRED_GAMES`], `None` for another game.
+#[must_use]
+pub fn preferred_rank(game: &str) -> Option<usize> {
+    let game = game.trim().to_lowercase();
+    PREFERRED_GAMES
+        .iter()
+        .position(|names| names.iter().any(|name| game == *name))
+}
+
+/// The campaign to start after the started one is done: a running, linked,
+/// unfinished watch campaign other than those in `skip`; a preferred game's
+/// first (the earliest ending among equals), else a random one (`seed`).
+#[must_use]
+pub fn pick_next(campaigns: &[Campaign], skip: &[String], now: i64, seed: u64) -> Option<String> {
+    let open: Vec<&Campaign> = campaigns
+        .iter()
+        .filter(|c| {
+            !skip.contains(&c.id)
+                && c.connected
+                && !c.finished()
+                && c.starts.is_none_or(|at| at <= now)
+                && c.ends.is_none_or(|at| at > now + 600)
+                && c.drops
+                    .iter()
+                    .any(|d| !d.claimed && d.required > 0 && d.open_at(now))
+        })
+        .collect();
+    if let Some(best) = open
+        .iter()
+        .filter_map(|c| preferred_rank(&c.game).map(|rank| (rank, c.ends.unwrap_or(i64::MAX), c)))
+        .min_by_key(|(rank, ends, _)| (*rank, *ends))
+    {
+        return Some(best.2.id.clone());
+    }
+    if open.is_empty() {
+        return None;
+    }
+    let index = usize::try_from(seed % open.len() as u64).unwrap_or(0);
+    Some(open[index].id.clone())
 }
 
 /// Requests the hidden pages never need: ads and trackers.
@@ -637,18 +761,77 @@ mod tests {
     }
 
     #[test]
-    fn channels_answer_keeps_live_ones_offering_the_campaign() {
+    fn channels_answer_keeps_live_ones_playing_the_game() {
         let data = json!({
-            "u0": { "login": "One", "stream": { "createdAt": "2026-12-13T00:00:00Z", "viewersCount": 5 } },
-            "c0": { "viewerDropCampaigns": [ { "id": "a" } ] },
+            "u0": { "login": "One", "stream": { "createdAt": "2026-12-13T00:00:00Z", "viewersCount": 5, "game": { "id": "9" } } },
             "u1": { "login": "two", "stream": null },
-            "c1": { "viewerDropCampaigns": [ { "id": "a" } ] },
-            "u2": { "login": "three", "stream": { "viewersCount": 1 } },
-            "c2": { "viewerDropCampaigns": [ { "id": "b" } ] }
+            "u2": { "login": "three", "stream": { "viewersCount": 1, "game": { "id": "8" } } }
         });
-        let found = channels_offering(&data, 3, "a");
+        let found = channels_live(&data, 3, "9");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].login, "one");
+        assert_eq!(channels_live(&data, 3, "").len(), 2);
+    }
+
+    fn timed(id: &str, required: u32) -> Drop {
+        Drop {
+            id: id.to_owned(),
+            name: "Campaign".to_owned(),
+            required,
+            ..Drop::default()
+        }
+    }
+
+    #[test]
+    fn rewards_follow_the_watch_order_and_earned_ones_are_claimed() {
+        let mut campaign = Campaign {
+            id: "c".to_owned(),
+            starts: Some(100),
+            drops: vec![timed("long", 120), timed("short", 30)],
+            ..Campaign::default()
+        };
+        apply_rewards(
+            &mut campaign,
+            &[
+                ("Cape".to_owned(), "https://x/cape.png".to_owned()),
+                ("Hat".to_owned(), "https://x/hat.png".to_owned()),
+            ],
+            &["Hat".to_owned(), "Cape".to_owned()],
+        );
+        assert_eq!(campaign.drops[1].benefit.as_deref(), Some("Hat"));
+        assert_eq!(
+            campaign.drops[0].image_url.as_deref(),
+            Some("https://x/cape.png")
+        );
+        let user = json!({ "inventory": { "gameEventDropsConnection": { "edges": [
+            { "node": { "imageURL": "https://x/hat.png", "name": "Hat", "lastAwardedAt": "1970-01-01T00:05:00Z" } },
+            { "node": { "imageURL": "https://x/cape.png", "name": "Cape", "lastAwardedAt": "1970-01-01T00:00:10Z" } }
+        ] } } });
+        let mut list = vec![campaign];
+        apply_earned(&mut list, &user);
+        assert!(list[0].drops[1].claimed, "earned after the start");
+        assert!(!list[0].drops[0].claimed, "earned before the start");
+    }
+
+    #[test]
+    fn next_campaign_prefers_listed_games() {
+        let open = |id: &str, game: &str, ends: i64| Campaign {
+            id: id.to_owned(),
+            game: game.to_owned(),
+            connected: true,
+            ends: Some(ends),
+            drops: vec![timed(id, 60)],
+            ..Campaign::default()
+        };
+        let list = vec![
+            open("other", "Some Game", 5_000),
+            open("rl", "Rocket League", 9_000),
+            open("gta", "Grand Theft Auto V", 8_000),
+        ];
+        assert_eq!(pick_next(&list, &[], 0, 7).as_deref(), Some("gta"));
+        let skip = vec!["gta".to_owned(), "rl".to_owned()];
+        assert_eq!(pick_next(&list, &skip, 0, 7).as_deref(), Some("other"));
+        assert_eq!(preferred_rank("Diablo IV"), Some(7));
     }
 
     #[test]
@@ -660,7 +843,7 @@ mod tests {
     #[test]
     fn queries_alias_each_item() {
         let q = channels_query(&["a".to_owned(), "b".to_owned()]);
-        assert!(q.contains("u1: user(login: \"b\")") && q.contains("c1: channel(name: \"b\")"));
+        assert!(q.contains("u1: user(login: \"b\")"));
         assert!(streams_query("9").contains("game(id: \"9\")"));
     }
 }
