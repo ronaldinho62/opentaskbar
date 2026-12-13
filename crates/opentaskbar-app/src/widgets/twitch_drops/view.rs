@@ -42,10 +42,11 @@ pub fn row_campaign(index: u32) -> Option<String> {
     ROWS.lock().ok()?.get(usize::try_from(index).ok()?).cloned()
 }
 
-/// The campaigns the flyout lists, in order: the started one, the queued ones
-/// in queue order, those with progress, those whose game account is linked,
-/// then the rest; the last three by the closest end. Finished, not yet
-/// started and hidden games' campaigns are left out.
+/// The campaigns the flyout lists, one per game, in order: the started one,
+/// the queued ones in queue order, those with progress, those whose game
+/// account is linked, then the rest; the last three by the closest end. Each
+/// game's row stands for all of its campaigns (see [`game_campaigns`]).
+/// Finished, not yet started and hidden games' campaigns are left out.
 #[must_use]
 pub fn listed_campaigns(state: &DropsState) -> Vec<&Campaign> {
     let now = now_unix();
@@ -74,7 +75,31 @@ pub fn listed_campaigns(state: &DropsState) -> Vec<&Campaign> {
         };
         (group, order)
     });
+    let mut shown: Vec<&Campaign> = Vec::new();
+    list.retain(|c| {
+        if shown.iter().any(|s| super::parse::same_game(s, c)) {
+            false
+        } else {
+            shown.push(c);
+            true
+        }
+    });
     list.truncate(MAX_LISTED);
+    list
+}
+
+/// The unfinished, started campaigns of `campaign`'s game, `campaign` first.
+#[must_use]
+pub fn game_campaigns<'a>(state: &'a DropsState, campaign: &'a Campaign) -> Vec<&'a Campaign> {
+    let now = now_unix();
+    let mut list = vec![campaign];
+    list.extend(state.campaigns.iter().filter(|c| {
+        c.id != campaign.id
+            && super::parse::same_game(c, campaign)
+            && !c.finished()
+            && c.starts.is_none_or(|at| at <= now)
+            && c.ends.is_none_or(|at| at > now)
+    }));
     list
 }
 
@@ -223,7 +248,10 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
         title: loc::t("TwitchDropsTitle"),
         subtitle: Some(subtitle),
         right_value: selected.and_then(|c| {
-            let (watched, required) = c.totals();
+            let (watched, required) = game_campaigns(&state, c).iter().fold((0, 0), |(w, r), c| {
+                let (cw, cr) = c.totals();
+                (w + cw, r + cr)
+            });
             (required > 0).then(|| {
                 format!(
                     "%{}",
@@ -244,8 +272,14 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
         if !campaign.connected {
             blocks.push(FlyoutBlock::Note(loc::t("TwitchDropsLinkNeeded")));
         }
-        for (index, drop) in campaign.drops.iter().enumerate() {
-            let watched = state.estimated_watched(campaign, drop);
+        // The started campaign's drops, then those of the game's other
+        // campaigns, which are watched for one after the other.
+        let game_drops: Vec<(&Campaign, &super::Drop)> = game_campaigns(&state, campaign)
+            .into_iter()
+            .flat_map(|c| c.drops.iter().map(move |d| (c, d)))
+            .collect();
+        for (index, (owner, drop)) in game_drops.into_iter().enumerate() {
+            let watched = state.estimated_watched(owner, drop);
             let name = drop.benefit.clone().unwrap_or_else(|| drop.name.clone());
             let (subtitle, badge, color) = if drop.claimed {
                 (
@@ -337,21 +371,41 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
     for (index, campaign) in listed.iter().enumerate() {
         let index = u32::try_from(index).unwrap_or(0);
         let active = state.selected.as_deref() == Some(campaign.id.as_str());
-        let (watched, required) = campaign.totals();
-        let mut parts = vec![campaign.name.clone()];
-        let rewards = if campaign.drops.iter().any(|d| d.benefit.is_some()) {
-            campaign.rewards_text()
-        } else {
-            String::new()
-        };
-        if !rewards.is_empty() && rewards != campaign.name {
-            parts.push(rewards);
+        // The row stands for every campaign of the game.
+        let group = game_campaigns(&state, campaign);
+        let (watched, required) = group.iter().fold((0, 0), |(w, r), c| {
+            let (cw, cr) = c.totals();
+            (w + cw, r + cr)
+        });
+        let mut parts = Vec::new();
+        if group.len() > 1 {
+            parts.push(loc::t_fmt(
+                "TwitchDropsCampaignsInGame",
+                &[&group.len().to_string()],
+            ));
         }
         if required > 0 {
             parts.push(duration_text(required));
         }
-        if let Some(end) = campaign.ends {
+        if let Some(end) = group.iter().filter_map(|c| c.ends).min() {
             parts.push(ends_text(end));
+        }
+        let mut rewards: Vec<String> = Vec::new();
+        for c in &group {
+            if c.drops.iter().any(|d| d.benefit.is_some()) {
+                for name in c.rewards_text().split(", ") {
+                    if !name.is_empty() && !rewards.iter().any(|r| r == name) {
+                        rewards.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        if !rewards.is_empty() {
+            parts.push(rewards.join(", "));
+        }
+        if parts.is_empty() {
+            // Nothing else to say: the campaign name, so the row is not bare.
+            parts.push(campaign.name.clone());
         }
         let badge = if active {
             Some(loc::t("TwitchDropsActive"))
@@ -361,7 +415,7 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
                 "{}.",
                 position + 1 + usize::from(state.selected_campaign().is_some())
             ))
-        } else if !campaign.connected {
+        } else if !group.iter().any(|c| c.connected) {
             Some(loc::t("TwitchDropsNotLinked"))
         } else if watched > 0 && required > 0 {
             Some(format!(

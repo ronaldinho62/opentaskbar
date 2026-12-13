@@ -176,7 +176,7 @@ const REWARDS_JS: &str = r#"((wanted) => {
       const t = (e.innerText || '').trim();
       if (!/\d/.test(t) || t.length > 240) continue;
       const hit = sorted.find(x => t.includes(x));
-      if (hit && t !== last) { order.push(hit); last = t; }
+      if (hit && t !== last) { order.push([hit, t]); last = t; }
     }
     out.push({ id, rewards, order });
   }
@@ -796,12 +796,22 @@ fn on_rewards(message: &Value) {
                 continue;
             };
             let rewards = pairs(item.get("rewards"));
+            // Each line is `[reward, line text]`; lines of rewards earned by
+            // subscribing are left out, as their drops are.
             let order: Vec<String> = item
                 .get("order")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
+                .filter_map(|v| match v {
+                    Value::String(name) => Some(name.clone()),
+                    Value::Array(pair) => {
+                        let name = pair.first()?.as_str()?;
+                        let line = pair.get(1).and_then(Value::as_str).unwrap_or_default();
+                        (!parse::is_subscription_line(line)).then(|| name.to_owned())
+                    }
+                    _ => None,
+                })
                 .collect();
             parse::apply_rewards(campaign, &rewards, &order);
         }
@@ -1088,6 +1098,7 @@ fn campaign_done(state: &super::DropsState, id: &str) {
         .map_or(0, |d| d.as_nanos() as u64);
     match parse::pick_next(
         &state.campaigns,
+        id,
         &skip,
         &state.queue,
         &state.hidden_games,

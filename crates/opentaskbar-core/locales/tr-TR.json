@@ -2227,6 +2227,7 @@
     "TwitchDropsEndsDays": "{0} gün kaldı",
     "TwitchDropsEndsHours": "{0} sa kaldı",
     "TwitchDropsLeft": "{0} kaldı",
+    "TwitchDropsCampaignsInGame": "{0} kampanya",
     "TwitchDropsStart": "Başlat",
     "TwitchDropsStop": "Durdur",
     "TwitchDropsQueue": "Sıraya al",

@@ -2227,6 +2227,7 @@
     "TwitchDropsEndsDays": "{0} days left",
     "TwitchDropsEndsHours": "{0} h left",
     "TwitchDropsLeft": "{0} left",
+    "TwitchDropsCampaignsInGame": "{0} campaigns",
     "TwitchDropsStart": "Start",
     "TwitchDropsStop": "Stop",
     "TwitchDropsQueue": "Add to queue",

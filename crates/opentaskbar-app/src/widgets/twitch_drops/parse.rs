@@ -226,6 +226,13 @@ fn drops_from(list: &Value) -> Vec<Drop> {
                 .iter()
                 .filter_map(|item| {
                     let id = text(item, "id")?;
+                    // A drop that needs no watch time is earned by subscribing
+                    // (or gifting subs): watching never gets it, so it is left out.
+                    if minutes(item, "requiredMinutesWatched") == 0
+                        || minutes(item, "requiredSubs") > 0
+                    {
+                        return None;
+                    }
                     let benefit = item
                         .get("benefitEdges")
                         .and_then(Value::as_array)
@@ -306,6 +313,10 @@ pub fn campaigns_from_dashboard(current_user: &Value, previous: &[Campaign]) -> 
                 })
                 .filter_map(|item| {
                     let mut campaign = campaign_from(item)?;
+                    let listed = item
+                        .get("timeBasedDrops")
+                        .and_then(Value::as_array)
+                        .is_some_and(|drops| !drops.is_empty());
                     // The dashboard names no reward: its drops only give the minutes.
                     campaign.drops = drops_from(item.get("timeBasedDrops").unwrap_or(&Value::Null))
                         .into_iter()
@@ -314,7 +325,8 @@ pub fn campaigns_from_dashboard(current_user: &Value, previous: &[Campaign]) -> 
                             drop
                         })
                         .collect();
-                    Some(campaign)
+                    // Only subscription drops: nothing to earn by watching.
+                    (!listed || !campaign.drops.is_empty()).then_some(campaign)
                 })
                 .collect()
         })
@@ -538,6 +550,16 @@ pub fn apply_rewards(campaign: &mut Campaign, rewards: &[(String, String)], orde
     }
 }
 
+/// Whether a "how to earn" line of the campaigns page asks for a subscription
+/// or gifted subs rather than watch time.
+#[must_use]
+pub fn is_subscription_line(line: &str) -> bool {
+    let line = line.to_lowercase();
+    ["abone", "subscri", "hediye", "gift"]
+        .iter()
+        .any(|word| line.contains(word))
+}
+
 /// Marks the drops whose reward the inventory lists as earned since the
 /// campaign started (matched by picture, else by name) as claimed.
 pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
@@ -613,19 +635,44 @@ fn watchable(campaign: &Campaign, now: i64) -> bool {
             .any(|d| !d.claimed && d.required > 0 && d.open_at(now))
 }
 
-/// The campaign to start after the current one is done, other than those in
-/// `skip`: the first watchable one of `queue`; else a linked, unfinished one
+/// Whether two campaigns are of the same game.
+#[must_use]
+pub fn same_game(a: &Campaign, b: &Campaign) -> bool {
+    if !a.game_id.is_empty() && !b.game_id.is_empty() {
+        return a.game_id == b.game_id;
+    }
+    !a.game.trim().is_empty() && a.game.trim().eq_ignore_ascii_case(b.game.trim())
+}
+
+/// The campaign to start after `current` is done, other than those in `skip`:
+/// another watchable campaign of the same game (linked ones first, then the
+/// earliest ending), so every reward of a started game is collected; else the
+/// first watchable one of `queue`; else a linked, unfinished one
 /// whose game is not in `hidden`, a preferred game's first (the earliest
 /// ending among equals), else a random one (`seed`).
 #[must_use]
 pub fn pick_next(
     campaigns: &[Campaign],
+    current: &str,
     skip: &[String],
     queue: &[String],
     hidden: &[String],
     now: i64,
     seed: u64,
 ) -> Option<String> {
+    if let Some(current) = campaigns.iter().find(|c| c.id == current)
+        && let Some(next) = campaigns
+            .iter()
+            .filter(|c| {
+                c.id != current.id
+                    && !skip.contains(&c.id)
+                    && same_game(c, current)
+                    && watchable(c, now)
+            })
+            .min_by_key(|c| (!c.connected, c.ends.unwrap_or(i64::MAX)))
+    {
+        return Some(next.id.clone());
+    }
     if let Some(next) = queue.iter().find(|id| {
         !skip.contains(id) && campaigns.iter().any(|c| &c.id == *id && watchable(c, now))
     }) {
@@ -849,23 +896,49 @@ mod tests {
             open("gta", "Grand Theft Auto V", 8_000),
         ];
         assert_eq!(
-            pick_next(&list, &[], &[], &[], 0, 7).as_deref(),
+            pick_next(&list, "", &[], &[], &[], 0, 7).as_deref(),
             Some("gta")
         );
         let skip = vec!["gta".to_owned(), "rl".to_owned()];
         assert_eq!(
-            pick_next(&list, &skip, &[], &[], 0, 7).as_deref(),
+            pick_next(&list, "", &skip, &[], &[], 0, 7).as_deref(),
             Some("other")
         );
         assert_eq!(preferred_rank("Diablo IV"), Some(7));
         // The queue goes first; a hidden game is never picked by itself.
         let queue = vec!["gone".to_owned(), "other".to_owned()];
         assert_eq!(
-            pick_next(&list, &[], &queue, &[], 0, 7).as_deref(),
+            pick_next(&list, "", &[], &queue, &[], 0, 7).as_deref(),
             Some("other")
         );
         let hidden = vec!["some game".to_owned()];
-        assert_eq!(pick_next(&list, &skip, &[], &hidden, 0, 7), None);
+        assert_eq!(pick_next(&list, "", &skip, &[], &hidden, 0, 7), None);
+        // A done campaign hands over to another one of its game first.
+        let mut more = list.clone();
+        more.push(open("rl-2", "Rocket League", 9_500));
+        assert_eq!(
+            pick_next(&more, "rl", &["rl".to_owned()], &queue, &[], 0, 7).as_deref(),
+            Some("rl-2")
+        );
+    }
+
+    #[test]
+    fn subscription_drops_are_left_out() {
+        let user = serde_json::json!({ "dropCampaigns": [
+            { "id": "mixed", "name": "Mixed", "status": "ACTIVE", "timeBasedDrops": [
+                { "id": "watch", "requiredMinutesWatched": 30 },
+                { "id": "sub", "requiredMinutesWatched": 0, "requiredSubs": 1 }
+            ] },
+            { "id": "subs", "name": "Subs", "status": "ACTIVE", "timeBasedDrops": [
+                { "id": "sub-only", "requiredMinutesWatched": 0, "requiredSubs": 1 }
+            ] }
+        ] });
+        let list = campaigns_from_dashboard(&user, &[]);
+        assert_eq!(list.len(), 1, "a subscription-only campaign is dropped");
+        let ids: Vec<&str> = list[0].drops.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["watch"]);
+        assert!(is_subscription_line("Abone olun ve Ciri ödülünü alın"));
+        assert!(!is_subscription_line("30 dakika süreyle izleyin ve Geralt ödülünü alın"));
     }
 
     #[test]
