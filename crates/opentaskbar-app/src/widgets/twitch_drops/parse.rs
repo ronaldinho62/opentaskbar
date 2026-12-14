@@ -21,6 +21,8 @@ pub struct Drop {
     pub benefit: Option<String>,
     /// Picture of the reward item.
     pub image_url: Option<String>,
+    /// Twitch's id of the reward item (the inventory lists earned items by it).
+    pub benefit_id: Option<String>,
     /// Unix seconds the drop can be earned from and until.
     pub starts: Option<i64>,
     pub ends: Option<i64>,
@@ -269,6 +271,7 @@ fn drops_from(list: &Value) -> Vec<Drop> {
                         instance_id: own.and_then(|own| text(own, "dropInstanceID")),
                         benefit: benefit.and_then(|b| text(b, "name")),
                         image_url: benefit.and_then(|b| text(b, "imageAssetURL")),
+                        benefit_id: benefit.and_then(|b| text(b, "id")),
                         starts: time(item, "startAt"),
                         ends: time(item, "endAt"),
                     })
@@ -355,6 +358,9 @@ pub fn campaigns_from_dashboard(current_user: &Value, previous: &[Campaign]) -> 
                 if let Some(before) = old.drops.iter().find(|d| d.id == drop.id) {
                     drop.benefit.clone_from(&before.benefit);
                     drop.image_url.clone_from(&before.image_url);
+                    if drop.benefit_id.is_none() {
+                        drop.benefit_id.clone_from(&before.benefit_id);
+                    }
                     drop.claimed |= before.claimed;
                     drop.watched = drop.watched.max(before.watched);
                 }
@@ -443,6 +449,16 @@ fn merge_drops(campaign: &mut Campaign, drops: Vec<Drop>, progress_known: bool) 
                 drop.claimed |= before.claimed;
                 if drop.instance_id.is_none() {
                     drop.instance_id.clone_from(&before.instance_id);
+                }
+                // The campaigns page's names and pictures stay until read again.
+                if drop.benefit.is_none() {
+                    drop.benefit.clone_from(&before.benefit);
+                }
+                if drop.image_url.is_none() {
+                    drop.image_url.clone_from(&before.image_url);
+                }
+                if drop.benefit_id.is_none() {
+                    drop.benefit_id.clone_from(&before.benefit_id);
                 }
             }
             drop
@@ -578,10 +594,25 @@ pub fn is_subscription_line(line: &str) -> bool {
         .any(|word| line.contains(word))
 }
 
+/// The file name of a picture URL, without query or folder: the campaigns
+/// page and the inventory may serve the same picture from other paths.
+fn picture_key(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
+}
+
 /// Marks the drops whose reward the inventory lists as earned since the
-/// campaign started (matched by picture, else by name) as claimed.
+/// campaign started (matched by reward id, picture or name) as claimed, so a
+/// game whose campaigns were all collected before drops out of the list; a new
+/// campaign of it shows again, as its rewards were not earned since it began.
 pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
-    let earned: Vec<(String, String, Option<i64>)> = current_user
+    struct Earned {
+        id: String,
+        picture: String,
+        name: String,
+        at: Option<i64>,
+    }
+    let earned: Vec<Earned> = current_user
         .get("inventory")
         .and_then(|inv| inv.get("gameEventDropsConnection"))
         .and_then(|c| c.get("edges"))
@@ -590,25 +621,36 @@ pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
         .flatten()
         .filter_map(|edge| {
             let node = edge.get("node")?;
-            Some((
-                text(node, "imageURL").unwrap_or_default(),
-                text(node, "name").unwrap_or_default(),
-                time(node, "lastAwardedAt"),
-            ))
+            Some(Earned {
+                id: text(node, "id").unwrap_or_default(),
+                picture: text(node, "imageURL")
+                    .map(|url| picture_key(&url))
+                    .unwrap_or_default(),
+                name: text(node, "name").unwrap_or_default().trim().to_lowercase(),
+                at: time(node, "lastAwardedAt"),
+            })
         })
         .collect();
     for campaign in campaigns {
         let since = campaign.starts.unwrap_or(0);
         for drop in &mut campaign.drops {
-            if drop.claimed || (drop.image_url.is_none() && drop.benefit.is_none()) {
+            if drop.claimed {
                 continue;
             }
-            let hit = earned.iter().any(|(image, name, at)| {
-                at.is_none_or(|at| at >= since)
-                    && match &drop.image_url {
-                        Some(url) => url == image,
-                        None => drop.benefit.as_deref() == Some(name.as_str()),
-                    }
+            let picture = drop.image_url.as_deref().map(picture_key);
+            let name = drop.benefit.as_deref().map(|n| n.trim().to_lowercase());
+            let hit = earned.iter().any(|e| {
+                e.at.is_none_or(|at| at >= since)
+                    && (drop
+                        .benefit_id
+                        .as_deref()
+                        .is_some_and(|id| !e.id.is_empty() && id == e.id)
+                        || picture
+                            .as_deref()
+                            .is_some_and(|p| !p.is_empty() && p == e.picture)
+                        || name
+                            .as_deref()
+                            .is_some_and(|n| !n.is_empty() && n == e.name))
             });
             if hit {
                 drop.claimed = true;
@@ -896,6 +938,39 @@ mod tests {
     }
 
     #[test]
+    fn collected_campaigns_finish_by_reward_id_picture_or_name() {
+        let drop = |id: &str| Drop {
+            benefit_id: None,
+            ..timed(id, 60)
+        };
+        let mut by_id = drop("a");
+        by_id.benefit_id = Some("b1".to_owned());
+        let mut by_picture = drop("b");
+        by_picture.image_url = Some("https://page/rewards/AXE.png?w=80".to_owned());
+        let mut by_name = drop("c");
+        by_name.benefit = Some("Jagged Impaler ".to_owned());
+        let old = Campaign {
+            id: "old".to_owned(),
+            starts: Some(100),
+            drops: vec![by_id, by_picture, by_name],
+            ..Campaign::default()
+        };
+        // A later campaign with the same reward: earned before it began.
+        let mut new = old.clone();
+        new.id = "new".to_owned();
+        new.starts = Some(1_000);
+        let user = json!({ "inventory": { "gameEventDropsConnection": { "edges": [
+            { "node": { "id": "b1", "lastAwardedAt": "1970-01-01T00:05:00Z" } },
+            { "node": { "imageURL": "https://cdn/x/axe.png", "lastAwardedAt": "1970-01-01T00:05:00Z" } },
+            { "node": { "name": "jagged impaler", "lastAwardedAt": "1970-01-01T00:05:00Z" } }
+        ] } } });
+        let mut list = vec![old, new];
+        apply_earned(&mut list, &user);
+        assert!(list[0].finished());
+        assert!(list[1].drops.iter().all(|d| !d.claimed));
+    }
+
+    #[test]
     fn next_campaign_prefers_listed_games() {
         let open = |id: &str, game: &str, ends: i64| Campaign {
             id: id.to_owned(),
@@ -953,7 +1028,9 @@ mod tests {
         let ids: Vec<&str> = list[0].drops.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["watch"]);
         assert!(is_subscription_line("Abone olun ve Ciri ödülünü alın"));
-        assert!(!is_subscription_line("30 dakika süreyle izleyin ve Geralt ödülünü alın"));
+        assert!(!is_subscription_line(
+            "30 dakika süreyle izleyin ve Geralt ödülünü alın"
+        ));
     }
 
     #[test]
