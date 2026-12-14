@@ -2242,6 +2242,8 @@
     "TwitchDropsLinkNeeded": "Bu kampanyaya oyun hesabını bağla, yoksa Twitch dropları vermez.",
     "TwitchDropsClaimed": "Talep edildi",
     "TwitchDropsClaimedBadge": "Tamam",
+    "TwitchDropsWaitingLink": "Almak için oyun hesabını bağla",
+    "TwitchDropsLinkToGet": "{0}: {1} için oyun hesabını bağla",
     "TwitchDropsClaiming": "Talep ediliyor…",
     "TwitchDropsDropClosed": "Artık alınamıyor",
     "TwitchDropsDropLater": "Daha sonra açılacak",

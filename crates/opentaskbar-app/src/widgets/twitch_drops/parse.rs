@@ -87,6 +87,24 @@ impl Campaign {
             .min_by_key(|d| d.remaining())
     }
 
+    /// Drops watched in full that Twitch will not grant until the game account
+    /// is linked.
+    pub fn waiting_for_link(&self) -> impl Iterator<Item = &Drop> {
+        self.drops
+            .iter()
+            .filter(move |d| !self.connected && d.claimable())
+    }
+
+    /// No unclaimed drop is left to watch for at `now`: every open one is
+    /// claimed or watched in full.
+    #[must_use]
+    pub fn nothing_to_watch(&self, now: i64) -> bool {
+        !self
+            .drops
+            .iter()
+            .any(|d| !d.claimed && d.remaining() > 0 && d.open_at(now))
+    }
+
     /// Minutes watched and needed over all drops.
     #[must_use]
     pub fn totals(&self) -> (u32, u32) {
@@ -629,10 +647,7 @@ fn watchable(campaign: &Campaign, now: i64) -> bool {
     !campaign.finished()
         && campaign.starts.is_none_or(|at| at <= now)
         && campaign.ends.is_none_or(|at| at > now + 600)
-        && campaign
-            .drops
-            .iter()
-            .any(|d| !d.claimed && d.required > 0 && d.open_at(now))
+        && !campaign.nothing_to_watch(now)
 }
 
 /// Whether two campaigns are of the same game.

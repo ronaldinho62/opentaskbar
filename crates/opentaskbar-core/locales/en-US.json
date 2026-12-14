@@ -2242,6 +2242,8 @@
     "TwitchDropsLinkNeeded": "Link your game account to this campaign, or Twitch will not grant its drops.",
     "TwitchDropsClaimed": "Claimed",
     "TwitchDropsClaimedBadge": "Done",
+    "TwitchDropsWaitingLink": "Link your game account to get it",
+    "TwitchDropsLinkToGet": "{0}: link your game account to get {1}",
     "TwitchDropsClaiming": "Claiming…",
     "TwitchDropsDropClosed": "No longer available",
     "TwitchDropsDropLater": "Opens later",

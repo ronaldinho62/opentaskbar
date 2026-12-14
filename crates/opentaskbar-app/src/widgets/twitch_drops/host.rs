@@ -823,7 +823,9 @@ fn finish_cycle() {
     let claimable = super::state()
         .campaigns
         .iter()
-        .any(|c| c.drops.iter().any(parse::Drop::claimable));
+        // Twitch grants nothing for an unlinked campaign, so its finished drops
+        // would only use up the claim attempts of the others.
+        .any(|c| c.connected && c.drops.iter().any(parse::Drop::claimable));
     let claim = with_app(|app| {
         app.step = Step::Idle;
         app.cycle_started = None;
@@ -1035,7 +1037,16 @@ fn drive() {
         }
         return;
     };
-    if campaign.finished() || campaign.ends.is_some_and(|end| end <= now) {
+    // Nothing left to watch for and the rest cannot be claimed (the account is
+    // not linked, the claims kept failing, or the rest closed): go on with the
+    // next campaign.
+    let claims_failed = with_app(|app| app.claim_tries >= CLAIM_TRIES).unwrap_or(false);
+    let stuck = !campaign.drops.is_empty()
+        && campaign.nothing_to_watch(now)
+        && (!campaign.connected
+            || claims_failed
+            || !campaign.drops.iter().any(parse::Drop::claimable));
+    if campaign.finished() || stuck || campaign.ends.is_some_and(|end| end <= now) {
         campaign_done(&state, &id);
         return;
     }

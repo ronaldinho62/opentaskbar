@@ -224,6 +224,36 @@ fn icon(state: &DropsState, url: Option<&String>) -> Option<FlyoutIcon> {
     })
 }
 
+/// One note per game whose rewards were watched in full but wait for the game
+/// account to be linked: "Diablo IV: link your account to get Jagged Impaler".
+fn link_notes(campaigns: &[Campaign]) -> Vec<String> {
+    let mut games: Vec<(String, Vec<String>)> = Vec::new();
+    for campaign in campaigns {
+        for drop in campaign.waiting_for_link() {
+            let game = if campaign.game.trim().is_empty() {
+                campaign.name.clone()
+            } else {
+                campaign.game.trim().to_owned()
+            };
+            let name = drop.benefit.clone().unwrap_or_else(|| drop.name.clone());
+            let index = games
+                .iter()
+                .position(|(g, _)| g.eq_ignore_ascii_case(&game))
+                .unwrap_or_else(|| {
+                    games.push((game, Vec::new()));
+                    games.len() - 1
+                });
+            if !games[index].1.contains(&name) {
+                games[index].1.push(name);
+            }
+        }
+    }
+    games
+        .into_iter()
+        .map(|(game, items)| loc::t_fmt("TwitchDropsLinkToGet", &[&game, &items.join(", ")]))
+        .collect()
+}
+
 /// Signed in (the campaigns were read or a session is known).
 fn signed_in(state: &DropsState) -> bool {
     state.phase != Phase::NeedLogin && (state.user.is_some() || state.fetched_at.is_some())
@@ -287,6 +317,8 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
                     Some(loc::t("TwitchDropsClaimedBadge")),
                     DONE_GREEN,
                 )
+            } else if drop.claimable() && !owner.connected {
+                (loc::t("TwitchDropsWaitingLink"), None, READY_AMBER)
             } else if drop.claimable() {
                 (loc::t("TwitchDropsClaiming"), None, READY_AMBER)
             } else if !drop.open_at(now) {
@@ -348,6 +380,10 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
             });
         }
         blocks.push(FlyoutBlock::Separator);
+    }
+    // Rewards watched in full that wait for a game account link, by game.
+    for note in link_notes(&state.campaigns) {
+        blocks.push(FlyoutBlock::Note(note));
     }
     let listed = listed_campaigns(&state);
     if let Ok(mut rows) = ROWS.lock() {
@@ -634,5 +670,22 @@ mod tests {
             order,
             ["started", "progress", "linked-soon", "linked", "rest"]
         );
+    }
+
+    #[test]
+    fn rewards_waiting_for_a_link_get_one_note_per_game() {
+        let mut unlinked = campaign("d4", 0, false, 60);
+        unlinked.game = "Diablo IV".to_owned();
+        unlinked.drops[0].benefit = Some("Jagged Impaler".to_owned());
+        let mut other = campaign("d4b", 0, false, 120);
+        other.game = "diablo iv".to_owned();
+        other.drops[0].benefit = Some("Hoarfrost".to_owned());
+        let mut linked = campaign("rust", 0, true, 60);
+        linked.game = "Rust".to_owned();
+        let in_progress = campaign("x", 0, false, 10);
+        let notes = super::link_notes(&[unlinked, other, linked, in_progress]);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Diablo IV"));
+        assert!(notes[0].contains("Jagged Impaler, Hoarfrost"));
     }
 }
