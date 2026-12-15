@@ -1889,28 +1889,28 @@ impl FlyoutState<'_> {
                         y += rows * tile_h + (rows - 1).max(0) * gap + s(6.0);
                     }
                     FlyoutBlock::SparkCardGrid(cards) => {
-                        let rows = cards.len().div_ceil(2) as i32;
-                        let card_h = s(98.0);
-                        let card_hf = card_h as f32;
-                        let gap = s(8.0);
-                        let cw = ((content_w - gap) / 2).max(s(96.0));
-                        let cwf = cw as f32;
                         let inset = sf(10.0);
-                        for (i, card) in cards.iter().enumerate() {
-                            let is_full_last = cards.len() % 2 == 1 && i + 1 == cards.len();
-                            let col = if is_full_last { 0 } else { (i % 2) as i32 };
-                            let row = (i / 2) as i32;
-                            let l = (pad + col * (cw + gap)) as f32;
-                            let w = if is_full_last { content_wf } else { cwf };
-                            let t = (y + row * (card_h + gap)) as f32;
+                        let boxes = spark_card_boxes(cards.len(), pad, content_w, y, dpi);
+                        for (card, (left, top, right, bottom)) in cards.iter().zip(boxes) {
+                            let (l, t) = (left as f32, top as f32);
+                            let w = (right - left) as f32;
+                            let card_hf = (bottom - top) as f32;
+                            let hovered = card.id.is_some()
+                                && (hovered_id == card.id || focused_id == card.id);
+                            let (fill, stroke) = match (card.selected, hovered) {
+                                (true, true) => (hover_bg, primary_stroke),
+                                (true, false) => (card_bg, primary_stroke),
+                                (false, true) => (hover_bg, border_col),
+                                (false, false) => (card_bg, subtle_border),
+                            };
                             d2d.fill_rrect_bordered(
                                 l,
                                 t,
                                 l + w,
                                 t + card_hf,
                                 card_r,
-                                card_bg,
-                                subtle_border,
+                                fill,
+                                stroke,
                                 1.0,
                             );
                             let inner_l = l + inset;
@@ -2092,7 +2092,7 @@ impl FlyoutState<'_> {
                                 }
                             }
                         }
-                        y += rows * card_h + (rows - 1).max(0) * gap + s(6.0);
+                        y += block_height_px_for_width(block, dpi, content_w);
                     }
                     FlyoutBlock::HeatmapGrid {
                         label,
@@ -3165,6 +3165,55 @@ impl FlyoutState<'_> {
                             if hovered { text_fg } else { muted_fg },
                         );
                         y += h;
+                    }
+                    FlyoutBlock::HeadingTabs { label, tabs } => {
+                        let boxes = heading_tab_boxes(tabs.len(), pad, content_w, y, dpi);
+                        let tabs_l = boxes
+                            .first()
+                            .map_or(pad_f + content_wf, |tab| tab.0 as f32 - sf(8.0));
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(pad_f, yf, tabs_l, yf + sf(22.0)),
+                            sf(11.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            muted_fg,
+                            false,
+                        );
+                        for ((id, text, selected), (left, top, right, bottom)) in
+                            tabs.iter().zip(boxes)
+                        {
+                            let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                            let (fill, stroke, fg) = if *selected {
+                                (primary_fill, primary_stroke, primary_fg)
+                            } else if hovered {
+                                (hover_bg, border_col, text_fg)
+                            } else {
+                                (card_bg, subtle_border, muted_fg)
+                            };
+                            let (left, top) = (left as f32, top as f32);
+                            let (right, bottom) = (right as f32, bottom as f32);
+                            d2d.fill_rrect_bordered(
+                                left,
+                                top,
+                                right,
+                                bottom,
+                                sf(6.0),
+                                fill,
+                                stroke,
+                                border_w,
+                            );
+                            d2d.draw_text(
+                                text,
+                                d2d_rect(left, top, right, bottom),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Center,
+                                fg,
+                                false,
+                            );
+                        }
+                        y += s(28.0);
                     }
                     FlyoutBlock::StatRow { label, value } => {
                         let h = s(24.0);

@@ -697,6 +697,7 @@ pub struct AppTile {
 /// One card inside a 2-column [`FlyoutBlock::SparkCardGrid`]: title, primary readout,
 /// optional hardware/model subtitle, optional tinted badge (e.g. GPU temperature),
 /// and an inline sparkline series (when empty, renders the value as a hero readout).
+/// A card with an `id` is clickable; `selected` outlines the one whose details are shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SparkCard {
     pub title: String,
@@ -705,6 +706,8 @@ pub struct SparkCard {
     pub badge: Option<String>,
     pub series: Vec<f32>,
     pub accent: Rgb,
+    pub id: Option<u32>,
+    pub selected: bool,
 }
 
 /// One button of a [`FlyoutBlock::ButtonBar`].
@@ -918,6 +921,11 @@ pub enum FlyoutBlock {
     StatRow {
         label: String,
         value: String,
+    },
+    /// Section heading with a small unit switch at the right: `(id, label, selected)`.
+    HeadingTabs {
+        label: String,
+        tabs: Vec<(u32, String, bool)>,
     },
     /// Emphasised row for a special day: a softly tinted card with a leading glyph,
     /// a larger semibold label and a trailing value, all in `color`'s family.

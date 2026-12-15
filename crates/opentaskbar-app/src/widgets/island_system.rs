@@ -366,8 +366,11 @@ impl WidgetRuntime {
     }
 
     fn stats_processes(&self) -> ProcessList {
-        let rows = self.stats_top_cpu.lock().map(|rows| {
-            rows.iter()
+        let rows = self.stats_lists.lock().map(|lists| {
+            lists
+                .get(&StatsList::CpuPercent)
+                .into_iter()
+                .flatten()
                 .take(3)
                 .map(|(name, icon, percent)| ProcessRow {
                     name: name.clone(),

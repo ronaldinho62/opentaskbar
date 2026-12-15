@@ -431,7 +431,7 @@ fn stats_top_processes_back_off_while_the_flyout_is_closed() {
     // Interval selection: fast while the Stats flyout is open, slow otherwise.
     assert_eq!(
         WidgetRuntime::stats_top_process_interval(true),
-        Duration::from_secs(5)
+        Duration::from_secs(2)
     );
     assert_eq!(
         WidgetRuntime::stats_top_process_interval(false),
@@ -3468,4 +3468,69 @@ fn net_speed_app_list_keeps_five_rows_while_apps_come_and_go() {
         })
         .sum();
     assert_eq!(rows, 5);
+}
+
+/// Click ids of the hardware cards and `(id, label, selected)` of the unit tabs.
+fn stats_controls(spec: &FlyoutSpec) -> (Vec<u32>, Vec<(u32, String, bool)>) {
+    let mut cards = Vec::new();
+    let mut units = Vec::new();
+    for block in &spec.blocks {
+        match block {
+            FlyoutBlock::SparkCardGrid(grid) => cards.extend(grid.iter().filter_map(|c| c.id)),
+            FlyoutBlock::HeadingTabs { tabs, .. } => units.extend(tabs.iter().cloned()),
+            _ => {}
+        }
+    }
+    (cards, units)
+}
+
+#[test]
+fn stats_cards_and_tabs_switch_the_process_list() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let row = |name: &str, value: f64| vec![(name.to_owned(), None, value)];
+    *runtime.stats_lists.lock().unwrap() = StatsLists::from([
+        (StatsList::RamBytes, row("ram", 2_147_483_648.0)),
+        (StatsList::CpuPercent, row("cpu", 12.34)),
+        (StatsList::GpuPercent, row("gpu", 50.0)),
+        (StatsList::GpuMemory, row("vram", 1_073_741_824.0)),
+        (StatsList::GpuWatts, row("watts", 279.0)),
+    ]);
+    let shown = |runtime: &WidgetRuntime| {
+        let spec = runtime.build_stats_spec(&settings, true);
+        let row = spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::GlyphStatRow { label, value, .. } => Some((label.clone(), value.clone())),
+            _ => None,
+        });
+        (stats_controls(&spec), row)
+    };
+    let labels = |tabs: &[(u32, String, bool)]| -> Vec<String> {
+        tabs.iter().map(|(_, label, _)| label.clone()).collect()
+    };
+
+    // Memory is the default list.
+    let ((cards, tabs), row) = shown(&runtime);
+    assert_eq!(cards.len(), 3);
+    assert_eq!(labels(&tabs), ["GB", "%"]);
+    assert!(tabs[0].2 && !tabs[1].2);
+    assert_eq!(row, Some(("ram".to_owned(), "2.00 GB".to_owned())));
+
+    // The CPU card: no power tab, because no meter was read.
+    runtime.stats_list = StatsList::from_click(cards[0]).unwrap();
+    let ((_, tabs), row) = shown(&runtime);
+    assert_eq!(labels(&tabs), ["%"]);
+    assert!(row.is_some_and(|(name, value)| name == "cpu" && value.contains("12.3")));
+
+    // The GPU card, then its power tab.
+    runtime.stats_list = StatsList::from_click(cards[1]).unwrap();
+    let ((_, tabs), _) = shown(&runtime);
+    assert_eq!(labels(&tabs), ["%", "VRAM", "W"]);
+    runtime.stats_list = StatsList::from_click(tabs[2].0).unwrap();
+    let ((_, tabs), row) = shown(&runtime);
+    assert!(tabs[2].2);
+    assert_eq!(row, Some(("watts".to_owned(), "~279.0 W".to_owned())));
+
+    // The footer buttons are not lists.
+    assert_eq!(StatsList::from_click(1), None);
+    assert_eq!(StatsList::from_click(2), None);
 }

@@ -549,6 +549,54 @@ pub fn button_bar_item_width(content_w: i32, count: usize, gap: i32) -> i32 {
     ((content_w - gap * (count - 1)) / count).max(1)
 }
 
+/// Boxes `(left, top, right, bottom)` of the right-aligned tabs of a `HeadingTabs` row, shared
+/// by paint and hit-testing.
+pub fn heading_tab_boxes(
+    count: usize,
+    pad: i32,
+    content_w: i32,
+    y: i32,
+    dpi: f32,
+) -> Vec<(i32, i32, i32, i32)> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let (width, height, gap) = (s(46.0), s(22.0), s(4.0));
+    (0..count as i32)
+        .rev()
+        .map(|from_right| {
+            let right = pad + content_w - from_right * (width + gap);
+            (right - width, y, right, y + height)
+        })
+        .collect()
+}
+
+/// Boxes `(left, top, right, bottom)` of the cards of a `SparkCardGrid`, two per row with a
+/// full-width last card when the count is odd.
+pub fn spark_card_boxes(
+    count: usize,
+    pad: i32,
+    content_w: i32,
+    y: i32,
+    dpi: f32,
+) -> Vec<(i32, i32, i32, i32)> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let (height, gap) = (s(98.0), s(8.0));
+    let half = ((content_w - gap) / 2).max(s(96.0));
+    (0..count)
+        .map(|i| {
+            let full = count % 2 == 1 && i + 1 == count;
+            let left = pad
+                + if full {
+                    0
+                } else {
+                    (i % 2) as i32 * (half + gap)
+                };
+            let top = y + (i / 2) as i32 * (height + gap);
+            let width = if full { content_w } else { half };
+            (left, top, left + width, top + height)
+        })
+        .collect()
+}
+
 /// Height of a `TransportBar` row (DIPs), including its bottom gap.
 pub const TRANSPORT_BAR_HEIGHT_DIPS: f32 = 60.0;
 const TRANSPORT_PRIMARY_DIPS: f32 = 48.0;
@@ -829,6 +877,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::WifiNetworkRow { .. } => s(44.0),
         FlyoutBlock::BluetoothPeerRow { .. } => s(44.0),
         FlyoutBlock::StatRow { .. } => s(24.0),
+        FlyoutBlock::HeadingTabs { .. } => s(28.0),
         FlyoutBlock::HighlightRow { .. } => s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS),
         FlyoutBlock::FastingCard { .. } => s(FASTING_CARD_DIPS + FASTING_CARD_GAP_DIPS),
         FlyoutBlock::ProgressBar {
@@ -1162,10 +1211,16 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += rows * tile_h + (rows - 1).max(0) * gap + s(6.0);
             }
             FlyoutBlock::SparkCardGrid(cards) => {
-                let rows = cards.len().div_ceil(2) as i32;
-                let card_h = s(98.0);
-                let gap = s(8.0);
-                y += rows * card_h + (rows - 1).max(0) * gap + s(6.0);
+                for (card, (left, top, right, bottom)) in
+                    cards
+                        .iter()
+                        .zip(spark_card_boxes(cards.len(), pad, content_w, y, dpi))
+                {
+                    if let Some(id) = card.id {
+                        targets.push(HitTarget::click(id, rect_i32(left, top, right, bottom)));
+                    }
+                }
+                y += block_height_px_for_width(block, dpi, content_w);
             }
             FlyoutBlock::HeatmapGrid { rows, cols, .. } => {
                 y += heatmap_grid_metrics_px(*rows, *cols, content_w, dpi).3;
@@ -1292,6 +1347,15 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += h;
             }
             FlyoutBlock::StatRow { .. } => y += s(24.0),
+            FlyoutBlock::HeadingTabs { tabs, .. } => {
+                for ((id, _, _), (left, top, right, bottom)) in
+                    tabs.iter()
+                        .zip(heading_tab_boxes(tabs.len(), pad, content_w, y, dpi))
+                {
+                    targets.push(HitTarget::click(*id, rect_i32(left, top, right, bottom)));
+                }
+                y += s(28.0);
+            }
             FlyoutBlock::HighlightRow { .. } => {
                 y += s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS);
             }
@@ -1632,6 +1696,8 @@ mod height_parity_tests {
                     badge: None,
                     series: vec![0.1, 0.2, 0.15],
                     accent: (7, 7, 7),
+                    id: None,
+                    selected: false,
                 },
                 SparkCard {
                     title: "GPU".to_owned(),
@@ -1640,6 +1706,8 @@ mod height_parity_tests {
                     badge: Some("52°C".to_owned()),
                     series: vec![0.05, 0.08],
                     accent: (7, 7, 7),
+                    id: None,
+                    selected: false,
                 },
             ]),
             FlyoutBlock::Image {
@@ -1678,6 +1746,56 @@ mod height_parity_tests {
             .map(|block| block_height_px_for_width(block, dpi, content_w))
             .sum();
         assert_eq!(summed, content_h);
+    }
+
+    #[test]
+    fn spark_cards_and_heading_tabs_are_clickable_inside_the_content() {
+        let dpi = 1.25_f32;
+        let card = |id| SparkCard {
+            title: String::new(),
+            value: String::new(),
+            subtitle: None,
+            badge: None,
+            series: Vec::new(),
+            accent: (0, 0, 0),
+            id,
+            selected: false,
+        };
+        let tab = |id| (id, "VRAM".to_owned(), false);
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 420.0,
+            blocks: vec![
+                FlyoutBlock::SparkCardGrid(vec![
+                    card(Some(20)),
+                    card(Some(21)),
+                    card(None),
+                    card(Some(22)),
+                ]),
+                FlyoutBlock::HeadingTabs {
+                    label: "Top".to_owned(),
+                    tabs: vec![tab(10), tab(11), tab(12)],
+                },
+            ],
+        };
+        let width_px = (420.0 * dpi) as i32;
+        let (_, _, targets) = layout_flyout(&spec, width_px, dpi);
+        let clickable = targets.len();
+        assert_eq!(clickable, 6, "the card without an id is not a target");
+        let right_edge = width_px - (FLYOUT_PAD_DIPS * dpi).round() as i32;
+        assert_eq!(targets[clickable - 1].rect.right, right_edge);
+        for (i, a) in targets.iter().enumerate() {
+            assert!(a.rect.right <= right_edge);
+            for b in &targets[i + 1..] {
+                let apart = a.rect.right <= b.rect.left
+                    || b.rect.right <= a.rect.left
+                    || a.rect.bottom <= b.rect.top
+                    || b.rect.bottom <= a.rect.top;
+                assert!(apart, "hit targets must not overlap");
+            }
+        }
     }
 
     #[test]

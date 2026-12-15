@@ -1766,7 +1766,7 @@ impl WidgetRuntime {
             // System stats flyout: uptime, memory, GPU, charts and top processes (union).
             "stats" => {
                 // Opening the flyout refreshes the top-process rows immediately and arms the
-                // live handle so `stats_flyout_open` keeps the fast 5 s sweep while it is up
+                // live handle so `stats_flyout_open` keeps the fast 2 s sweep while it is up
                 // (the idle dock otherwise backs the background sweep off to 60 s).
                 let live_handle = flyout::LiveUpdateHandle::new();
                 if let Ok(mut slot) = self.stats_live_update.lock() {
@@ -1775,6 +1775,7 @@ impl WidgetRuntime {
                 flyout::set_next_live_update_handle(Some(live_handle));
                 self.ensure_system_info_async();
                 self.invalidate_top_processes();
+                self.stats_list = StatsList::default();
                 let init = self.build_stats_spec(settings, is_dark);
                 show_live!("stats", init, |ev| match ev {
                     LiveEvent::Click(1) => {
@@ -1788,6 +1789,10 @@ impl WidgetRuntime {
                     LiveEvent::Click(3) => {
                         self.sample_stats(settings, Instant::now());
                         self.invalidate_top_processes();
+                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
+                    }
+                    LiveEvent::Click(id) if StatsList::from_click(id).is_some() => {
+                        self.stats_list = StatsList::from_click(id).unwrap_or_default();
                         LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
                     }
                     // WM_TIMER-driven LiveEvent::Update (WS-7) refreshes live values.

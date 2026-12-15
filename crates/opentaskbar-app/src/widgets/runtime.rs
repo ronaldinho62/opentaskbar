@@ -291,6 +291,69 @@ const REL_SOCIAL_KICK: u64 = 1 << 29;
 const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
 const REL_SOCIAL_X: u64 = 1 << 31;
 
+/// Ranks the applications of one sweep for every list that could be measured.
+fn stats_lists(
+    sweep: &telemetry::ProcessSweep,
+    counters: Option<&telemetry::UsageCounters>,
+) -> StatsLists {
+    /// Smallest percentage or wattage that does not read as zero.
+    const VISIBLE: f64 = 0.05;
+    let rank = |minimum: f64, value: &dyn Fn(&[u32]) -> f64| -> Vec<UsageRow> {
+        telemetry::rank_apps(&sweep.processes, 5, minimum, |members| {
+            let pids: Vec<u32> = members.iter().map(|process| process.pid).collect();
+            value(&pids)
+        })
+        .into_iter()
+        .map(usage_row)
+        .collect()
+    };
+    let memory: Vec<UsageRow> = telemetry::rank_apps(&sweep.processes, 5, 1.0, |members| {
+        members.iter().map(|process| process.bytes as f64).sum()
+    })
+    .into_iter()
+    .map(usage_row)
+    .collect();
+    let mut lists = StatsLists::from([(StatsList::RamBytes, memory)]);
+    if let Some(cpu) = &sweep.cpu {
+        lists.insert(
+            StatsList::CpuPercent,
+            rank(VISIBLE, &|pids| cpu.percent(pids)),
+        );
+        if let Some(watts) = counters.and_then(|counters| counters.cpu_watts) {
+            lists.insert(
+                StatsList::CpuWatts,
+                rank(VISIBLE, &|pids| cpu.watts(pids, watts)),
+            );
+        }
+    }
+    if let Some(counters) = counters {
+        lists.insert(
+            StatsList::GpuPercent,
+            rank(VISIBLE, &|pids| counters.gpu_percent(pids)),
+        );
+        lists.insert(
+            StatsList::GpuMemory,
+            rank(1.0, &|pids| counters.gpu_bytes(pids)),
+        );
+        if counters.gpu_power.is_some() {
+            lists.insert(
+                StatsList::GpuWatts,
+                rank(VISIBLE, &|pids| counters.gpu_watts(pids)),
+            );
+        }
+    }
+    lists
+}
+
+fn usage_row(app: telemetry::AppUsage) -> UsageRow {
+    let icon = app
+        .pids
+        .iter()
+        .find_map(|&pid| telemetry::process_image_path(pid))
+        .and_then(|path| crate::platform::icon_cache::process_flyout_icon(&path));
+    (app.name, icon, app.value)
+}
+
 impl WidgetRuntime {
     /// Monotonic seconds on the media timeline clock.
     pub(crate) fn now_secs(&self) -> f64 {
@@ -830,8 +893,8 @@ impl WidgetRuntime {
             tombstones.shrink_to_fit();
         }
         if released & REL_STATS != 0 {
-            if let Ok(mut top) = self.stats_top.lock() {
-                *top = Vec::new();
+            if let Ok(mut lists) = self.stats_lists.lock() {
+                *lists = StatsLists::new();
             }
             self.last_stats_top = None;
             // Sparkline histories plus their CPU baseline; a fresh sampler reads 0 % for one
@@ -2586,20 +2649,21 @@ impl WidgetRuntime {
             .is_some_and(|handle| !handle.is_closed())
     }
 
-    /// Background top-process sweep interval: 5 s while the Stats flyout is open, 60 s
+    /// Background top-process sweep interval: 2 s while the Stats flyout is open, 60 s
     /// while it is closed. Opening the flyout calls `invalidate_top_processes`, so the
     /// slow background cadence never shows stale rows to the user - it only stops the
-    /// idle dock from scanning ~1,024 processes (`EnumProcesses` + `OpenProcess` + icon
-    /// clones) every 5 seconds while nobody is looking.
+    /// idle dock from listing every process and reading the GPU counters while nobody is
+    /// looking.
     pub(crate) fn stats_top_process_interval(flyout_open: bool) -> Duration {
-        Duration::from_secs(if flyout_open { 5 } else { 60 })
+        Duration::from_secs(if flyout_open { 2 } else { 60 })
     }
 
     /// Requests a background top-process refresh at most once per interval / while one is
     /// running.
     pub(crate) fn sample_top_processes_async(&mut self, now: Instant) {
         // The expanded island Stats card refreshes like an open flyout while it is shown.
-        let watched = self.stats_flyout_open()
+        let flyout_open = self.stats_flyout_open();
+        let watched = flyout_open
             || self
                 .stats_island_seen
                 .is_some_and(|seen| now.saturating_duration_since(seen) < Duration::from_secs(10));
@@ -2613,67 +2677,32 @@ impl WidgetRuntime {
             return;
         }
         self.last_stats_top = Some(now);
-        let shared = Arc::clone(&self.stats_top);
-        let shared_cpu = Arc::clone(&self.stats_top_cpu);
-        let baseline = Arc::clone(&self.stats_cpu_baseline);
+        let shared = Arc::clone(&self.stats_lists);
+        let usage = Arc::clone(&self.stats_usage);
         let in_flight = Arc::clone(&self.stats_top_in_flight);
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-stats".to_owned())
             .spawn(move || {
-                let _flight = BoolFlightGuard {
-                    in_flight: Arc::clone(&in_flight),
+                let _flight = BoolFlightGuard { in_flight };
+                let publish = |lists: StatsLists| {
+                    if let Ok(mut guard) = shared.lock() {
+                        *guard = lists;
+                    }
                 };
-                let sampled_at = Instant::now();
-                let mut processes = telemetry::sample_processes();
-                let icon = |process: &telemetry::TopProcess| {
-                    process
-                        .exe_path
-                        .as_deref()
-                        .and_then(crate::platform::icon_cache::process_flyout_icon)
+                let Ok(mut usage) = usage.lock() else {
+                    return;
                 };
-                let busiest = baseline.lock().map_or_else(
-                    |_| Vec::new(),
-                    |mut slot| {
-                        let ranked = slot.as_ref().map_or_else(Vec::new, |(at, previous)| {
-                            let elapsed = sampled_at.saturating_duration_since(*at);
-                            telemetry::rank_processes_by_cpu(
-                                previous,
-                                &processes,
-                                u64::try_from(elapsed.as_nanos() / 100).unwrap_or(u64::MAX),
-                                std::thread::available_parallelism()
-                                    .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
-                                3,
-                            )
-                        });
-                        *slot = Some((
-                            sampled_at,
-                            processes
-                                .iter()
-                                .map(|p| (p.name.clone(), p.cpu_time))
-                                .collect(),
-                        ));
-                        ranked
-                            .into_iter()
-                            .map(|(index, percent)| {
-                                let process = &processes[index];
-                                (process.name.clone(), icon(process), percent)
-                            })
-                            .collect::<Vec<_>>()
-                    },
-                );
-                processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
-                let top = processes
-                    .iter()
-                    .take(5)
-                    .map(|process| (process.name.clone(), icon(process), process.bytes))
-                    .collect();
-                if let Ok(mut guard) = shared.lock() {
-                    *guard = top;
+                if !flyout_open {
+                    usage.close_counters();
+                } else if usage.open_counters() {
+                    // New counters have no rate yet: show memory and CPU meanwhile.
+                    publish(stats_lists(&usage.sweep(), None));
+                    std::thread::sleep(Duration::from_millis(500));
                 }
-                if let Ok(mut guard) = shared_cpu.lock() {
-                    *guard = busiest;
-                }
-                in_flight.store(false, Ordering::Release);
+                let sweep = usage.sweep();
+                let counters = flyout_open.then(|| usage.read_counters());
+                drop(usage);
+                publish(stats_lists(&sweep, counters.as_ref()));
             })
             .is_ok();
         if !spawned {
@@ -2748,8 +2777,9 @@ mod release_tests {
         if let Ok(mut cached) = runtime.bt_summary_pairs.lock() {
             *cached = Some((7, vec![("Mouse".to_owned(), 55)]));
         }
-        if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("OpenTaskBar".to_owned(), None, 1024));
+        if let Ok(mut lists) = runtime.stats_lists.lock() {
+            let row = ("OpenTaskBar".to_owned(), None, 1024.0);
+            lists.insert(StatsList::RamBytes, vec![row]);
         }
         runtime.cpu_pct = 42;
         runtime.net_down_history.push_back(1234);
@@ -2794,7 +2824,7 @@ mod release_tests {
         let (mut runtime, mut settings) = seeded_runtime();
         settings.set_widget_enabled("stats", false);
         runtime.release_disabled_widget_state(&settings);
-        assert!(runtime.stats_top.lock().unwrap().is_empty());
+        assert!(runtime.stats_lists.lock().unwrap().is_empty());
         assert_eq!(runtime.cpu_pct, 0);
         assert_eq!(runtime.stats.cpu_history.as_vec(), [] as [f32; 0]);
     }
@@ -2814,7 +2844,7 @@ mod release_tests {
         settings.set_widget_enabled("weather", false);
         runtime.release_disabled_widget_state(&settings);
         assert_eq!(runtime.cpu_pct, 42);
-        assert_eq!(runtime.stats_top.lock().unwrap().len(), 1);
+        assert_eq!(runtime.stats_lists.lock().unwrap().len(), 1);
         assert_ne!(runtime.net_down_history.len(), 0);
     }
 

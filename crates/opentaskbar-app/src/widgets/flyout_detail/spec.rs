@@ -1823,11 +1823,6 @@ impl WidgetRuntime {
     /// `Chart`/`Sparkline` series and cached top processes (sampled off the UI thread).
     pub(crate) fn build_stats_spec(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
         let pal = design::palette(is_dark);
-        let top = self
-            .stats_top
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
         let (cpu_model, gpu_model) = self
             .system_info
             .lock()
@@ -1879,6 +1874,7 @@ impl WidgetRuntime {
             cores_label.clone()
         };
 
+        let selected = self.stats_list.siblings();
         let mut blocks = vec![FlyoutBlock::SparkCardGrid(vec![
             flyout::SparkCard {
                 title: loc::t("StatsCpuShort"),
@@ -1887,6 +1883,8 @@ impl WidgetRuntime {
                 badge: None,
                 series: cpu_history,
                 accent: cpu_col,
+                id: Some(StatsList::CPU[0].card_id()),
+                selected: selected == StatsList::CPU,
             },
             flyout::SparkCard {
                 title: loc::t("StatsGpuShort"),
@@ -1902,6 +1900,8 @@ impl WidgetRuntime {
                 badge: gpu_temp_badge,
                 series: gpu_history,
                 accent: gpu_col,
+                id: Some(StatsList::GPU[0].card_id()),
+                selected: selected == StatsList::GPU,
             },
             flyout::SparkCard {
                 title: loc::t("StatsRamShort"),
@@ -1910,6 +1910,8 @@ impl WidgetRuntime {
                 badge: None,
                 series: ram_history,
                 accent: ram_col,
+                id: Some(StatsList::RAM[0].card_id()),
+                selected: selected == StatsList::RAM,
             },
             flyout::SparkCard {
                 title: loc::t("StatsUptime"),
@@ -1918,41 +1920,12 @@ impl WidgetRuntime {
                 badge: None,
                 series: Vec::new(),
                 accent: pal.accent,
+                id: None,
+                selected: false,
             },
         ])];
         blocks.push(FlyoutBlock::Separator);
-        if top.is_empty() {
-            // Wait for the background sampler; never do disk/process I/O on the UI thread.
-            let sampling = self.stats_top_in_flight.load(Ordering::Relaxed)
-                || self
-                    .last_stats_top
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-            blocks.push(FlyoutBlock::Note(loc::t(if sampling {
-                "StatsSamplingProcesses"
-            } else {
-                "StatsTopProcessesEmpty"
-            })));
-        } else {
-            // The list ranks processes by memory, so the heading says which measure.
-            blocks.push(FlyoutBlock::StatRow {
-                label: format!(
-                    "{} ({})",
-                    loc::t("StatsTopProcesses"),
-                    loc::t("StatsRamShort")
-                ),
-                value: String::new(),
-            });
-            for (name, icon, bytes) in top {
-                blocks.push(FlyoutBlock::GlyphStatRow {
-                    glyph: 0xE7FC,
-                    glyph_color: pal.accent,
-                    icon,
-                    label: name,
-                    detail: None,
-                    value: telemetry::format_bytes(bytes),
-                });
-            }
-        }
+        blocks.append(&mut self.stats_list_blocks(f64::from(total_gib), &pal));
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
             // The window refreshes itself while open, so no Refresh button.
@@ -1966,6 +1939,85 @@ impl WidgetRuntime {
             width_dips: 420.0,
             blocks,
         }
+    }
+
+    /// Heading with the unit tabs, then the selected process list.
+    fn stats_list_blocks(&self, total_gib: f64, pal: &design::Palette) -> Vec<FlyoutBlock> {
+        let list = self.stats_list;
+        let lists = self
+            .stats_lists
+            .lock()
+            .map(|lists| lists.clone())
+            .unwrap_or_default();
+        let hardware = loc::t(match list {
+            StatsList::CpuPercent | StatsList::CpuWatts => "StatsCpuShort",
+            StatsList::GpuPercent | StatsList::GpuMemory | StatsList::GpuWatts => "StatsGpuShort",
+            StatsList::RamBytes | StatsList::RamPercent => "StatsRamShort",
+        });
+        // Power needs a hardware meter; without one there is nothing to switch to.
+        let offered = |tab: StatsList| {
+            tab == list
+                || !matches!(tab, StatsList::CpuWatts | StatsList::GpuWatts)
+                || lists.contains_key(&tab)
+        };
+        let tabs = list
+            .siblings()
+            .iter()
+            .filter(|tab| offered(**tab))
+            .map(|tab| {
+                let unit = match tab {
+                    StatsList::CpuPercent | StatsList::GpuPercent | StatsList::RamPercent => "%",
+                    StatsList::CpuWatts | StatsList::GpuWatts => "W",
+                    StatsList::GpuMemory => "VRAM",
+                    StatsList::RamBytes => "GB",
+                };
+                (tab.tab_id(), unit.to_owned(), *tab == list)
+            })
+            .collect();
+        let mut blocks = vec![FlyoutBlock::HeadingTabs {
+            label: format!("{} ({hardware})", loc::t("StatsTopProcesses")),
+            tabs,
+        }];
+        // The memory share is the same ranking in another unit.
+        let source = match list {
+            StatsList::RamPercent => StatsList::RamBytes,
+            other => other,
+        };
+        let rows = lists.get(&source);
+        if rows.is_none_or(Vec::is_empty) {
+            // Wait for the background sampler; never do disk/process I/O on the UI thread.
+            let sampling = rows.is_none()
+                && (self.stats_top_in_flight.load(Ordering::Relaxed)
+                    || self
+                        .last_stats_top
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(10)));
+            blocks.push(FlyoutBlock::Note(loc::t(if sampling {
+                "StatsSamplingProcesses"
+            } else {
+                "StatsTopProcessesEmpty"
+            })));
+        }
+        for (name, icon, value) in rows.into_iter().flatten() {
+            blocks.push(FlyoutBlock::GlyphStatRow {
+                glyph: 0xECAA,
+                glyph_color: pal.accent,
+                icon: icon.clone(),
+                label: name.clone(),
+                detail: None,
+                value: match list {
+                    StatsList::RamBytes | StatsList::GpuMemory => {
+                        telemetry::format_bytes(*value as u64)
+                    }
+                    StatsList::CpuPercent | StatsList::GpuPercent => usage_percent(*value),
+                    StatsList::RamPercent => {
+                        usage_percent(value / (total_gib * 1_073_741_824.0).max(1.0) * 100.0)
+                    }
+                    // Split from a hardware total, so marked as an estimate.
+                    StatsList::CpuWatts | StatsList::GpuWatts => format!("~{value:.1} W"),
+                },
+            });
+        }
+        blocks
     }
 
     /// Compact Day Progress flyout: current date, elapsed/remaining breakdown, and
@@ -2589,6 +2641,11 @@ pub(crate) const NET_APPS_ENABLE_ID: u32 = 22;
 /// come and go every second.
 const NET_APPS_LIMIT: usize = 5;
 
+/// Percentage with one decimal, so light processes do not all read as zero.
+fn usage_percent(value: f64) -> String {
+    loc::t_fmt("OpacityPercent", &[&format!("{value:.1}")])
+}
+
 impl WidgetRuntime {
     /// The NetSpeed flyout: live download/upload sparkline cards with session
     /// totals, top-10 per-application usage list, and Windows network settings.
@@ -2617,6 +2674,8 @@ impl WidgetRuntime {
                 badge: None,
                 series: down_series,
                 accent: pal.widget_blue,
+                id: None,
+                selected: false,
             },
             flyout::SparkCard {
                 title: loc::t("NetworkUpload"),
@@ -2629,6 +2688,8 @@ impl WidgetRuntime {
                 badge: None,
                 series: up_series,
                 accent: pal.widget_accent,
+                id: None,
+                selected: false,
             },
         ])];
         blocks.push(FlyoutBlock::Separator);

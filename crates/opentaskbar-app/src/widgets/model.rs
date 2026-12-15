@@ -207,14 +207,61 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     )
 }
 
-/// Cached top-process row: display name, real executable icon, working-set bytes.
-pub type TopProcessRow = (String, Option<crate::ui::flyout::FlyoutIcon>, u64);
+/// Cached process-list row: display name, real executable icon, value in the list's unit.
+pub type UsageRow = (String, Option<crate::ui::flyout::FlyoutIcon>, f64);
 
-/// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
-pub type TopCpuRow = (String, Option<crate::ui::flyout::FlyoutIcon>, f32);
+/// One process list of the System Stats flyout: a hardware card and a unit tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StatsList {
+    CpuPercent,
+    CpuWatts,
+    GpuPercent,
+    GpuMemory,
+    GpuWatts,
+    #[default]
+    RamBytes,
+    RamPercent,
+}
 
-/// Cumulative per-name CPU times of the previous process sweep and when it ran.
-pub type CpuTimeBaseline = (Instant, HashMap<String, u64>);
+impl StatsList {
+    /// Lists per hardware card in tab order; a click on the card opens its first one.
+    pub const CPU: &[Self] = &[Self::CpuPercent, Self::CpuWatts];
+    pub const GPU: &[Self] = &[Self::GpuPercent, Self::GpuMemory, Self::GpuWatts];
+    pub const RAM: &[Self] = &[Self::RamBytes, Self::RamPercent];
+
+    /// Every list of the same hardware card.
+    pub fn siblings(self) -> &'static [Self] {
+        match self {
+            Self::CpuPercent | Self::CpuWatts => Self::CPU,
+            Self::GpuPercent | Self::GpuMemory | Self::GpuWatts => Self::GPU,
+            Self::RamBytes | Self::RamPercent => Self::RAM,
+        }
+    }
+
+    /// Flyout click id of the unit tab.
+    pub fn tab_id(self) -> u32 {
+        10 + self as u32
+    }
+
+    /// Flyout click id of the hardware card this list belongs to.
+    pub fn card_id(self) -> u32 {
+        20 + self.siblings()[0] as u32
+    }
+
+    pub fn from_click(id: u32) -> Option<Self> {
+        [Self::CPU, Self::GPU, Self::RAM]
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|list| {
+                list.tab_id() == id || (list.card_id() == id && list.siblings()[0] == *list)
+            })
+    }
+}
+
+/// The process lists of the latest sweep. A list that was not measured is absent: the GPU and
+/// power lists while the flyout is closed, and the power lists without a hardware meter.
+pub type StatsLists = HashMap<StatsList, Vec<UsageRow>>;
 
 /// Cached `(telemetry_revision, rendered_rows)` snapshot for Dynamic Island Bluetooth HUDs.
 pub type BtSummaryPairsCache = (u64, Vec<(String, u8)>);
@@ -225,7 +272,9 @@ pub struct WidgetRuntime {
     pub(crate) cpu_pct: u32,
     pub(crate) ram_pct: u32,
     pub(crate) stats_uptime: String,
-    pub(crate) stats_top: Arc<Mutex<Vec<TopProcessRow>>>,
+    pub(crate) stats_lists: Arc<Mutex<StatsLists>>,
+    /// Process list the Stats flyout shows; opening it starts at the default again.
+    pub(crate) stats_list: StatsList,
     pub(crate) last_stats_top: Option<Instant>,
     /// Live-update handle of the open Stats flyout (`is_closed()` once dismissed). The
     /// background top-process sweep runs at 5 s while it is open and backs off to 60 s
@@ -235,8 +284,7 @@ pub struct WidgetRuntime {
     /// on every 1 Hz refresh tick.
     pub(crate) stats_top_in_flight: Arc<AtomicBool>,
     /// Busiest processes by CPU share between the last two sweeps (island Stats card).
-    pub(crate) stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
-    pub(crate) stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
+    pub(crate) stats_usage: Arc<Mutex<telemetry::UsageSampler>>,
     /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.
     pub(crate) stats_island_seen: Option<Instant>,
     /// GPU utilization percent (`SystemStatsWidget` GPU meter).
@@ -551,12 +599,12 @@ impl WidgetRuntime {
             cpu_pct: 0,
             ram_pct: 0,
             stats_uptime: telemetry::system_uptime_string(),
-            stats_top: Arc::new(Mutex::new(Vec::new())),
+            stats_lists: Arc::default(),
+            stats_list: StatsList::default(),
             last_stats_top: None,
             stats_live_update: Arc::new(Mutex::new(None)),
             stats_top_in_flight: Arc::new(AtomicBool::new(false)),
-            stats_top_cpu: Arc::new(Mutex::new(Vec::new())),
-            stats_cpu_baseline: Arc::new(Mutex::new(None)),
+            stats_usage: Arc::default(),
             stats_island_seen: None,
             gpu_pct: 0,
             gpu_temp_c: None,
