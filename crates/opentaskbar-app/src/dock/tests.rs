@@ -359,6 +359,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("file_drop_target.rs"),
         include_str!("flyouts.rs"),
         include_str!("genie.rs"),
         include_str!("genie/gpu.rs"),
