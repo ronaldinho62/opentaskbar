@@ -1,15 +1,13 @@
 //! OBS Studio widget: dock chip and live flyout over the obs-websocket state read
 //! by `telemetry::obs` (recording, streaming, scene and performance).
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use opentaskbar_core::i18n as loc;
 
 use crate::dock::dynamic_island::SurfaceAtmosphere;
 use crate::ui::flyout::{FlyoutBlock, FlyoutButton, FlyoutSpec};
 use crate::widgets::WidgetIcon;
 use crate::widgets::telemetry::{
-    ObsCache, ObsCommand, ObsSnapshot, obs_bytes_text, obs_cache, obs_command, obs_duration_text,
+    ObsCache, ObsSnapshot, obs_bytes_text, obs_cache, obs_duration_text,
 };
 
 /// Record dot glyph of the chip and the recording row.
@@ -20,13 +18,7 @@ const PAUSE_AMBER: crate::design::Rgb = (0xf5, 0x9e, 0x0b);
 const STREAM_VIOLET: crate::design::Rgb = (0xa7, 0x8b, 0xfa);
 const IDLE_GREY: crate::design::Rgb = (0x94, 0xa3, 0xb8);
 
-/// Flyout button ids.
-pub const OBS_RECORD_ID: u32 = 1;
-pub const OBS_PAUSE_ID: u32 = 2;
-pub const OBS_STREAM_ID: u32 = 3;
-pub const OBS_FOLDER_ID: u32 = 4;
-pub const OBS_REPLAY_TOGGLE_ID: u32 = 5;
-pub const OBS_REPLAY_SAVE_ID: u32 = 6;
+/// Flyout button ids: the OBS window monitor buttons.
 pub const OBS_PLACE_MAIN_ID: u32 = 7;
 pub const OBS_PLACE_SECOND_ID: u32 = 8;
 pub const OBS_SAVE_MAIN_ID: u32 = 9;
@@ -34,12 +26,9 @@ pub const OBS_SAVE_SECOND_ID: u32 = 10;
 const MONITOR_GLYPH: u16 = 0xE7F4;
 const SAVE_GLYPH: u16 = 0xE74E;
 const CHECK_GLYPH: u16 = 0xE73E;
-/// Replay buffer glyph (history) of its row, button and chip state.
+/// Replay buffer glyph (history) of its row and chip state.
 const REPLAY_GLYPH: u16 = 0xE81C;
 const REPLAY_GREEN: crate::design::Rgb = (0x22, 0xc5, 0x5e);
-
-/// The stream button asks for a second click before going live.
-pub static OBS_STREAM_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Wakes the docks whenever OBS's state changes, so the chip follows a start or
 /// stop at once instead of on the next widget tick.
@@ -292,7 +281,7 @@ fn push_performance_rows(blocks: &mut Vec<FlyoutBlock>, snap: &ObsSnapshot) {
 }
 
 /// The OBS flyout: the running output and its time, scene, recording and streaming
-/// cards, performance, and controls.
+/// cards, performance, and the window monitor buttons.
 pub fn obs_flyout() -> FlyoutSpec {
     let cache = cache();
     let mut blocks = Vec::new();
@@ -327,52 +316,6 @@ pub fn obs_flyout() -> FlyoutSpec {
         blocks.push(FlyoutBlock::Separator);
         push_performance_rows(&mut blocks, snap);
         blocks.push(FlyoutBlock::Separator);
-        let armed = OBS_STREAM_ARMED.load(Ordering::Relaxed);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            if snap.recording {
-                FlyoutButton::new(OBS_RECORD_ID, loc::t("ObsStopRecord"), true).with_glyph(0xE71A)
-            } else {
-                FlyoutButton::new(OBS_RECORD_ID, loc::t("ObsStartRecord"), true)
-                    .with_glyph(OBS_GLYPH)
-            },
-            if snap.recording && snap.record_paused {
-                FlyoutButton::new(OBS_PAUSE_ID, loc::t("ObsResume"), false).with_glyph(0xE768)
-            } else {
-                FlyoutButton::new(OBS_PAUSE_ID, loc::t("ObsPause"), false).with_glyph(0xE769)
-            },
-        ]));
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            if snap.streaming {
-                FlyoutButton::new(OBS_STREAM_ID, loc::t("ObsStopStream"), false).with_glyph(0xE71A)
-            } else if armed {
-                FlyoutButton::new(OBS_STREAM_ID, loc::t("ObsConfirmStream"), true)
-                    .with_glyph(STREAM_GLYPH)
-            } else {
-                FlyoutButton::new(OBS_STREAM_ID, loc::t("ObsStartStream"), false)
-                    .with_glyph(STREAM_GLYPH)
-            },
-            FlyoutButton::new(OBS_FOLDER_ID, loc::t("ObsOpenFolder"), false).with_glyph(0xE838),
-        ]));
-        // Only when a replay buffer is set up in OBS (Settings → Output).
-        if let Some(active) = snap.replay_buffer {
-            let mut buttons = Vec::with_capacity(2);
-            if active {
-                buttons.push(
-                    FlyoutButton::new(OBS_REPLAY_SAVE_ID, loc::t("ObsReplaySave"), true)
-                        .with_glyph(0xE74E),
-                );
-                buttons.push(
-                    FlyoutButton::new(OBS_REPLAY_TOGGLE_ID, loc::t("ObsReplayStop"), false)
-                        .with_glyph(0xE71A),
-                );
-            } else {
-                buttons.push(
-                    FlyoutButton::new(OBS_REPLAY_TOGGLE_ID, loc::t("ObsReplayStart"), false)
-                        .with_glyph(REPLAY_GLYPH),
-                );
-            }
-            blocks.push(FlyoutBlock::ButtonBar(buttons));
-        }
         atmosphere = if snap.recording && !snap.record_paused {
             Some(SurfaceAtmosphere::MediaCover {
                 rgb: (0xb9, 0x1c, 0x1c),
@@ -451,40 +394,5 @@ fn window_click(id: u32) -> Option<bool> {
 
 /// Handles a flyout button; `true` when the flyout should be rebuilt.
 pub fn obs_click(id: u32) -> bool {
-    if let Some(rebuild) = window_click(id) {
-        return rebuild;
-    }
-    let snap = cache().data;
-    let Some(snap) = snap else { return false };
-    if id != OBS_STREAM_ID {
-        OBS_STREAM_ARMED.store(false, Ordering::Relaxed);
-    }
-    match id {
-        OBS_RECORD_ID => obs_command(if snap.recording {
-            ObsCommand::StopRecord
-        } else {
-            ObsCommand::StartRecord
-        }),
-        OBS_PAUSE_ID if snap.recording => obs_command(ObsCommand::ToggleRecordPause),
-        OBS_STREAM_ID => {
-            if snap.streaming {
-                obs_command(ObsCommand::StopStream);
-            } else if OBS_STREAM_ARMED.swap(false, Ordering::Relaxed) {
-                obs_command(ObsCommand::StartStream);
-            } else {
-                OBS_STREAM_ARMED.store(true, Ordering::Relaxed);
-            }
-        }
-        OBS_REPLAY_TOGGLE_ID if snap.replay_buffer.is_some() => {
-            obs_command(ObsCommand::ToggleReplayBuffer);
-        }
-        OBS_REPLAY_SAVE_ID if snap.replay_buffer == Some(true) => {
-            obs_command(ObsCommand::SaveReplayBuffer);
-        }
-        OBS_FOLDER_ID if !snap.record_dir.is_empty() => {
-            crate::dock::open_folder_in_explorer(&snap.record_dir);
-        }
-        _ => return false,
-    }
-    true
+    window_click(id).unwrap_or(false)
 }

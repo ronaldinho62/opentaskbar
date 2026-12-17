@@ -1975,7 +1975,6 @@ impl WidgetRuntime {
             "obs" => {
                 use crate::widgets::obs_widget;
                 telemetry::refresh_obs();
-                obs_widget::OBS_STREAM_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
                 let handle = flyout::LiveUpdateHandle::new();
                 let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
                     let handle = handle.clone();
