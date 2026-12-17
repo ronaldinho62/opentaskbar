@@ -14,8 +14,8 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_LEFT, VK_LWIN,
-    VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL, VK_ESCAPE, VK_LEFT,
+    VK_LWIN, VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
@@ -1012,28 +1012,80 @@ pub fn open_notifications() {
     schedule_chord([VK_LWIN, u16::from(b'N')]);
 }
 
-/// Opens Windows' hidden background-apps tray overflow popup.
-pub fn open_tray_overflow() {
+/// Explorer's background-apps tray overflow popup, when it is showing.
+fn visible_tray_overflow() -> Option<HWND> {
     let win11_cls = wide("TopLevelWindowForOverflowXamlIsland");
     let win10_cls = wide("NotifyIconOverflowWindow");
+    // SAFETY: class lookups and a visibility query on handles Explorer owns.
     unsafe {
         let mut overflow = FindWindowW(win11_cls.as_ptr(), std::ptr::null());
         if overflow.is_null() {
             overflow = FindWindowW(win10_cls.as_ptr(), std::ptr::null());
         }
-        if !overflow.is_null() && IsWindowVisible(overflow) != 0 {
-            ShowWindow(overflow, SW_HIDE);
-            return;
+        (!overflow.is_null() && IsWindowVisible(overflow) != 0).then_some(overflow)
+    }
+}
+
+/// How the Win+B, Space chord ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayChordOutcome {
+    Overflow,
+    /// Explorer put the keyboard focus on the Start button instead of the
+    /// tray chevron, so Space opened Start.
+    StartOpened,
+    Unknown,
+}
+
+/// Waits up to `timeout` for the chord's effect to show.
+fn wait_tray_chord_outcome(start_was_open: bool, timeout: Duration) -> TrayChordOutcome {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if visible_tray_overflow().is_some() {
+            return TrayChordOutcome::Overflow;
         }
+        if !start_was_open && crate::flyout_reposition::find_start_window().is_some() {
+            return TrayChordOutcome::StartOpened;
+        }
+        if Instant::now() >= deadline {
+            return TrayChordOutcome::Unknown;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Opens Windows' hidden background-apps tray overflow popup.
+pub fn open_tray_overflow() {
+    if let Some(overflow) = visible_tray_overflow() {
+        // SAFETY: hiding Explorer's own popup that was just found visible.
+        unsafe { ShowWindow(overflow, SW_HIDE) };
+        return;
     }
     // Trigger Explorer's native notification-area chevron via Win+B then Space.
     spawn_shortcut(|| {
         let _injection = CHORD_INJECTION
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inject_chord(&[VK_LWIN, u16::from(b'B')]) {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            inject_chord(&[VK_SPACE]);
+        let start_was_open = crate::flyout_reposition::find_start_window().is_some();
+        // The first Win+B after the native taskbar was hidden can focus the Start
+        // button rather than the chevron; Explorer remembers the tray afterwards,
+        // so one retry after closing the stray Start opens the overflow.
+        for attempt in 0..2 {
+            if !inject_chord(&[VK_LWIN, u16::from(b'B')]) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+            if !inject_chord(&[VK_SPACE]) {
+                return;
+            }
+            let outcome = wait_tray_chord_outcome(start_was_open, Duration::from_millis(600));
+            if attempt == 1 || outcome != TrayChordOutcome::StartOpened {
+                return;
+            }
+            log::warn("Tray overflow chord opened Start; closing it and retrying once.");
+            if !inject_chord(&[VK_ESCAPE]) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(150));
         }
     });
 }
