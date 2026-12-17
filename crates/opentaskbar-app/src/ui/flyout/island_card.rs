@@ -2566,17 +2566,9 @@ mod tests {
 
     #[test]
     fn markets_open_no_popup_at_all() {
-        for id in ["markets"] {
-            assert!(!opens_island_card(id), "{id} must not open the island card");
-            assert!(
-                registry::widget_opens_no_dock_popup(id),
-                "{id} must open no dock popup"
-            );
-            assert!(
-                !registry::widget_has_flyout(id),
-                "{id} must not expose a flyout"
-            );
-        }
+        assert!(!opens_island_card("markets"));
+        assert!(registry::widget_opens_no_dock_popup("markets"));
+        assert!(!registry::widget_has_flyout("markets"));
     }
 
     #[test]
