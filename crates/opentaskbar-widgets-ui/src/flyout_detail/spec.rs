@@ -691,7 +691,7 @@ impl WidgetRuntime {
         let days: Vec<(u16, String, String)> = snap
             .forecast_days
             .iter()
-            .take(3)
+            .take(5)
             .enumerate()
             .map(|(i, (day, _condition, high_low))| {
                 let kind = snap
@@ -890,26 +890,14 @@ impl WidgetRuntime {
                 date_label,
                 accent: amber,
             });
-            let next_idx = telemetry::PrayerPeriod::ALL
-                .iter()
-                .position(|&p| p == moment.next)
-                .unwrap_or(0);
-            let items = telemetry::PrayerPeriod::ALL
-                .iter()
-                .enumerate()
-                .map(|(i, &period)| {
-                    (
-                        period.localized(),
-                        format(period),
-                        period == moment.next,
-                        i < next_idx,
-                    )
-                })
-                .collect();
-            blocks.push(FlyoutBlock::PrayerGrid {
-                items,
-                accent: amber,
-            });
+            // Fork: the day's times as one column, the way the user reads them.
+            blocks.push(FlyoutBlock::Separator);
+            for period in telemetry::PrayerPeriod::ALL {
+                blocks.push(FlyoutBlock::StatRow {
+                    label: period.localized(),
+                    value: format(period),
+                });
+            }
             if crate::setting_bool(settings, telemetry::PRAYER_IFTAR_SETTING, false)
                 && let Some(card) = fasting_card(&cache.days, settings.clock_24_hour)
             {
