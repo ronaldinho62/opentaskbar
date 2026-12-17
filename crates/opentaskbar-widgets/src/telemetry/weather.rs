@@ -1238,7 +1238,7 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
     let codes = daily.get("weather_code").and_then(|v| v.as_array());
     if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
         let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
-        for i in 1..n.min(4) {
+        for i in 1..n.min(6) {
             let date_str = ts[i].as_str().unwrap_or("");
             let label = if i == 1 {
                 loc::t("WeatherTomorrow")
@@ -1269,7 +1269,6 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
             rows.push((label, cond, format!("{hi}° / {lo}°")));
         }
     }
-    rows.truncate(3);
     rows
 }
 

@@ -826,8 +826,8 @@ impl Pen<'_, '_> {
         let (left, right) = (self.left, self.right);
         for (index, (glyph, day, range)) in rows.iter().enumerate() {
             let line = (
-                top + index as f32 * 46.0 * k,
-                top + (index + 1) as f32 * 46.0 * k,
+                top + index as f32 * WEATHER_DAY_ROW_DIPS * k,
+                top + (index + 1) as f32 * WEATHER_DAY_ROW_DIPS * k,
             );
             let color = d2d_rgba(self.ctx.blue, 1.0);
             self.glyph(*glyph, (left, line.0, left + 22.0 * k, line.1), 22.0, color);

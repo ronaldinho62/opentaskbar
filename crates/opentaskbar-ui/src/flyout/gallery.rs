@@ -185,6 +185,8 @@ pub(crate) const OPTION_HEIGHT: f32 = 32.0;
 pub(crate) const MENU_GAP: f32 = 4.0;
 pub(crate) const MENU_PAD: f32 = 4.0;
 pub(crate) const AREA_HEIGHT: f32 = 74.0;
+/// Fork: forecast day rows are packed tighter so five days fit where three did.
+pub(crate) const WEATHER_DAY_ROW_DIPS: f32 = 36.0;
 pub(crate) const BARS_PLOT_HEIGHT: f32 = 106.0;
 pub(crate) const BARS_AXIS_GAP: f32 = 16.0;
 pub(crate) const BARS_AXIS_HEIGHT: f32 = 17.7;
@@ -275,7 +277,7 @@ pub(crate) fn item_height_px(item: &GalleryItem, dpi: f32, content_w: i32) -> i3
         GalleryItem::Button { .. } => s(BUTTON_HEIGHT),
         GalleryItem::WeatherNow { .. } => s(59.5),
         GalleryItem::WeatherStats(_) => s(74.6),
-        GalleryItem::WeatherDays(rows) => s(46.0 * rows.len() as f32),
+        GalleryItem::WeatherDays(rows) => s(WEATHER_DAY_ROW_DIPS * rows.len() as f32),
         GalleryItem::Message(text) => {
             let rows = wrapped_text_rows_for(text, dpi, content_w, 14.0, 0.0).clamp(1, 8);
             s(rows as f32 * LINE_HEIGHT)
