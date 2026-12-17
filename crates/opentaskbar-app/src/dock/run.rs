@@ -1427,9 +1427,10 @@ struct DockUiComGuard {
 
 impl DockUiComGuard {
     fn init() -> Self {
-        // SAFETY: initializes COM STA on the dock UI thread; `Drop` balances
-        // `CoUninitialize` only when this call succeeded (not `RPC_E_CHANGED_MODE`).
-        let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        // SAFETY: initializes OLE (a COM STA, as the dock drop targets require) on the
+        // dock UI thread; `Drop` balances `OleUninitialize` only when this call succeeded
+        // (not `RPC_E_CHANGED_MODE`).
+        let com_initialized = unsafe { windows::Win32::System::Ole::OleInitialize(None) }.is_ok();
         Self { com_initialized }
     }
 }
@@ -1442,10 +1443,10 @@ impl Drop for DockUiComGuard {
         crate::design::spatial_glass::release_thread_resources();
         crate::design::spatial_glass::release_shared_resources();
         if self.com_initialized {
-            // SAFETY: balances the successful `CoInitializeEx` in `init`, after
+            // SAFETY: balances the successful `OleInitialize` in `init`, after
             // all UI-thread COM/WinRT/D2D objects have been released.
             unsafe {
-                CoUninitialize();
+                windows::Win32::System::Ole::OleUninitialize();
             }
         }
     }
@@ -1629,6 +1630,7 @@ pub fn run(mut settings: DockSettings) {
                     windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
                 );
             }
+            file_drop_target::register(hwnd_val);
             let power_notify = unsafe {
                 DragAcceptFiles(hwnd, 1);
                 let _ = WTSRegisterSessionNotification(hwnd, 0);

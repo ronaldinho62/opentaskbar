@@ -5,7 +5,7 @@
 //! - Auto-Hide (`Always` & `Smart` overlap detection) with smooth VSync slide-in/out
 //! - Native live DWM window thumbnail previews (`DwmRegisterThumbnail`)
 //! - Per-app / Task View / Dock context menus, Shift+Click / Ctrl+Shift+Click / Middle-click / Wheel
-//! - File drag-and-drop (`WM_DROPFILES`), Dark/Light/System theme, Clock & CPU/RAM widgets, Show Desktop
+//! - File drag-and-drop (OLE `IDropTarget` with `WM_DROPFILES` fallback), Dark/Light/System theme, Clock & CPU/RAM widgets, Show Desktop
 //!
 //! Edge parity (WS-D): `layout::window_rect_for_edge` places Left/Right docks along the
 //! monitor's Y axis, and scroll, magnification, auto-hide, resize, show-desktop strip and
@@ -136,6 +136,7 @@ use opentaskbar_core::wide;
 mod autohide;
 pub(crate) mod clipboard_history;
 mod effects;
+mod file_drop_target;
 mod flyouts;
 mod genie;
 mod messages;
@@ -191,6 +192,9 @@ const WINDOW_CLOSE_IDLE_MS: u32 = 250;
 const WINDOW_CLOSE_FAST_HOLD: Duration = Duration::from_millis(600);
 const TIMER_WIDGET_ANIM: usize = 7;
 const TIMER_REVEALED_GUARD: usize = 8;
+/// A shell drag resting on a running app brings its window forward, as on the taskbar.
+const TIMER_DRAG_HOVER: usize = 9;
+const DRAG_HOVER_MS: u32 = 500;
 const TIMER_HOVER_INTENT: usize = 10;
 /// `DockMetrics.AutoHideDelayMs`: delayed hide after the pointer leaves.
 const TIMER_HIDE_DELAY: usize = 11;
@@ -296,6 +300,12 @@ const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
 /// snapshotted at keydown): the dock on that monitor toggles Start through
 /// the button path, so keyboard opens never take Explorer's centering path.
 const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
+/// An OLE drag moved over the dock (`file_drop_target`); the pointer is read on arrival.
+const WM_APP_FILE_DRAG_OVER: u32 = WM_APP + 0x31;
+/// An OLE drag left the dock or ended without files.
+const WM_APP_FILE_DRAG_LEAVE: u32 = WM_APP + 0x32;
+/// An OLE drop is parked in `file_drop_target::take_pending_drop`.
+const WM_APP_FILE_DROP: u32 = WM_APP + 0x33;
 const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 /// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;

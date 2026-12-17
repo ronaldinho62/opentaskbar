@@ -1085,6 +1085,8 @@ pub struct DockState {
     /// Window and time of the latest `HSHELL_FLASH`, to tell the redraw between two
     /// flashes apart from an ordinary title or icon redraw.
     pub(crate) attention_flashes: Vec<(usize, Instant)>,
+    /// Running window under an OLE drag, brought forward by `TIMER_DRAG_HOVER`.
+    pub(crate) drag_hover_window: Option<usize>,
     /// Smart auto-hide rescans only on a genuine shell/foreground change, never
     /// from a mouse event or the 200 ms revealed-guard tick. Even then the 1 s
     /// `last_overlap_scan` throttle applies.
@@ -1671,6 +1673,7 @@ impl DockState {
             display_off: false,
             shell_hook_registered: false,
             attention_flashes: Vec::new(),
+            drag_hover_window: None,
             overlap_dirty: true,
             last_overlap_scan: None,
             cached_overlap: false,

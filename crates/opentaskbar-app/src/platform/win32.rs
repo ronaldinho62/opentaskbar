@@ -2227,12 +2227,23 @@ pub fn extract_dropped_files(hdrop_val: usize) -> Vec<String> {
 
 /// Extracts at most `max_files` paths from a `WM_DROPFILES` handle and releases it.
 pub fn extract_dropped_files_bounded(hdrop_val: usize, max_files: usize) -> Vec<String> {
+    let out = query_dropped_files(hdrop_val, max_files);
+    if hdrop_val != 0 {
+        // SAFETY: a `WM_DROPFILES` handle is owned by the receiver and released once here.
+        unsafe { DragFinish(hdrop_val as HDROP) };
+    }
+    out
+}
+
+/// Reads at most `max_files` paths from an `HDROP` without releasing it, for an OLE
+/// `STGMEDIUM` whose owner releases the handle.
+pub fn query_dropped_files(hdrop_val: usize, max_files: usize) -> Vec<String> {
     let hdrop = hdrop_val as HDROP;
     if hdrop.is_null() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    // SAFETY: querying dropped file count and paths before calling `DragFinish`.
+    // SAFETY: only queries a live `HDROP`; the caller owns its release.
     unsafe {
         let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
         let count_limit = max_files.min(u32::MAX as usize) as u32;
@@ -2246,7 +2257,6 @@ pub fn extract_dropped_files_bounded(hdrop_val: usize, max_files: usize) -> Vec<
                 }
             }
         }
-        DragFinish(hdrop);
     }
     out
 }

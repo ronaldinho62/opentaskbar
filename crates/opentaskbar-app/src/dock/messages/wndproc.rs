@@ -1078,6 +1078,22 @@ unsafe extern "system" fn dock_wnd_proc(
             state.evaluate_auto_hide();
             0
         }
+        WM_TIMER if wparam == TIMER_DRAG_HOVER => {
+            state.handle_drag_hover_timer();
+            0
+        }
+        WM_APP_FILE_DRAG_OVER => {
+            state.handle_file_drag_over();
+            0
+        }
+        WM_APP_FILE_DRAG_LEAVE => {
+            state.end_file_drag_hover();
+            0
+        }
+        WM_APP_FILE_DROP => {
+            state.handle_file_drop();
+            0
+        }
         WM_TIMER if wparam == TIMER_PREVIEW_SHOW => {
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_PREVIEW_SHOW);
@@ -1288,6 +1304,7 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_DESTROY => {
             state.cancel_genie(false);
+            file_drop_target::revoke(hwnd as usize);
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);
             state.set_clipboard_history_listener(false);
@@ -1308,6 +1325,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 KillTimer(hwnd, TIMER_HIDE_DELAY);
                 KillTimer(hwnd, TIMER_HOTKEY_CAPTURE);
                 KillTimer(hwnd, TIMER_DRAG_MERGE);
+                KillTimer(hwnd, TIMER_DRAG_HOVER);
                 KillTimer(hwnd, TIMER_WINDOW_CREATION);
                 WTSUnRegisterSessionNotification(hwnd);
                 if state.power_notify != 0 {

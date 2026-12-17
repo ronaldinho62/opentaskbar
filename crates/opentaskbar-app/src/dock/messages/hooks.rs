@@ -582,6 +582,81 @@ impl DockState {
         unsafe {
             GetCursorPos(&mut screen_pt);
         }
+        let files = win32::extract_dropped_files(hdrop);
+        self.handle_dropped_paths(files, screen_pt);
+    }
+
+    /// Drop from the OLE target: the drag hover ends before the drop is routed.
+    pub(crate) fn handle_file_drop(&mut self) {
+        self.end_file_drag_hover();
+        if let Some(drop) = file_drop_target::take_pending_drop(self.hwnd) {
+            self.handle_dropped_paths(drop.paths, drop.screen_point);
+        }
+    }
+
+    /// An OLE drag over the dock: tracks the app under the pointer like a mouse
+    /// hover and arms the bring-to-front timer when it settles on a new app.
+    pub(crate) fn handle_file_drag_over(&mut self) {
+        if self.is_suspended() || self.interaction_locked() {
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            ScreenToClient(self.hwnd as HWND, &mut pt);
+        }
+        let (mx, my) = (pt.x as f32 / self.dpi, pt.y as f32 / self.dpi);
+        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        let over = self
+            .hit_test_dips(mx, my)
+            .then(|| self.slot_index_at(main))
+            .flatten();
+        let target = over.and_then(|idx| self.slots[idx].windows.first().map(|w| w.hwnd));
+        if target != self.drag_hover_window {
+            self.drag_hover_window = target;
+            unsafe {
+                KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
+                if target.is_some() {
+                    SetTimer(self.hwnd as HWND, TIMER_DRAG_HOVER, DRAG_HOVER_MS, None);
+                }
+            }
+        }
+        if over.is_some() && self.hover_mouse_x.is_none() {
+            self.begin_hover_session();
+        }
+        self.hover_mouse_x = over.map(|_| main);
+        if self.hovered_idx != over {
+            self.hovered_idx = over;
+            self.ensure_animation();
+            self.update_visuals();
+        }
+    }
+
+    /// The drag left, dropped or was cancelled: the hover ends like a mouse leave.
+    pub(crate) fn end_file_drag_hover(&mut self) {
+        self.drag_hover_window = None;
+        unsafe {
+            KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
+        }
+        self.handle_mouse_leave();
+    }
+
+    /// The drag rested on one running app long enough: bring its window forward.
+    pub(crate) fn handle_drag_hover_timer(&mut self) {
+        unsafe {
+            KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
+        }
+        if let Some(window) = self.drag_hover_window.take()
+            && !self.is_suspended()
+        {
+            tracker::activate_window(window);
+        }
+    }
+
+    fn handle_dropped_paths(&mut self, mut files: Vec<String>, screen_pt: POINT) {
+        if files.is_empty() {
+            return;
+        }
         let mut pt = screen_pt;
         unsafe { ScreenToClient(self.hwnd as HWND, &mut pt) };
         let mx = pt.x as f32 / self.dpi;
@@ -591,13 +666,7 @@ impl DockState {
         if let Some((_, rect)) = widget_rects.iter().find(|(id, _)| *id == "filedrop")
             && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
         {
-            let files = win32::extract_dropped_files_bounded(
-                hdrop,
-                opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS,
-            );
-            if files.is_empty() {
-                return;
-            }
+            files.truncate(opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS);
             let result = self
                 .widget_runtime
                 .local_widget_store
@@ -624,11 +693,6 @@ impl DockState {
             }
             self.widget_runtime.tooltip_text = None;
             self.update_visuals();
-            return;
-        }
-
-        let files = win32::extract_dropped_files(hdrop);
-        if files.is_empty() {
             return;
         }
 

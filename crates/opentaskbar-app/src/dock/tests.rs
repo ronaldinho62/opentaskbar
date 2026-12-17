@@ -1182,18 +1182,18 @@ fn wm_close_path_restores_taskbar_and_quits() {
 }
 
 #[test]
-fn dock_run_releases_thread_com_and_d2d_caches_before_co_uninitialize() {
+fn dock_run_releases_thread_com_and_d2d_caches_before_ole_uninitialize() {
     // Regression guard for 0xC000000D in ntdll!TpReleaseTimer during LdrShutdownProcess:
     // dock::run must tear down every UI-thread COM/WinRT/D2D/WARP thread-local before
-    // CoUninitialize() and before main() invokes std::process::exit().
+    // OleUninitialize() and before main() invokes std::process::exit().
     let run_src = include_str!("run.rs");
     let drop_start = run_src
         .find("impl Drop for DockUiComGuard")
         .expect("dock::run must manage COM lifetime via DockUiComGuard");
     let drop_body = &run_src[drop_start..];
-    let co_uninit = drop_body
-        .find("CoUninitialize()")
-        .expect("DockUiComGuard::drop must call CoUninitialize()");
+    let ole_uninit = drop_body
+        .find("OleUninitialize()")
+        .expect("DockUiComGuard::drop must call OleUninitialize()");
     for required in [
         "design::d2d::release_thread_resources()",
         "widgets::media_ext::release_audio_meter_cache()",
@@ -1205,8 +1205,8 @@ fn dock_run_releases_thread_com_and_d2d_caches_before_co_uninitialize() {
             .find(required)
             .unwrap_or_else(|| panic!("DockUiComGuard::drop must call {required}"));
         assert!(
-            pos < co_uninit,
-            "{required} must run before CoUninitialize()"
+            pos < ole_uninit,
+            "{required} must run before OleUninitialize()"
         );
     }
 }
