@@ -13,6 +13,7 @@ mod images;
 pub mod parse;
 mod view;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -155,12 +156,59 @@ pub fn channels(settings: &DockSettings) -> Vec<String> {
     )
 }
 
-/// Starts, reconfigures or stops the hidden player to match the settings. Cheap
-/// when nothing changed; called on every widget tick.
+/// The file whose presence keeps the widget paused across restarts.
+fn pause_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        std::path::PathBuf::from(base)
+            .join("OpenTaskbar")
+            .join("drops_paused"),
+    )
+}
+
+fn pause_flag() -> &'static AtomicBool {
+    static PAUSED: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+    PAUSED.get_or_init(|| AtomicBool::new(pause_file().is_some_and(|file| file.exists())))
+}
+
+/// Whether the user paused the widget: no Kick or Twitch page runs then.
+#[must_use]
+pub fn paused() -> bool {
+    pause_flag().load(Ordering::Relaxed)
+}
+
+/// Pauses the widget (closes every hidden page) or resumes it, where the
+/// started campaign and the channel list carry on from.
+pub fn set_paused(paused: bool, settings: &DockSettings) {
+    pause_flag().store(paused, Ordering::Relaxed);
+    if let Some(file) = pause_file() {
+        let saved = if paused {
+            file.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, b""))
+        } else {
+            std::fs::remove_file(&file).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+        };
+        if let Err(error) = saved {
+            opentaskbar_core::log::warn(format!("Drops pause state not saved: {error}"));
+        }
+    }
+    sync(settings);
+    crate::widgets::twitch_drops::sync(settings);
+    notify();
+}
+
+/// Starts, reconfigures or stops the hidden player to match the settings and
+/// the pause. Cheap when nothing changed; called on every widget tick.
 pub fn sync(settings: &DockSettings) {
     static LAST: Mutex<Option<Vec<String>>> = Mutex::new(None);
-    let wanted = settings
-        .is_widget_enabled(KICK_LOOT_ID)
+    let wanted = (settings.is_widget_enabled(KICK_LOOT_ID) && !paused())
         .then(|| channels(settings))
         .filter(|list| !list.is_empty());
     let Ok(mut last) = LAST.lock() else {

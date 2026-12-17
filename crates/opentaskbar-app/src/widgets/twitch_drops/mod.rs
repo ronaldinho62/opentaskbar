@@ -83,6 +83,9 @@ pub struct DropsState {
     pub hidden_games: Vec<String>,
     /// Campaigns to start, in order, after the started one is done.
     pub queue: Vec<String>,
+    /// Campaigns given up because Twitch counted no progress for them; never
+    /// started again by themselves.
+    pub stalled: Vec<String>,
 }
 
 impl DropsState {
@@ -144,6 +147,7 @@ fn state_cell() -> &'static Mutex<DropsState> {
             selected: prefs.campaign,
             hidden_games: prefs.hidden_games,
             queue: prefs.queue,
+            stalled: prefs.stalled,
             ..DropsState::default()
         })
     })
@@ -279,6 +283,7 @@ struct Prefs {
     campaign: Option<String>,
     hidden_games: Vec<String>,
     queue: Vec<String>,
+    stalled: Vec<String>,
 }
 
 fn strings(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
@@ -313,6 +318,7 @@ fn load_prefs() -> Prefs {
             .map(str::to_owned),
         hidden_games: hidden,
         queue: strings(value.get("queue")).unwrap_or_default(),
+        stalled: strings(value.get("stalled")).unwrap_or_default(),
     }
 }
 
@@ -329,6 +335,7 @@ fn save_prefs(state: &DropsState) {
             "campaign": state.selected,
             "hidden_games": state.hidden_games,
             "queue": state.queue,
+            "stalled": state.stalled,
         })
         .to_string(),
     );
@@ -387,11 +394,26 @@ pub fn toggle_queued(campaign: &str) {
     });
 }
 
-/// Starts or stops the hidden pages with the widget. Cheap when nothing
-/// changed; called on every widget tick.
+/// Remembers that Twitch counted no progress for `campaign`, so it is not
+/// started again by itself. Campaigns no longer offered are forgotten.
+pub(crate) fn give_up(campaign: &str) {
+    update_prefs(|s| {
+        let offered: Vec<&str> = s.campaigns.iter().map(|c| c.id.as_str()).collect();
+        if !offered.is_empty() {
+            s.stalled.retain(|id| offered.contains(&id.as_str()));
+        }
+        if !s.stalled.iter().any(|id| id == campaign) {
+            s.stalled.push(campaign.to_owned());
+        }
+    });
+}
+
+/// Starts or stops the hidden pages with the widget and its pause. Cheap when
+/// nothing changed; called on every widget tick.
 pub fn sync(settings: &DockSettings) {
     static LAST: Mutex<bool> = Mutex::new(false);
-    let wanted = settings.is_widget_enabled(crate::widgets::kick_loot::KICK_LOOT_ID);
+    let wanted = settings.is_widget_enabled(crate::widgets::kick_loot::KICK_LOOT_ID)
+        && !crate::widgets::kick_loot::paused();
     let Ok(mut last) = LAST.lock() else {
         return;
     };
@@ -423,6 +445,8 @@ pub fn select(campaign: Option<String>) {
         s.selected.clone_from(&campaign);
         if let Some(id) = &campaign {
             s.queue.retain(|queued| queued != id);
+            // Started by hand: it may be watched again.
+            s.stalled.retain(|stalled| stalled != id);
         }
         s.channel = None;
         s.playing = None;

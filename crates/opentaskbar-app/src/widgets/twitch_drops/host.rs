@@ -288,6 +288,8 @@ struct App {
     video_time: Option<f64>,
     video_stalls: u32,
     claim_tries: u32,
+    /// Watch time of the started campaign without its minutes growing.
+    stall: parse::Stall,
     /// Campaigns done in this run, never started again automatically.
     done: Vec<String>,
     login: bool,
@@ -464,6 +466,7 @@ fn start() -> Result<(), String> {
                 video_time: None,
                 video_stalls: 0,
                 claim_tries: 0,
+                stall: parse::Stall::default(),
                 done: Vec::new(),
                 login: false,
                 quit: false,
@@ -1028,6 +1031,10 @@ fn drive() {
         });
         return;
     };
+    if state.stalled.contains(&id) {
+        campaign_done(&state, &id);
+        return;
+    }
     let Some(campaign) = state.campaigns.iter().find(|c| c.id == id) else {
         if state.fetched_at.is_some() && with_app(|app| app.refreshed.is_some()).unwrap_or(false) {
             // Gone from the list: the campaign ended.
@@ -1097,13 +1104,14 @@ fn drive() {
 /// game's first, else a random one), or stop when none is left.
 fn campaign_done(state: &super::DropsState, id: &str) {
     stop_player();
-    let skip = with_app(|app| {
+    let mut skip = with_app(|app| {
         if !app.done.iter().any(|d| d == id) {
             app.done.push(id.to_owned());
         }
         app.done.clone()
     })
     .unwrap_or_default();
+    skip.extend(state.stalled.iter().cloned());
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
@@ -1335,11 +1343,32 @@ fn on_tick() {
     if watching {
         update(|s| s.watched_secs_since_fetch += TICK.as_secs());
         execute(true, VIDEO_JS);
+        give_up_if_stalled();
     }
     if cycle_due {
         begin_cycle();
     }
     drive();
+}
+
+/// Gives up the started campaign once an hour of watching (over any number of
+/// channels) left its minutes where they were, and goes on with the next one.
+fn give_up_if_stalled() {
+    let state = super::state();
+    let Some(campaign) = state.selected_campaign() else {
+        return;
+    };
+    let fresh = state
+        .fetched_at
+        .is_some_and(|at| at.elapsed() < 3 * REFRESH_WATCHING);
+    let watched = campaign.totals().0;
+    let stalled =
+        with_app(|app| app.stall.observe(&campaign.id, watched, fresh, TICK)).unwrap_or(false);
+    if stalled {
+        let id = campaign.id.clone();
+        super::give_up(&id);
+        campaign_done(&super::state(), &id);
+    }
 }
 
 /// The player's video state, once a tick: playing when its position moved; a

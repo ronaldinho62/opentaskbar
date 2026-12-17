@@ -105,6 +105,9 @@ pub fn game_campaigns<'a>(state: &'a DropsState, campaign: &'a Campaign) -> Vec<
 
 /// What the widget is doing, in one short line.
 fn phase_text(state: &DropsState) -> String {
+    if crate::widgets::kick_loot::paused() {
+        return loc::t("KickLootPaused");
+    }
     if state.login_open {
         return loc::t("TwitchDropsLoginOpen");
     }
@@ -132,6 +135,9 @@ fn phase_text(state: &DropsState) -> String {
 }
 
 fn phase_color(state: &DropsState) -> Rgb {
+    if crate::widgets::kick_loot::paused() {
+        return crate::widgets::kick_loot::PAUSED_RED;
+    }
     match state.phase {
         Phase::Watching => TWITCH_PURPLE,
         Phase::NeedLogin | Phase::NoChannel => READY_AMBER,
@@ -511,6 +517,7 @@ pub fn twitch_drops_blocks() -> Vec<FlyoutBlock> {
         )
         .with_glyph(0xE7BF),
     );
+    buttons.push(crate::widgets::kick_loot::pause_button());
     blocks.push(FlyoutBlock::ButtonBar(buttons));
     blocks
 }

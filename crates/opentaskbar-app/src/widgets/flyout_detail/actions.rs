@@ -1934,6 +1934,10 @@ impl WidgetRuntime {
                         kick_loot::open_login();
                         LiveOutcome::Close
                     }
+                    LiveEvent::Click(kick_loot::KICK_LOOT_PAUSE_ID) => {
+                        kick_loot::set_paused(!kick_loot::paused(), settings);
+                        LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
+                    }
                     LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {
                         crate::dock::spawn_settings_for_widget(kick_loot::KICK_LOOT_ID);
                         LiveOutcome::Close

@@ -2,6 +2,7 @@
 //! JSON of campaigns, drops and live channels (as Twitch's own pages receive it).
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -23,6 +24,8 @@ pub struct Drop {
     pub image_url: Option<String>,
     /// Twitch's id of the reward item (the inventory lists earned items by it).
     pub benefit_id: Option<String>,
+    /// How many times one account can get the reward item (`None`: not said).
+    pub benefit_limit: Option<u32>,
     /// Unix seconds the drop can be earned from and until.
     pub starts: Option<i64>,
     pub ends: Option<i64>,
@@ -272,6 +275,9 @@ fn drops_from(list: &Value) -> Vec<Drop> {
                         benefit: benefit.and_then(|b| text(b, "name")),
                         image_url: benefit.and_then(|b| text(b, "imageAssetURL")),
                         benefit_id: benefit.and_then(|b| text(b, "id")),
+                        benefit_limit: benefit
+                            .map(|b| minutes(b, "entitlementLimit"))
+                            .filter(|limit| *limit > 0),
                         starts: time(item, "startAt"),
                         ends: time(item, "endAt"),
                     })
@@ -360,6 +366,9 @@ pub fn campaigns_from_dashboard(current_user: &Value, previous: &[Campaign]) -> 
                     drop.image_url.clone_from(&before.image_url);
                     if drop.benefit_id.is_none() {
                         drop.benefit_id.clone_from(&before.benefit_id);
+                    }
+                    if drop.benefit_limit.is_none() {
+                        drop.benefit_limit = before.benefit_limit;
                     }
                     drop.claimed |= before.claimed;
                     drop.watched = drop.watched.max(before.watched);
@@ -459,6 +468,9 @@ fn merge_drops(campaign: &mut Campaign, drops: Vec<Drop>, progress_known: bool) 
                 }
                 if drop.benefit_id.is_none() {
                     drop.benefit_id.clone_from(&before.benefit_id);
+                }
+                if drop.benefit_limit.is_none() {
+                    drop.benefit_limit = before.benefit_limit;
                 }
             }
             drop
@@ -601,16 +613,18 @@ fn picture_key(url: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
 }
 
-/// Marks the drops whose reward the inventory lists as earned since the
-/// campaign started (matched by reward id, picture or name) as claimed, so a
-/// game whose campaigns were all collected before drops out of the list; a new
-/// campaign of it shows again, as its rewards were not earned since it began.
+/// Marks the drops whose reward the inventory lists as earned (matched by
+/// reward id, picture or name) as claimed, so a game whose rewards were all
+/// collected drops out of the list. A reward earned before the campaign began
+/// counts too (Twitch does not grant it again, so watching for it never moves),
+/// unless Twitch says the account may get it more times than it has.
 pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
     struct Earned {
         id: String,
         picture: String,
         name: String,
         at: Option<i64>,
+        count: Option<u32>,
     }
     let earned: Vec<Earned> = current_user
         .get("inventory")
@@ -628,6 +642,10 @@ pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
                     .unwrap_or_default(),
                 name: text(node, "name").unwrap_or_default().trim().to_lowercase(),
                 at: time(node, "lastAwardedAt"),
+                count: node
+                    .get("totalCount")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok()),
             })
         })
         .collect();
@@ -640,7 +658,10 @@ pub fn apply_earned(campaigns: &mut [Campaign], current_user: &Value) {
             let picture = drop.image_url.as_deref().map(picture_key);
             let name = drop.benefit.as_deref().map(|n| n.trim().to_lowercase());
             let hit = earned.iter().any(|e| {
-                e.at.is_none_or(|at| at >= since)
+                let earned_again = drop
+                    .benefit_limit
+                    .is_some_and(|limit| e.count.unwrap_or(1) < limit);
+                (e.at.is_none_or(|at| at >= since) || !earned_again)
                     && (drop
                         .benefit_id
                         .as_deref()
@@ -756,6 +777,37 @@ pub fn pick_next(
     }
     let index = usize::try_from(seed % open.len() as u64).unwrap_or(0);
     Some(open[index].id.clone())
+}
+
+/// Watch time after which a campaign whose minutes never grew is given up:
+/// Twitch counts nothing for it (a reward the account already has, a channel
+/// that does not really credit it), so watching on only wastes the time.
+pub const STALL_LIMIT: Duration = Duration::from_hours(1);
+
+/// Counts the watch time spent on a campaign whose watched minutes stay put.
+#[derive(Debug, Default)]
+pub struct Stall {
+    campaign: String,
+    watched: u32,
+    idle: Duration,
+}
+
+impl Stall {
+    /// Adds `step` of watching `campaign`, which now has `watched` minutes;
+    /// returns whether [`STALL_LIMIT`] passed without them growing. `fresh`
+    /// says the minutes were read lately: stale ones neither count nor reset.
+    pub fn observe(&mut self, campaign: &str, watched: u32, fresh: bool, step: Duration) -> bool {
+        if self.campaign != campaign || watched > self.watched {
+            campaign.clone_into(&mut self.campaign);
+            self.watched = watched;
+            self.idle = Duration::ZERO;
+            return false;
+        }
+        if fresh {
+            self.idle += step;
+        }
+        self.idle >= STALL_LIMIT
+    }
 }
 
 /// Requests the hidden pages never need: ads and trackers.
@@ -931,10 +983,16 @@ mod tests {
             { "node": { "imageURL": "https://x/hat.png", "name": "Hat", "lastAwardedAt": "1970-01-01T00:05:00Z" } },
             { "node": { "imageURL": "https://x/cape.png", "name": "Cape", "lastAwardedAt": "1970-01-01T00:00:10Z" } }
         ] } } });
-        let mut list = vec![campaign];
+        let mut repeatable = campaign.clone();
+        repeatable.drops[0].benefit_limit = Some(2);
+        let mut list = vec![campaign, repeatable];
         apply_earned(&mut list, &user);
         assert!(list[0].drops[1].claimed, "earned after the start");
-        assert!(!list[0].drops[0].claimed, "earned before the start");
+        assert!(list[0].drops[0].claimed, "earned before the start");
+        assert!(
+            !list[1].drops[0].claimed,
+            "earned before the start, but Twitch grants it once more"
+        );
     }
 
     #[test]
@@ -955,7 +1013,8 @@ mod tests {
             drops: vec![by_id, by_picture, by_name],
             ..Campaign::default()
         };
-        // A later campaign with the same reward: earned before it began.
+        // A later campaign with the same rewards: earned before it began, and
+        // Twitch does not grant them again.
         let mut new = old.clone();
         new.id = "new".to_owned();
         new.starts = Some(1_000);
@@ -967,7 +1026,23 @@ mod tests {
         let mut list = vec![old, new];
         apply_earned(&mut list, &user);
         assert!(list[0].finished());
-        assert!(list[1].drops.iter().all(|d| !d.claimed));
+        assert!(list[1].finished());
+    }
+
+    #[test]
+    fn a_campaign_counts_as_stalled_after_an_hour_without_progress() {
+        let tick = Duration::from_mins(1);
+        let mut stall = Stall::default();
+        for _ in 0..60 {
+            assert!(!stall.observe("rl", 2, true, tick));
+        }
+        // A read that is not fresh neither counts nor resets.
+        assert!(!stall.observe("rl", 2, false, tick));
+        assert!(stall.observe("rl", 2, true, tick));
+        // Progress or another campaign starts the count again.
+        assert!(!stall.observe("rl", 3, true, tick));
+        assert!(!stall.observe("other", 3, true, STALL_LIMIT));
+        assert!(stall.observe("other", 3, true, STALL_LIMIT));
     }
 
     #[test]
