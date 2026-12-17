@@ -29,7 +29,3 @@ pub fn activate_tray_icon(pid: u32) -> bool {
         .get()
         .is_some_and(|hooks| (hooks.activate_tray_icon)(pid))
 }
-
-pub fn open_folder_in_explorer(path: &str) {
-    opentaskbar_platform::pins::launch_with_args("explorer.exe".to_owned(), format!("\"{path}\""));
-}
