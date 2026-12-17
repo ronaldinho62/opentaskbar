@@ -339,10 +339,10 @@ impl WidgetRuntime {
         if !snap.forecast_days.is_empty() {
             blocks.push(FlyoutBlock::Separator);
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("WeatherForecast3Days"),
+                label: loc::t("WeatherForecast5Days"),
                 value: String::new(),
             });
-            for (i, (day, condition, high_low)) in snap.forecast_days.iter().take(3).enumerate() {
+            for (i, (day, condition, high_low)) in snap.forecast_days.iter().take(5).enumerate() {
                 let value = if let Some((Some(hi), Some(lo))) = snap.forecast_hi_lo_c.get(i) {
                     format!(
                         "{} / {}",

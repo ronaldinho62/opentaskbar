@@ -950,7 +950,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
 
             let parsed = geo.and_then(|(place_name, lat, lon)| {
                 let fc_path = format!(
-                    "/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto"
+                    "/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&timezone=auto"
                 );
                 let (st, body) = winhttp_get("api.open-meteo.com", &fc_path, &[])?;
                 if st != 200 {
@@ -1004,7 +1004,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                 let mut forecast_kinds = Vec::new();
                 if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
                     let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
-                    for i in 1..n.min(4) {
+                    for i in 1..n.min(6) {
                         let date_str = ts[i].as_str().unwrap_or("");
                         let day_lbl = if i == 1 {
                             loc::t("WeatherTomorrow")
@@ -1121,7 +1121,7 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
     let codes = daily.get("weather_code").and_then(|v| v.as_array());
     if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
         let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
-        for i in 1..n.min(4) {
+        for i in 1..n.min(6) {
             let date_str = ts[i].as_str().unwrap_or("");
             let label = if i == 1 {
                 loc::t("WeatherTomorrow")
@@ -1152,7 +1152,6 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
             rows.push((label, cond, format!("{hi}° / {lo}°")));
         }
     }
-    rows.truncate(3);
     rows
 }
 
