@@ -1,10 +1,7 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::*;
 
@@ -102,7 +99,7 @@ pub fn extract_value_caps(
     is_feature: bool,
     out: &mut Vec<BatteryValueCap>,
 ) {
-    if count == 0 || count > 64 {
+    if count == 0 || count > 256 {
         return;
     }
     let mut caps: Vec<HidpValueCaps> = std::iter::repeat_with(|| unsafe { std::mem::zeroed() })
@@ -146,6 +143,14 @@ pub fn read_hid_string(handle: Handle, is_serial: bool) -> String {
 }
 
 pub fn enumerate_hid_devices() -> Vec<HidDevice> {
+    enumerate_collections(false)
+}
+
+pub(super) fn enumerate_collection_metadata() -> Vec<HidDevice> {
+    enumerate_collections(true)
+}
+
+fn enumerate_collections(metadata_only: bool) -> Vec<HidDevice> {
     let mut guid = HID_CLASS_GUID;
     unsafe { HidD_GetHidGuid(&mut guid) };
     let set = unsafe {
@@ -205,9 +210,13 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
         if path.is_empty() {
             continue;
         }
-        let container = setupdi_prop_container(set, &devinfo)
-            .filter(|c| !c.eq_ignore_ascii_case(LOCAL_MACHINE_CONTAINER))
-            .unwrap_or_default();
+        let container = if metadata_only {
+            String::new()
+        } else {
+            setupdi_prop_container(set, &devinfo)
+                .filter(|c| !c.eq_ignore_ascii_case(LOCAL_MACHINE_CONTAINER))
+                .unwrap_or_default()
+        };
         let path_wide = wide(&path);
         let meta = unsafe {
             OwnedHandle::new(CreateFileW(
@@ -234,7 +243,8 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
         }
         let mut caps: HidpCaps = unsafe { std::mem::zeroed() };
         let mut battery_caps = Vec::new();
-        if unsafe { HidP_GetCaps(pp, &mut caps) } == HIDP_STATUS_SUCCESS {
+        let valid_caps = unsafe { HidP_GetCaps(pp, &mut caps) } == HIDP_STATUS_SUCCESS;
+        if valid_caps && !metadata_only {
             extract_value_caps(
                 pp,
                 HIDP_FEATURE,
@@ -251,6 +261,9 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
             );
         }
         unsafe { HidD_FreePreparsedData(pp) };
+        if metadata_only && !valid_caps {
+            continue;
+        }
         result.push(HidDevice {
             path,
             vid: attrs.vendor_id,
@@ -261,7 +274,11 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
             output_len: caps.output_report_byte_length,
             feature_len: caps.feature_report_byte_length,
             product: read_hid_string(meta.raw(), false),
-            serial: read_hid_string(meta.raw(), true),
+            serial: if metadata_only {
+                String::new()
+            } else {
+                read_hid_string(meta.raw(), true)
+            },
             container,
             battery_caps,
         });
@@ -775,15 +792,15 @@ pub fn run_probe(
         BatterySource::LogitechHidPlusPlus => probe_logitech(devices, cancel),
         BatterySource::RazerHid => probe_razer(devices, cancel),
         BatterySource::SteelSeriesHid => probe_steelseries(devices, cancel),
-        BatterySource::BluetoothGatt => probe_ble_gatt(cancel, emit),
+        BatterySource::BluetoothGatt => probe_ble_gatt_with_hid(cancel, devices, emit),
         BatterySource::AsusRogHid
         | BatterySource::CorsairHid
         | BatterySource::HyperXHid
         | BatterySource::CompxAtkVxe
         | BatterySource::GamepadHid
         | BatterySource::Keyboard24gHid => probe_vendor_hid(devices, cancel, source, policy),
-        // WS-4: real passive transports (SetupDi PnP + loopback JSON) feed live readings.
-        BatterySource::Bluetooth => bluetooth_pnp_readings(cancel),
+        // real passive transports (SetupDi PnP + AEP + loopback JSON) feed live readings.
+        BatterySource::Bluetooth => bluetooth_pnp_readings_with_hid(cancel, devices),
         BatterySource::LogitechGHub => probe_ghub_loopback(cancel),
         BatterySource::SteelSeriesGg => probe_steelseries_loopback(cancel),
     }
@@ -854,6 +871,7 @@ impl Drop for ProbeDone {
 /// Drops every retained last-known reading (cache, expiry tombstones, aggregate snapshot).
 /// Used when every source is disabled so nothing lingers in RAM or on screen.
 pub fn clear_retained_readings() {
+    clear_ble_notify_state();
     lock_cache().clear();
     lock_tombstones().clear();
     *LAST_AGGREGATE
@@ -962,7 +980,7 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     for cancel in &cancellations {
         cancel.store(true, Ordering::Relaxed);
     }
-    // WS-4: give cancelled probes a bounded grace period (woken by each probe's exit, no
+    // give cancelled probes a bounded grace period (woken by each probe's exit, no
     // polling), then join every finished thread.
     let all_exited = completion.wait_all(Instant::now() + Duration::from_millis(150));
     // Completed devices that arrived during the grace period are still published.

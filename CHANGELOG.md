@@ -4,7 +4,32 @@ All notable changes to the Rust workspace are recorded here. Versions follow the
 `version` in the root `Cargo.toml`; the release tag and the MSIX identity are
 gated against it by `cargo xtask gate version`.
 
-## Unreleased
+## 0.3.6-stable
+
+### Widgets and flyouts
+
+- Bluetooth battery values retained after a failed refresh now appear subdued, making cached readings distinct from live device status.
+- GitHub PR & Issues keeps the audio widget's minimum width when the dock is crowded and has slightly wider count spacing.
+- Redesigned flyouts now respect the configured glass transparency instead of forcing a mostly opaque gradient layer.
+
+### Settings
+
+- The Settings window now only writes when you press Save. Theme pack apply,
+  theme pack deletion, widget credentials (stock market, GitHub, email) and the
+  Cursor sign-in state are staged like every other field, so Cancel discards
+  them instead of some edits being persisted behind the dialog.
+
+### Touchpad gestures
+
+- Fixed three-finger swipes in community and portable builds. Swiping down
+  shows the desktop and swiping back up restores the windows when those
+  gestures are enabled in Windows.
+
+### Windows Start menu
+
+- Fixed Start opening partly off-screen on scaled and mixed-resolution displays
+  (#487). The dock now measures the visible Start region, fits it to the button's
+  monitor and verifies placement again when the panel changes during opening.
 
 ### Packaging and distribution
 

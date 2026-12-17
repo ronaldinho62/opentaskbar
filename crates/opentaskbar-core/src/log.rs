@@ -285,7 +285,7 @@ macro_rules! shell_result {
 // ---- Failure reporting ----------------------------------------------------------
 
 /// Resolves a localization key the way `AppLog.ResolveMessage` does. The
-/// locale catalog is owned by WS-H; core deliberately falls back to the key
+/// locale catalog is owned by ; core deliberately falls back to the key
 /// itself (and substitutes `{0}`-style arguments) so logging never depends on
 /// a UI crate or throws on a missing key.
 pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {
@@ -295,14 +295,6 @@ pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {
     // Same single-pass substitution as `i18n::t_fmt`: sequential `str::replace` calls also
     // rewrote `{n}` sequences that arrived inside previously inserted argument text.
     crate::i18n::substitute_placeholders(message_key, arguments)
-}
-
-/// Writes one structured failure record (localization key + resolved text).
-pub fn report_error(message_key: &str, arguments: &[&str]) {
-    error(format!(
-        "Failure key={message_key} | message={}",
-        resolve_message(message_key, arguments)
-    ));
 }
 
 #[cfg(test)]

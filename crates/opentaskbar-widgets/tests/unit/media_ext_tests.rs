@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 use super::*;
 use opentaskbar_platform::core_audio::{AppAudioSession as CoreSession, AppAudioSessionState};
@@ -1016,4 +1015,22 @@ fn excluded_media_sources_match_case_insensitively_and_drop_a_hidden_selection()
     assert_eq!(selected_media_source_id(), None);
     assert!(set_excluded_media_sources(&[]));
     assert!(!is_excluded_media_source("chrome.exe"));
+}
+
+#[test]
+fn slider_paint_and_hit_test_round_trip_over_the_same_range() {
+    for (width, radius) in [(200.0, 5.5), (284.0, 5.5), (284.0, 6.5), (24.0, 5.5)] {
+        for ratio in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let x = island_slider_thumb_x(ratio, width, radius);
+            assert!(x >= radius && x <= width - radius, "thumb leaves the bar");
+            let back = island_slider_ratio_at(x, width, radius);
+            assert!(
+                (back - ratio).abs() < 1e-4,
+                "{ratio} -> {x} -> {back} at {width}"
+            );
+        }
+    }
+    // Degenerate bars keep the thumb centred instead of producing NaN.
+    assert!((island_slider_thumb_x(0.7, 8.0, 5.5) - 4.0).abs() < 1e-6);
+    assert!(island_slider_thumb_x(f32::NAN, f32::NAN, 5.5).is_finite());
 }

@@ -5,7 +5,6 @@
 //! producing roughly 300 disk / locale queries per second on an idle dock. This module keeps a
 //! single immutable snapshot that `tick` refreshes behind the existing `last_poll` (1 s) gate;
 //! every chip renderer reads only that cached copy.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::time::{Duration, Instant};
@@ -98,15 +97,6 @@ impl WidgetPollSnapshot {
     /// Fixed + ready drives for chip renderers (zero per-frame disk/drive-type queries).
     pub fn fixed_drives(&self) -> &[DriveSpace] {
         &self.fixed_ready_drives
-    }
-
-    /// Refreshes only when stale. The caller's `now` is ignored for freshness: `refresh()`
-    /// stamps with `Instant::now()`, so mixing a stale caller clock would mark a fresh
-    /// snapshot as stale (or vice versa).
-    pub fn ensure_fresh(&mut self, _now: Instant) {
-        if !self.is_fresh(Instant::now()) {
-            self.refresh();
-        }
     }
 
     pub fn sampled_at(&self) -> Option<Instant> {

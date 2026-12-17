@@ -7,9 +7,9 @@
 //! - Persists fetched `.lrc` files under `%LOCALAPPDATA%\OpenTaskbar\Lyrics\<hash>.lrc`.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::format_push_string)]
 
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -508,7 +508,7 @@ impl LyricsCache {
         let key_for_thread = key.clone();
         if thread::Builder::new()
             .name("lyrics-lrclib".to_owned())
-            .spawn(move || {
+            .spawn_inherited(move || {
                 let outcome = match fetch_lrclib_synced(
                     &key_for_thread,
                     &title,

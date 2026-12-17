@@ -327,7 +327,8 @@ pub fn current_religious_days() -> Vec<ReligiousDayKind> {
         };
         return vec![kind];
     }
-    cached_religious_days_at(now_unix_secs() + local_utc_offset_secs())
+    let now = now_unix_sec().unwrap_or_default();
+    cached_religious_days_at(now + i64::from(local_utc_offset_minutes()) * 60)
 }
 
 /// The kandil whose holy night is under way now, in local time.

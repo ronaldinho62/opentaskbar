@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
@@ -34,6 +33,11 @@ impl Drop for DockWndProcGuard {
             VSYNC_REPOST_PENDING.with(|pending| pending.set(false));
             unsafe {
                 let _ = PostMessageW(hwnd as HWND, WM_APP_VSYNC, 0, 0);
+            }
+        }
+        if take_genie_action_dropped(hwnd) {
+            unsafe {
+                let _ = PostMessageW(hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0);
             }
         }
     }

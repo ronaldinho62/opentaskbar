@@ -1,0 +1,961 @@
+//! Folder-based theme packs: discovery, portable `.ottheme` export/import and deletion.
+//!
+//! Windows-independent Rust implementation of `ThemePacks`, `ThemePackTransfer` and `WidgetPack`.
+//! Themes are plain directories under a caller-supplied root; a shared file is a zip
+//! whose entries are relative to the theme folder (usually under a folder named after it).
+//! All archive and identifier handling is validated before anything is written to disk.
+// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+#![allow(
+    clippy::cast_lossless,
+    clippy::map_unwrap_or,
+    clippy::unnecessary_debug_formatting
+)]
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value};
+use zip::write::SimpleFileOptions;
+
+use opentaskbar_core::json::{json_get_ci, relaxed_json, string_ci};
+
+use crate::fonts::{BUNDLED_THEME_IDS, embedded_asset_bytes, embedded_asset_paths};
+use crate::tokens::{Rgba as TokenRgba, TokenMap};
+use crate::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+/// File at the root of a theme folder that describes it.
+pub const MANIFEST_FILE_NAME: &str = "theme.json";
+/// Optional design-token overrides inside a theme.
+pub const WIDGET_FOLDER: &str = "widgets";
+pub const MAX_AUTHOR_LEN: usize = 200;
+pub const MAX_DESCRIPTION_LEN: usize = 1000;
+
+const MAX_FILE_COUNT: usize = 512;
+const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_WIDGET_BYTES: u64 = 128 * 1024;
+const MAX_ID_LEN: usize = 120;
+
+const ALLOWED_EXTENSIONS: &[&str] = &[
+    ".json", ".png", ".ico", ".jpg", ".jpeg", ".bmp", ".md", ".txt",
+];
+
+/// Description read from `theme.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeManifest {
+    pub name: String,
+    pub author: String,
+    pub description: String,
+}
+
+/// A discovered theme folder. `id` is the folder name.
+///
+/// The optional `widgets`/`problems` fields carry The richer reference parity view of a
+/// pack; the WIP discovery/export/import APIs keep using `id`, `directory` and `manifest`.
+#[derive(Clone, Debug, Default)]
+pub struct ThemePack {
+    pub id: String,
+    pub directory: PathBuf,
+    pub manifest: ThemeManifest,
+    pub widgets: Option<WidgetPackManifest>,
+    pub problems: Vec<String>,
+}
+
+/// Themes bundled with the application.
+pub fn built_in_ids() -> &'static [&'static str] {
+    &BUNDLED_THEME_IDS
+}
+
+/// Whether `id` names a built-in theme (case-insensitive).
+pub fn is_built_in(id: &str) -> bool {
+    built_in_ids()
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(id))
+}
+
+/// Folder names are used as settings values, so only plain alphanumeric names with
+/// `-`/`_` separators are accepted. No separators, no `..`, no rooted paths.
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= MAX_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        && !id.contains("..")
+}
+
+/// Turns a display name into a safe, non-empty folder name, or `None` when nothing
+/// usable remains. Mirrors `ThemePackTransfer.Sanitize`.
+pub fn sanitize_id(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.chars().count() > MAX_ID_LEN {
+        cleaned = cleaned.chars().take(MAX_ID_LEN).collect();
+    }
+    let cleaned = cleaned.trim_matches('-').to_string();
+    if is_safe_id(&cleaned) {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+fn unique_id(root: &Path, name: Option<&str>) -> String {
+    let base = name
+        .and_then(sanitize_id)
+        .unwrap_or_else(|| "theme".to_string());
+    let mut id = base.clone();
+    let mut suffix = 2u32;
+    while root.join(&id).exists() {
+        let tail = format!("-{suffix}");
+        let keep = MAX_ID_LEN.saturating_sub(tail.chars().count());
+        let shortened: String = base.chars().take(keep).collect();
+        let shortened = shortened.trim_end_matches('-');
+        let stem = if shortened.is_empty() {
+            "theme"
+        } else {
+            shortened
+        };
+        id = format!("{stem}{tail}");
+        suffix += 1;
+    }
+    id
+}
+
+/// Resolves an id inside `root`, rejecting unsafe ids and anything that escapes via
+/// symlinks.
+fn theme_path(root: &Path, id: &str) -> Option<PathBuf> {
+    if !is_safe_id(id) {
+        return None;
+    }
+    let base = std::path::absolute(root).ok()?;
+    let candidate = std::path::absolute(base.join(id)).ok()?;
+    if !candidate.starts_with(&base) || candidate == base {
+        return None;
+    }
+    if let (Ok(resolved_root), Ok(resolved)) =
+        (fs::canonicalize(root), fs::canonicalize(&candidate))
+        && !resolved.starts_with(&resolved_root)
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn path_within(root: &Path, child: &Path) -> bool {
+    let (Ok(base), Ok(full)) = (std::path::absolute(root), std::path::absolute(child)) else {
+        return false;
+    };
+    full.starts_with(&base) && full != base
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return x == y;
+    }
+    match (std::path::absolute(a), std::path::absolute(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn unique_suffix() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+        nanos
+    )
+}
+
+fn temp_path(parent: &Path, tag: &str) -> PathBuf {
+    parent.join(format!(".{tag}-{}", unique_suffix()))
+}
+
+fn read_json_object(path: &Path, max_bytes: u64) -> Option<Value> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let value: Value =
+        serde_json::from_str(&relaxed_json(text.trim_start_matches('\u{feff}'))).ok()?;
+    value.as_object()?;
+    Some(value)
+}
+
+fn load_manifest(directory: &Path) -> Option<ThemeManifest> {
+    let value = read_json_object(&directory.join(MANIFEST_FILE_NAME), MAX_MANIFEST_BYTES)?;
+    Some(ThemeManifest {
+        name: string_ci(&value, "name"),
+        author: string_ci(&value, "author"),
+        description: string_ci(&value, "description"),
+    })
+}
+
+fn load_pack(directory: &Path, id: String) -> Option<ThemePack> {
+    let mut pack = ThemePack::load(directory).ok()?;
+    pack.id = id;
+    Some(pack)
+}
+
+/// Lists valid theme folders under `root`, sorted by display name.
+pub fn discover(root: &Path) -> Vec<ThemePack> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut packs = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_safe_id(&name) {
+            continue;
+        }
+        if let Some(pack) = load_pack(&entry.path(), name) {
+            packs.push(pack);
+        }
+    }
+    packs.sort_by(|a, b| {
+        let a = if a.manifest.name.is_empty() {
+            &a.id
+        } else {
+            &a.manifest.name
+        };
+        let b = if b.manifest.name.is_empty() {
+            &b.id
+        } else {
+            &b.manifest.name
+        };
+        a.to_lowercase().cmp(&b.to_lowercase())
+    });
+    packs
+}
+
+#[cfg(test)]
+/// Contents of `widgets/pack.json` (design-token overrides), or an empty object when
+/// the theme has no readable widget pack.
+pub fn read_widget_tokens(theme: &ThemePack) -> Value {
+    read_json_object(
+        &theme.directory.join(WIDGET_FOLDER).join("pack.json"),
+        MAX_WIDGET_BYTES,
+    )
+    .unwrap_or_else(|| Value::Object(Map::new()))
+}
+
+fn allowed_extension(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    let extension = format!(".{}", extension.to_ascii_lowercase());
+    ALLOWED_EXTENSIONS.contains(&extension.as_str())
+}
+
+fn collect_files(dir: &Path, files: &mut Vec<PathBuf>, total: &mut u64) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            collect_files(&entry.path(), files, total)?;
+        } else if kind.is_file() {
+            if files.len() >= MAX_FILE_COUNT {
+                return Err("ErrorThemeInvalid: too many files".to_string());
+            }
+            if !allowed_extension(&entry.path()) {
+                return Err("ErrorThemeInvalid: file type not allowed".to_string());
+            }
+            let len = entry
+                .metadata()
+                .map_err(|e| format!("ErrorThemeInstall: {e}"))?
+                .len();
+            if len > MAX_FILE_BYTES {
+                return Err("ErrorThemeInvalid: file too large".to_string());
+            }
+            *total = (*total)
+                .checked_add(len)
+                .ok_or_else(|| "ErrorThemeInvalid: theme too large".to_string())?;
+            if *total > MAX_UNCOMPRESSED_BYTES {
+                return Err("ErrorThemeInvalid: theme too large".to_string());
+            }
+            files.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Zip entry name for a file relative to the theme folder (always `/`-separated).
+fn zip_relative(relative: &Path) -> String {
+    relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().replace('\\', "/")),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Writes theme `id` as a zip at `destination` via a temporary file + rename.
+pub fn export_theme(root: &Path, id: &str, destination: &Path) -> Result<(), String> {
+    let Some(source) = theme_path(root, id) else {
+        return Err("ErrorThemeInvalid".to_string());
+    };
+    if !source.is_dir() {
+        return Err("ErrorThemeMissing".to_string());
+    }
+
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    collect_files(&source, &mut files, &mut total)?;
+    if files.is_empty() {
+        return Err("ErrorThemeInvalid: empty theme".to_string());
+    }
+
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    let temporary = temp_path(parent, "ottheme");
+
+    let written = (|| -> Result<(), String> {
+        let output = File::create(&temporary).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        let mut writer = ZipWriter::new(output);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for path in &files {
+            let relative = path
+                .strip_prefix(&source)
+                .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            let name = format!("{}/{}", id, zip_relative(relative));
+            writer
+                .start_file(name, options)
+                .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            let mut input = File::open(path).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            io::copy(&mut input, &mut writer).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    // std::fs::rename cannot replace an existing file on Windows.
+    if destination.exists() {
+        fs::remove_file(destination).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    }
+    if let Err(error) = fs::rename(&temporary, destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("ErrorThemeInstall: {error}"));
+    }
+    Ok(())
+}
+
+fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<(), String> {
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| format!("ErrorThemeInvalid: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        count += 1;
+        if count > MAX_FILE_COUNT {
+            return Err("ErrorThemeInvalid: too many files".to_string());
+        }
+        if entry.size() > MAX_FILE_BYTES {
+            return Err("ErrorThemeInvalid: file too large".to_string());
+        }
+        let declared = total
+            .checked_add(entry.size())
+            .ok_or_else(|| "ErrorThemeInvalid: theme too large".to_string())?;
+        if declared > MAX_UNCOMPRESSED_BYTES {
+            return Err("ErrorThemeInvalid: theme too large".to_string());
+        }
+
+        // Backslashes are a path separator on Windows, so normalise before checking.
+        let raw = entry
+            .name()
+            .map_err(|e| format!("ErrorThemeInvalid: {e}"))?
+            .replace('\\', "/");
+        let parts: Vec<&str> = raw.split('/').collect();
+        if raw.is_empty()
+            || raw.starts_with('/')
+            || parts.iter().any(|part| {
+                part.is_empty()
+                    || *part == "."
+                    || *part == ".."
+                    || part.contains(':')
+                    || part.contains('\0')
+            })
+            || entry.enclosed_name().is_none()
+        {
+            return Err("ErrorThemeInvalid: unsafe path in archive".to_string());
+        }
+
+        let full = destination.join(&raw);
+        if !path_within(destination, &full) {
+            return Err("ErrorThemeInvalid: unsafe path in archive".to_string());
+        }
+        if !allowed_extension(&full) {
+            return Err("ErrorThemeInvalid: file type not allowed".to_string());
+        }
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        }
+
+        let mut output = File::create(&full).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        let mut written = 0u64;
+        let mut buffer = [0u8; 8192];
+        let result = (|| -> Result<(), String> {
+            loop {
+                let read = entry
+                    .read(&mut buffer)
+                    .map_err(|e| format!("ErrorThemeInvalid: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                written = written
+                    .checked_add(read as u64)
+                    .ok_or_else(|| "ErrorThemeInvalid: theme too large".to_string())?;
+                if written > MAX_FILE_BYTES
+                    || total
+                        .checked_add(written)
+                        .is_none_or(|size| size > MAX_UNCOMPRESSED_BYTES)
+                {
+                    return Err("ErrorThemeInvalid: theme too large".to_string());
+                }
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            }
+            Ok(())
+        })();
+        drop(output);
+        if result.is_err() {
+            let _ = fs::remove_file(&full);
+            result?;
+        }
+        total += written;
+    }
+    Ok(())
+}
+
+fn find_theme_dir(staging: &Path) -> Option<PathBuf> {
+    // The archive may hold a single theme folder, or the theme laid out at its root.
+    if staging.join(MANIFEST_FILE_NAME).is_file() {
+        return Some(staging.to_path_buf());
+    }
+    for entry in fs::read_dir(staging).ok()? {
+        let entry = entry.ok()?;
+        let path = entry.path();
+        if path.join(MANIFEST_FILE_NAME).is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Validates the manifests the same way `ThemePackTransfer.Validate` does.
+fn validate_theme(directory: &Path) -> Result<(), String> {
+    let manifest = load_manifest(directory).ok_or("ErrorThemeInvalid")?;
+    if manifest.author.chars().count() > MAX_AUTHOR_LEN
+        || manifest.description.chars().count() > MAX_DESCRIPTION_LEN
+    {
+        return Err("ErrorThemeInvalid: manifest fields too long".to_string());
+    }
+
+    let widgets = directory.join(WIDGET_FOLDER).join("pack.json");
+    if widgets.is_file() {
+        let value = read_json_object(&widgets, MAX_WIDGET_BYTES)
+            .ok_or_else(|| "ErrorThemeInvalid: widgets/pack.json".to_string())?;
+        for key in ["tokens", "dark", "light"] {
+            if json_get_ci(&value, key)
+                .and_then(Value::as_object)
+                .is_some_and(|map| map.len() > MAX_FILE_COUNT)
+            {
+                return Err("ErrorThemeInvalid: too many widget tokens".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Imports a `.ottheme` file into `root` and returns the new theme id.
+pub fn import_theme(root: &Path, archive: &Path) -> Result<String, String> {
+    if !archive.is_file() {
+        return Err("ErrorThemeMissing".to_string());
+    }
+    if fs::metadata(archive)
+        .map_err(|e| format!("ErrorThemeInstall: {e}"))?
+        .len()
+        > MAX_UNCOMPRESSED_BYTES
+    {
+        return Err("ErrorThemeInvalid".to_string());
+    }
+    fs::create_dir_all(root).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    let staging = temp_path(root, "import");
+    fs::create_dir_all(&staging).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+
+    let imported = (|| -> Result<String, String> {
+        let file = File::open(archive).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        let mut zip = ZipArchive::new(file).map_err(|e| format!("ErrorThemeInvalid: {e}"))?;
+        extract_safe(&mut zip, &staging)?;
+
+        let theme_dir = find_theme_dir(&staging).ok_or("ErrorThemeInvalid")?;
+        validate_theme(&theme_dir)?;
+        let manifest = load_manifest(&theme_dir).ok_or("ErrorThemeInvalid")?;
+
+        let id = unique_id(root, Some(&manifest.name));
+        let target = root.join(&id);
+        if same_path(&theme_dir, &target) || target.exists() {
+            return Err("ErrorThemeInvalid".to_string());
+        }
+        fs::rename(&theme_dir, &target).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        Ok(id)
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    imported
+}
+
+/// Deletes a theme folder after an id safety check.
+pub fn delete_theme(root: &Path, id: &str) -> Result<(), String> {
+    let Some(path) = theme_path(root, id) else {
+        return Err("ErrorThemeInvalid".to_string());
+    };
+    if !path.is_dir() {
+        return Err("ErrorThemeMissing".to_string());
+    }
+    fs::remove_dir_all(&path).map_err(|e| format!("ErrorThemeInstall: {e}"))
+}
+
+#[cfg(test)]
+mod tests;
+
+// ---- reference theme-pack parity ----
+
+/// Converts The optional-string manifest view into the WIP String-based view.
+fn to_theme_manifest(value: &ThemePackManifest) -> ThemeManifest {
+    ThemeManifest {
+        name: value.name.clone().unwrap_or_default(),
+        author: value.author.clone().unwrap_or_default(),
+        description: value.description.clone().unwrap_or_default(),
+    }
+}
+
+/// alias for [`is_built_in`].
+pub fn is_built_in_theme(id: &str) -> bool {
+    is_built_in(id)
+}
+
+/// alias for [`sanitize_id`].
+pub fn sanitize(name: &str) -> Option<String> {
+    sanitize_id(name)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemePackManifest {
+    pub name: Option<String>,
+    pub author: Option<String>,
+    pub description: Option<String>,
+}
+
+impl ThemePackManifest {
+    pub(crate) fn from_str(text: &str) -> Result<Self, String> {
+        let value = crate::widget_pack::parse_json_lenient(text)?;
+        let Some(object) = value.as_object() else {
+            return Err("theme.json must be an object".into());
+        };
+        let string = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
+        Ok(Self {
+            name: string("name"),
+            author: string("author"),
+            description: string("description"),
+        })
+    }
+
+    pub fn to_string_pretty(&self) -> Result<String, String> {
+        let mut object = Map::new();
+        for (key, value) in [
+            ("name", self.name.as_deref()),
+            ("author", self.author.as_deref()),
+            ("description", self.description.as_deref()),
+        ] {
+            if let Some(value) = value {
+                object.insert(key.to_owned(), Value::String(value.to_owned()));
+            }
+        }
+        serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
+    }
+}
+
+impl ThemePack {
+    pub fn load(directory: &Path) -> Result<Self, String> {
+        let id = directory
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let manifest_path = directory.join(MANIFEST_FILE_NAME);
+        let text = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        // The strict parser is tried first. WIP manifests allow block comments and
+        // case-insensitive keys, so fall back to the lenient reader when needed.
+        let manifest = ThemePackManifest::from_str(&text)
+            .ok()
+            .filter(|parsed| {
+                parsed
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| !name.trim().is_empty())
+            })
+            .or_else(|| {
+                load_manifest(directory).map(|legacy| ThemePackManifest {
+                    name: Some(legacy.name).filter(|name| !name.is_empty()),
+                    author: Some(legacy.author).filter(|author| !author.is_empty()),
+                    description: Some(legacy.description).filter(|text| !text.is_empty()),
+                })
+            })
+            .ok_or_else(|| format!("{}: invalid theme.json", manifest_path.display()))?;
+        if let Some(error) = validate_manifest(&manifest) {
+            return Err(format!("{}: {error}", manifest_path.display()));
+        }
+
+        let mut problems = Vec::new();
+        let widget_dir = directory.join(WIDGET_FOLDER);
+        let widget_path = widget_dir.join(crate::widget_pack::MANIFEST_FILE_NAME);
+        let mut widgets = None;
+        if widget_path.exists() {
+            match WidgetPackManifest::load(&widget_dir) {
+                Ok(pack) => widgets = Some(pack),
+                Err(error) => problems.push(error),
+            }
+        }
+        Ok(Self {
+            id,
+            directory: directory.to_path_buf(),
+            manifest: to_theme_manifest(&manifest),
+            widgets,
+            problems,
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        let name = self.manifest.name.as_str();
+        if name.trim().is_empty() {
+            &self.id
+        } else {
+            name
+        }
+    }
+
+    /// Resolves this pack's widget tokens for a theme, using key-based type inference.
+    pub fn resolve_widgets(
+        &self,
+        theme: opentaskbar_core::settings::AppTheme,
+    ) -> WidgetTokenResolution {
+        let Some(pack) = self.widgets.as_ref() else {
+            return WidgetTokenResolution::default();
+        };
+        resolve_widget_tokens(pack, theme, |_key| None)
+    }
+}
+
+/// User theme folder (`%LOCALAPPDATA%\OpenTaskbar\Themes`, uppercase T).
+pub fn root() -> PathBuf {
+    opentaskbar_core::paths::theme_root()
+}
+
+/// Copies bundled themes into the user themes folder on first launch. Returns the number of
+/// files written; existing files are never replaced.
+pub fn install_bundled() -> Result<usize, String> {
+    let destination_root = root();
+    fs::create_dir_all(&destination_root).map_err(|e| e.to_string())?;
+    let paths = embedded_asset_paths("themes");
+    if paths.is_empty() {
+        return Err("No built-in theme resources were found.".into());
+    }
+    let mut installed = 0usize;
+    for path in paths {
+        let relative: &str = path
+            .strip_prefix("themes/")
+            .ok_or_else(|| format!("Unexpected asset path: {path}"))?;
+        let relative = Path::new(relative);
+        if !is_safe_relative(relative) {
+            return Err(format!(
+                "Built-in theme resource path was rejected: {relative:?}"
+            ));
+        }
+        let destination = destination_root.join(relative);
+        if destination.exists() {
+            continue;
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let bytes = embedded_asset_bytes(path)
+            .ok_or_else(|| format!("Built-in theme resource '{path}' is missing."))?;
+        fs::write(&destination, bytes).map_err(|e| e.to_string())?;
+        installed += 1;
+    }
+    Ok(installed)
+}
+
+fn is_safe_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        && !path.to_string_lossy().contains("..")
+}
+
+/// Validates manifest field lengths (`ThemePackTransfer.Validate`).
+pub fn validate_manifest(manifest: &ThemePackManifest) -> Option<&'static str> {
+    if manifest
+        .author
+        .as_ref()
+        .is_some_and(|author| author.chars().count() > MAX_AUTHOR_LEN)
+    {
+        return Some("theme.json Author is too long.");
+    }
+    if manifest
+        .description
+        .as_ref()
+        .is_some_and(|description| description.chars().count() > MAX_DESCRIPTION_LEN)
+    {
+        return Some("theme.json Description is too long.");
+    }
+    None
+}
+
+/// Recursive copy helper from `ThemePackTransfer.CopyDirectory`.
+pub fn copy_directory(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_directory(&from, &to)?;
+        } else if from.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Full creation API used by the settings UI (name + author).
+pub fn create_theme_named(
+    name: &str,
+    author: Option<&str>,
+    based_on_id: Option<&str>,
+) -> Result<ThemePack, String> {
+    let themes_root = root();
+    fs::create_dir_all(&themes_root).map_err(|e| e.to_string())?;
+    let id = unique_id(&themes_root, Some(name));
+    let target = themes_root.join(&id);
+    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+
+    if let Some(based) = based_on_id.filter(|id| is_safe_id(id)) {
+        let source = themes_root.join(based);
+        if source.is_dir() {
+            copy_directory(&source, &target).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let manifest = ThemePackManifest {
+        name: Some(name.trim().to_owned()),
+        author: author
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned),
+        description: None,
+    };
+    if let Some(error) = validate_manifest(&manifest) {
+        return Err(error.to_owned());
+    }
+    let text = manifest.to_string_pretty()?;
+    fs::write(target.join(MANIFEST_FILE_NAME), text).map_err(|e| e.to_string())?;
+    ThemePack::load(&target)
+}
+
+/// C5 API name: resolves typed widget tokens for a theme from a widget pack manifest.
+pub fn resolve_widget_tokens(
+    manifest: &WidgetPackManifest,
+    theme: opentaskbar_core::settings::AppTheme,
+    current: impl Fn(&str) -> Option<crate::tokens::TokenKind>,
+) -> WidgetTokenResolution {
+    crate::widget_pack::resolve_widget_tokens(manifest, theme, current)
+}
+
+/// Applies a selected theme pack's widget tokens as a layered `TokenMap` for `ThemeManager`.
+pub fn widgets_override(pack: &ThemePack, theme: opentaskbar_core::settings::AppTheme) -> TokenMap {
+    pack.resolve_widgets(theme).tokens
+}
+
+/// Five representative swatches extracted from a theme pack for settings cards and pickers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreviewSwatches {
+    pub surface: crate::tokens::Rgba,
+    pub card: crate::tokens::Rgba,
+    pub accent: crate::tokens::Rgba,
+    pub text: crate::tokens::Rgba,
+    pub border: crate::tokens::Rgba,
+}
+
+/// Resolves five representative preview swatches from `pack`'s widget tokens for `theme`,
+/// falling back cleanly to `design::palette` for any unset token.
+pub fn preview_swatches(
+    pack: &ThemePack,
+    theme: opentaskbar_core::settings::AppTheme,
+) -> ThemePreviewSwatches {
+    let effective = match theme {
+        opentaskbar_core::settings::AppTheme::Dark => opentaskbar_core::settings::AppTheme::Dark,
+        opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
+        opentaskbar_core::settings::AppTheme::System
+        | opentaskbar_core::settings::AppTheme::Unknown => {
+            if crate::windows_palette::system_is_dark() {
+                opentaskbar_core::settings::AppTheme::Dark
+            } else {
+                opentaskbar_core::settings::AppTheme::Light
+            }
+        }
+    };
+    let is_dark = effective == opentaskbar_core::settings::AppTheme::Dark;
+    let fallback = crate::palette(is_dark);
+    let tokens = widgets_override(pack, effective);
+    let pick = |keys: &[&str], default_rgb: crate::Rgb| -> TokenRgba {
+        keys.iter()
+            .find_map(|key| {
+                tokens
+                    .get(*key)
+                    .and_then(crate::theme::token_rgba)
+                    .filter(|color| color.a > 0)
+            })
+            .unwrap_or_else(|| TokenRgba::from_rgb(default_rgb.0, default_rgb.1, default_rgb.2))
+    };
+    ThemePreviewSwatches {
+        surface: pick(&["DockMaterial"], fallback.dock_pill),
+        card: pick(
+            &["SettingsControl", "WidgetCard", "SettingsBackground"],
+            fallback.elevated,
+        ),
+        accent: pick(&["AccentBrush", "WidgetAccent"], fallback.accent),
+        text: pick(&["TextPrimary"], fallback.text_primary),
+        border: pick(
+            &["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"],
+            fallback.border_rgb,
+        ),
+    }
+}
+
+fn write_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "ErrorThemeInstall: missing parent directory".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    let temporary = temp_path(parent, "tmp");
+    fs::write(&temporary, contents).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    if path.exists()
+        && let Err(error) = fs::remove_file(path)
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("ErrorThemeInstall: {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("ErrorThemeInstall: {error}"));
+    }
+    Ok(())
+}
+
+/// Creates or updates a user-authored custom theme pack under `root` with `theme.json`
+/// and `widgets/pack.json`. Rejects built-in theme IDs and unsafe folder slugs.
+pub fn save_custom_theme(
+    root: &Path,
+    id: Option<&str>,
+    manifest: &ThemePackManifest,
+    widgets: &WidgetPackManifest,
+) -> Result<ThemePack, String> {
+    if let Some(error) = validate_manifest(manifest) {
+        return Err(error.to_owned());
+    }
+    fs::create_dir_all(root).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    let folder_id = if let Some(explicit) = id {
+        let trimmed = explicit.trim();
+        if !is_safe_id(trimmed) {
+            return Err("ErrorThemeInvalid: invalid theme id".to_owned());
+        }
+        if is_built_in_theme(trimmed) {
+            return Err(format!("Built-in theme '{trimmed}' cannot be overwritten."));
+        }
+        trimmed.to_owned()
+    } else {
+        let mut candidate = unique_id(root, manifest.name.as_deref());
+        if is_built_in_theme(&candidate) {
+            let custom_name = format!("{candidate}-custom");
+            candidate = unique_id(root, Some(&custom_name));
+        }
+        candidate
+    };
+    let Some(target) = theme_path(root, &folder_id) else {
+        return Err("ErrorThemeInvalid".to_owned());
+    };
+    let manifest_json = manifest.to_string_pretty()?;
+    let widgets_json =
+        serde_json::to_string_pretty(&widgets.to_value()).map_err(|e| e.to_string())?;
+    if widgets_json.len() as u64 > MAX_WIDGET_BYTES {
+        return Err("ErrorThemeInvalid: widgets/pack.json too large".to_owned());
+    }
+    fs::create_dir_all(target.join(WIDGET_FOLDER))
+        .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    write_file_atomic(&target.join(MANIFEST_FILE_NAME), &manifest_json)?;
+    write_file_atomic(
+        &target
+            .join(WIDGET_FOLDER)
+            .join(crate::widget_pack::MANIFEST_FILE_NAME),
+        &widgets_json,
+    )?;
+    ThemePack::load(&target)
+}
+
+#[cfg(test)]
+mod parity_tests;

@@ -1,7 +1,5 @@
 use crate::dock::dcomp::*;
 
-mod builtin_motif;
-mod caffeine;
 mod geometry;
 mod helpers;
 mod paint;
@@ -11,4 +9,5 @@ mod text;
 pub use self::geometry::*;
 pub use self::helpers::*;
 pub use self::paint::*;
+pub(crate) use self::productivity::flip_clock_anim_active;
 pub use self::text::*;

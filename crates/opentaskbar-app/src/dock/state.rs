@@ -1,21 +1,144 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::struct_excessive_bools)]
+use crate::dock::sync::TrayValidationState;
 use crate::dock::*;
 use opentaskbar_core::settings::{DockShellStyle, GlassRimStyle};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Critically damped spring (`omega = 24.0, zeta = 1.0`, ~220 ms settle) so the
+/// Keep Awake chip shrinks and grows smoothly without overshooting or clipping text.
+pub(crate) const SPRING_AWAKE_WIDTH: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::ScalarSpringParams {
+        omega: 24.0,
+        zeta: 1.0,
+        min_bound: 16.0,
+        max_bound: 600.0,
+        pos_eps: 0.2,
+        vel_eps: 1.0,
+    };
+
+/// Critically damped progress spring (`0.0..=1.0`) matching [`SPRING_AWAKE_WIDTH`]
+/// so icon colour and content crossfade stay locked to the chip width animation.
+pub(crate) const SPRING_AWAKE_CONTENT: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::ScalarSpringParams {
+        omega: 24.0,
+        zeta: 1.0,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        pos_eps: 0.005,
+        vel_eps: 0.02,
+    };
+
+/// Smooth width + content crossfade for the Keep Awake dock chip.
+///
+/// Active only during the ~220 ms state change; dropped on settle so resting
+/// frames pay zero CPU/GPU cost.
+#[derive(Clone, Debug)]
+pub(crate) struct AwakeChipTransition {
+    pub(crate) from: opentaskbar_ui::chip_spec::AwakeVisualState,
+    pub(crate) to: opentaskbar_ui::chip_spec::AwakeVisualState,
+    pub(crate) target_width: f32,
+    pub(crate) width_vel: f32,
+    pub(crate) content_t: f32,
+    pub(crate) content_vel: f32,
+}
+
+impl AwakeChipTransition {
+    /// Starts a transition from `from` → `to` toward `target_width`.
+    /// Returns `None` under reduced motion or when neither width nor content changed.
+    pub(crate) fn begin(
+        from: opentaskbar_ui::chip_spec::AwakeVisualState,
+        to: opentaskbar_ui::chip_spec::AwakeVisualState,
+        current_width: f32,
+        target_width: f32,
+        animate: bool,
+    ) -> Option<Self> {
+        if !animate || !current_width.is_finite() || !target_width.is_finite() {
+            return None;
+        }
+        if from == to && (target_width - current_width).abs() <= 0.5 {
+            return None;
+        }
+        let content_t = if from == to { 1.0 } else { 0.0 };
+        Some(Self {
+            from,
+            to,
+            target_width,
+            width_vel: 0.0,
+            content_t,
+            content_vel: 0.0,
+        })
+    }
+
+    /// Retargets an in-flight transition without snapping velocity.
+    pub(crate) fn retarget(
+        &mut self,
+        to: opentaskbar_ui::chip_spec::AwakeVisualState,
+        target_width: f32,
+    ) {
+        if target_width.is_finite() {
+            self.target_width = target_width;
+        }
+        if to == self.from {
+            std::mem::swap(&mut self.from, &mut self.to);
+            self.content_t = (1.0 - self.content_t).clamp(0.0, 1.0);
+            self.content_vel = -self.content_vel;
+        } else if to != self.to {
+            self.from = self.to.clone();
+            self.to = to;
+            self.content_t = 0.0;
+            self.content_vel = 0.0;
+        }
+    }
+
+    /// Advances displayed width and content progress by `dt`; returns `true` while moving.
+    pub(crate) fn step(&mut self, width_dips: &mut f32, dt: f32) -> bool {
+        let width_moving = opentaskbar_ui::motion::step_scalar_spring(
+            width_dips,
+            &mut self.width_vel,
+            self.target_width,
+            dt,
+            SPRING_AWAKE_WIDTH,
+        );
+        let content_moving = opentaskbar_ui::motion::step_scalar_spring(
+            &mut self.content_t,
+            &mut self.content_vel,
+            1.0,
+            dt,
+            SPRING_AWAKE_CONTENT,
+        );
+        width_moving || content_moving
+    }
+
+    /// Extra HWND width reserve needed so a growing chip never triggers per-frame `SetWindowPos`.
+    pub(crate) fn window_reserve(&self, current_width: f32) -> f32 {
+        (self.target_width - current_width).max(0.0)
+    }
+
+    /// Crossfade descriptor consumed by the Direct2D chip painter.
+    pub(crate) fn crossfade(&self) -> opentaskbar_ui::chip_spec::AwakeChipCrossfade {
+        opentaskbar_ui::chip_spec::AwakeChipCrossfade {
+            from: self.from.clone(),
+            to: self.to.clone(),
+            progress: self.content_t.clamp(0.0, 1.0),
+        }
+    }
+}
+
 pub struct WidgetVisual {
+    pub(crate) order_token: String,
     pub(crate) id: &'static str,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
     pub(crate) width_dips: f32,
+    pub(crate) awake_state: Option<opentaskbar_ui::chip_spec::AwakeVisualState>,
+    pub(crate) awake_anim: Option<AwakeChipTransition>,
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
+    pub(crate) live_ambient: Option<Box<DockLiveAmbient>>,
     pub(crate) node: VisualNode,
     pub(crate) last_key: String,
     pub(crate) glass_hover: Option<GlassChipHover>,
@@ -32,7 +155,27 @@ impl WidgetVisual {
     }
 }
 
-/// Compositor-driven 3-layer mesh gradient visuals owned exclusively by the Media widget.
+/// A live chip follows its foreground during scrolling, dragging and layout changes.
+/// Keep the mesh in local coordinates, independent of the Media session's dock layer.
+pub(crate) struct DockLiveAmbient {
+    pub(crate) anchor: VisualNode,
+    pub(crate) mesh: MediaAmbientVisuals,
+}
+
+impl DockLiveAmbient {
+    pub(crate) fn new(dcomp: &DcompEngine, foreground: &VisualNode) -> Option<Box<Self>> {
+        let anchor = dcomp.create_node().ok()?;
+        // SAFETY: both visuals and the shared transform belong to the same UI-thread device.
+        unsafe {
+            anchor.visual.SetTransform(&foreground.transform).ok()?;
+        }
+        let mesh = MediaAmbientVisuals::new(dcomp)?;
+        anchor.add_child(&mesh.clip_node);
+        Some(Box::new(Self { anchor, mesh }))
+    }
+}
+
+/// Compositor-driven 3-layer mesh gradient visuals shared by Media and live cards.
 /// Clipped strictly to the chip's rounded card bounds; supports 600 ms palette crossfades
 /// without accumulating COM visuals or redrawing per frame.
 pub(crate) struct MediaAmbientVisuals {
@@ -264,6 +407,7 @@ pub(crate) struct GlassChipHover {
 
 /// One folder stack drawn as its own native folder icon.
 pub struct StackVisual {
+    pub(crate) order_token: String,
     pub(crate) path: String,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
@@ -316,6 +460,7 @@ pub struct ScrollMetrics {
 /// `vp_left..vp_right` sits flush inside the dock pill (`pill_left + 1 .. pill_left + pill_w - 1`),
 /// with `CONTENT_EDGE_PAD_DIPS` inner padding on both ends. Content width comes from the same
 /// [`content_strip_width`] helper as pill auto-sizing (#185).
+#[cfg(test)]
 pub fn compute_scroll_metrics(
     vp_left: f32,
     vp_right: f32,
@@ -439,36 +584,11 @@ pub fn resolve_is_dark(theme: AppTheme) -> bool {
     match theme {
         AppTheme::Dark => true,
         AppTheme::Light => false,
-        AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
+        AppTheme::System | AppTheme::Unknown => crate::design::windows_palette::system_is_dark(),
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellButton {
-    Start,
-    Search,
-    TaskView,
-}
-
-impl ShellButton {
-    pub(crate) const ALL: [Self; 3] = [Self::Start, Self::Search, Self::TaskView];
-
-    pub(crate) fn label(self) -> String {
-        match self {
-            Self::Start => loc::t("Start"),
-            Self::Search => loc::t("SearchApps"),
-            Self::TaskView => loc::t("DesktopTaskView"),
-        }
-    }
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Start => 0,
-            Self::Search => 1,
-            Self::TaskView => 2,
-        }
-    }
-}
+pub use opentaskbar_ui::chip_spec::ShellButton;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BounceKind {
@@ -548,9 +668,6 @@ pub struct DockSlot {
     /// `collapse_app_groups`; unlike the index it survives group reordering.
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
-    pub(crate) secondary_icon_candidates: Vec<String>,
-    pub(crate) secondary_rep_hwnd: Option<isize>,
-    pub(crate) secondary_label: Option<String>,
 }
 
 impl DockSlot {
@@ -567,9 +684,14 @@ impl DockSlot {
         !self.pinned && self.close_started.is_some()
     }
 
+    pub(crate) fn exit_finished(&self, now: Instant) -> bool {
+        self.is_exiting() && close_progress(self.close_started, self.close_duration, now) >= 1.0
+    }
+
     pub(crate) fn layout_fraction(&self, now: Instant) -> f32 {
         if self.is_exiting() {
-            1.0 - close_progress(self.close_started, self.close_duration, now)
+            // The cell collapses on `Fluid`, starting with the `Gentle` shrink.
+            1.0 - close_layout_progress(self.close_started, self.close_duration, now)
         } else if self.open_started.is_some() {
             cubic_ease_out(open_progress(self.open_started, self.open_duration, now))
         } else {
@@ -603,6 +725,10 @@ pub(crate) struct ContentOrderDrag {
     pub(crate) from: usize,
     pub(crate) target: usize,
     pub(crate) preview: Option<Vec<String>>,
+    /// Follow and lift springs of the dragged item, shared by every drag kind.
+    pub(crate) physics: DragPhysics,
+    /// Reused `(item, center)` buffer of the FLIP pass on each swap.
+    pub(crate) centers: Vec<(layout::ContentItem, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -682,6 +808,8 @@ pub struct SlotVisuals {
     pub(crate) dot_clip: Option<IDCompositionRectangleClip>,
     pub(crate) badge: Option<VisualNode>,
     pub(crate) badge_count: u32,
+    pub(crate) group_overflow_badge: Option<VisualNode>,
+    pub(crate) group_overflow_badge_count: usize,
     /// App overlay icon bound to `badge`: `(OverlayIcon::id, surface px)`.
     pub(crate) badge_overlay: Option<(u64, u32)>,
     pub(crate) bound_source: String,
@@ -720,6 +848,11 @@ pub struct TooltipCache {
 #[derive(Clone)]
 pub struct LoadedIconSurface {
     pub(crate) surface: IDCompositionSurface,
+    /// Actual physical pixel edge of `surface` used to scale DirectComposition transforms.
+    pub(crate) surface_px: u32,
+    /// Target physical pixel bucket requested when loading this entry (prevents
+    /// re-fetch loops when a smaller fallback surface is substituted).
+    pub(crate) requested_px: u32,
     pub(crate) generation: u64,
     /// When > 0, a lower-priority cached fallback candidate is displayed while
     /// higher-priority candidates `candidates[..upgrade_prefix_len]` still qualify
@@ -813,11 +946,13 @@ pub struct IconLoadRequest {
     pub(crate) key: String,
     pub(crate) candidates: Vec<String>,
     pub(crate) rep_hwnd: Option<isize>,
+    pub(crate) size_px: u32,
 }
 
 pub struct IconLoadResult {
     pub(crate) key: String,
     pub(crate) signature: Vec<String>,
+    pub(crate) requested_px: u32,
     pub(crate) icon: Option<RawIcon>,
 }
 
@@ -835,7 +970,38 @@ pub(crate) struct KeyboardFocusSurface {
     pub(crate) surface: IDCompositionSurface,
 }
 
+#[derive(Default)]
+pub(crate) struct HoverScratch {
+    pub(crate) apps: Vec<f32>,
+    pub(crate) stacks: Vec<f32>,
+    pub(crate) cells: Vec<layout::PlacedCell>,
+}
+
+#[derive(Default)]
+pub(crate) struct FrameScratch {
+    pub(crate) hover: HoverScratch,
+    pub(crate) widths: Vec<f32>,
+    pub(crate) merge_spans: Vec<(f32, f32)>,
+    pub(crate) app_centers: Vec<f32>,
+    pub(crate) stack_rects: Vec<DipRect>,
+    pub(crate) widget_rects: Vec<(usize, DipRect)>,
+    pub(crate) placed_cells: Vec<layout::PlacedCell>,
+}
+
+impl FrameScratch {
+    pub(crate) fn reset(&mut self, slots: usize, start: f32, stacks: usize) {
+        self.app_centers.clear();
+        self.app_centers.resize(slots, start);
+        self.stack_rects.clear();
+        self.stack_rects.resize(stacks, DipRect::default());
+        self.widget_rects.clear();
+    }
+}
+
 pub struct DockState {
+    pub(crate) content_order_cache: RefCell<layout::ContentOrderCache>,
+    pub(crate) tray_order_cache: RefCell<Option<(Vec<String>, bool)>>,
+    pub(crate) frame_scratch: FrameScratch,
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
     pub(crate) all_monitors: Vec<MonitorInfo>,
@@ -853,14 +1019,17 @@ pub struct DockState {
     /// Sanitized once per settings snapshot; animation frames only read this copy.
     pub(crate) icon_animations: opentaskbar_core::settings::IconAnimationSettings,
     pub(super) genie: Option<super::genie::Transition>,
-    /// Per-window snapshots for the restore genie (bounded to a few entries).
-    pub(super) genie_cache: Vec<super::genie::CachedImage>,
-    /// Cached WS-1 effective geometry/density for this monitor.
+    /// Reusable per-dock Genie overlay (swap chain + DComp visual) to avoid
+    /// allocating/destroying a full-screen surface on every click.
+    pub(super) genie_overlay: Option<super::genie::PooledOverlay>,
+    /// Cached effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,
     pub(crate) pins: Vec<PinnedApp>,
     pub(crate) slots: Vec<DockSlot>,
     /// Window snapshot from the last async `sync_slots` call, reused by auto-hide overlap checks.
     pub(crate) running_windows: Vec<RunningWindow>,
+    /// Raw previous enumeration pass, used to ignore one-pass window flaps.
+    pub(crate) window_snapshot_previous: Vec<RunningWindow>,
     /// Worker replies to `enumerate_windows_async`; the UI thread only drains them.
     pub(crate) window_snapshot_rx: Option<mpsc::Receiver<Vec<RunningWindow>>>,
     pub(crate) window_snapshot_in_flight: bool,
@@ -894,6 +1063,9 @@ pub struct DockState {
     pub(crate) attention_tile: Option<IDCompositionSurface>,
     pub(crate) shell_bgs: [VisualNode; 3],
     pub(crate) shell_icons: [VisualNode; 3],
+    /// Actual device-pixel edge of the bound shell glyph surfaces (Start,
+    /// Search, Task View, and tray chevron), including bubble scaling when active.
+    pub(crate) shell_glyph_surf_px: u32,
     pub(crate) shell_bg_hover: IDCompositionSurface,
     pub(crate) shell_bg_press: IDCompositionSurface,
     pub(crate) divider: VisualNode,
@@ -929,6 +1101,8 @@ pub struct DockState {
     pub(crate) bin_full_surf_px: f32,
     pub(crate) bin_is_full: bool,
     pub(crate) widget_visuals: Vec<WidgetVisual>,
+    /// One temporary surface key shared by sequential chip repaints.
+    pub(crate) widget_key_scratch: String,
     /// One native folder icon per `settings.stack_folders` entry (none on a light strip).
     pub(crate) stack_visuals: Vec<StackVisual>,
     /// Shared in-memory folder snapshot cache (zero synchronous `read_dir` on hover/click).
@@ -989,6 +1163,10 @@ pub struct DockState {
     pub(crate) active_tray_pins: Vec<String>,
     pub(crate) fallback_tray_pins: Vec<String>,
     pub(crate) tray_refresh_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    /// What the last tray validation saw; decides when the next one is due.
+    pub(crate) tray_validation: TrayValidationState,
+    /// A pinned tray icon on display lost its owner window.
+    pub(crate) tray_pin_owner_gone: bool,
     pub(crate) tray_live_labels: HashMap<String, String>,
     pub(crate) hovered_bin: bool,
     pub(crate) hovered_widget: Option<&'static str>,
@@ -1032,11 +1210,19 @@ pub struct DockState {
     pub(crate) ai_reset_alerts: Vec<&'static str>,
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
+    pub(super) edit: edit_mode::EditMode,
+    pub(super) edit_root: VisualNode,
+    pub(super) edit_under: VisualNode,
+    pub(super) edit_shadow: VisualNode,
     pub(crate) widget_drag: Option<WidgetDragState>,
     pub(crate) tray_drag: Option<TrayDragState>,
     pub(crate) media_scrub: Option<MediaScrubState>,
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
+    /// A dropped or cancelled item lowering into its cell.
+    pub(crate) landing: Option<Landing>,
+    /// An item drag moved since the last frame applied its pointer.
+    pub(crate) drag_pointer_dirty: bool,
     pub(crate) resize_drag: Option<ResizeDragState>,
     /// Stable layout token of the current keyboard focus target.
     pub(crate) keyboard_focus: Option<String>,
@@ -1074,6 +1260,10 @@ pub struct DockState {
     pub(crate) window_close_timer_ms: Option<u32>,
     /// Deadline until which `TIMER_WINDOW_CLOSE` stays at `WINDOW_CLOSE_FAST_MS`.
     pub(crate) window_close_fast_until: Option<Instant>,
+    /// When each living tracked window was first seen hidden.
+    pub(crate) window_hidden_since: HashMap<usize, Instant>,
+    /// Group keys of recently pruned windows with their expiry.
+    pub(crate) recently_closed_keys: Vec<(String, Instant)>,
     /// Display power setting notification handle (`GUID_SESSION_DISPLAY_STATUS`).
     pub(crate) power_notify: HPOWERNOTIFY,
     /// True while the Windows session is locked (`WTS_SESSION_LOCK`).
@@ -1124,6 +1314,7 @@ pub struct DockState {
     pub(crate) last_animation_request: Option<Instant>,
     /// Dynamic Island page/expanded state (headless policy, shared with the dock host).
     pub(crate) island: IslandState,
+    pub(crate) last_dock_scroll_at: Option<Instant>,
     pub(crate) scroll_offset: f32,
     pub(crate) scroll_target: f32,
     pub(crate) split_capsule_scroll_limit: Option<f32>,
@@ -1140,14 +1331,29 @@ pub struct DockState {
     pub(crate) pointer_over_content: bool,
     /// Window region applied by `sync_input_region`; `None` is the whole window.
     pub(crate) input_band: Option<(i32, i32, i32, i32)>,
-    /// Auto-hide smooth animation (`0.0` = fully shown, `1.0` = slid off edge).
-    pub(crate) hide_progress: f32,
-    pub(crate) hide_vel: f32,
+    /// Auto-hide slide motion (`0.0` = fully shown, `1.0` = slid off edge):
+    /// one shared spring channel, `Fluid` on the reveal and `Gentle` on the
+    /// tuck, played either as a native compositor flight (see `hide_native`)
+    /// or stepped once per frame.
+    pub(crate) hide_motion: opentaskbar_ui::motion::MotionChannel,
+    /// `true` while the compositor plays an auto-hide flight on the root
+    /// visual; the UI thread only holds one settle timer for it.
+    pub(crate) hide_native: bool,
+    /// Displayed pill extent while a layout change reflows (`Fluid`).
+    pub(crate) pill_reflow: PillReflow,
+    /// Active indicator sliding to a sibling slot (`Snappy`).
+    pub(crate) indicator_slide: IndicatorSlide,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
+    /// Smoothed motion of the glass hover light (pointer follow + intensity
+    /// fade); applied to the spatial glass host, `None`-cheap without it.
+    pub(crate) glass_light: crate::dock::dcomp::GlassHoverLight,
     /// Count of TIMER_WIDGETS ticks skipped while fully hidden (the heavy
     /// telemetry refresh runs only every Nth tick in that state).
-    pub(crate) hidden_widget_ticks: u8,
+    /// Last full widget refresh (or the moment the dock became fully hidden).
+    pub(crate) hidden_refresh_at: Option<Instant>,
+    /// `TIMER_WIDGETS` is currently armed with the hidden period.
+    pub(crate) widgets_timer_slow: bool,
     /// Explicit visibility override set by external commands (`hide-dock` / `show-dock` /
     /// `toggle-dock`). `Some(true)` keeps the dock hidden until shown again or Win-key revealed.
     pub(crate) manual_hidden_override: Option<bool>,
@@ -1158,6 +1364,7 @@ pub struct DockState {
     /// navigation and direct Win32 key paths (#164). Always armed through
     /// `arm_win_key_reveal` so the setting gate cannot be bypassed.
     pub(crate) win_key_reveal_until: Option<Instant>,
+    pub(crate) dock_frame_due: bool,
     pub(crate) last_frame: Option<Instant>,
     pub(crate) last_window_rect: Option<(i32, i32, i32, i32)>,
     pub(crate) anim_signal: Arc<(Mutex<bool>, Condvar)>,
@@ -1200,7 +1407,7 @@ impl DockState {
         let radius =
             design::shell_style::resolve_dock_corner_radius(&settings, pill_h).min(pill_h * 0.5);
 
-        let pal = design::palette(is_dark);
+        let pal = design::active_palette(is_dark);
         let (pill_rgb, bd_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = if is_dark {
             (
                 pal.dock_pill,
@@ -1283,7 +1490,7 @@ impl DockState {
         )?;
 
         let shell_px = (base * dpi).ceil() as u32;
-        let shell_accent = design::palette(is_dark).accent;
+        let shell_accent = design::active_palette(is_dark).accent;
         let shell_bg_hover = dcomp.create_shell_pill_surface(
             shell_px,
             10.0 * layout::small_dock_factor(pill_h) * dpi,
@@ -1305,7 +1512,7 @@ impl DockState {
             dcomp.create_node()?,
             dcomp.create_node()?,
         ];
-        let glyph_px = (shell_glyph_size_dips(base, pill_h) * dpi).ceil() as u32;
+        let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, false);
         let shell_icon =
             |glyph: ShellGlyph, kind: ShellButton| -> windows::core::Result<VisualNode> {
                 let node = dcomp.create_node()?;
@@ -1340,6 +1547,9 @@ impl DockState {
         let pill_scroll_container = dcomp.create_node()?;
         let pill_scroll_clip = dcomp.create_rect_clip()?;
         pill_scroll_container.set_clip(&pill_scroll_clip);
+        let edit_root = dcomp.create_node()?;
+        let edit_under = dcomp.create_node()?;
+        let edit_shadow = dcomp.create_node()?;
         let keyboard_focus_pill_node = dcomp.create_node()?;
         keyboard_focus_pill_node.hide();
         let se_w_px = (SCROLL_EDGE_W_DIPS * dpi).ceil() as u32;
@@ -1429,7 +1639,22 @@ impl DockState {
             .and_then(|raw| dcomp.create_app_icon_surface(&raw).ok());
 
         let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
-        let mut widget_runtime = Box::new(WidgetRuntime::with_settings(&settings));
+        let mut widget_runtime = Box::new(WidgetRuntime::with_shared_telemetry(&settings));
+        widget_runtime.install_host_callbacks(
+            std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+            std::sync::Arc::new(|target, action| {
+                crate::dock::post_genie_window_action(target, action)
+            }),
+            std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+        );
+        // Fork widget modules (OBS, Releases, Kick / Twitch drops) wake the docks and
+        // reach the tray from background threads; the first install wins.
+        opentaskbar_widgets_ui::dock_hooks::install(
+            opentaskbar_widgets_ui::dock_hooks::DockHooks {
+                notify_data_ready: crate::dock::notify_widget_data_ready,
+                activate_tray_icon: crate::dock::tray::activate_qt_tray_icon,
+            },
+        );
         // A dock without widgets leaves telemetry polling to the main dock.
         if !super::visual::dock_renders_no_widgets(
             light_strip,
@@ -1485,7 +1710,7 @@ impl DockState {
         let tooltip_node = dcomp.create_node()?;
         tooltip_node.hide();
 
-        let preview = PreviewPopup::new(move || unsafe {
+        let preview = PreviewPopup::new(hwnd, move || unsafe {
             let _ = PostMessageW(hwnd as HWND, WM_APP_PREVIEW_LEAVE, 0, 0);
         });
 
@@ -1513,11 +1738,12 @@ impl DockState {
             settings_unreadable: None,
             icon_animations,
             genie: None,
-            genie_cache: Vec::new(),
+            genie_overlay: None,
             effective,
             pins,
             slots: initial_slots,
-            running_windows: initial_running,
+            running_windows: initial_running.clone(),
+            window_snapshot_previous: initial_running,
             window_snapshot_rx: None,
             window_snapshot_in_flight: false,
             window_snapshot_dirty: false,
@@ -1540,6 +1766,7 @@ impl DockState {
             attention_tile: None,
             shell_bgs,
             shell_icons,
+            shell_glyph_surf_px: glyph_px,
             shell_bg_hover,
             shell_bg_press,
             divider,
@@ -1570,6 +1797,10 @@ impl DockState {
             bin_full_surf_px,
             bin_is_full,
             widget_visuals: Vec::new(),
+            widget_key_scratch: String::new(),
+            frame_scratch: FrameScratch::default(),
+            content_order_cache: RefCell::default(),
+            tray_order_cache: RefCell::default(),
             stack_visuals: Vec::new(),
             folder_snapshots: FolderSnapshotCache::default(),
             pending_folder_snapshots: Arc::new(Mutex::new(Vec::new())),
@@ -1612,6 +1843,8 @@ impl DockState {
             active_tray_pins: Vec::new(),
             fallback_tray_pins: Vec::new(),
             tray_refresh_rx: None,
+            tray_validation: TrayValidationState::default(),
+            tray_pin_owner_gone: false,
             tray_live_labels: HashMap::new(),
             hovered_bin: false,
             hovered_widget: None,
@@ -1640,11 +1873,17 @@ impl DockState {
             ai_reset_alerts: Vec::new(),
             pressed_scroll: None,
             drag: None,
+            edit: edit_mode::EditMode::default(),
+            edit_root,
+            edit_under,
+            edit_shadow,
             widget_drag: None,
             tray_drag: None,
             media_scrub: None,
             stack_drag: None,
             content_order_drag: None,
+            landing: None,
+            drag_pointer_dirty: false,
             resize_drag: None,
             keyboard_focus: None,
             keyboard_hovered_app: None,
@@ -1667,6 +1906,8 @@ impl DockState {
             last_scroll_clip_inset: (false, false),
             window_close_timer_ms: None,
             window_close_fast_until: None,
+            window_hidden_since: HashMap::new(),
+            recently_closed_keys: Vec::new(),
             power_notify: 0,
             volume_watcher: None,
             session_locked: false,
@@ -1691,6 +1932,7 @@ impl DockState {
             widget_anim_parked: false,
             last_animation_request: None,
             island: IslandState::new(Vec::new()),
+            last_dock_scroll_at: None,
             scroll_offset: 0.0,
             scroll_target: 0.0,
             split_capsule_scroll_limit: None,
@@ -1700,11 +1942,18 @@ impl DockState {
             touch: crate::touch::TouchRecognizer::default(),
             pointer_over_content: false,
             input_band: None,
-            hide_progress: 0.0,
-            hide_vel: 0.0,
+            hide_motion: opentaskbar_ui::motion::MotionChannel::new(
+                0.0,
+                crate::dock::SPRING_HIDE_REVEAL,
+            ),
+            hide_native: false,
+            pill_reflow: PillReflow::resting(),
+            indicator_slide: IndicatorSlide::resting(),
             hide_opacity_applied: 1.0,
             target_hidden: false,
-            hidden_widget_ticks: 0,
+            glass_light: crate::dock::dcomp::GlassHoverLight::new(),
+            hidden_refresh_at: None,
+            widgets_timer_slow: false,
             manual_hidden_override: None,
             // Startup (`run.rs`) creates the HWND without `WS_EX_TRANSPARENT`,
             // shows it with `SW_SHOWNOACTIVATE`, and creates the corner with
@@ -1713,6 +1962,7 @@ impl DockState {
                 initial_corner_visible,
             ),
             win_key_reveal_until: None,
+            dock_frame_due: false,
             last_frame: None,
             last_window_rect: Some(initial_rect),
             anim_signal,
@@ -1730,6 +1980,15 @@ impl DockState {
         state.update_visuals();
         state.spawn_vsync_thread();
         Ok(state)
+    }
+
+    pub(crate) fn dock_icon_target_px(&self) -> u32 {
+        let max_scale = if fisheye_enabled(&self.settings) {
+            profile_max_scale_with_animations(&self.settings, &self.icon_animations)
+        } else {
+            1.0
+        };
+        dock_icon_surface_px(self.size_profile().icon, self.dpi, max_scale)
     }
 
     pub(crate) fn active_bin_surf_px(&self) -> f32 {
@@ -1754,6 +2013,45 @@ impl DockState {
         }));
         true
     }
+}
+
+/// Discrete physical pixel buckets for dock app/stack icon surfaces.
+/// Keeps disk/memory cache keys bounded while preventing blurry upscaling on
+/// HiDPI, large, or magnified docks.
+pub(crate) const DOCK_ICON_BUCKETS: &[u32] = &[64, 96, 128, 192, 256];
+
+/// Target physical pixel edge for dock slot and stack icon GPU surfaces.
+///
+/// Requests enough resolution for `icon_dips * dpi * max_scale` snapped to
+/// [`DOCK_ICON_BUCKETS`], while capping near `2.0 * resting_px` so
+/// DirectComposition's mipmap-less `LINEAR` downscale at rest stays crisp.
+pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> u32 {
+    let icon_dips = if icon_dips.is_finite() && icon_dips > 0.0 {
+        icon_dips
+    } else {
+        1.0
+    };
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let scale = if max_scale.is_finite() && max_scale > 1.0 {
+        max_scale
+    } else {
+        1.0
+    };
+    let resting_px = icon_dips * dpi;
+    let peak_px = (resting_px * scale).ceil() as u32;
+    let max_no_alias = (resting_px * 2.0).floor().max(icon_cache::ICON_PX as f32) as u32;
+    let desired = peak_px
+        .min(max_no_alias)
+        .clamp(icon_cache::ICON_PX, icon_cache::RECYCLE_BIN_ICON_PX);
+    DOCK_ICON_BUCKETS
+        .iter()
+        .copied()
+        .find(|&bucket| bucket >= desired)
+        .unwrap_or(icon_cache::RECYCLE_BIN_ICON_PX)
 }
 
 /// Target physical pixel edge for the Recycle Bin GPU surface.
@@ -1795,6 +2093,21 @@ pub(crate) const BUBBLE_GLYPH_SCALE: f32 = 0.82;
 
 pub(crate) fn shell_glyph_size_dips(cell: f32, pill_h: f32) -> f32 {
     (cell * 0.68).max(layout::shell_glyph_floor_dips(pill_h))
+}
+
+/// Target physical device-pixel edge for resting shell glyph surfaces (Start,
+/// Search, Task View, and the tray chevron). Bakes in [`BUBBLE_GLYPH_SCALE`]
+/// when an icon container is active so resting visuals render at a 1:1 scale
+/// without compositor resampling.
+pub(crate) fn shell_glyph_surface_px(cell: f32, pill_h: f32, dpi: f32, in_bubble: bool) -> u32 {
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let dips =
+        shell_glyph_size_dips(cell, pill_h) * if in_bubble { BUBBLE_GLYPH_SCALE } else { 1.0 };
+    (dips * dpi).round().max(1.0) as u32
 }
 
 pub(crate) fn icon_container_size_dips(settings: &DockSettings) -> f32 {

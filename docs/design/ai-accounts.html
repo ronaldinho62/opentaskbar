@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Hesaplar · OpenTaskbar tasarım önizlemesi</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        --canvas: #17191c;
+        --panel: #1c1f23;
+        --line: #30353c;
+        --line-soft: #292e34;
+        --text: #f0f1f3;
+        --muted: #a3a8b0;
+        --subtle: #777e88;
+        --accent: #83aaff;
+        --accent-wash: #27354c;
+        --radius: 10px;
+      }
+
+      * { box-sizing: border-box; }
+      body { min-width: 320px; min-height: 100vh; margin: 0; color: var(--text); background: var(--canvas); }
+      button, input, select { font: inherit; }
+      button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      button { color: inherit; }
+
+      .shell { width: min(940px, 100%); margin: 0 auto; padding: 34px 36px 56px; }
+      .page-head { padding-bottom: 22px; border-bottom: 1px solid var(--line-soft); }
+      h1 { margin: 0; font-size: clamp(24px, 4vw, 30px); font-weight: 640; letter-spacing: -.03em; }
+      .intro { max-width: 620px; margin: 8px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+      .section { margin-top: 24px; }
+      .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+      h2 { margin: 0; font-size: 14px; font-weight: 620; }
+
+      .integration-list { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+      .integration + .integration { border-top: 1px solid var(--line-soft); }
+      .integration-summary { display: grid; grid-template-columns: 34px minmax(0, 1fr) 14px; align-items: center; gap: 11px; min-height: 60px; padding: 10px 14px; cursor: pointer; list-style: none; }
+      .integration-summary::-webkit-details-marker { display: none; }
+      .integration-summary:hover { background: #202429; }
+      .mark { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid #3b4a63; border-radius: 8px; color: #a9c4ff; background: #252f40; font-size: 10px; font-weight: 700; }
+      .integration-title { min-width: 0; }
+      .integration-title strong { display: block; overflow: hidden; font-size: 13px; font-weight: 580; text-overflow: ellipsis; white-space: nowrap; }
+      .integration-title small { display: block; margin-top: 3px; color: var(--subtle); font-size: 11px; }
+      .chevron { color: var(--subtle); font-size: 11px; transition: transform .15s ease; }
+      details[open] .chevron { transform: rotate(180deg); }
+      .integration-body { padding: 0 14px 14px 57px; }
+      .field-label { display: block; margin-bottom: 6px; color: #d7d9dd; font-size: 12px; font-weight: 560; }
+      .field-help { margin: 6px 0 0; color: var(--subtle); font-size: 11px; line-height: 1.45; }
+      .field-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+      .method-links { margin-top: 9px; }
+      .field-spacer { height: 12px; }
+      .text-field { width: min(330px, 100%); min-width: 0; height: 36px; padding: 0 10px; border: 1px solid #343941; border-radius: 7px; color: var(--text); background: #15171a; font-size: 12px; }
+      .text-field::placeholder { color: #8f959e; opacity: 1; }
+      .button { min-height: 34px; padding: 0 11px; border: 1px solid #3a4048; border-radius: 7px; color: var(--text); background: #25292e; cursor: pointer; font-size: 11px; font-weight: 560; white-space: nowrap; }
+      .button:hover { border-color: #505762; background: #2b3037; }
+      .button-primary { border-color: #5674a8; color: #d5e1ff; background: #304361; }
+      .button-primary:hover { border-color: #7192ca; background: #394f72; }
+      .provider-layout { display: grid; grid-template-columns: minmax(190px, .72fr) minmax(0, 1.28fr); gap: 12px; align-items: start; }
+      .provider-list { overflow: hidden; border-bottom: 1px solid var(--line-soft); }
+      .provider-option { display: grid; width: 100%; grid-template-columns: 32px minmax(0, 1fr) 14px; align-items: center; gap: 10px; min-height: 54px; padding: 9px 11px; border: 0; color: var(--text); background: transparent; cursor: pointer; text-align: left; }
+      .provider-option + .provider-option { border-top: 1px solid var(--line-soft); }
+      .provider-option:hover { background: #202429; }
+      .provider-option[aria-pressed="true"] { color: #c3d5ff; background: var(--accent-wash); box-shadow: inset 2px 0 var(--accent); }
+      .provider-option span:nth-child(2) { overflow: hidden; font-size: 12px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+      .provider-option .chevron { justify-self: end; }
+      .auth-panel { min-width: 0; padding: 4px 0 0 8px; }
+      .auth-panel h3 { margin: 0; font-size: 15px; font-weight: 620; }
+      .method-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--line-soft); }
+      .method-options legend { margin-bottom: 4px; color: #d7d9dd; font-size: 12px; font-weight: 580; }
+      .method-choice { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 4px; color: var(--muted); cursor: pointer; font-size: 11px; }
+      .method-choice:has(input:checked) { color: #c3d5ff; }
+      .method-choice input { margin: 0; accent-color: var(--accent); }
+      .method-choice strong { font-size: 11px; font-weight: 560; }
+      .method-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+      .method-detail[hidden] { display: none; }
+      #auth-feedback:empty { display: none; }
+      #repo-status:empty { display: none; }
+      .source-path { display: block; margin: 7px 0 10px; color: #c5d6fa; font-family: Consolas, "Cascadia Code", monospace; font-size: 10px; white-space: pre-line; overflow-wrap: anywhere; }
+      .consent-dialog { width: min(460px, calc(100% - 32px)); padding: 20px; border: 1px solid #414852; border-radius: 12px; color: var(--text); background: #202328; box-shadow: 0 18px 50px #0009; }
+      .consent-dialog::backdrop { background: #080a0db8; }
+      .consent-dialog h2 { font-size: 16px; }
+      .consent-dialog p { color: var(--muted); font-size: 12px; line-height: 1.55; }
+      .consent-dialog code { color: #c5d6fa; font-family: Consolas, "Cascadia Code", monospace; font-size: 11px; overflow-wrap: anywhere; }
+      .consent-actions { display: flex; justify-content: end; gap: 8px; margin-top: 18px; }
+      .repo-section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+      .repo-heading { display: flex; align-items: baseline; gap: 9px; margin: 0 0 9px; font-size: 12px; font-weight: 600; }
+      .repo-count { color: var(--subtle); font-size: 10px; font-weight: 450; }
+      .repo-list { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+      .repo-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); }
+      .repo-item code { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-family: Consolas, "Cascadia Code", monospace; font-size: 11px; }
+      .repo-remove { border: 0; color: var(--muted); background: transparent; cursor: pointer; font-size: 10px; }
+      .repo-remove:hover { color: var(--text); }
+      .repo-empty, .repo-status { margin: 5px 0 10px; color: var(--muted); font-size: 11px; }
+      .preview-note { margin: 16px 0 0; color: var(--subtle); font-size: 10px; line-height: 1.5; }
+      [hidden] { display: none !important; }
+
+      @media (max-width: 680px) {
+        .shell { padding: 24px 18px 40px; }
+        .provider-layout { grid-template-columns: 1fr; }
+        .provider-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .provider-option + .provider-option { border-top: 0; }
+        .provider-option:nth-child(even) { border-left: 1px solid var(--line-soft); }
+        .provider-option:nth-child(n + 3) { border-top: 1px solid var(--line-soft); }
+      }
+      @media (max-width: 440px) {
+        .shell { padding-inline: 14px; }
+        .integration-summary { grid-template-columns: 32px minmax(0, 1fr) 14px; gap: 9px; padding-inline: 10px; }
+        .integration-body { padding-left: 51px; padding-right: 10px; }
+        .provider-list { grid-template-columns: 1fr; }
+        .provider-option:nth-child(even) { border-left: 0; }
+        .provider-option:nth-child(n + 2) { border-top: 1px solid var(--line-soft); }
+        .auth-panel { padding: 4px 0 0; }
+        .method-options { grid-template-columns: 1fr; }
+        .repo-item { padding-inline: 4px; }
+      }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="page-head">
+        <h1>Hesaplar</h1>
+        <p class="intro">Sağlayıcıyı seçin, giriş yöntemini belirleyin.</p>
+      </header>
+
+      <section class="section" aria-labelledby="ai-heading">
+        <h2 id="ai-heading">Yapay zekâ</h2>
+        <div class="provider-layout">
+          <div class="provider-list" role="group" aria-label="Sağlayıcı seç">
+            <button class="provider-option" type="button" data-provider="claude" aria-pressed="false"><span class="mark" aria-hidden="true">C</span><span>Claude Code</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="codex" aria-pressed="true"><span class="mark" aria-hidden="true">Cx</span><span>Codex</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="opencode" aria-pressed="false"><span class="mark" aria-hidden="true">OC</span><span>OpenCode Go</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="copilot" aria-pressed="false"><span class="mark" aria-hidden="true">Co</span><span>GitHub Copilot</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="deepseek" aria-pressed="false"><span class="mark" aria-hidden="true">DS</span><span>DeepSeek</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="ollama" aria-pressed="false"><span class="mark" aria-hidden="true">Ol</span><span>Ollama</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="kimi" aria-pressed="false"><span class="mark" aria-hidden="true">Ki</span><span>Kimi</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="openrouter" aria-pressed="false"><span class="mark" aria-hidden="true">OR</span><span>OpenRouter</span><span class="chevron" aria-hidden="true">›</span></button>
+            <button class="provider-option" type="button" data-provider="cursor" aria-pressed="false"><span class="mark" aria-hidden="true">Cu</span><span>Cursor</span><span class="chevron" aria-hidden="true">›</span></button>
+          </div>
+
+          <section class="auth-panel" aria-labelledby="selected-provider">
+            <h3 id="selected-provider">Codex</h3>
+            <fieldset class="method-options">
+              <legend>Giriş yöntemi</legend>
+              <label class="method-choice" data-method-option="api"><input type="radio" name="auth-method" value="api"/><strong>API anahtarı</strong></label>
+              <label class="method-choice" data-method-option="local"><input type="radio" name="auth-method" value="local"/><strong>Bu cihazdaki oturum</strong></label>
+              <label class="method-choice" data-method-option="cli"><input type="radio" name="auth-method" value="cli"/><strong>CLI</strong></label>
+              <label class="method-choice" data-method-option="provider"><input type="radio" name="auth-method" value="provider"/><strong>Hesapla giriş</strong></label>
+            </fieldset>
+
+            <div class="method-detail" data-method-detail="api" hidden>
+              <label class="field-label" for="provider-api-key">API anahtarı</label>
+              <div class="field-line"><input class="text-field" id="provider-api-key" type="password" placeholder="CODEX_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div>
+            </div>
+            <div class="method-detail" data-method-detail="local" hidden>
+              <span class="field-label">Okunacak kaynak</span>
+              <code class="source-path" data-local-source></code>
+              <p class="field-help">Yalnızca izninizle okunur.</p>
+              <div class="field-line method-links"><button class="button button-primary" type="button" data-request-consent>İzin ver ve bul</button></div>
+            </div>
+            <div class="method-detail" data-method-detail="cli" hidden>
+              <span class="field-label">Komut</span>
+              <code class="source-path" data-cli-command></code>
+              <div class="field-line method-links"><button class="button button-primary" type="button">CLI ile giriş</button></div>
+            </div>
+            <div class="method-detail" data-method-detail="provider" hidden>
+              <div class="field-line method-links"><button class="button button-primary" type="button">Giriş yap</button></div>
+            </div>
+            <p id="auth-feedback" class="field-help" role="status" aria-live="polite"></p>
+          </section>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="github-heading">
+        <div class="section-head"><h2 id="github-heading">GitHub</h2></div>
+        <details class="integration-list integration" open>
+          <summary class="integration-summary"><span class="mark" aria-hidden="true">GH</span><span class="integration-title"><strong>GitHub hesabı</strong><small>PR’ler, sorunlar, katkılar ve yıldızlar</small></span><span class="chevron" aria-hidden="true">⌄</span></summary>
+          <div class="integration-body">
+            <label class="field-label" for="github-token">GitHub erişim belirteci</label>
+            <div class="field-line"><input class="text-field" id="github-token" type="password" placeholder="Belirteci girin" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button><button class="button" type="button">Bağlantıyı test et</button></div>
+            <section class="repo-section" aria-labelledby="repo-heading">
+              <h3 class="repo-heading" id="repo-heading">Depolar <span class="repo-count" id="repo-count" aria-live="polite">1 seçili</span></h3>
+              <p class="field-help">Seçili depolar GitHub widgetlarında kullanılır.</p>
+              <ul class="repo-list" id="repo-list" aria-labelledby="repo-heading">
+                <li class="repo-item" data-repository="alztrk/opentaskbar"><code>alztrk/opentaskbar</code><button class="repo-remove" type="button" data-remove-repository aria-label="alztrk/opentaskbar deposunu kaldır">Kaldır</button></li>
+              </ul>
+              <p class="repo-empty" id="repo-empty" hidden>Henüz depo seçilmedi.</p>
+              <div class="field-line"><input class="text-field" id="repo-entry" aria-label="Eklenecek depo, owner/repo" placeholder="owner/repo" autocomplete="off"/><button class="button" type="button" data-add-repo>Depo ekle</button></div>
+              <p class="repo-status" id="repo-status" role="status" aria-live="polite"></p>
+            </section>
+          </div>
+        </details>
+      </section>
+      <p class="preview-note">Önizleme: girişler kaydedilmez, yerel dosyalar okunmaz.</p>
+    </main>
+
+    <dialog class="consent-dialog" id="local-consent" aria-labelledby="consent-title" aria-describedby="consent-description">
+      <h2 id="consent-title"><span data-consent-provider>Codex</span> oturumu okunsun mu?</h2>
+      <p id="consent-description">Şu kaynak okunacak: <code data-consent-source></code>. Belirteç bu sağlayıcıya gönderilen isteklerde kullanılır.</p>
+      <div class="consent-actions"><button class="button" type="button" data-cancel-consent>Vazgeç</button><button class="button button-primary" type="button" data-accept-consent>İzin ver</button></div>
+    </dialog>
+
+    <script>
+      const providerButtons = [...document.querySelectorAll("[data-provider]")];
+      const providerTitle = document.querySelector("#selected-provider");
+      const authChoices = [...document.querySelectorAll("[name=auth-method]")];
+      const authDetails = [...document.querySelectorAll("[data-method-detail]")];
+      const localSource = document.querySelector("[data-local-source]");
+      const cliCommand = document.querySelector("[data-cli-command]");
+      const consentDialog = document.querySelector("#local-consent");
+      const consentSource = document.querySelector("[data-consent-source]");
+      const consentProvider = document.querySelector("[data-consent-provider]");
+      const authFeedback = document.querySelector("#auth-feedback");
+      const repoList = document.querySelector("#repo-list");
+      const repoInput = document.querySelector("#repo-entry");
+      const repoCount = document.querySelector("#repo-count");
+      const repoEmpty = document.querySelector("#repo-empty");
+      const repoStatus = document.querySelector("#repo-status");
+      const providers = {
+        claude: { name: "Claude Code", apiKey: "ANTHROPIC_API_KEY", local: "~/.claude/.credentials.json\nANTHROPIC_API_KEY ortam değişkeni", cli: "claude auth login" },
+        codex: { name: "Codex", apiKey: "CODEX_API_KEY", local: "~/.codex/auth.json\nCODEX_API_KEY ortam değişkeni", cli: "codex login" },
+        opencode: { name: "OpenCode Go", apiKey: "OPENCODE_GO_API_KEY", local: "~/.opencode/auth.json\nOPENCODE_GO_API_KEY / OPENCODE_API_KEY ortam değişkenleri", cli: "opencode auth login" },
+        copilot: { name: "GitHub Copilot", apiKey: "GITHUB_TOKEN", local: "GitHub Copilot uygulama verileri\nGitHub CLI oturumu (gh auth token)\nGITHUB_TOKEN / GH_TOKEN ortam değişkenleri", cli: "gh auth login" },
+        deepseek: { name: "DeepSeek", apiKey: "DEEPSEEK_API_KEY" },
+        ollama: { name: "Ollama", apiKey: "OLLAMA_API_KEY" },
+        kimi: { name: "Kimi", apiKey: "MOONSHOT_API_KEY" },
+        openrouter: { name: "OpenRouter", apiKey: "OPENROUTER_API_KEY" },
+        cursor: { name: "Cursor", apiKey: "CURSOR_API_KEY", local: "Cursor oturum depolaması\nCURSOR_API_KEY ortam değişkeni", provider: true },
+      };
+      let selectedProvider = "codex";
+
+      function selectProvider(id) {
+        const provider = providers[id];
+        selectedProvider = id;
+        providerTitle.textContent = provider.name;
+        for (const button of providerButtons) button.setAttribute("aria-pressed", String(button.dataset.provider === id));
+        for (const choice of document.querySelectorAll("[data-method-option]")) {
+          const method = choice.dataset.methodOption;
+          choice.hidden = method === "local" ? !provider.local : method === "cli" ? !provider.cli : method === "provider" ? !provider.provider : false;
+        }
+        for (const choice of authChoices) choice.checked = false;
+        for (const detail of authDetails) detail.hidden = true;
+        const apiInput = document.querySelector("#provider-api-key");
+        apiInput.placeholder = provider.apiKey;
+        localSource.textContent = provider.local ?? "";
+        cliCommand.textContent = provider.cli ?? "";
+        authFeedback.textContent = "";
+      }
+
+      function selectMethod(method) {
+        for (const detail of authDetails) detail.hidden = detail.dataset.methodDetail !== method;
+        authFeedback.textContent = "";
+      }
+
+      function updateRepoList() {
+        const count = repoList.querySelectorAll("[data-repository]").length;
+        repoCount.textContent = `${count} seçili`;
+        repoEmpty.hidden = count > 0;
+      }
+
+      function addRepository() {
+        const repository = repoInput.value.trim();
+        if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+          repoStatus.textContent = "Depo biçimi owner/repo olmalı.";
+          return;
+        }
+        const duplicate = [...repoList.querySelectorAll("[data-repository]")]
+          .some((item) => item.dataset.repository.toLowerCase() === repository.toLowerCase());
+        if (duplicate) {
+          repoStatus.textContent = "Bu depo zaten seçili.";
+          return;
+        }
+
+        const item = document.createElement("li");
+        item.className = "repo-item";
+        item.dataset.repository = repository;
+        const name = document.createElement("code");
+        name.textContent = repository;
+        const remove = document.createElement("button");
+        remove.className = "repo-remove";
+        remove.type = "button";
+        remove.dataset.removeRepository = "";
+        remove.setAttribute("aria-label", `${repository} deposunu kaldır`);
+        remove.textContent = "Kaldır";
+        item.append(name, remove);
+        repoList.append(item);
+        repoInput.value = "";
+        repoStatus.textContent = `${repository} eklendi.`;
+        updateRepoList();
+      }
+
+      for (const button of providerButtons) button.addEventListener("click", () => selectProvider(button.dataset.provider));
+      for (const choice of authChoices) choice.addEventListener("change", () => selectMethod(choice.value));
+      document.querySelector("[data-request-consent]").addEventListener("click", () => {
+        const provider = providers[selectedProvider];
+        consentSource.textContent = provider.local;
+        consentProvider.textContent = provider.name;
+        consentDialog.showModal();
+      });
+      document.querySelector("[data-cancel-consent]").addEventListener("click", () => consentDialog.close());
+      document.querySelector("[data-accept-consent]").addEventListener("click", () => {
+        consentDialog.close();
+        authFeedback.textContent = "Önizleme: dosya okunmadı.";
+      });
+      document.querySelector("[data-add-repo]").addEventListener("click", addRepository);
+      repoInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addRepository();
+        }
+      });
+      repoList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const button = event.target.closest("[data-remove-repository]");
+        const item = button?.closest("[data-repository]");
+        if (!item) return;
+        const repository = item.dataset.repository;
+        item.remove();
+        repoStatus.textContent = `${repository} kaldırıldı.`;
+        updateRepoList();
+      });
+      updateRepoList();
+      selectProvider(selectedProvider);
+    </script>
+  </body>
+</html>

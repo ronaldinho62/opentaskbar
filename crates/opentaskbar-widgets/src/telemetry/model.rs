@@ -1,19 +1,143 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::telemetry::*;
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub const SPARKLINE_CAPACITY: usize = 45;
+pub const SPARKLINE_CAPACITY: usize = 60;
 pub const HTTP_USER_AGENT: &str = "OpenTaskbar/1.0";
 pub const HTTPS_PORT: u16 = 443;
 pub const HTTP_MAX_BODY_BYTES: usize = 1024 * 1024;
 /// DNS / connect / send / receive budgets: short for weather, generous for AI full payloads.
 pub const HTTP_TIMEOUTS_FAST: (i32, i32, i32, i32) = (4_000, 4_000, 5_000, 6_000);
 pub const HTTP_TIMEOUTS_AI: (i32, i32, i32, i32) = (15_000, 15_000, 15_000, 15_000);
+
+/// Spawns `work` on a named thread, discarding the join handle (fire-and-forget workers).
+pub fn spawn_named(name: String, work: Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name)
+        .spawn_inherited(work)
+        .map(|_| ())
+}
+
+/// Seconds since the Unix epoch (0 if the system clock predates the epoch).
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Milliseconds since the Unix epoch (0 if the system clock predates the epoch).
+pub fn unix_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            duration.as_millis().min(u128::from(u64::MAX)) as u64
+        })
+}
+
+/// Milliseconds since the Unix epoch as `i64` (saturates at `i64::MAX`).
+pub fn unix_now_millis_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Seconds since the Unix epoch as `i64` (saturates at `i64::MAX`).
+pub fn unix_now_secs_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Loads a JSON cache file bounded by `max_bytes` (metadata pre-check plus
+/// content check) and parses it with the caller's parser/validator.
+pub(crate) fn load_json_cache<T>(
+    path: &std::path::Path,
+    max_bytes: usize,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    if raw.len() > max_bytes {
+        return None;
+    }
+    parse(&raw)
+}
+
+/// Serializes `value` and writes it atomically (see [`atomic_write_file`]).
+pub(crate) fn store_json_cache<T: serde::Serialize>(path: &std::path::Path, value: &T) -> bool {
+    let Ok(raw) = serde_json::to_string(value) else {
+        return false;
+    };
+    atomic_write_file(path, raw.as_bytes())
+}
+
+/// Writes atomically: temp sibling, flush + sync, close, replace; the temp
+/// sibling is removed after a failed replace.
+pub(crate) fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        opentaskbar_core::settings::replace_file_with_retry(&tmp, path)
+    };
+    if write().is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    false
+}
+
+/// Catalog caches whose load state lockstep with [`SymbolCatalogStatus`].
+pub(crate) trait CatalogStatusState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus;
+}
+
+/// Runs one catalog fetch on a named worker thread: `apply` stores a fetched value
+/// (`true` = applied, leaving the status it set; `false` or no value marks `Failed`).
+pub(crate) fn ensure_catalog_worker<S, V, F, A>(
+    lock: &'static Mutex<S>,
+    thread_name: &str,
+    fetch: F,
+    apply: A,
+) where
+    S: CatalogStatusState + Send + 'static,
+    V: Send + 'static,
+    F: FnOnce() -> Option<V> + Send + 'static,
+    A: FnOnce(&'static Mutex<S>, V) -> bool + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name(thread_name.to_owned())
+        .spawn_inherited(move || {
+            let applied = fetch().is_some_and(|value| apply(lock, value));
+            if !applied {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard.catalog_status_mut() = SymbolCatalogStatus::Failed;
+            }
+        });
+}
 /// `LOCALE_IFIRSTDAYOFWEEK`: 0 = Monday .. 6 = Sunday.
 pub const LOCALE_IFIRSTDAYOFWEEK: u32 = 0x0000_100C;
 pub const LOCALE_USER_DEFAULT: u32 = 0x0400;
@@ -33,20 +157,6 @@ pub struct WinTimeZoneInformation {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetTimeZoneInformation(info: *mut WinTimeZoneInformation) -> u32;
-}
-
-/// Current local UTC offset in seconds (positive east of UTC, negative west of UTC).
-pub fn local_utc_offset_secs() -> i64 {
-    let mut info: WinTimeZoneInformation = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` matches Win32 `TIME_ZONE_INFORMATION` and is stack-owned.
-    let mode = unsafe { GetTimeZoneInformation(&mut info) };
-    // Windows `Bias` satisfies: UTC = local_time + bias_minutes, so east-of-UTC offset = -bias.
-    let extra = match mode {
-        2 => info.daylight_bias, // TIME_ZONE_ID_DAYLIGHT
-        1 => info.standard_bias, // TIME_ZONE_ID_STANDARD
-        _ => 0,
-    };
-    -i64::from(info.bias + extra) * 60
 }
 
 /// Standard/daylight display name for the current timezone (`TimeZoneInfo` parity).
@@ -129,7 +239,7 @@ pub struct SystemStatsSampler {
     pub(crate) prev_user: u64,
     pub cpu_history: MetricHistory,
     pub ram_history: MetricHistory,
-    /// Real GPU utilisation history (45 samples), matching `SystemStatsWidget.gpuSparkline`.
+    /// Real GPU utilisation history (60 samples), matching `SystemStatsWidget.gpuSparkline`.
     pub gpu_history: MetricHistory,
 }
 
@@ -320,6 +430,15 @@ pub fn format_short_date_with_weekday(culture: &str, date: &str, weekday: &str) 
     loc::t_fmt_culture(culture, "ClockDayAndShortDateFormat", &[weekday, date])
 }
 
+/// Localized month/day and short weekday. Chinese adds the word 星期 to the short form.
+pub fn format_month_day_weekday(culture: &str, month: u32, day: u32, weekday: &str) -> String {
+    loc::t_fmt_culture(
+        culture,
+        "ClockMonthDayWeekdayFormat",
+        &[&month.to_string(), &day.to_string(), weekday],
+    )
+}
+
 /// Localized weekday name. `index` is 0 = Sunday .. 6 = Saturday (Win32 convention).
 pub fn weekday_name(index: u32) -> String {
     match index {
@@ -345,20 +464,6 @@ pub fn short_name(full: String) -> String {
 /// Avoids Turkish 3-char collisions (`Pazar`/`Pazartesi` -> `Paz`/`Pzt`, `Cuma`/`Cumartesi` -> `Cum`/`Cmt`).
 pub fn weekday_short_name(index: u32) -> String {
     loc::weekday_short(loc::language(), index)
-}
-
-/// Short weekday for Monday-first calendar headers (`0 = Monday`).
-pub fn weekday_short_monday_first(index: usize) -> String {
-    let sunday_index = match index {
-        0 => 1,
-        1 => 2,
-        2 => 3,
-        3 => 4,
-        4 => 5,
-        5 => 6,
-        _ => 0,
-    };
-    weekday_short_name(sunday_index)
 }
 
 /// Returns `(year, month, day)` -> days in that Gregorian month.
@@ -392,6 +497,66 @@ pub fn weekday_of(year: i32, month: u32, day: u32) -> u32 {
 /// keeps click hit-testing aligned with the painted cells.
 pub fn calendar_leading_blanks(first_day_of_week: u32, weekday_of_first: u32) -> u32 {
     (weekday_of_first + 7 - first_day_of_week % 7) % 7
+}
+
+/// Shared calendar month geometry: leading blanks, month length, and painted
+/// week rows (5 or 6) for a month laid out from the culture's first weekday.
+/// Painters enumerate cells through [`CalendarGridInfo::cell_date`] and hit
+/// tests invert through [`CalendarGridInfo::day_at`], so both stay aligned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarGridInfo {
+    pub leading_blanks: u32,
+    pub days_in_month: u32,
+    pub week_rows: u32,
+}
+
+impl CalendarGridInfo {
+    #[must_use]
+    pub fn new(year: i32, month: u32, first_day_of_week: u32) -> Self {
+        let leading_blanks = calendar_leading_blanks(first_day_of_week, weekday_of(year, month, 1));
+        let days_in_month = days_in_month(year, month);
+        let week_rows = (leading_blanks + days_in_month).div_ceil(7).clamp(5, 6);
+        Self {
+            leading_blanks,
+            days_in_month,
+            week_rows,
+        }
+    }
+
+    /// Date painted in `cell` (`0..42`, row-major): adjacent-month days wrap
+    /// into the previous/next month. The flag marks in-month cells.
+    #[must_use]
+    pub fn cell_date(&self, year: i32, month: u32, cell: i32) -> ((i32, u32, u32), bool) {
+        let d_idx = cell - self.leading_blanks as i32 + 1;
+        if d_idx < 1 {
+            let (prev_y, prev_m) = if month == 1 {
+                (year - 1, 12)
+            } else {
+                (year, month - 1)
+            };
+            let prev_days = days_in_month(prev_y, prev_m) as i32;
+            ((prev_y, prev_m, (prev_days + d_idx) as u32), false)
+        } else if d_idx > self.days_in_month as i32 {
+            let (next_y, next_m) = if month == 12 {
+                (year + 1, 1)
+            } else {
+                (year, month + 1)
+            };
+            (
+                (next_y, next_m, (d_idx - self.days_in_month as i32) as u32),
+                false,
+            )
+        } else {
+            ((year, month, d_idx as u32), true)
+        }
+    }
+
+    /// In-month day at (`row`, `col`), or `None` for blank/out-of-month cells.
+    #[must_use]
+    pub fn day_at(&self, row: i32, col: i32) -> Option<u32> {
+        let d_idx = row * 7 + col - self.leading_blanks as i32 + 1;
+        (d_idx >= 1 && d_idx <= self.days_in_month as i32).then_some(d_idx as u32)
+    }
 }
 
 pub fn local_minutes_of_day() -> u32 {
@@ -453,7 +618,6 @@ pub fn local_clock_info() -> LocalClockInfo {
     }
 }
 
-#[allow(dead_code)]
 /// Applies `Clock24Hour`, `ClockShowSeconds`, `DateStyle` and `DateFormat`
 /// to the dock chip text. Returns `(time, date)`.
 pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, String) {
@@ -489,7 +653,7 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
             format_date_parts(info.year, info.month, info.day, settings.date_format)
         }
         ClockDateStyle::MonthDayWeekday => {
-            format!("{}/{} {}", info.month, info.day, info.weekday_short)
+            format_month_day_weekday(loc::language(), info.month, info.day, &info.weekday_short)
         }
     };
     (time, date)
@@ -610,12 +774,7 @@ pub fn is_recycle_bin_non_empty() -> bool {
         &RECYCLE_BIN_QUERYING,
         &RECYCLE_BIN_LAST_QUERY_MS,
         query_recycle_bin_os,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     )
 }
 
@@ -685,6 +844,8 @@ pub struct BatteryInfo {
     pub percent: u32,
     pub on_ac: bool,
     pub charging: bool,
+    /// None when the system cannot report a valid saver flag.
+    pub saver_enabled: Option<bool>,
     pub life_secs: Option<u32>,
 }
 
@@ -696,6 +857,7 @@ pub fn sample_battery() -> BatteryInfo {
             percent: 100,
             on_ac: true,
             charging: false,
+            saver_enabled: None,
             life_secs: None,
         };
     }
@@ -709,6 +871,11 @@ pub fn sample_battery() -> BatteryInfo {
         },
         on_ac: st.ACLineStatus == 1,
         charging: (st.BatteryFlag & 8) != 0,
+        saver_enabled: match st.SystemStatusFlag {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
         life_secs: (st.BatteryLifeTime != u32::MAX).then_some(st.BatteryLifeTime),
     }
 }
@@ -938,6 +1105,20 @@ pub struct DayProgressDetail {
     pub days_in_month: u32,
     pub day_of_year: u32,
     pub days_in_year: u32,
+}
+
+impl DayProgressDetail {
+    pub const fn week_remaining_days(&self) -> u32 {
+        7u32.saturating_sub(self.week_day_index)
+    }
+
+    pub const fn month_remaining_days(&self) -> u32 {
+        self.days_in_month.saturating_sub(self.day_of_month)
+    }
+
+    pub const fn year_remaining_days(&self) -> u32 {
+        self.days_in_year.saturating_sub(self.day_of_year)
+    }
 }
 
 /// Pure Day / Week / Month / Year progress computation for exact calendar dates.

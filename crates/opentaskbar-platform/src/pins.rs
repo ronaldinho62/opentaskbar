@@ -1,20 +1,20 @@
 //! Reads Windows taskbar pinned shortcuts (`.lnk`), mirroring OpenTaskbar the reference //! `WindowsTaskbarPinImporter`: resolves `PKEY_AppUserModel_ID`,
 //! `PKEY_Link_TargetParsingPath` (`::{4234d49b-0245-4df3-b780-3893943456e1}\<AUMID>`),
 //! `IShellLinkW::GetIconLocation`, and `IShellLinkW::GetPath`.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::map_unwrap_or
 )]
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::System::Com::StructuredStorage::{
@@ -41,6 +41,10 @@ use opentaskbar_core::i18n as loc;
 use super::taskbar_pin_monitor::extract_aumids;
 
 mod launch;
+pub use launch::{
+    DiskCleanupTarget, STORAGE_SENSE_URI, launch_disk_cleanup, resolve_disk_cleanup_target,
+    validate_drive_letter,
+};
 use launch::{
     launch as launch_via_shell, launch_app as launch_app_via_shell,
     launch_elevated as launch_elevated_via_shell, launch_with_args as launch_with_args_via_shell,
@@ -101,19 +105,19 @@ pub fn launch_app(source: String, window: Option<usize>, elevated: bool) {
 }
 
 /// `System.AppUserModel.ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5`).
-const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
+pub(super) const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
     pid: 5,
 };
 
 /// `System.Link.TargetParsingPath` (`{B9B4B3FC-2B51-4A42-B5D8-324146AFCF25}, 2`).
-const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
+pub(super) const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xB9B4_B3FC_2B51_4A42_B5D8_3241_46AF_CF25),
     pid: 2,
 };
 
-const APPS_FOLDER_CLSID_PREFIX: &str = "::{4234d49b-0245-4df3-b780-3893943456e1}\\";
-const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
+pub(super) const APPS_FOLDER_CLSID_PREFIX: &str = "::{4234d49b-0245-4df3-b780-3893943456e1}\\";
+pub(super) const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
 const EXPLORER_AUMID: &str = "Microsoft.Windows.Explorer";
 
 fn is_packaged_aumid(id: &str) -> bool {
@@ -330,6 +334,95 @@ fn is_frame_host_spec(spec: &str) -> bool {
     file.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
+// ---------------------------------------------------------------------------
+// Identity resolution memo + resolution counter
+// ---------------------------------------------------------------------------
+// Resolving a pin spec ([`pin_from_path`]), a packaged AUMID
+// ([`resolve_packaged_app`]), a `WindowsApps` executable
+// ([`resolve_windowsapps_aumid`]) or a branded sibling icon
+// ([`sibling_icon_for_exe`]) touches the filesystem, the package family
+// registry or an STA COM shell object. The dock slot rebuild runs these for
+// every (group member x slot) and (group member x window) pair on each poll
+// tick and shell hook, so the results are memoized per exact spec in a
+// bounded process-wide cache: after warm-up a rebuild performs zero real
+// resolutions and reduces to in-memory string comparison.
+
+thread_local! {
+    /// Real filesystem/COM identity resolutions performed on this thread. Hot
+    /// paths (the dock slot rebuild) must keep this constant after warm-up;
+    /// the performance regression test observes it around a full rebuild.
+    /// Per thread so parallel tests cannot disturb each other's counts.
+    static IDENTITY_RESOLUTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Upper bound of memoized specs per value shape; an overflowing map is
+/// cleared wholesale (the same policy as the `registered_app_name` cache).
+const IDENTITY_MEMO_MAX_ENTRIES: usize = 512;
+
+/// A memo entry older than this is resolved again, so a change no reload or
+/// invalidation observed (a manually edited shortcut, a packaged-app update)
+/// is picked up within a minute.
+const IDENTITY_MEMO_TTL: Duration = Duration::from_secs(60);
+
+type MemoEntry<T> = (Instant, T);
+type MemoMap<T> = Mutex<HashMap<String, MemoEntry<T>>>;
+type PinMemoMap = MemoMap<Option<PinnedApp>>;
+
+static PIN_MEMO: LazyLock<PinMemoMap> = LazyLock::new(Default::default);
+static STRING_MEMO: LazyLock<MemoMap<Option<String>>> = LazyLock::new(Default::default);
+
+/// Number of real (non-memoized) identity resolutions performed so far on
+/// the calling thread.
+pub fn identity_resolution_count() -> u64 {
+    IDENTITY_RESOLUTIONS.with(Cell::get)
+}
+
+/// Zeroes [`identity_resolution_count`] for the calling thread.
+pub fn reset_identity_resolution_count() {
+    IDENTITY_RESOLUTIONS.with(|count| count.set(0));
+}
+
+/// Drops every memoized identity so the next lookup re-resolves from the
+/// filesystem/package store. The dock calls this whenever settings or pins
+/// change (see `load_effective_pins`).
+pub fn invalidate_identity_memos() {
+    PIN_MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    STRING_MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
+/// One memo lookup: a fresh hit clones the cached value (including cached
+/// misses), a miss counts as a real resolution, runs `resolve` and refills.
+fn memo_resolve<T: Clone>(
+    memo: &Mutex<HashMap<String, (Instant, T)>>,
+    key: &str,
+    resolve: impl FnOnce() -> T,
+) -> T {
+    let now = Instant::now();
+    let fresh_hit = memo
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .filter(|(resolved_at, _)| now.saturating_duration_since(*resolved_at) < IDENTITY_MEMO_TTL)
+        .map(|(_, value)| value.clone());
+    if let Some(hit) = fresh_hit {
+        return hit;
+    }
+    IDENTITY_RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
+    let value = resolve();
+    let mut map = memo.lock().unwrap_or_else(PoisonError::into_inner);
+    if map.len() >= IDENTITY_MEMO_MAX_ENTRIES {
+        map.clear();
+    }
+    map.insert(key.to_owned(), (now, value.clone()));
+    value
+}
+
 /// Prefers a branded `.ico` shipped next to a classic executable.
 ///
 /// Many Windows shortcuts (including LibreWolf's taskbar pin) leave
@@ -339,6 +432,12 @@ fn is_frame_host_spec(spec: &str) -> bool {
 /// sibling `librewolf.ico`. Windows Explorer shows that sibling ico because the
 /// Start Menu shortcut points at it, so taskbar buttons should too.
 fn sibling_icon_for_exe(exe_path: &str) -> Option<String> {
+    memo_resolve(&STRING_MEMO, &format!("icon:{}", exe_path.trim()), || {
+        sibling_icon_for_exe_uncached(exe_path)
+    })
+}
+
+fn sibling_icon_for_exe_uncached(exe_path: &str) -> Option<String> {
     let path = Path::new(exe_path.trim());
     if !path.is_file()
         || !path
@@ -435,7 +534,16 @@ fn expand_env_vars(input: &str) -> String {
 
 /// Resolves a `WindowsApps\<PackageFullName>\...` executable path to a packaged app ID.
 /// Mirrors `ApplicationIconProvider.TryResolvePackagedAppUserModelId`.
+/// Memoized per exact path (see the identity memo section above).
 pub fn resolve_windowsapps_aumid(exe_path: &str) -> Option<String> {
+    memo_resolve(
+        &STRING_MEMO,
+        &format!("winapps:{}", exe_path.trim()),
+        || resolve_windowsapps_aumid_uncached(exe_path),
+    )
+}
+
+fn resolve_windowsapps_aumid_uncached(exe_path: &str) -> Option<String> {
     let exe = Path::new(exe_path);
     let package_root = exe.ancestors().skip(1).find(|dir| {
         dir.parent()
@@ -897,7 +1005,14 @@ fn fallback_packaged_name(family: &str, app: &str) -> String {
 }
 
 /// Resolves a packaged or inbox AUMID to a durable AppsFolder pin.
+/// Memoized per exact AUMID (see the identity memo section above).
 pub fn resolve_packaged_app(aumid: &str) -> Option<PinnedApp> {
+    memo_resolve(&PIN_MEMO, &format!("aumid:{}", aumid.trim()), || {
+        resolve_packaged_app_uncached(aumid)
+    })
+}
+
+fn resolve_packaged_app_uncached(aumid: &str) -> Option<PinnedApp> {
     let launch_path = format!("{APPS_FOLDER_PREFIX}{aumid}");
     if aumid.eq_ignore_ascii_case(EXPLORER_AUMID) {
         return Some(PinnedApp {
@@ -1049,18 +1164,46 @@ pub fn pin_normalized_aumid(pin: &PinnedApp) -> Option<String> {
         .or_else(|| apps_folder_id(&pin.launch_path).map(str::to_ascii_lowercase))
 }
 
+/// Compares pin paths using the same Unicode lowercasing as stored dock keys.
+/// ASCII paths are compared without allocating.
+#[must_use]
+pub fn eq_ignore_unicode_case(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// True when two pins represent the same app by either normalized `launch_path`
 /// or normalized `aumid` (including `shell:AppsFolder\<aumid>`).
 pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
     let a_path = a.launch_path.trim();
     let b_path = b.launch_path.trim();
-    if !a_path.is_empty() && a_path.eq_ignore_ascii_case(b_path) {
+    if !a_path.is_empty() && eq_ignore_unicode_case(a_path, b_path) {
         return true;
     }
     if let (Some(a_id), Some(b_id)) = (pin_normalized_aumid(a), pin_normalized_aumid(b))
         && a_id == b_id
     {
         return true;
+    }
+    // Two shortcuts resolving to the same classic exe are the same app even
+    // when neither carries an AUMID (copies of one .lnk dedupe by target).
+    // Frame-host and Chrome launcher exes are shared by many distinct apps
+    // / profiles, so they never establish identity on their own.
+    if let (Some(a_exe), Some(b_exe)) = (a.target_exe.as_deref(), b.target_exe.as_deref()) {
+        let a_exe = a_exe.trim();
+        let b_exe = b_exe.trim();
+        if !a_exe.is_empty()
+            && eq_ignore_unicode_case(a_exe, b_exe)
+            && !is_frame_host_spec(a_exe)
+            && !is_chrome_launcher(a_exe)
+        {
+            return true;
+        }
     }
     false
 }
@@ -1072,29 +1215,35 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     if spec.is_empty() {
         return false;
     }
-    if pin.launch_path.trim().eq_ignore_ascii_case(spec) {
+    if eq_ignore_unicode_case(pin.launch_path.trim(), spec) {
         return true;
     }
-    if let Some(pin_aumid) = pin_normalized_aumid(pin) {
+    let pin_aumid = pin_normalized_aumid(pin);
+    if let Some(pin_aumid) = pin_aumid.as_deref() {
         if let Some(spec_aumid) = apps_folder_id(spec)
-            && spec_aumid.eq_ignore_ascii_case(&pin_aumid)
-        {
-            return true;
-        }
-        if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
-            && !target_exe.is_empty()
-            && !is_frame_host_spec(target_exe)
-            && target_exe.eq_ignore_ascii_case(spec)
-            && !(is_chrome_launcher(target_exe) && pin_aumid != "chrome")
+            && spec_aumid.eq_ignore_ascii_case(pin_aumid)
         {
             return true;
         }
         if spec.to_ascii_lowercase().contains(r"\windowsapps\")
             && resolve_windowsapps_aumid(spec)
-                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(&pin_aumid))
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(pin_aumid))
         {
             return true;
         }
+    }
+    // Classic exe pins often carry no AUMID at all; their spec is the exe
+    // path itself, matched against the resolved target. A known non-chrome
+    // AUMID on a Chrome launcher means a profile shortcut, which a bare
+    // chrome.exe spec must not claim.
+    if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
+        && !target_exe.is_empty()
+        && !is_frame_host_spec(target_exe)
+        && eq_ignore_unicode_case(target_exe, spec)
+        && !(is_chrome_launcher(target_exe)
+            && pin_aumid.as_deref().is_some_and(|aumid| aumid != "chrome"))
+    {
+        return true;
     }
     false
 }
@@ -1292,7 +1441,14 @@ fn pin_from_shortcut(name: String, launch_path: &str) -> PinnedApp {
 }
 
 /// Builds a pin from a filesystem item or an AppsFolder target.
+/// Memoized per exact path (see the identity memo section above).
 pub fn pin_from_path(raw_path: &str) -> Option<PinnedApp> {
+    memo_resolve(&PIN_MEMO, &format!("pin:{}", raw_path.trim()), || {
+        pin_from_path_uncached(raw_path)
+    })
+}
+
+fn pin_from_path_uncached(raw_path: &str) -> Option<PinnedApp> {
     if let Some(id) = apps_folder_id(raw_path) {
         return resolve_packaged_app(id).or_else(|| {
             let launch_path = format!("{APPS_FOLDER_PREFIX}{id}");

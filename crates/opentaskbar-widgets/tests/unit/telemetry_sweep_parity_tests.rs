@@ -79,6 +79,29 @@ fn chinese_calendar_dates_follow_year_month_day_weekday_order() {
 }
 
 #[test]
+fn chinese_month_day_weekday_spells_the_weekday_out() {
+    // The short weekday alone is a bare numeral in Chinese ("五"), not a weekday.
+    for culture in ["zh-CN", "zh-TW"] {
+        let short = opentaskbar_core::i18n::weekday_short(culture, 5);
+        assert_eq!(short, "五");
+        assert_eq!(
+            format_month_day_weekday(culture, 12, 11, &short),
+            "12/11 星期五"
+        );
+        let sunday = opentaskbar_core::i18n::weekday_short(culture, 0);
+        assert_eq!(
+            format_month_day_weekday(culture, 1, 3, &sunday),
+            "1/3 星期日"
+        );
+    }
+    assert_eq!(
+        format_month_day_weekday("en-US", 12, 11, "Fri"),
+        "12/11 Fri"
+    );
+    assert_eq!(format_month_day_weekday("ja-JP", 12, 11, "金"), "12/11 金");
+}
+
+#[test]
 fn weather_forecast_labels_tomorrow_and_formats_fahrenheit() {
     let root = serde_json::json!({
         "daily": {
@@ -376,6 +399,21 @@ fn day_progress_respects_leap_year_and_first_day_of_week() {
     let (_, week_mon, _, _) = day_progress_for(2026, 11, 29, 0, 0, 0, 1);
     assert!((week_sun - 0.0).abs() < 0.001);
     assert!((week_mon - 6.0 / 7.0).abs() < 0.001);
+}
+
+#[test]
+fn period_remaining_days_follow_calendar_boundaries() {
+    let leap_day = day_progress_detail_for(2024, 2, 29, 4, 12, 0, 1);
+    assert_eq!(leap_day.month_remaining_days(), 0);
+    assert_eq!(leap_day.year_remaining_days(), 306);
+    assert!((leap_day.month_ratio - 28.5 / 29.0).abs() < 0.001);
+    let sunday = day_progress_detail_for(2023, 12, 31, 0, 23, 59, 1);
+    assert_eq!(sunday.week_remaining_days(), 0);
+    assert_eq!(sunday.year_remaining_days(), 0);
+    let monday = day_progress_detail_for(2024, 1, 1, 1, 0, 0, 1);
+    assert_eq!(monday.week_remaining_days(), 6);
+    assert_eq!(monday.month_remaining_days(), 30);
+    assert_eq!(monday.year_remaining_days(), 365);
 }
 
 #[test]

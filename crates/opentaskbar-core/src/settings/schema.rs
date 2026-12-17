@@ -7,9 +7,10 @@ use std::hash::BuildHasher;
 use crate::settings::*;
 
 pub fn is_retired_widget(id: &str) -> bool {
+    let trimmed = id.trim();
     RETIRED_WIDGET_IDS
         .iter()
-        .any(|retired| id.eq_ignore_ascii_case(retired))
+        .any(|retired| trimmed.eq_ignore_ascii_case(retired) || eq_compact_ascii(trimmed, retired))
 }
 
 pub fn map_string_array(value: &mut Value, mut convert: impl FnMut(&str) -> Vec<String>) {
@@ -79,10 +80,16 @@ pub fn is_retired_list_widget(id: &str) -> bool {
 }
 
 pub fn is_retired_dock_item(id: &str) -> bool {
-    is_retired_ai_provider_widget(id)
-        || RETIRED_WIDGET_IDS
-            .iter()
-            .any(|retired| id.eq_ignore_ascii_case(&format!("widget:{retired}")))
+    if is_retired_ai_provider_widget(id) {
+        return true;
+    }
+    let trimmed = id.trim();
+    if let Some((prefix, rest)) = trimmed.split_once(':')
+        && prefix.eq_ignore_ascii_case("widget")
+    {
+        return is_retired_widget(rest);
+    }
+    false
 }
 
 pub fn strip_retired_json_arrays(obj: &mut Map<String, Value>) {
@@ -169,6 +176,22 @@ pub fn migrate_widget_lists(map: &mut Map<String, Value>) {
     strip_retired_json_arrays(map);
     if let Some(value) = map.get_mut("WidgetDensityOverrides") {
         filter_object_keys(value, |key| !is_retired_list_widget(key));
+    }
+    if let Some(value) = map.get_mut("DynamicIslandPlacements") {
+        filter_object_keys(value, |key| !is_retired_list_widget(key));
+    }
+    if let Some(value) = map.get_mut("DynamicIslandWidgetOrders")
+        && let Some(orders) = value.as_object_mut()
+    {
+        for list in orders.values_mut() {
+            map_string_array(list, |id| {
+                if is_retired_list_widget(id) {
+                    Vec::new()
+                } else {
+                    vec![id.to_owned()]
+                }
+            });
+        }
     }
     if let Some(profiles) = map.get_mut("Profiles").and_then(Value::as_array_mut) {
         for profile in profiles.iter_mut().filter_map(Value::as_object_mut) {
@@ -275,7 +298,8 @@ pub fn migrate_pinned_tray_icons(map: &mut Map<String, Value>) {
 pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "SettingsOpacity"];
 
 /// Keys whose typed fields are the single authority (`weather_unit`,
-/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`).
+/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`,
+/// `worldclock_cities`).
 /// Same retirement shape as [`SURFACE_OPACITY_KEYS`]: the canonical PascalCase
 /// spelling *is* the typed field in raw JSON and must survive normalization,
 /// while every other spelling (case/snake variants) is an `extra` copy that
@@ -284,11 +308,35 @@ pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "Se
 /// canonicalization drops any `extra` copy so it cannot round-trip.
 /// `AiUsageRingOverrides` is deliberately absent: it is an `extra`-only
 /// per-provider map and stays the authority for per-provider resolution.
-pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
+pub const TYPED_AUTHORITY_KEYS: [&str; 10] = [
     "WeatherUnit",
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
+    "CryptoPinnedSymbol",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
+];
+
+/// `extra` string-list keys behind the multi-instance chips (one dock chip
+/// per configured pair/symbol/city/repo/user). Unlike the typed-authority
+/// keys these have no typed field — the canonical PascalCase key itself is
+/// the authority — but older files may carry them under case/snake variant
+/// spellings (or as one comma-separated string), which the exact-key readers
+/// miss. Load adopts the first plausible variant value onto the canonical
+/// key and drops the copies, so a pre-multi-instance configuration keeps its
+/// chips instead of silently reverting to the primary instance only.
+pub const INSTANCE_LIST_KEYS: [&str; 7] = [
+    "CurrencyExtraPairs",
+    "CryptoWatchlist",
+    "StockMarketExtraSymbols",
+    "GitStatusExtraRepoPaths",
+    "GitHubActivityExtraUsernames",
+    "WeatherExtraCities",
+    "PrayerExtraLocations",
 ];
 
 /// Settings keys retired with their features: formerly typed fields that no runtime
@@ -297,7 +345,7 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 46] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -328,11 +376,30 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
     // `full_width` bool/alias retired in favour of `DockWidthMode::Fill` (migrated on load).
     "FullWidth",
     "Layout",
     // Application icon packs were removed; native Windows/app icons are always used.
     "ThemeApplicationIcons",
+    // Retired-widget settings whose typed fields were removed with the widgets
+    // themselves (`uptime_urls`, `finance_monthly_goal_usd`, `shopify_store_domain`).
+    // Both spellings are listed because files written by this build use PascalCase
+    // while hand-edited or third-party files may use snake_case.
+    "UptimeUrls",
+    "uptime_urls",
+    "FinanceMonthlyGoalUsd",
+    "finance_monthly_goal_usd",
+    "ShopifyStoreDomain",
+    "shopify_store_domain",
+    "CalendarIcsPath",
+    "calendar_ics_path",
+    "CalendarShowAllDay",
+    "calendar_show_all_day",
 ];
 
 /// True when `candidate` is a non-canonical spelling of `canonical` (case
@@ -378,6 +445,60 @@ pub fn extra_variant_value(extra: &Map<String, Value>, key: &str) -> Option<Valu
     })
 }
 
+/// Converts a legacy string-list value (JSON array of strings, or one
+/// comma-separated string from older files) to its array form, or `None`
+/// when the value cannot represent a string list.
+fn string_list_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::Array(items) => Some(Value::Array(
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
+                .collect(),
+        )),
+        Value::String(text) => {
+            let items: Vec<Value> = text
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(|token| Value::String(token.to_owned()))
+                .collect();
+            (!items.is_empty()).then(|| Value::Array(items))
+        }
+        _ => None,
+    }
+}
+
+/// Adopts variant spellings of the [`INSTANCE_LIST_KEYS`] onto their canonical
+/// `extra` keys in place: a canonical array always wins, a canonical
+/// comma-string converts to an array, and an absent canonical key adopts the
+/// first plausible variant value. Variant copies are dropped either way.
+fn migrate_instance_lists(extra: &mut Map<String, Value>) {
+    for key in INSTANCE_LIST_KEYS {
+        let variants: Vec<String> = extra
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if variants.is_empty() && !matches!(extra.get(key), Some(Value::String(_))) {
+            continue;
+        }
+        if !matches!(extra.get(key), Some(Value::Array(_)))
+            && let Some(list) = extra.get(key).and_then(string_list_value).or_else(|| {
+                variants
+                    .iter()
+                    .find_map(|variant| extra.get(variant))
+                    .and_then(string_list_value)
+            })
+        {
+            extra.insert(key.to_owned(), list);
+        }
+        for variant in variants {
+            extra.remove(&variant);
+        }
+    }
+}
+
 /// Canonicalizes a legacy `extra`-variant value of a typed-authority key to the
 /// typed field's JSON form, or `None` when the value cannot represent the
 /// field (the canonical typed key then wins, or the field default applies).
@@ -399,15 +520,7 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             )
         }),
         "WirelessBatteryListenOnly" => value.as_bool().map(Value::Bool),
-        "IgnoredWirelessDevices" => match value {
-            Value::Array(items) => Some(Value::Array(
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
-                    .collect(),
-            )),
-            _ => None,
-        },
+        "IgnoredWirelessDevices" | "WorldclockCities" => string_list_value(value),
         "AiUsageRing" => value.as_str().and_then(|ring| {
             let canonical = match ring.trim().to_ascii_lowercase().as_str() {
                 "highest" => "Highest",
@@ -417,6 +530,17 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             };
             Some(Value::String(canonical.to_owned()))
         }),
+        "CryptoPinnedSymbol" => value
+            .as_str()
+            .and_then(normalized_crypto_symbol)
+            .map(Value::String),
+        "DayProgressChipMode"
+        | "WeekProgressChipMode"
+        | "MonthProgressChipMode"
+        | "YearProgressChipMode" => value
+            .as_str()
+            .and_then(PeriodProgressChipMode::parse)
+            .map(|mode| Value::String(mode.as_str().to_owned())),
         _ => None,
     }
 }
@@ -522,6 +646,36 @@ pub fn normalize_legacy_json(raw: &str) -> String {
                 .find_map(|value| typed_authority_value(key, value))
         {
             root.insert(key.to_owned(), value);
+        }
+        for variant in variants {
+            root.remove(&variant);
+        }
+    }
+
+    // Multi-instance finance lists could arrive under non-canonical spellings
+    // (or as one comma-separated string); adopt a plausible value onto the
+    // canonical key readers actually look up, then drop the copies.
+    migrate_instance_lists(&mut root);
+
+    // The Google client id is an `extra` key like `EmailClientId`; a legacy
+    // file may carry it under a case/snake variant spelling that the exact-key
+    // reader misses. Adopt the first plausible variant onto the canonical key
+    // and drop the copies (mirrors the typed-authority adoption above).
+    {
+        let key = "GoogleClientId";
+        let variants: Vec<String> = root
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if !root.contains_key(key)
+            && let Some(value) = variants
+                .iter()
+                .filter_map(|variant| root.get(variant))
+                .filter_map(Value::as_str)
+                .find_map(normalized_google_client_id)
+        {
+            root.insert(key.to_owned(), Value::String(value));
         }
         for variant in variants {
             root.remove(&variant);
@@ -717,6 +871,7 @@ impl DockSettings {
 
     /// Re-applies the legacy migrations to already-deserialized settings (no raw JSON needed).
     pub fn migrate_legacy(&mut self) {
+        self.normalize_period_progress_fields();
         // The onboarding flow has been removed, so discard its persisted progress when an
         // older settings file is loaded instead of carrying it forward as an unknown key.
         self.extra.remove("OpenTaskbarGettingStarted");
@@ -752,6 +907,27 @@ impl DockSettings {
         );
         self.widget_density_overrides
             .retain(|id, _| !is_retired_list_widget(id));
+        self.dynamic_island_placements
+            .retain(|id, _| !is_retired_list_widget(id));
+        for order in self.dynamic_island_widget_orders.values_mut() {
+            order.retain(|id| !is_retired_list_widget(id));
+        }
+        if let Some(value) = self.extra.get_mut("DynamicIslandPlacements") {
+            filter_object_keys(value, |key| !is_retired_list_widget(key));
+        }
+        if let Some(value) = self.extra.get_mut("DynamicIslandWidgetOrders")
+            && let Some(orders) = value.as_object_mut()
+        {
+            for list in orders.values_mut() {
+                map_string_array(list, |id| {
+                    if is_retired_list_widget(id) {
+                        Vec::new()
+                    } else {
+                        vec![id.to_owned()]
+                    }
+                });
+            }
+        }
         for profile in &mut self.profiles {
             strip_retired_lists(
                 &mut profile.enabled_widgets,
@@ -759,6 +935,9 @@ impl DockSettings {
                 &mut profile.widget_order,
                 &mut profile.dock_item_order,
             );
+            // A snapshot's finance lists ride in `extra` and extend the live
+            // settings on profile apply, so migrate their spellings here too.
+            migrate_instance_lists(&mut profile.extra);
         }
         if legacy[0].0 {
             self.show_search_button = legacy[0].1;
@@ -888,6 +1067,46 @@ impl DockSettings {
                 _ => {}
             }
         }
+        // World Clock cities picked under a variant spelling landed in `extra`
+        // instead of the typed field; adopt them (over the empty default only)
+        // so the per-city chips expand without re-picking the watchlist.
+        // Canonicalization below drops the `extra` copies.
+        if self.worldclock_cities.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "WorldclockCities")
+            && let Some(Value::Array(cities)) = typed_authority_value("WorldclockCities", &value)
+            && !cities.is_empty()
+        {
+            self.worldclock_cities = cities
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        if self.crypto_pinned_symbol.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "CryptoPinnedSymbol")
+            && let Some(Value::String(symbol)) = typed_authority_value("CryptoPinnedSymbol", &value)
+        {
+            self.crypto_pinned_symbol = symbol;
+        }
+        // Multi-instance finance lists under variant spellings (or as one
+        // comma-separated string) adopt onto their canonical `extra` keys.
+        migrate_instance_lists(&mut self.extra);
+        // Weather/Prayer extras: rewrite through the setters so entries equal
+        // to the primary, duplicates and over-cap entries are pruned on load.
+        let weather_extras = self.weather_extra_cities();
+        self.set_weather_extra_cities(&weather_extras);
+        let prayer_extras = self.prayer_extra_locations();
+        self.set_prayer_extra_locations(&prayer_extras);
+
+        // A `GoogleClientId` stored under a variant spelling landed in `extra`
+        // beside (or instead of) the canonical key; adopt the first plausible
+        // value onto the canonical key so the exact-key reader finds it.
+        if self.extra_str("GoogleClientId").is_none()
+            && let Some(value) = extra_variant_value(&self.extra, "GoogleClientId")
+            && let Some(client_id) = value.as_str().and_then(normalized_google_client_id)
+        {
+            self.set_extra_string("GoogleClientId", client_id);
+        }
 
         // Retired `full_width` (bool `FullWidth` or reference `Layout` spelling) was
         // deserialized into `extra` once the typed field was removed; a legacy `true`
@@ -944,6 +1163,12 @@ pub const BACKUP_MANIFEST_VERSION: u64 = 1;
 /// How many rejected-file backups are retained. Repeated loads of the same unreadable
 /// file (the shell re-reads settings on flyouts) must not grow this without bound.
 const MAX_INVALID_BACKUPS: usize = 5;
+
+/// Upper bound on a settings (or local widget data) file read through
+/// [`read_to_string_with_retry`]. Real documents stay far below this; the
+/// cap stops a pathological file from being triple-copied in memory on
+/// every load.
+pub const MAX_SETTINGS_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Last rejected-file backup this process made, keyed by path and file identity
 /// (length + modification time + content hash). Length and modification time alone
@@ -1018,6 +1243,10 @@ pub fn backup_invalid_settings(path: &Path) {
     let metadata = fs::metadata(path).ok();
     let len = metadata.as_ref().map_or(0, fs::Metadata::len);
     let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    if len > MAX_SETTINGS_FILE_BYTES {
+        // Never copy a pathological file just to back it up.
+        return;
+    }
 
     let Ok(bytes) = fs::read(path) else {
         return;
@@ -1094,6 +1323,17 @@ pub fn backup_manifest_version_supported(manifest: Option<&[u8]>) -> bool {
 }
 
 pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
+    if let Ok(metadata) = fs::metadata(path)
+        && metadata.len() > MAX_SETTINGS_FILE_BYTES
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "settings file {} exceeds the {MAX_SETTINGS_FILE_BYTES}-byte read cap",
+                path.display()
+            ),
+        ));
+    }
     #[cfg(windows)]
     {
         const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
@@ -1134,7 +1374,8 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_prayer_fields();
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
-    settings.normalize_uptime_urls();
+    settings.normalize_crypto_fields();
+    settings.normalize_period_progress_fields();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);

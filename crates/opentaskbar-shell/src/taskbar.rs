@@ -236,6 +236,10 @@ pub(crate) fn capture_native_bottom_height() -> i32 {
         NATIVE_BOTTOM_HEIGHT_PX.store(height_px, Ordering::Release);
         height_px
     } else {
+        // The live measurement was rejected (collapsed strip, implausible
+        // size): drop any cached height so later decisions re-measure
+        // instead of trusting a pre-change monitor/DPI value forever.
+        NATIVE_BOTTOM_HEIGHT_PX.store(0, Ordering::Release);
         0
     }
 }
@@ -376,7 +380,7 @@ pub fn ensure_hidden() -> bool {
 }
 
 pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    if desired_total_px <= 0 {
+    if desired_total_px < 0 {
         if session::replacement_active() {
             teardown_replacement();
         }
@@ -389,7 +393,11 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         active_state()
     };
     let journal_state = journal::read_state_valid();
-    let journal_valid = journal_state.is_some();
+    // A parseable journal from a previous (crashed) session can still be
+    // stale: `prev` already resolved it against the live taskbar state, so
+    // rewrite whenever the file does not hold exactly that resolved state —
+    // otherwise this session's crash would restore the superseded bits.
+    let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
@@ -542,21 +550,6 @@ fn broadcast_taskbar_created(source: &str) {
     }
 }
 
-/// Called when Explorer broadcasts `TaskbarCreated`: re-assert the reservation
-/// and hide state through the same bounded reconcile path used by recovery.
-pub fn handle_taskbar_created(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    opentaskbar_core::log::event(
-        "TaskbarCreated",
-        &[
-            ("seq", opentaskbar_core::log::next_sequence().to_string()),
-            ("state", "reconcile".to_owned()),
-        ],
-    );
-    let _ = (dock_hwnd, auto_hide, desired_total_px);
-    // Two passes, cache/identity reset and degraded-budget reset in one place.
-    let _ = session::reconcile_after_taskbar_created();
-}
-
 /// Clears the stale work-area reservation registered against a taskbar that no
 /// longer exists. Called by `TaskbarCreated` before the fresh registration.
 pub fn clear_appbar_registration() {
@@ -634,8 +627,13 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
         session::shutdown_shell_hooks();
     }
     // Idempotent: a second shutdown path (e.g. ContextAction::Exit followed by
-    // main() cleanup) must not run a redundant journal restore.
-    if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst) {
+    // main() cleanup) must not run a redundant journal restore — unless an
+    // earlier intermediate teardown left the restore unverified (journal
+    // still pending), in which case a real shutdown gets one fresh attempt
+    // instead of relying on the watchdog heartbeat timeout.
+    if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst)
+        && !(final_shutdown && journal::has_pending())
+    {
         return;
     }
     // Restore first, verify second, signal third. The legacy notify call in
@@ -787,23 +785,6 @@ pub fn release_held_keys() {
     }
 }
 
-/// Preferred Start entry point: `SC_TASKLIST` posted to Explorer's tray HWND.
-/// `open_start_via_syscommand` verifies the result with `find_start_window()`
-/// and runs the injected `VK_LWIN` chord fallback itself when the post does
-/// not open Start, so the fallback is used for every real open attempt.
-/// Without an owner, the return value indicates whether injection was scheduled.
-pub fn open_start_menu_with_owner(owner_hwnd: usize) -> bool {
-    if owner_hwnd != 0 {
-        return crate::flyout_reposition::open_start_via_syscommand(owner_hwnd);
-    }
-    schedule_chord([VK_LWIN])
-}
-
-/// Backwards-compatible wrapper for callers that do not have an owner HWND.
-pub fn open_start_menu() {
-    let _ = open_start_menu_with_owner(0);
-}
-
 const SEARCH_CHORD: [u16; 2] = [VK_LWIN, b'S' as u16];
 const SEARCH_MODIFIER_WAIT: Duration = Duration::from_millis(250);
 const SEARCH_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -903,11 +884,6 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
     });
 }
 
-/// Backwards-compatible entry point for callers without a window.
-pub fn open_search() {
-    open_search_with_owner(0);
-}
-
 pub fn open_task_view() {
     schedule_chord([VK_LWIN, VK_TAB]);
 }
@@ -939,7 +915,7 @@ pub fn update_replacement_settings(dock_hwnd: usize, auto_hide: bool, desired_to
 /// Applies a changed replacement configuration without restoring Explorer's taskbar.
 /// Reasserts both the state and work-area reservation when the config changes.
 pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    if desired_total_px <= 0 {
+    if desired_total_px < 0 {
         if session::replacement_active() {
             teardown_replacement();
         }
@@ -1007,7 +983,7 @@ pub(crate) fn apply_appbar_height(
         return false;
     }
     ensure_hidden();
-    if capture_native_bottom_height() > desired_total_px {
+    if desired_total_px > 0 && capture_native_bottom_height() > desired_total_px {
         if !appbar::set_and_verify_state(
             session::reconcile_desired_state(prev, true),
             "UpdateHeight/ReleaseShorter",

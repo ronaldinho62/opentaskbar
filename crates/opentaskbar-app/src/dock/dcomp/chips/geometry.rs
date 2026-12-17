@@ -1,6 +1,9 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::struct_excessive_bools)]
 use crate::dock::dcomp::*;
+pub use opentaskbar_widgets_ui::{
+    IslandEmailDetail, IslandEmailRow, IslandFileDropDetail, IslandFileTile, IslandKeyboardDetail,
+    IslandKeyboardRow, IslandPack7Detail, IslandScreenshotDetail, IslandTodoDetail, IslandTodoRow,
+};
 
 /// Everything `create_island_chrome_surface` needs; the island resolves colours,
 /// geometry and the symmetric header layout before asking for a surface.
@@ -172,7 +175,6 @@ pub struct IslandDetailRender<'a> {
     pub layout: &'a crate::dock::dynamic_island::IslandDetailLayout,
     pub dpi: f32,
     pub is_dark: bool,
-    pub glass_host_active: bool,
     pub hovered_button: Option<usize>,
     pub pressed_button: Option<usize>,
     /// Localized label of the trailing "open the full flyout" button.
@@ -184,6 +186,7 @@ pub struct IslandDetailRender<'a> {
     pub stats: Option<&'a crate::widgets::IslandStatsDetail>,
     pub(crate) quotes: Option<&'a [crate::widgets::island_quotes::QuoteRow]>,
     pub live: Option<&'a crate::widgets::IslandLiveDetail>,
+    pub pack7: Option<&'a IslandPack7Detail>,
 }
 
 /// Keep the compact network unit column fixed, with room for the speed-test units.
@@ -193,10 +196,7 @@ pub(crate) fn compact_netspeed_number_width(width: f32, unit_width: f32) -> f32 
     (width - 8.0 - 12.5 - 2.0 - 5.0 - unit_width).max(1.0)
 }
 
-/// Reserve 28 DIPs for the 22 DIP halo and retain eight DIPs of text padding.
-pub(crate) fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool {
-    chrome != ChipChrome::Bare && width >= 120.0 && content_end + 36.0 <= width
-}
+pub use opentaskbar_ui::chip_spec::chip_motif_fits;
 
 #[cfg(test)]
 mod netspeed_layout_tests {

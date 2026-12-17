@@ -1,8 +1,8 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 use crate::dock::dynamic_island::*;
+use crate::dock::{hiword_i16, loword_i16};
 
 impl DynamicIslandWindow {
     pub(crate) fn move_widget_order(&mut self, wid: &str, offset: i32) {
@@ -202,7 +202,6 @@ impl DynamicIslandWindow {
             KillTimer(self.hwnd as HWND, TIMER_HOVER_EXPAND);
             KillTimer(self.hwnd as HWND, TIMER_AUTO_CLOSE);
             KillTimer(self.hwnd as HWND, TIMER_WAVEFORM);
-            KillTimer(self.hwnd as HWND, TIMER_GULP);
             KillTimer(self.hwnd as HWND, TIMER_ATMOSPHERE);
             set_window_long_ptr(self.hwnd as HWND, GWLP_USERDATA, 0);
             DestroyWindow(self.hwnd as HWND);
@@ -327,7 +326,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             state.handle_lbutton_up(loword_i16(lparam), hiword_i16(lparam));
@@ -341,7 +340,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_RBUTTONUP => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             state.handle_rbutton_up();
@@ -349,7 +348,8 @@ pub unsafe extern "system" fn island_wnd_proc(
         }
         WM_TOUCH => {
             if is_modal_flyout_active() || state.input_passthrough {
-                return 0;
+                // The default procedure closes the touch handle for unhandled input.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
             let events =
                 unsafe { crate::touch::win32::decode_wm_touch(hwnd, wparam, lparam, state.dpi()) };
@@ -359,7 +359,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             let horizontal = msg == WM_MOUSEHWHEEL;
@@ -374,7 +374,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_APP_ISLAND_WHEEL_ROUTE => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             // Same payload as the dock route: bit 0 = horizontal, the rest = delta.
@@ -418,6 +418,13 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_TIMER => {
+            if state.suspended {
+                // Events delivered while suspended may arm a timer; none of them may tick.
+                unsafe {
+                    KillTimer(hwnd, wparam);
+                }
+                return 0;
+            }
             if is_modal_flyout_active() || state.flyout_open {
                 state.pause_modal_timers();
                 return 0;
@@ -436,7 +443,6 @@ pub unsafe extern "system" fn island_wnd_proc(
                 TIMER_AUTO_CLOSE => state.on_auto_close_timer(),
                 TIMER_WAVEFORM => state.step_waveform(),
                 TIMER_TRANSITION => state.step_transition(),
-                TIMER_GULP => state.step_gulp(),
                 TIMER_ATMOSPHERE => state.step_atmosphere(),
                 _ => {}
             }
@@ -456,7 +462,7 @@ pub unsafe extern "system" fn island_wnd_proc(
     }
 }
 
-// ---- WS-D expanded-details policy / state machine ------------------------------
+// ---- expanded-details policy / state machine ------------------------------
 // `DynamicIslandPolicy`, `TimedWidgetTile.DetailsRequested`, `GetDetails()`.
 // Kept alongside the native Win32 island host above so both renderers share one API.
 // Island visibility uses `opentaskbar_core::settings::DynamicIslandVisibilityMode`

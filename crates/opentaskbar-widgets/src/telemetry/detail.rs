@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::assigning_clones,
     clippy::cast_lossless,
@@ -8,11 +7,11 @@
 use crate::telemetry::*;
 
 // ============================================================================================
-// WS-G additions: full AI detail, GPU meter, forecast helpers and media seek.
+// additions: full AI detail, GPU meter, forecast helpers and media seek.
 // ============================================================================================
 
 // ============================================================================================
-// Full AI detail (`AiUsageService.Parse` parity — used by WS-C's AI flyout).
+// Full AI detail (`AiUsageService.Parse` parity — used by The AI flyout).
 // ============================================================================================
 
 /// Pay-as-you-go spend block (`AiUsageSpend`).
@@ -31,7 +30,7 @@ pub struct AiUsageShare {
     pub used: f32,
 }
 
-/// Complete parsed usage for a single provider (`AiUsageReport` flattened for WS-C).
+/// Complete parsed usage for a single provider (`AiUsageReport` flattened for).
 #[derive(Clone, Debug, Default)]
 pub struct AiFullDetail {
     pub provider_id: String,
@@ -513,7 +512,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 || (period_hint.as_deref() != Some("INCLUDED_USAGE_PERIOD_MONTHLY")
                     && seconds.is_some_and(|s| (5 * 86_400..=9 * 86_400).contains(&s)));
             if weekly {
-                out.label = "7d".to_owned();
+                out.label = loc::t("AiUsageWeeklyShort").clone();
             }
             let auto = full_num(usage, "autoPercentUsed");
             let api = full_num(usage, "apiPercentUsed");
@@ -522,7 +521,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             {
                 if let Some(a) = auto {
                     out.breakdown.push(AiUsageShare {
-                        name: "Auto".to_owned(),
+                        name: loc::t("Automatic").clone(),
                         used: (a / 100.0).clamp(0.0, 1.0) as f32,
                     });
                 }
@@ -542,7 +541,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 &["used", "usedPercent", "utilization", "used_percent"],
             )?;
             out.used = used;
-            out.label = "5h".to_owned();
+            out.label = loc::t("AiUsageSessionShort").clone();
             out.limit_reached = used >= 1.0 || full_bool(&root, "limit_reached");
         }
     }

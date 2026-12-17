@@ -1,0 +1,2156 @@
+//! Shared widget-chip model types: the exact per-widget chip specs, icon
+//! payloads, and telemetry column readouts rendered by both the dock chips
+//! and the Dynamic Island productivity capsule.
+//!
+//! Extracted from the dock's DComp model so the widgets layer can build chip
+//! specs without depending on dock internals. The type re-exports in
+//! `dock::dcomp` keep every existing path resolving.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+use opentaskbar_design::Rgb;
+use opentaskbar_widgets::media_ambient::AmbientPalette;
+
+/// Icon payload for a dock widget chip. Built-ins use a Fluent glyph; user
+/// widgets can supply theme-tinted vector path data or a PNG asset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WidgetIcon {
+    /// Segoe Fluent Icons code point (e.g. `0xE8B7` for Folder).
+    Glyph(u16),
+    /// Lucide-style `StreamGeometry` path data resolved through Direct2D.
+    PathData(String),
+    /// Named built-in Lucide outline rendered with the shared round stroke style.
+    Lucide {
+        name: &'static str,
+        scale: LucideScale,
+        style: LucideStyle,
+    },
+    /// PNG file path, decoded and cached by `widgets::widget_icons`.
+    Asset(std::path::PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LucideScale {
+    ThreeQuarter,
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LucideStyle {
+    Outline,
+    Fill,
+}
+
+impl LucideScale {
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::ThreeQuarter => 0.75,
+            Self::Native => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetInteraction {
+    Idle,
+    Hovered(Option<u8>),
+    Pressed(Option<u8>),
+}
+
+/// Widget chip chrome for standard cards, glass dock shells, and the Dynamic Island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipChrome {
+    /// Standard dock widget card (`draw_chip_card`).
+    Card,
+    /// Translucent chip for a shared glass shell.
+    Glass,
+    /// Self-backed frosted pill for a dock without a shared shell.
+    FrostedPill,
+    /// Frameless Dynamic Island chip: no card at rest, a subtle 12 DIP rounded
+    /// hover/press pill only while hovered or pressed.
+    Bare,
+}
+
+pub const GLASS_CHIP_RADIUS_DIPS: f32 = 12.0;
+
+impl ChipChrome {
+    pub fn for_dock(settings: &opentaskbar_core::settings::DockSettings) -> Self {
+        use opentaskbar_core::settings::{DockShellStyle, GlassRimStyle};
+
+        if settings.dock_shell_style == DockShellStyle::Bare {
+            Self::FrostedPill
+        } else if settings.dock_shell_style == DockShellStyle::SplitIslands
+            || matches!(
+                settings.glass_rim_style,
+                GlassRimStyle::GradientRim | GlassRimStyle::SoftHalo
+            )
+        {
+            Self::Glass
+        } else {
+            Self::Card
+        }
+    }
+}
+
+/// One telemetry column rendered inside `WidgetChipSpec::SystemStats` (CPU, RAM, GPU, GPU °C).
+#[derive(Clone, Debug)]
+pub struct SystemStatColumn {
+    pub label: String,
+    pub value_text: String,
+    pub ratio: f32,
+    pub bar_color: Rgb,
+    pub warm_text: bool,
+}
+
+/// What a compact productivity capsule shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProductivityChip {
+    /// Flip-clock digits only; the city and offset live in the hover tooltip.
+    FlipClock {
+        hours: String,
+        minutes: String,
+        tooltip: String,
+    },
+    /// Note icon, latest note and note count.
+    Notes { latest: String, count: usize },
+    /// Clipboard icon and the latest clip in a monospace face.
+    Clipboard { latest: String },
+    /// Cup icon, countdown/label and session mood (`Off` shows the toggle switch;
+    /// active moods show only the icon and remaining duration or `∞`).
+    Awake {
+        countdown: String,
+        mood: crate::atmosphere::CaffeineMood,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandDevIcon {
+    GitHub,
+    PullRequest,
+    Issue,
+    Star,
+    GitBranch,
+    Linear,
+    Supabase,
+    Resend,
+    LeetCode,
+    Plausible,
+    DataFast,
+    Dub,
+}
+
+/// Explicit open-issue count state so unavailable readings never fabricate `"0"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueCount {
+    /// Confirmed count from the provider (`0` is valid and always rendered).
+    Known(u64),
+    /// Count is unavailable; renders last known value (muted) or `"–"` (en-dash).
+    Unknown,
+}
+
+impl IssueCount {
+    /// Converts an optional raw count into an explicit [`IssueCount`].
+    #[must_use]
+    pub fn from_option(count: Option<u64>) -> Self {
+        count.map_or(Self::Unknown, Self::Known)
+    }
+
+    /// Resolves `(text, muted)` using the last known count when available, or `"–"`
+    /// when no reading has ever succeeded. Never fabricates `"0"`.
+    #[must_use]
+    pub fn display_text(
+        self,
+        last_known: Option<u64>,
+        format_count: impl Fn(u64) -> String,
+    ) -> (String, bool) {
+        match self {
+            Self::Known(count) => (format_count(count), false),
+            Self::Unknown => match last_known {
+                Some(count) => (format_count(count), true),
+                None => ("–".to_owned(), true),
+            },
+        }
+    }
+}
+
+/// Backdrop source captured with the foreground, so a channel switch cannot
+/// combine the previous video's colors with the new playback state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveAmbient {
+    pub palette: AmbientPalette,
+    pub playing: bool,
+}
+
+/// Compact pill readout for a live Twitch / Kick channel: avatar monogram, channel name
+/// and viewer count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveChannelPill {
+    pub channel: String,
+    pub monogram: String,
+    pub viewers: String,
+    pub ambient: AmbientPalette,
+}
+
+/// Compact pill readout for a YouTube video currently playing from the configured channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoPlaybackPill {
+    pub elapsed: String,
+    /// Fill ratio in thousandths, so chip specs stay `Eq` and cache keys stay stable.
+    pub ratio_permille: u16,
+}
+
+/// Visual rendering hints shared between `WidgetRuntime::chip_spec` and `dock/dcomp.rs`
+/// so enhanced chip visuals (Media art/progress/playing, Focus ring/phase, Countdown bar,
+/// Storage drive bars, Clock Below layout, OpenRouter credit bar) stay in sync with cache keys
+/// without breaking the public `WidgetChipSpec` enum layout consumed by `ui/settings.rs`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaChipHint {
+    pub playing: bool,
+    pub progress: f32,
+    pub cover_path: Option<String>,
+    pub cover_pixels: Option<Arc<(u32, u32, Vec<u8>)>>,
+    pub artwork_revision: u64,
+    pub timeline_status: opentaskbar_widgets::telemetry::TimelineStatus,
+    pub has_media: bool,
+    /// True when the adaptive ambient gradient backdrop is actively composited behind the chip.
+    pub adaptive_backdrop_active: bool,
+    /// Accent RGB derived from album artwork when adaptive background is enabled.
+    pub ambient_accent: Option<Rgb>,
+}
+
+pub static CHIP_FOCUS_IS_BREAK: AtomicBool = AtomicBool::new(false);
+pub static CHIP_FOCUS_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
+pub static CHIP_COUNTDOWN_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
+pub static CHIP_MEDIA_HINT: LazyLock<Mutex<MediaChipHint>> =
+    LazyLock::new(|| Mutex::new(MediaChipHint::default()));
+pub static CHIP_STORAGE_RATIOS: LazyLock<Mutex<HashMap<String, f32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn set_chip_focus_hint(is_break: bool, ratio: f32) {
+    CHIP_FOCUS_IS_BREAK.store(is_break, Ordering::Relaxed);
+    CHIP_FOCUS_RATIO_BITS.store(ratio.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn chip_focus_hint() -> (bool, f32) {
+    let is_break = CHIP_FOCUS_IS_BREAK.load(Ordering::Relaxed);
+    let ratio = f32::from_bits(CHIP_FOCUS_RATIO_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    (is_break, ratio)
+}
+
+pub fn set_chip_countdown_ratio(ratio: f32) {
+    CHIP_COUNTDOWN_RATIO_BITS.store(ratio.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn chip_countdown_ratio() -> f32 {
+    f32::from_bits(CHIP_COUNTDOWN_RATIO_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+}
+
+pub fn set_chip_media_hint(hint: MediaChipHint) {
+    if let Ok(mut guard) = CHIP_MEDIA_HINT.lock() {
+        *guard = hint;
+    }
+}
+
+pub fn chip_media_hint() -> MediaChipHint {
+    CHIP_MEDIA_HINT
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_chip_storage_ratios<S: std::hash::BuildHasher>(ratios: HashMap<String, f32, S>) {
+    if let Ok(mut guard) = CHIP_STORAGE_RATIOS.lock() {
+        *guard = ratios.into_iter().collect();
+    }
+}
+
+pub fn chip_storage_ratio(letter: &str) -> Option<f32> {
+    CHIP_STORAGE_RATIOS
+        .lock()
+        .ok()
+        .and_then(|g| g.get(letter).copied())
+}
+
+/// Locale-aware percentage formatting (`"{0}%"` in English, `"%{0}"` in Turkish, etc.).
+pub fn format_percent(n: u32) -> String {
+    loc::t_fmt("OpacityPercent", &[&n.to_string()])
+}
+
+/// Compact unread-count label for email chips (`—` when unknown).
+pub fn email_count_label(count: Option<u32>) -> String {
+    count.map_or_else(|| "—".to_owned(), |n| n.to_string())
+}
+
+/// One AI quota row: `(label, ratio, accent, value_text)`.
+pub type AiQuotaRow = (String, Option<f32>, Rgb, String);
+
+/// Reserve 28 DIPs for the 22 DIP halo and retain eight DIPs of text padding.
+pub fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool {
+    chrome != ChipChrome::Bare && width >= 120.0 && content_end + 36.0 <= width
+}
+
+/// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
+#[derive(Clone, Debug)]
+pub enum WidgetChipSpec {
+    /// Dynamic Island capsule of a productivity widget (World Clock, Sticky Notes,
+    /// Clipboard History, Keep Awake).
+    IslandProductivity(ProductivityChip),
+    /// Clock chip with configurable date position and localized text.
+    Clock {
+        layout: opentaskbar_core::settings::ClockDateLayout,
+        sky_time: crate::atmosphere::SkyTime,
+        time: String,
+        date: String,
+        weekday: String,
+        /// A religious special day is under way: its sky (and, on a kandil, a gold crescent).
+        special_day: Option<crate::atmosphere::SpecialDayMotif>,
+        /// A national or world day under way: its glyph replaces the clock face.
+        civic_day: Option<crate::civic_days::CivicDay>,
+    },
+    /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
+    WorldClock {
+        code: String,
+        city: String,
+        time: String,
+        utc_offset: String,
+        is_night: bool,
+        hour_bucket: u8,
+    },
+    /// Keep Awake espresso chip: cup glyph + quiet label while Off, or the minute-granular
+    /// remaining time (`42m`, `1h 15m`, `∞`) while a session runs. No per-second fields,
+    /// so the cached surface only changes when the visible minute or mood changes.
+    Awake {
+        mood: crate::atmosphere::CaffeineMood,
+        label: String,
+        remaining: Option<String>,
+        keep_display: bool,
+    },
+    /// `WeatherWidget.cs`: `[Icon 20px] [18px Bold Temp] [Place / Condition] | [Today / High/Low]` or unavailable text
+    Weather {
+        sky_time: crate::atmosphere::SkyTime,
+        available: bool,
+        icon_only: bool,
+        icon_color: Rgb,
+        kind: opentaskbar_widgets::telemetry::WeatherKind,
+        temp: String,
+        place: String,
+        condition: String,
+        today_range: Option<String>,
+    },
+    /// ECB reference exchange rate with its quote pair and optional publication change.
+    Currency {
+        pair: String,
+        rate: Option<String>,
+        change: Option<String>,
+        change_positive: bool,
+        stale: bool,
+        status: String,
+    },
+    /// Kraken Spot close from the latest committed candle.
+    Crypto {
+        icon: WidgetIcon,
+        symbol: String,
+        pair: String,
+        price: Option<String>,
+        change: Option<String>,
+        period: String,
+        change_positive: bool,
+        stale: bool,
+        status: String,
+    },
+    /// Market Data SmartMid price and its provider age.
+    StockMarket {
+        icon: WidgetIcon,
+        symbol: String,
+        price: Option<String>,
+        change: Option<String>,
+        change_positive: bool,
+        freshness: Option<String>,
+        stale: bool,
+        status: String,
+    },
+    /// `PrayerWidget.cs`: atmospheric 6-period dock chip (leading crescent, next prayer
+    /// name + local time, muted countdown) or the neutral unconfigured/fetching/failed
+    /// state. `period` tints the dock chrome fill/border/motif; Dynamic Island chrome
+    /// (`Bare`) never paints the atmosphere because the island sky sits behind the chip.
+    Prayer {
+        /// A valid pair is loaded and can serve the next event.
+        available: bool,
+        /// Active period whose palette tints the dock chip (independent of availability).
+        period: Option<opentaskbar_widgets::telemetry::PrayerPeriod>,
+        /// Localized name of the next prayer.
+        next_name: String,
+        /// Formatted local time of the next prayer.
+        next_time: String,
+        /// Countdown line ("in 42 min") while data is available.
+        countdown: Option<String>,
+        /// Configured city (shown on the second line when unavailable).
+        city: String,
+        /// Localized status line while unconfigured, fetching or failed.
+        status: Option<String>,
+        /// A religious special day is under way: its sky (and, on a kandil, a gold crescent).
+        special_day: Option<crate::atmosphere::SpecialDayMotif>,
+    },
+    /// Zero-API-key Markets (Crypto, FX & Gold) reactive atmospheric chip.
+    Markets {
+        available: bool,
+        trend: opentaskbar_widgets::telemetry::MarketTrend,
+        symbol: String,
+        price: String,
+        delta: String,
+        status: Option<String>,
+    },
+    /// `DayProgressWidget.cs`: localized percentage and/or 10-segment progress bar
+    DayProgress {
+        ratio: f32,
+        percent: String,
+        unit: String,
+        mode: opentaskbar_core::settings::PeriodProgressChipMode,
+    },
+    /// `TimedWidgetTile.xaml` & `FocusWidget.xaml`: `[Icon 16px] [13px Tabular Time] [26x26 Play/Pause]`
+    Timed {
+        is_focus: bool,
+        running: bool,
+        text: String,
+    },
+    /// Calm monochrome System Stats columns (`CPU | RAM | GPU | GPU °C`) with 2px bottom hairline bars.
+    SystemStats { columns: Vec<SystemStatColumn> },
+    /// Frameless live-updating dual-channel sparkline + tabular download/upload speed rows.
+    NetSpeed {
+        down: String,
+        up: String,
+        down_history: Vec<f32>,
+        up_history: Vec<f32>,
+        /// Graph-free compact view, independent of the density scale.
+        compact: bool,
+    },
+    /// `BatteryWidget.cs`: full-card horizontal liquid fill gradient + shadowed white `%` + bolt
+    BatteryLiquid {
+        present: bool,
+        percent: u32,
+        charging: bool,
+        wave_phase: f32,
+    },
+    /// `BluetoothBatteryWidget.cs`: horizontal connected device tiles (`device-kind icon + %`) or centered `—`
+    Bluetooth {
+        /// `(kind, percent, low_warning, full_charge, stale)`
+        devices: Vec<(
+            opentaskbar_widgets::telemetry::BluetoothDeviceKind,
+            u32,
+            bool,
+            bool,
+            bool,
+        )>,
+    },
+    /// `StorageWidget.cs`: `"C: 213 / 476 GB | D: 1.2 / 1.8 TB"` (clean typographic, no bars)
+    Storage { drives: Vec<(String, String)> },
+    /// `MediaWidget.xaml`: `[29x29 tinted Art] [Title / Artist] [Prev | PlayPause | Next]`
+    Media {
+        title: String,
+        artist: String,
+        position_text: String,
+        duration_text: String,
+        progress: f32,
+    },
+    /// `AudioWidget.xaml`: `[Speaker 16px] [12.5px SemiBold 67%]` (scroll adjusts, click opens mixer)
+    Audio { volume: u32, muted: bool },
+    /// Monitorian-style brightness chip: `[Sun 15px] [12px SemiBold 75%]` or icon-only sun pill.
+    Brightness {
+        /// Primary/representative brightness `0..=100`, or `None` when no controllable monitor exists.
+        percent: Option<u8>,
+        /// Number of detected monitors (used by details/tooltip).
+        monitor_count: u8,
+        /// True when Link/Unison mode is active.
+        linked: bool,
+        /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
+        show_percent: bool,
+    },
+    /// Quick Settings chip: the chosen controls (in flyout order) and whether each is on.
+    QuickSettings {
+        pills: Vec<(crate::quick_chip::QuickChipItem, bool)>,
+    },
+    /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
+    Screenshot {
+        region_label: String,
+        window_label: String,
+        fullscreen_label: String,
+    },
+    /// Keyboard layout pill: left-aligned keyboard icon + code chip (`TR-Q`) + layout name (`Türkçe Q`).
+    Keyboard { code: String, display_name: String },
+    /// Email compact pill: Gmail/Outlook vector logo + account address + unread badge, or sign-in prompt.
+    Email {
+        provider: opentaskbar_widgets::telemetry::EmailProvider,
+        address: String,
+        unread_count: Option<u32>,
+        signed_out: bool,
+        sign_in_label: String,
+        settings_label: String,
+    },
+    /// Todo compact pill: checkbox icon + active task title + remaining count chip (`3 kalan`).
+    Todo {
+        active_task: String,
+        remaining_label: String,
+        has_remaining: bool,
+    },
+    /// FileDrop compact pill: folder icon + file count (`3 dosya`) + muted monochrome type summary (`PDF · PNG · MD`).
+    FileDrop {
+        count_label: String,
+        types_summary: String,
+    },
+    /// `AiUsageWidget.cs` dual-bar layout (Claude, Codex, single-row Cursor) with real `Brand.xaml` logo
+    AiDual {
+        provider_id: &'static str,
+        brand_color: Option<Rgb>,
+        /// `(short_label, used_01, bar_color, reset_text)`
+        rows: Vec<AiQuotaRow>,
+        /// Index of the 5-hour session row inside `rows`; the compact chip shows it.
+        session_row: usize,
+        /// Percent column drawn beside each bar.
+        percent: opentaskbar_widgets::telemetry::AiPercentMode,
+        /// Initial of the Claude account shown, drawn on the logo while several are signed in.
+        account_badge: Option<String>,
+    },
+    /// `AiUsageWidget.cs` triple-column OpenCode layout (`1h | 7d | 30d`)
+    AiOpenCode {
+        /// `(short_label, pct_text, used_01, bar_color, reset_text)`
+        columns: Vec<(String, String, Option<f32>, Rgb, String)>,
+    },
+    /// `AiUsageWidget.cs` Copilot inline layout (`Logo + Copilot | Value/Meta + 31x4 mini bar`)
+    AiCopilot {
+        value_text: String,
+        meta_text: String,
+        used: Option<f32>,
+        bar_color: Rgb,
+    },
+    /// `AiUsageWidget.cs` DeepSeek / OpenRouter tinted balance card (`29x29 circular tinted well + Name / 16px Balance`)
+    AiBalance {
+        credit_ratio: Option<f32>,
+        provider_id: &'static str,
+        name: &'static str,
+        brand_color: Rgb,
+        value_text: String,
+    },
+    /// Twitch Live: brand mark (violet while live, muted offline) + primary readout
+    /// (single-channel viewers/followers or multi-channel live count).
+    Twitch {
+        live_count: u16,
+        configured: bool,
+        label: String,
+        /// Live primary channel shown by the dock and island pills (avatar, name, viewers).
+        live: Option<LiveChannelPill>,
+    },
+    /// Analytics widget chip (Plausible, DataFast, Dub):
+    /// `[Brand Logo] | [Provider · Period / Count + Trend %]` (e.g. `8.2K +16%`)
+    Analytics {
+        provider_id: &'static str,
+        brand_color: Rgb,
+        label: String,
+        value_text: String,
+        trend_text: Option<String>,
+        trend_positive: Option<bool>,
+        /// Cached visits/clicks exist, so the brand header wash stays lit.
+        active: bool,
+    },
+    /// Social audience counter chip (`YouTube` subscribers) with
+    /// 24x24 `brand_paths` vector icon and compact count (e.g. `12.4K`).
+    Social {
+        widget_id: &'static str,
+        brand_color: Rgb,
+        label: String,
+        value_text: String,
+        configured: bool,
+        /// Matched YouTube playback shown by the dock and island pills (progress + elapsed).
+        playback: Option<VideoPlaybackPill>,
+        /// A matched video can have artwork even without a seekable timeline.
+        ambient: Option<LiveAmbient>,
+    },
+    /// Minimal social follower counter pill (Pack 8: Twitch, Kick, YouTube, Instagram, X).
+    /// Supports both single-metric (`@handle · 48.2K`) and dual-metric (`@handle · 312 Following | 18.9K Followers`).
+    SocialFollowers {
+        widget_id: &'static str,
+        platform: opentaskbar_widgets::telemetry::SocialFollowerPlatform,
+        brand_color: Rgb,
+        handle: String,
+        primary_count: String,
+        primary_label: String,
+        secondary_count: Option<String>,
+        secondary_label: Option<String>,
+        configured: bool,
+    },
+    /// Kick: brand mark (neon/forest green while live, muted offline) + live viewers / followers / live count.
+    Kick {
+        live_count: u16,
+        configured: bool,
+        channel_count: u16,
+        primary_viewers: u64,
+        primary_followers: Option<u64>,
+        /// Live primary channel shown by the dock and island pills (avatar, name, viewers).
+        live: Option<LiveChannelPill>,
+    },
+    /// Clean borderless icon + two-line helper (Stacks, Groups)
+    Simple {
+        icon: WidgetIcon,
+        icon_color: Rgb,
+        top: String,
+        bottom: String,
+    },
+    /// Centered icon-only action chip (Screenshot).
+    Icon { icon: WidgetIcon, icon_color: Rgb },
+    /// User-created widget: icon, value, label and an optional progress bar.
+    Custom {
+        label: String,
+        value: String,
+        ratio: Option<f32>,
+        icon: WidgetIcon,
+        color: Rgb,
+        /// Detail rows supplied by the widget for the Dynamic Island panel.
+        details: Vec<(String, String)>,
+    },
+    /// GitHub PR & Issues: `[PR icon + count] | [Issue icon + count]`, zero counts included.
+    /// Wide chips also lead with the GitHub mark.
+    GitHubPrIssues {
+        prs: String,
+        issues: String,
+        available: bool,
+        /// True when the issue count is unknown or stale and should render muted.
+        issues_muted: bool,
+    },
+    /// GitHub Stars: `[Star icon] [1.2k / +14] [mini amber growth sparkline]`.
+    GitHubStars {
+        stars: String,
+        delta: Option<String>,
+        /// Normalized `0.0..=1.0` cumulative growth points for the mini sparkline.
+        sparkline: Vec<f32>,
+        available: bool,
+    },
+    /// Pure 3x10 activity heatmap grid (GitHub Activity greens / LeetCode warm ambers, no text).
+    Heatmap {
+        palette: opentaskbar_design::HeatmapPalette,
+        /// 30 recent days (oldest to newest), intensity level `0..=4`.
+        cells: [u8; 30],
+        /// Fallback detail lines for Dynamic Island when expanded.
+        summary_lines: Vec<(String, String)>,
+    },
+    /// Clean 48px-style Dynamic Island compact pill for Developer & Analytics widgets:
+    /// left-aligned monochrome vector mark + pure tabular data, zero filler or chevrons.
+    IslandDevPill {
+        icon: IslandDevIcon,
+        primary: String,
+        secondary: Option<String>,
+        secondary_icon: Option<IslandDevIcon>,
+        secondary_positive: bool,
+        primary_mono: bool,
+        progress: Option<f32>,
+        /// 30 recent days (oldest to newest) stacked column-major into 3 rows.
+        heatmap_strip: Option<[u8; 30]>,
+    },
+}
+
+pub const PILL_LOGO_X: f32 = 10.0;
+pub const PILL_LOGO_SIZE: f32 = 16.0;
+pub const PILL_AVATAR_SIZE: f32 = 22.0;
+pub const PILL_NAME_MAX_W: f32 = 140.0;
+pub const PILL_GAP: f32 = 8.0;
+pub const PILL_RIGHT_PAD: f32 = 10.0;
+pub const PILL_CHIP_H: f32 = 20.0;
+pub const PILL_CHIP_PAD: f32 = 7.0;
+pub const PILL_EYE_W: f32 = 12.0;
+pub const PILL_BAR_W: f32 = 56.0;
+pub const PILL_BAR_H: f32 = 4.0;
+
+pub const fn pill_name_left() -> f32 {
+    PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP + PILL_AVATAR_SIZE + PILL_GAP
+}
+
+pub fn pill_chip_width(count_w: f32) -> f32 {
+    PILL_CHIP_PAD + PILL_EYE_W + 4.0 + count_w + PILL_CHIP_PAD
+}
+
+impl WidgetChipSpec {
+    pub fn atmosphere(&self) -> Option<crate::atmosphere::SurfaceAtmosphere> {
+        use crate::atmosphere::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
+        match self {
+            Self::Clock {
+                special_day: Some(motif),
+                ..
+            } => Some(SurfaceAtmosphere::SpecialDay(*motif)),
+            Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
+            Self::WorldClock {
+                is_night,
+                hour_bucket,
+                ..
+            } => Some(SurfaceAtmosphere::WorldClock {
+                active_is_night: *is_night,
+                hour_bucket: *hour_bucket,
+            }),
+            Self::Awake { mood, .. } => Some(SurfaceAtmosphere::Caffeine(*mood)),
+            Self::Weather {
+                available: true,
+                kind,
+                sky_time,
+                ..
+            } => Some(SurfaceAtmosphere::Weather(*kind, *sky_time)),
+            Self::Prayer {
+                available: true,
+                special_day: Some(motif),
+                ..
+            } => Some(SurfaceAtmosphere::SpecialDay(*motif)),
+            Self::Prayer {
+                available: true,
+                period,
+                ..
+            } => period.map(SurfaceAtmosphere::Prayer),
+            Self::Twitch {
+                configured: true,
+                live_count,
+                ..
+            } => Some(SurfaceAtmosphere::LiveStream {
+                live_count: *live_count,
+            }),
+            Self::Analytics {
+                provider_id,
+                active,
+                ..
+            } => AnalyticsAtmosphereKind::for_provider(provider_id, *active)
+                .map(SurfaceAtmosphere::Analytics),
+            Self::Markets {
+                available: true,
+                trend,
+                ..
+            } => Some(SurfaceAtmosphere::Market(*trend)),
+            Self::Kick {
+                configured: true,
+                live_count,
+                ..
+            } => Some(SurfaceAtmosphere::KickLive {
+                live_count: *live_count,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Both the dock and island consume the same selected channel or matched video.
+    pub fn live_ambient(&self) -> Option<LiveAmbient> {
+        match self {
+            Self::Twitch {
+                live: Some(pill), ..
+            }
+            | Self::Kick {
+                live: Some(pill), ..
+            } => Some(LiveAmbient {
+                palette: pill.ambient,
+                playing: true,
+            }),
+            Self::Social { ambient, .. } => *ambient,
+            _ => None,
+        }
+    }
+
+    pub fn write_dock_surface_key(
+        &self,
+        out: &mut String,
+        (width, height): (f32, f32),
+        is_dark: bool,
+        (border_rgb, border_width): (Option<Rgb>, f32),
+        interaction: WidgetInteraction,
+        chrome: ChipChrome,
+    ) {
+        self.write_cache_key(out);
+        if matches!(
+            self,
+            Self::Clock { .. }
+                | Self::WorldClock { .. }
+                | Self::Awake { .. }
+                | Self::Weather { .. }
+                | Self::Prayer { .. }
+                | Self::Analytics { .. }
+                | Self::Markets { .. }
+                | Self::Kick { .. }
+                | Self::Twitch { .. }
+                | Self::Social { .. }
+        ) && let Some(colors) = opentaskbar_platform::win32_helpers::forced_window_colors()
+        {
+            let _ = write!(out, "|hc={colors:?}");
+        }
+        let _ = write!(
+            out,
+            "|{width:.1}|{height:.1}|{is_dark}|{border_rgb:?}|{border_width}|{interaction:?}|{chrome:?}",
+        );
+    }
+
+    /// Writes the spec and any side-channel chip visual hints into a reusable buffer so per-widget
+    /// refresh invalidates cached surfaces without extra allocations.
+    pub fn write_cache_key(&self, out: &mut String) {
+        out.clear();
+        let _ = write!(out, "{self:?}");
+        match self {
+            Self::Timed { is_focus, text, .. } => {
+                if *is_focus {
+                    let (is_break, ratio) = chip_focus_hint();
+                    let _ = write!(out, "|fb={}:r={}", is_break, (ratio * 100.0).round() as u32);
+                } else if !text.contains('.') {
+                    let r = chip_countdown_ratio();
+                    let _ = write!(out, "|cd={}", (r * 100.0).round() as u32);
+                }
+            }
+            Self::Media {
+                title,
+                artist,
+                position_text,
+                duration_text,
+                ..
+            } => {
+                // Rewrite key using quantized progress (0.5% steps = 1/200) so fractional
+                // progress updates stay smooth without invalidating on sub-pixel float jitter.
+                out.clear();
+                let hint = chip_media_hint();
+                let _ = write!(
+                    out,
+                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}",
+                    hint.playing,
+                    (hint.progress.clamp(0.0, 1.0) * 200.0).round() as u32,
+                    hint.has_media,
+                    hint.timeline_status,
+                    hint.artwork_revision,
+                    hint.cover_path.as_deref().unwrap_or(""),
+                    hint.adaptive_backdrop_active,
+                    hint.ambient_accent,
+                );
+            }
+            Self::Prayer { period, .. } => {
+                // The period participates in the cache key even while the rest of the
+                // spec is unchanged: dock atmosphere fills/borders/motifs follow it.
+                let _ = write!(out, "|pp={period:?}");
+            }
+            Self::Storage { drives } => {
+                for (letter, _) in drives {
+                    let r =
+                        chip_storage_ratio(letter).map_or(255u32, |v| (v * 100.0).round() as u32);
+                    let _ = write!(out, "|sr={r}");
+                }
+            }
+            Self::AiBalance { credit_ratio, .. } => {
+                let r = credit_ratio.map_or(255u32, |v| (v * 100.0).round() as u32);
+                let _ = write!(out, "|or={r}");
+            }
+            _ => {}
+        }
+    }
+
+    /// Text payload for the Dynamic Island's 246 DIP expanded details panel
+    /// (`GetDetails()` on each `TimedWidgetTile` / widget). Kept next to the
+    /// chip renderer so the panel never shows data the chip itself could not have.
+    pub fn details_lines(&self) -> Vec<(String, String)> {
+        // All user-visible island detail labels/values go through `loc::t`.
+        // New keys are listed in the localization handoff and added to all locale catalogs.
+        let line = |key: &str, value: String| (loc::t(key), value);
+        match self {
+            Self::Clock {
+                time,
+                date,
+                weekday,
+                ..
+            } => vec![
+                line("WidgetDetailTime", time.clone()),
+                line("WidgetDate", date.clone()),
+                line("WidgetDetailDay", weekday.clone()),
+            ],
+            Self::WorldClock {
+                city,
+                time,
+                utc_offset,
+                ..
+            } => vec![
+                line("WidgetDetailPlace", city.clone()),
+                line("WidgetDetailTime", time.clone()),
+                ("UTC".to_owned(), utc_offset.clone()),
+            ],
+            Self::Awake {
+                mood,
+                remaining,
+                keep_display,
+                ..
+            } => {
+                let active = mood.is_active();
+                vec![
+                    line(
+                        "AwakeSystemSleep",
+                        loc::t(if active {
+                            "AwakeSleepBlocked"
+                        } else {
+                            "AwakeSleepNormal"
+                        }),
+                    ),
+                    line(
+                        "AwakeDisplay",
+                        loc::t(if active && *keep_display {
+                            "AwakeDisplayKeptOn"
+                        } else {
+                            "AwakeDisplayMayDim"
+                        }),
+                    ),
+                    line(
+                        "AwakeRemaining",
+                        remaining
+                            .clone()
+                            .unwrap_or_else(|| loc::t("AwakeRemainingOff")),
+                    ),
+                ]
+            }
+            Self::Weather {
+                available,
+                temp,
+                place,
+                condition,
+                today_range,
+                ..
+            } => {
+                let mut out = vec![
+                    line("WidgetDetailTemperature", temp.clone()),
+                    line("WidgetDetailPlace", place.clone()),
+                    line("WidgetDetailCondition", condition.clone()),
+                ];
+                if let Some(range) = today_range {
+                    out.push(line("WeatherToday", range.clone()));
+                }
+                if !available {
+                    out.push(line("WidgetDetailStatus", loc::t("SystemDataUnavailable")));
+                }
+                out
+            }
+            Self::Currency {
+                pair,
+                rate,
+                change,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("CurrencyPair", pair.clone())];
+                if let Some(rate) = rate {
+                    out.push(line("CurrencyRate", rate.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CurrencyChange", change.clone()));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
+                out
+            }
+            Self::Crypto {
+                pair,
+                price,
+                change,
+                period,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("CryptoPair", pair.clone())];
+                if let Some(price) = price {
+                    out.push(line("CryptoPrice", price.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CryptoChange", format!("{change} · {period}")));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
+                out
+            }
+            Self::StockMarket {
+                symbol,
+                price,
+                change,
+                freshness,
+                status,
+                ..
+            } => {
+                let mut out = vec![line("StockMarketTicker", symbol.clone())];
+                if let Some(price) = price {
+                    out.push(line("StockMarketSmartMid", price.clone()));
+                }
+                if let Some(change) = change {
+                    out.push(line("CurrencyChange", change.clone()));
+                }
+                if let Some(freshness) = freshness {
+                    out.push(line("CryptoAsOf", freshness.clone()));
+                }
+                out.push(line("WidgetDetailStatus", status.clone()));
+                out
+            }
+            Self::Prayer {
+                available,
+                period,
+                next_name,
+                next_time,
+                countdown,
+                city,
+                status,
+                ..
+            } => {
+                let mut out = Vec::new();
+                if let Some(period) = period {
+                    out.push(line("PrayerA11yCurrent", period.localized()));
+                }
+                if *available {
+                    out.push((
+                        loc::t("PrayerA11yNext").clone(),
+                        format!("{next_name} · {next_time}"),
+                    ));
+                    if let Some(countdown) = countdown {
+                        out.push((loc::t("PrayerRemaining").clone(), countdown.clone()));
+                    }
+                    if !city.is_empty() {
+                        out.push((loc::t("WidgetDetailPlace").clone(), city.clone()));
+                    }
+                } else if let Some(status) = status {
+                    out.push((loc::t("WidgetDetailStatus").clone(), status.clone()));
+                }
+                out
+            }
+            Self::DayProgress { percent, unit, .. } => vec![
+                line("WidgetDetailElapsed", percent.clone()),
+                line("WidgetDetailUnit", unit.clone()),
+            ],
+            Self::Timed { text, running, .. } => vec![
+                line("WidgetDetailTime", text.clone()),
+                line(
+                    "WidgetDetailState",
+                    if *running {
+                        loc::t("WidgetDetailRunning")
+                    } else {
+                        loc::t("WidgetDetailPaused")
+                    },
+                ),
+            ],
+            Self::SystemStats { columns } => columns
+                .iter()
+                .map(|c| line(&c.label, c.value_text.clone()))
+                .collect(),
+            Self::NetSpeed { down, up, .. } => vec![
+                line("NetworkDownload", down.clone()),
+                line("NetworkUpload", up.clone()),
+            ],
+            Self::BatteryLiquid {
+                present,
+                percent,
+                charging,
+                ..
+            } => vec![
+                line("WidgetDetailCharge", format_percent(*percent)),
+                line("WidgetDetailState", {
+                    if !*present {
+                        loc::t("WidgetDetailNoBattery")
+                    } else if *charging {
+                        loc::t("Charging")
+                    } else {
+                        loc::t("WidgetDetailOnBattery")
+                    }
+                }),
+            ],
+            Self::Bluetooth { devices } => devices
+                .iter()
+                .map(|(kind, percent, _, _, _)| {
+                    line(
+                        "WidgetDetailDevice",
+                        format!(
+                            "{} {}",
+                            opentaskbar_widgets::telemetry::bluetooth_kind_label(*kind),
+                            format_percent(*percent)
+                        ),
+                    )
+                })
+                .collect(),
+            Self::Storage { drives } => drives
+                .iter()
+                .map(|(name, usage)| line(name, usage.clone()))
+                .collect(),
+            Self::Media {
+                title,
+                artist,
+                position_text,
+                duration_text,
+                ..
+            } => vec![
+                line("WidgetDetailTitle", title.clone()),
+                line("WidgetDetailArtist", artist.clone()),
+                line(
+                    "WidgetDetailElapsed",
+                    format!("{position_text} / {duration_text}"),
+                ),
+            ],
+            Self::Audio { volume, muted } => vec![
+                line("Volume", format_percent(*volume)),
+                line(
+                    "WidgetDetailState",
+                    if *muted {
+                        loc::t("WidgetDetailMuted")
+                    } else {
+                        loc::t("WidgetDetailOn")
+                    },
+                ),
+            ],
+            Self::Brightness {
+                percent,
+                monitor_count,
+                linked,
+                ..
+            } => {
+                let mut out = vec![line(
+                    "QuickBrightness",
+                    percent.map_or_else(|| "—".to_owned(), |p| format_percent(u32::from(p))),
+                )];
+                if *monitor_count > 1 {
+                    let count_str =
+                        loc::t_fmt("BrightnessDisplayCount", &[&monitor_count.to_string()]);
+                    let value = if *linked {
+                        format!("{count_str} · {}", loc::t("BrightnessLinked"))
+                    } else {
+                        count_str
+                    };
+                    out.push(line("WidgetDetailStatus", value));
+                }
+                out
+            }
+            Self::QuickSettings { pills } => pills
+                .iter()
+                .map(|(item, on)| {
+                    line(
+                        item.label_key(),
+                        if *on {
+                            loc::t("WidgetDetailOn")
+                        } else {
+                            loc::t("WidgetDetailOff")
+                        },
+                    )
+                })
+                .collect(),
+            Self::Screenshot {
+                region_label,
+                window_label,
+                fullscreen_label,
+            } => vec![line(
+                "WidgetScreenshot",
+                format!("{region_label} · {window_label} · {fullscreen_label}"),
+            )],
+            Self::Keyboard { code, display_name } => {
+                vec![line(
+                    "WidgetKeyboardLayout",
+                    format!("{code} · {display_name}"),
+                )]
+            }
+            Self::Email {
+                address,
+                unread_count,
+                signed_out,
+                sign_in_label,
+                ..
+            } => {
+                if *signed_out {
+                    vec![line("WidgetEmail", sign_in_label.clone())]
+                } else {
+                    vec![line(
+                        "WidgetEmail",
+                        format!("{address} · {}", email_count_label(*unread_count)),
+                    )]
+                }
+            }
+            Self::Todo {
+                active_task,
+                remaining_label,
+                has_remaining,
+            } => vec![line(
+                "WidgetTodo",
+                if *has_remaining {
+                    format!("{active_task} · {remaining_label}")
+                } else {
+                    active_task.clone()
+                },
+            )],
+            Self::FileDrop {
+                count_label,
+                types_summary,
+            } => {
+                let value = if types_summary.is_empty() {
+                    count_label.clone()
+                } else {
+                    format!("{count_label} · {types_summary}")
+                };
+                vec![line("WidgetFileDrop", value)]
+            }
+            Self::AiDual { rows, .. } => rows
+                .iter()
+                .map(|(name, used, _, reset)| {
+                    let pct = used.map_or_else(
+                        || opentaskbar_core::i18n::t("SystemDataUnavailable"),
+                        |value| {
+                            format_percent(
+                                (opentaskbar_design::remaining_quota_ratio(value) * 100.0).round()
+                                    as u32,
+                            )
+                        },
+                    );
+                    line(name, format!("{pct} · {reset}"))
+                })
+                .collect(),
+            Self::AiOpenCode { columns } => columns
+                .iter()
+                .map(|(name, pct, _, _, reset)| line(name, format!("{pct} · {reset}")))
+                .collect(),
+            Self::AiCopilot {
+                value_text,
+                meta_text,
+                ..
+            } => vec![
+                line("AiUsageBalance", value_text.clone()),
+                line("WidgetDetailWindow", meta_text.clone()),
+            ],
+            Self::AiBalance {
+                name, value_text, ..
+            } => vec![line(name, value_text.clone())],
+            Self::Twitch {
+                live_count,
+                configured,
+                label,
+                ..
+            } => {
+                let status = if !*configured {
+                    loc::t("TwitchUnconfigured")
+                } else if *live_count > 0 {
+                    loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()])
+                } else {
+                    loc::t("TwitchAllOffline")
+                };
+                if *configured && !label.is_empty() && label != "0" && label != "—" {
+                    vec![(loc::t("WidgetTwitch"), format!("{status} · {label}"))]
+                } else {
+                    vec![(loc::t("WidgetTwitch"), status)]
+                }
+            }
+            Self::Analytics {
+                label,
+                value_text,
+                trend_text,
+                ..
+            } => {
+                let mut out = vec![line("WidgetDetailInfo", format!("{label} · {value_text}"))];
+                if let Some(trend) = trend_text {
+                    out.push(line("AnalyticsTrend", trend.clone()));
+                }
+                out
+            }
+            Self::Social {
+                label, value_text, ..
+            } => vec![
+                line("SocialSubscribers", value_text.clone()),
+                line("WidgetDetailInfo", label.clone()),
+            ],
+            Self::SocialFollowers {
+                handle,
+                primary_count,
+                primary_label,
+                secondary_count,
+                secondary_label,
+                ..
+            } => {
+                let mut out = vec![(primary_label.clone(), primary_count.clone())];
+                if let (Some(lbl), Some(val)) = (secondary_label, secondary_count) {
+                    out.push((lbl.clone(), val.clone()));
+                }
+                if !handle.is_empty() {
+                    out.push(line("WidgetDetailInfo", handle.clone()));
+                }
+                out
+            }
+            Self::Kick {
+                live_count,
+                configured,
+                channel_count,
+                primary_viewers,
+                primary_followers,
+                ..
+            } => {
+                let status = if !*configured {
+                    loc::t("KickUnconfigured")
+                } else if *live_count > 0 {
+                    if *channel_count == 1 {
+                        format!(
+                            "{} · {}",
+                            loc::t_fmt("KickLiveNow", &["1"]),
+                            opentaskbar_widgets::telemetry::format_kick_count(*primary_viewers)
+                        )
+                    } else {
+                        loc::t_fmt("KickLiveNow", &[&live_count.to_string()])
+                    }
+                } else if *channel_count == 1
+                    && let Some(followers) = *primary_followers
+                {
+                    loc::t_fmt(
+                        "KickFollowers",
+                        &[&opentaskbar_widgets::telemetry::format_kick_count(
+                            followers,
+                        )],
+                    )
+                } else {
+                    loc::t("KickAllOffline")
+                };
+                vec![(loc::t("WidgetKick"), status)]
+            }
+            Self::Simple { top, bottom, .. } => vec![
+                line("WidgetDetailInfo", top.clone()),
+                line("WidgetDetailDetail", bottom.clone()),
+            ],
+            Self::Icon { .. } | Self::IslandProductivity(_) => Vec::new(),
+            Self::Markets {
+                available,
+                symbol,
+                price,
+                delta,
+                status,
+                ..
+            } => {
+                if *available {
+                    vec![
+                        (symbol.clone(), price.clone()),
+                        (loc::t("WidgetDetailStatus"), delta.clone()),
+                    ]
+                } else {
+                    vec![(
+                        loc::t("WidgetDetailStatus"),
+                        status
+                            .clone()
+                            .unwrap_or_else(|| loc::t("SystemDataUnavailable")),
+                    )]
+                }
+            }
+            Self::Custom {
+                label,
+                value,
+                details,
+                ..
+            } => {
+                if details.is_empty() {
+                    vec![
+                        line("WidgetDetailInfo", value.clone()),
+                        line("WidgetDetailDetail", label.clone()),
+                    ]
+                } else {
+                    details.clone()
+                }
+            }
+            Self::GitHubPrIssues { prs, issues, .. } => vec![
+                line("DeveloperOpenPulls", prs.clone()),
+                line("DeveloperOpenIssues", issues.clone()),
+            ],
+            Self::GitHubStars { stars, delta, .. } => {
+                let mut out = vec![line("DeveloperStars", stars.clone())];
+                if let Some(delta) = delta {
+                    out.push(line("DeveloperMonth", delta.clone()));
+                }
+                out
+            }
+            Self::Heatmap { summary_lines, .. } => summary_lines.clone(),
+            Self::IslandDevPill {
+                primary, secondary, ..
+            } => {
+                let mut rows = vec![line("WidgetCategoryDeveloper", primary.clone())];
+                if let Some(sec) = secondary.as_ref().filter(|s| !s.is_empty()) {
+                    rows.push(line("WidgetDetailDetail", sec.clone()));
+                }
+                rows
+            }
+        }
+    }
+}
+
+impl WidgetChipSpec {
+    /// Share pill geometry across the dock, island and settings preview. Only
+    /// text measurement differs between DirectWrite and GPUI.
+    pub fn live_pill_width_with(
+        &self,
+        measure: impl Fn(&str, f32, f32) -> Option<f32>,
+    ) -> Option<f32> {
+        match self {
+            Self::Twitch {
+                live: Some(pill), ..
+            }
+            | Self::Kick {
+                live: Some(pill), ..
+            } => {
+                let name_w = measure(&pill.channel, 13.0, PILL_NAME_MAX_W)?;
+                let count_w = measure(&pill.viewers, 11.5, 80.0)?;
+                Some(
+                    pill_name_left()
+                        + name_w
+                        + PILL_GAP
+                        + pill_chip_width(count_w)
+                        + PILL_RIGHT_PAD,
+                )
+            }
+            Self::Social {
+                label,
+                playback,
+                ambient: Some(_),
+                ..
+            } => {
+                let name_w = measure(label, 13.0, PILL_NAME_MAX_W)?;
+                let time_w = match playback {
+                    Some(p) => measure(&p.elapsed, 11.5, 80.0)?,
+                    None => 0.0,
+                };
+                Some(
+                    PILL_LOGO_X
+                        + PILL_LOGO_SIZE
+                        + PILL_GAP
+                        + name_w
+                        + PILL_GAP
+                        + PILL_BAR_W
+                        + PILL_GAP
+                        + time_w
+                        + PILL_RIGHT_PAD,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Content-sized width for numeric/count chips, shared across the dock,
+    /// Dynamic Island, and settings gallery preview. Only text measurement
+    /// differs between DirectWrite and GPUI.
+    ///
+    /// `measure(text, base_pt, bold, mono)` returns the measured text width in DIPs.
+    pub fn count_chip_width_with(
+        &self,
+        measure: impl Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> Option<f32> {
+        match self {
+            Self::GitHubPrIssues { prs, issues, .. } => {
+                let pr_w = measure(prs, 12.0, true, false)?;
+                let issue_w = measure(issues, 12.0, true, false)?;
+                Some(pr_issues_chip_width(pr_w, issue_w))
+            }
+            Self::GitHubStars {
+                stars,
+                delta,
+                sparkline,
+                ..
+            } => {
+                let stars_w = measure(stars, 12.0, true, false)?;
+                let delta_w = match delta.as_deref() {
+                    Some(d) if !d.is_empty() => measure(d, 10.0, true, false)?,
+                    _ => 0.0,
+                };
+                Some(star_chip_width(stars_w.max(delta_w), !sparkline.is_empty()))
+            }
+            Self::IslandDevPill {
+                primary,
+                secondary,
+                secondary_icon,
+                secondary_positive,
+                primary_mono,
+                progress,
+                heatmap_strip,
+                ..
+            } => {
+                if heatmap_strip.is_some() {
+                    return None;
+                }
+                let sec = secondary.as_deref().filter(|s| !s.is_empty());
+                if let (Some(_), Some(sec)) = (secondary_icon, sec) {
+                    let pri_w = measure(primary, 12.0, true, false)?;
+                    let sec_w = measure(sec, 12.0, true, false)?;
+                    return Some(dev_pill_dual_width(pri_w, sec_w));
+                }
+                let pri_pt = if *primary_mono { 11.5 } else { 12.0 };
+                let mut pri_w = measure(primary, pri_pt, true, *primary_mono)?;
+                if *primary_mono {
+                    pri_w = pri_w.min(DEV_PILL_MONO_MAX_TEXT_W);
+                }
+                if let Some(sec) = sec {
+                    let sec_pt = if *secondary_positive { 11.0 } else { 11.5 };
+                    let sec_w = measure(sec, sec_pt, *secondary_positive, false)?;
+                    if progress.is_some() {
+                        Some(dev_pill_progress_width(pri_w.min(68.0), sec_w))
+                    } else {
+                        Some(dev_pill_pair_width(pri_w, sec_w))
+                    }
+                } else {
+                    Some(dev_pill_single_width(pri_w))
+                }
+            }
+            Self::Analytics {
+                label,
+                value_text,
+                trend_positive,
+                ..
+            } => {
+                let short_name = label.split(" · ").next().unwrap_or(label).trim();
+                let pri_w = measure(short_name, 12.0, true, false)?;
+                if value_text.is_empty() {
+                    Some(dev_pill_single_width(pri_w))
+                } else {
+                    let positive = trend_positive.unwrap_or(false);
+                    let sec_pt = if positive { 11.0 } else { 11.5 };
+                    let sec_w = measure(value_text, sec_pt, positive, false)?;
+                    Some(dev_pill_pair_width(pri_w, sec_w))
+                }
+            }
+            Self::Twitch {
+                label, live: None, ..
+            } => {
+                let count_w = measure(label, 15.0, true, false)?;
+                Some(stream_count_chip_width(count_w))
+            }
+            Self::Kick {
+                live_count,
+                configured,
+                channel_count,
+                primary_viewers,
+                primary_followers,
+                live: None,
+            } => {
+                let label = stream_offline_count_label(
+                    *configured,
+                    *live_count,
+                    *channel_count,
+                    *primary_viewers,
+                    *primary_followers,
+                );
+                let count_w = measure(&label, 15.0, true, false)?;
+                Some(stream_count_chip_width(count_w))
+            }
+            Self::Audio { volume, .. } => {
+                let txt = format_percent(*volume);
+                let text_w = measure(&txt, 12.0, true, false)?;
+                Some(audio_chip_width(text_w))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Canonical widget IDs whose dock chip sizes directly to measured count/label text.
+#[must_use]
+pub fn is_content_sized_count_widget(canonical_id: &str) -> bool {
+    matches!(
+        canonical_id,
+        "dev_github_notifications"
+            | "githubactivity"
+            | "dev_github_overview"
+            | "dev_resend"
+            | "dev_supabase"
+            | "dev_leetcode"
+            | "dev_linear"
+            | "gitstatus"
+            | "dev_plausible"
+            | "dev_datafast"
+            | "dev_dub"
+            | "audio"
+    )
+}
+
+/// Compact readout for single- or multi-channel offline/count stream chips.
+#[must_use]
+pub fn stream_offline_count_label(
+    configured: bool,
+    live_count: u16,
+    channel_count: u16,
+    primary_viewers: u64,
+    primary_followers: Option<u64>,
+) -> String {
+    if !configured {
+        "—".to_owned()
+    } else if channel_count == 1 {
+        if live_count > 0 {
+            format!(
+                "● {}",
+                opentaskbar_widgets::telemetry::format_kick_count(primary_viewers)
+            )
+        } else if let Some(followers) = primary_followers {
+            opentaskbar_widgets::telemetry::format_kick_count(followers)
+        } else {
+            "0".to_owned()
+        }
+    } else if live_count > 0 {
+        format!("● {live_count}")
+    } else {
+        "0".to_owned()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Content-sized count chip layout geometry (equal leading and trailing padding).
+// ---------------------------------------------------------------------------
+
+pub const PR_ISSUES_PAD: f32 = 13.0;
+pub const PR_ISSUES_ICON: f32 = 12.0;
+pub const PR_ISSUES_ICON_GAP: f32 = 4.0;
+pub const PR_ISSUES_DIV_GAP: f32 = 7.0;
+pub const PR_ISSUES_DIV_WIDTH: f32 = 1.0;
+pub const PR_ISSUES_LOGO: f32 = 14.0;
+pub const PR_ISSUES_LOGO_GAP: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)]
+pub struct PrIssuesChipLayout {
+    pub logo_x: Option<(f32, f32)>,
+    pub pr_icon_x: (f32, f32),
+    pub pr_text_x: (f32, f32),
+    pub div_x: f32,
+    pub issue_icon_x: (f32, f32),
+    pub issue_text_x: (f32, f32),
+}
+
+#[must_use]
+pub fn pr_issues_chip_width(pr_text_w: f32, issue_text_w: f32) -> f32 {
+    let pr_w = pr_text_w.max(0.0);
+    let issue_w = issue_text_w.max(0.0);
+    PR_ISSUES_PAD
+        + PR_ISSUES_ICON
+        + PR_ISSUES_ICON_GAP
+        + pr_w
+        + PR_ISSUES_DIV_GAP
+        + PR_ISSUES_DIV_WIDTH
+        + PR_ISSUES_DIV_GAP
+        + PR_ISSUES_ICON
+        + PR_ISSUES_ICON_GAP
+        + issue_w
+        + PR_ISSUES_PAD
+}
+
+/// Content-sized horizontal layout for dual-count PR & Issues chips.
+///
+/// At `width_dips == pr_issues_chip_width(pr_w, issue_w)` both leading and trailing
+/// paddings equal [`PR_ISSUES_PAD`] and the divider sits symmetrically between the
+/// first count and the second icon. Wider surfaces center the block so leading and
+/// trailing paddings stay equal (adding the leading mark only when an explicit wide
+/// card leaves room for it); narrower overflow-compacted surfaces fall back to compact
+/// padding and allocate text spans proportionally.
+#[must_use]
+pub fn pr_issues_chip_layout(
+    width_dips: f32,
+    pr_text_w: f32,
+    issue_text_w: f32,
+) -> PrIssuesChipLayout {
+    let pr_w = pr_text_w.max(0.0);
+    let issue_w = issue_text_w.max(0.0);
+    let natural_w = pr_issues_chip_width(pr_w, issue_w);
+    if width_dips >= natural_w - 0.5 {
+        let logo_extra = PR_ISSUES_LOGO + PR_ISSUES_LOGO_GAP;
+        let show_logo = width_dips >= 126.0 && width_dips >= natural_w + logo_extra;
+        let inner_w = (natural_w - 2.0 * PR_ISSUES_PAD) + if show_logo { logo_extra } else { 0.0 };
+        let start_x = ((width_dips - inner_w) * 0.5).max(PR_ISSUES_PAD);
+        let (logo_x, rx) = if show_logo {
+            (
+                Some((start_x, start_x + PR_ISSUES_LOGO)),
+                start_x + logo_extra,
+            )
+        } else {
+            (None, start_x)
+        };
+        let pr_icon_x = (rx, rx + PR_ISSUES_ICON);
+        let pr_text_l = pr_icon_x.1 + PR_ISSUES_ICON_GAP;
+        let pr_text_r = pr_text_l + pr_w;
+        let div_x = pr_text_r + PR_ISSUES_DIV_GAP;
+        let ix = div_x + PR_ISSUES_DIV_WIDTH + PR_ISSUES_DIV_GAP;
+        let issue_icon_x = (ix, ix + PR_ISSUES_ICON);
+        let issue_text_l = issue_icon_x.1 + PR_ISSUES_ICON_GAP;
+        let issue_text_r = issue_text_l + issue_w;
+        return PrIssuesChipLayout {
+            logo_x,
+            pr_icon_x,
+            pr_text_x: (pr_text_l, pr_text_r),
+            div_x,
+            issue_icon_x,
+            issue_text_x: (issue_text_l, issue_text_r),
+        };
+    }
+
+    // Overflow-compacted fallback when the dock shrinks the chip below its natural width.
+    let pad = 6.0_f32;
+    let icon_sz = 10.5_f32;
+    let icon_gap = 2.5_f32;
+    let div_gap = 4.0_f32;
+    let fixed = 2.0 * pad + 2.0 * (icon_sz + icon_gap) + 2.0 * div_gap + PR_ISSUES_DIV_WIDTH;
+    let avail_text = (width_dips - fixed).max(12.0);
+    let weight_pr = pr_w.max(6.0);
+    let weight_issue = issue_w.max(6.0);
+    let pr_alloc = (avail_text * (weight_pr / (weight_pr + weight_issue))).max(6.0);
+    let issue_alloc = (avail_text - pr_alloc).max(6.0);
+    let pr_icon_x = (pad, pad + icon_sz);
+    let pr_text_l = pr_icon_x.1 + icon_gap;
+    let pr_text_r = pr_text_l + pr_alloc;
+    let div_x = pr_text_r + div_gap;
+    let ix = div_x + PR_ISSUES_DIV_WIDTH + div_gap;
+    let issue_icon_x = (ix, ix + icon_sz);
+    let issue_text_l = issue_icon_x.1 + icon_gap;
+    let issue_text_r = (issue_text_l + issue_alloc).min((width_dips - pad).max(issue_text_l + 1.0));
+    PrIssuesChipLayout {
+        logo_x: None,
+        pr_icon_x,
+        pr_text_x: (pr_text_l, pr_text_r),
+        div_x,
+        issue_icon_x,
+        issue_text_x: (issue_text_l, issue_text_r),
+    }
+}
+
+pub const DEV_PILL_PAD: f32 = 10.0;
+pub const DEV_PILL_ICON: f32 = 15.0;
+pub const DEV_PILL_ICON_GAP: f32 = 8.0;
+pub const DEV_PILL_SEC_GAP: f32 = 6.0;
+pub const DEV_PILL_BAR_GAP: f32 = 8.0;
+pub const DEV_PILL_BAR_WIDTH: f32 = 32.0;
+pub const DEV_PILL_MONO_MAX_TEXT_W: f32 = 110.0;
+
+#[must_use]
+pub fn dev_pill_single_width(primary_w: f32) -> f32 {
+    DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + primary_w.max(0.0) + DEV_PILL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_pair_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_PAD
+        + DEV_PILL_ICON
+        + DEV_PILL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_SEC_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_progress_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_PAD
+        + DEV_PILL_ICON
+        + DEV_PILL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_BAR_GAP
+        + DEV_PILL_BAR_WIDTH
+        + DEV_PILL_BAR_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_PAD
+}
+
+pub const DEV_PILL_DUAL_PAD: f32 = 10.0;
+pub const DEV_PILL_DUAL_ICON: f32 = 12.0;
+pub const DEV_PILL_DUAL_ICON_GAP: f32 = 3.5;
+pub const DEV_PILL_DUAL_SEP: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)]
+pub struct DevPillDualLayout {
+    pub compact: bool,
+    pub pri_icon_x: (f32, f32),
+    pub pri_text_x: (f32, f32),
+    pub sep_x: (f32, f32),
+    pub sec_icon_x: (f32, f32),
+    pub sec_text_x: (f32, f32),
+}
+
+#[must_use]
+pub fn dev_pill_dual_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_DUAL_PAD
+        + DEV_PILL_DUAL_ICON
+        + DEV_PILL_DUAL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_DUAL_SEP
+        + DEV_PILL_DUAL_ICON
+        + DEV_PILL_DUAL_ICON_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_DUAL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_dual_layout(
+    width_dips: f32,
+    primary_w: f32,
+    secondary_w: f32,
+) -> DevPillDualLayout {
+    let pri_w = primary_w.max(0.0);
+    let sec_w = secondary_w.max(0.0);
+    let natural_w = dev_pill_dual_width(pri_w, sec_w);
+    if width_dips >= natural_w - 0.5 {
+        let inner_w = natural_w - 2.0 * DEV_PILL_DUAL_PAD;
+        let start_x = ((width_dips - inner_w) * 0.5).max(DEV_PILL_DUAL_PAD);
+        let pri_icon_x = (start_x, start_x + DEV_PILL_DUAL_ICON);
+        let pri_text_l = pri_icon_x.1 + DEV_PILL_DUAL_ICON_GAP;
+        let pri_text_r = pri_text_l + pri_w;
+        let sep_x = (pri_text_r, pri_text_r + DEV_PILL_DUAL_SEP);
+        let sec_icon_x = (sep_x.1, sep_x.1 + DEV_PILL_DUAL_ICON);
+        let sec_text_l = sec_icon_x.1 + DEV_PILL_DUAL_ICON_GAP;
+        let sec_text_r = sec_text_l + sec_w;
+        return DevPillDualLayout {
+            compact: false,
+            pri_icon_x,
+            pri_text_x: (pri_text_l, pri_text_r),
+            sep_x,
+            sec_icon_x,
+            sec_text_x: (sec_text_l, sec_text_r),
+        };
+    }
+
+    let pad = 6.0_f32;
+    let icon_sz = 10.5_f32;
+    let icon_gap = 2.5_f32;
+    let sep_w = 8.0_f32;
+    let fixed = 2.0 * pad + 2.0 * (icon_sz + icon_gap) + sep_w;
+    let avail_text = (width_dips - fixed).max(12.0);
+    let weight_pri = pri_w.max(6.0);
+    let weight_sec = sec_w.max(6.0);
+    let pri_alloc = (avail_text * (weight_pri / (weight_pri + weight_sec))).max(6.0);
+    let sec_alloc = (avail_text - pri_alloc).max(6.0);
+    let pri_icon_x = (pad, pad + icon_sz);
+    let pri_text_l = pri_icon_x.1 + icon_gap;
+    let pri_text_r = pri_text_l + pri_alloc;
+    let sep_x = (pri_text_r, pri_text_r + sep_w);
+    let sec_icon_x = (sep_x.1, sep_x.1 + icon_sz);
+    let sec_text_l = sec_icon_x.1 + icon_gap;
+    let sec_text_r = (sec_text_l + sec_alloc).min((width_dips - pad).max(sec_text_l + 1.0));
+    DevPillDualLayout {
+        compact: true,
+        pri_icon_x,
+        pri_text_x: (pri_text_l, pri_text_r),
+        sep_x,
+        sec_icon_x,
+        sec_text_x: (sec_text_l, sec_text_r),
+    }
+}
+
+pub const STAR_CHIP_PAD: f32 = 10.0;
+pub const STAR_CHIP_ICON: f32 = 13.5;
+pub const STAR_CHIP_ICON_GAP: f32 = 5.5;
+pub const STAR_CHIP_SPARK_GAP: f32 = 6.0;
+pub const STAR_CHIP_SPARK_W: f32 = 40.0;
+
+#[must_use]
+pub fn star_chip_width(text_w: f32, has_sparkline: bool) -> f32 {
+    let spark = if has_sparkline {
+        STAR_CHIP_SPARK_GAP + STAR_CHIP_SPARK_W
+    } else {
+        0.0
+    };
+    STAR_CHIP_PAD + STAR_CHIP_ICON + STAR_CHIP_ICON_GAP + text_w.max(0.0) + spark + STAR_CHIP_PAD
+}
+
+pub const STREAM_COUNT_PAD: f32 = 10.0;
+pub const STREAM_COUNT_ICON: f32 = 15.0;
+pub const STREAM_COUNT_ICON_GAP: f32 = 6.0;
+
+#[must_use]
+pub fn stream_count_chip_width(count_w: f32) -> f32 {
+    STREAM_COUNT_PAD
+        + STREAM_COUNT_ICON
+        + STREAM_COUNT_ICON_GAP
+        + count_w.max(0.0)
+        + STREAM_COUNT_PAD
+}
+
+pub const AUDIO_CHIP_PAD: f32 = 10.0;
+pub const AUDIO_CHIP_ICON: f32 = 16.0;
+pub const AUDIO_CHIP_ICON_GAP: f32 = 4.0;
+
+#[must_use]
+pub fn audio_chip_width(text_w: f32) -> f32 {
+    AUDIO_CHIP_PAD + AUDIO_CHIP_ICON + AUDIO_CHIP_ICON_GAP + text_w.max(0.0) + AUDIO_CHIP_PAD
+}
+
+impl ProductivityChip {
+    /// Primary and secondary text for surfaces without a dedicated capsule.
+    pub fn summary(&self) -> (String, String) {
+        match self {
+            Self::FlipClock {
+                hours,
+                minutes,
+                tooltip,
+            } => (format!("{hours}:{minutes}"), tooltip.clone()),
+            Self::Notes { latest, count } => (latest.clone(), count.to_string()),
+            Self::Clipboard { latest } => (latest.clone(), String::new()),
+            Self::Awake { countdown, .. } => (countdown.clone(), String::new()),
+        }
+    }
+
+    /// Hover tooltip of the capsule, when it hides information.
+    pub fn tooltip(&self) -> Option<&str> {
+        match self {
+            Self::FlipClock { tooltip, .. } => Some(tooltip),
+            _ => None,
+        }
+    }
+}
+
+/// Resolves chip selection fill and stroke from the active semantic palette so custom theme
+/// packs drive selected chip states consistently across renderers.
+/// Extra chip width for the optional `AiDual` percent column. It fits `%100` in the
+/// column's `scaled_size(10)` text, so it grows with the user's font size instead of
+/// trimming the value to `%1…`.
+pub fn ai_dual_percent_dips() -> f32 {
+    opentaskbar_design::fonts::scaled_size(28.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellButton {
+    Start,
+    Search,
+    TaskView,
+}
+
+impl ShellButton {
+    pub const ALL: [Self; 3] = [Self::Start, Self::Search, Self::TaskView];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Start => loc::t("Start"),
+            Self::Search => loc::t("SearchApps"),
+            Self::TaskView => loc::t("DesktopTaskView"),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::Search => 1,
+            Self::TaskView => 2,
+        }
+    }
+}
+
+/// The user's colour for a Start, Search or Task View icon. `None` (unset or
+/// unreadable) follows the theme.
+pub fn shell_button_color(
+    settings: &DockSettings,
+    kind: ShellButton,
+) -> Option<opentaskbar_design::tokens::Rgba> {
+    let value = match kind {
+        ShellButton::Start => &settings.start_button_color,
+        ShellButton::Search => &settings.search_button_color,
+        ShellButton::TaskView => &settings.task_view_button_color,
+    };
+    value
+        .as_deref()
+        .and_then(opentaskbar_design::brush::parse_hex)
+}
+
+/// Snapshot of the Keep Awake chip's visible content for smooth crossfade
+/// transitions between OFF, timed ON, and unlimited ON states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AwakeVisualState {
+    pub mood: crate::atmosphere::CaffeineMood,
+    pub text: String,
+}
+
+impl AwakeVisualState {
+    /// Extracts the visible mood and text from a Keep Awake chip spec.
+    #[must_use]
+    pub fn from_spec(spec: &WidgetChipSpec) -> Option<Self> {
+        let WidgetChipSpec::Awake {
+            mood,
+            label,
+            remaining,
+            ..
+        } = spec
+        else {
+            return None;
+        };
+        let text = if mood.is_active() {
+            remaining.clone().unwrap_or_else(|| label.clone())
+        } else {
+            label.clone()
+        };
+        Some(Self { mood: *mood, text })
+    }
+}
+
+/// Active content crossfade between two Keep Awake states (`progress` in `0.0..=1.0`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AwakeChipCrossfade {
+    pub from: AwakeVisualState,
+    pub to: AwakeVisualState,
+    pub progress: f32,
+}
+
+/// Additional chip data normally supplied by the dock's live caches.
+pub enum ChipPaintData {
+    Live,
+    Media(MediaChipHint),
+    Storage(HashMap<String, f32>),
+    AwakeTransition(AwakeChipCrossfade),
+}
+
+#[cfg(test)]
+mod count_chip_layout_tests {
+    use super::*;
+
+    fn synthetic_measure(text: &str, base_pt: f32, _bold: bool, _mono: bool) -> Option<f32> {
+        let digit_w = (base_pt * 0.6).ceil();
+        let width: f32 = text
+            .chars()
+            .map(|c| match c {
+                '.' => (base_pt * 0.25).ceil(),
+                ' ' => (base_pt * 0.3).ceil(),
+                _ => digit_w,
+            })
+            .sum();
+        Some(width)
+    }
+
+    #[test]
+    fn single_count_pill_grows_with_digits_and_keeps_equal_side_padding() {
+        let values = ["0", "2", "10", "100", "728", "9999"];
+        let mut widths = Vec::new();
+        for val in values {
+            let spec = WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Star,
+                primary: val.to_owned(),
+                secondary: None,
+                secondary_icon: None,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            };
+            let text_w = synthetic_measure(val, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w + DEV_PILL_PAD;
+            assert!(
+                (width - expected).abs() < 1e-4,
+                "value {val}: {width} != {expected}"
+            );
+            let trailing = width - (DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w);
+            assert!((trailing - DEV_PILL_PAD).abs() < 1e-4);
+            widths.push(width);
+        }
+        // "0" == "2" < "10" < "100" == "728" < "9999"
+        assert_eq!(widths[0], widths[1]);
+        assert!(widths[1] < widths[2]);
+        assert!(widths[2] < widths[3]);
+        assert_eq!(widths[3], widths[4]);
+        assert!(widths[4] < widths[5]);
+    }
+
+    #[test]
+    fn dual_count_pr_issues_chip_grows_with_counts_and_keeps_equal_padding() {
+        let pairs = [
+            ("0", "2"),
+            ("0", "10"),
+            ("10", "100"),
+            ("100", "728"),
+            ("728", "9999"),
+        ];
+        let mut widths = Vec::new();
+        for (prs, issues) in pairs {
+            let spec = WidgetChipSpec::GitHubPrIssues {
+                prs: prs.to_owned(),
+                issues: issues.to_owned(),
+                available: true,
+                issues_muted: false,
+            };
+            let pr_w = synthetic_measure(prs, 12.0, true, false).unwrap();
+            let issue_w = synthetic_measure(issues, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = PR_ISSUES_PAD
+                + PR_ISSUES_ICON
+                + PR_ISSUES_ICON_GAP
+                + pr_w
+                + PR_ISSUES_DIV_GAP
+                + PR_ISSUES_DIV_WIDTH
+                + PR_ISSUES_DIV_GAP
+                + PR_ISSUES_ICON
+                + PR_ISSUES_ICON_GAP
+                + issue_w
+                + PR_ISSUES_PAD;
+            assert!((width - expected).abs() < 1e-4);
+
+            let layout = pr_issues_chip_layout(width, pr_w, issue_w);
+            assert_eq!(layout.logo_x, None);
+            let leading = layout.pr_icon_x.0;
+            let trailing = width - layout.issue_text_x.1;
+            assert!((leading - PR_ISSUES_PAD).abs() < 1e-4);
+            assert!((trailing - leading).abs() < 1e-4);
+            // Divider sits symmetrically between the first count and second icon.
+            let left_div_gap = layout.div_x - layout.pr_text_x.1;
+            let right_div_gap = layout.issue_icon_x.0 - (layout.div_x + PR_ISSUES_DIV_WIDTH);
+            assert!((left_div_gap - right_div_gap).abs() < 1e-4);
+            widths.push(width);
+        }
+        for pair in widths.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "expected strictly growing widths: {widths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_count_chips_size_to_measured_text_with_equal_padding() {
+        // Dual-icon island pill
+        let mut dual_widths = Vec::new();
+        for (a, b) in [("0", "2"), ("10", "100"), ("728", "9999")] {
+            let spec = WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                primary: a.to_owned(),
+                secondary: Some(b.to_owned()),
+                secondary_icon: Some(IslandDevIcon::Issue),
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            };
+            let aw = synthetic_measure(a, 12.0, true, false).unwrap();
+            let bw = synthetic_measure(b, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let layout = dev_pill_dual_layout(width, aw, bw);
+            assert!(!layout.compact);
+            assert!((layout.pri_icon_x.0 - DEV_PILL_DUAL_PAD).abs() < 1e-4);
+            assert!(((width - layout.sec_text_x.1) - DEV_PILL_DUAL_PAD).abs() < 1e-4);
+            dual_widths.push(width);
+        }
+        assert!(dual_widths[0] < dual_widths[1] && dual_widths[1] < dual_widths[2]);
+
+        // Offline stream count chips
+        let mut stream_widths = Vec::new();
+        for val in ["0", "10", "728", "9999"] {
+            let spec = WidgetChipSpec::Twitch {
+                live_count: 0,
+                configured: true,
+                label: val.to_owned(),
+                live: None,
+            };
+            let tw = synthetic_measure(val, 15.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = STREAM_COUNT_PAD
+                + STREAM_COUNT_ICON
+                + STREAM_COUNT_ICON_GAP
+                + tw
+                + STREAM_COUNT_PAD;
+            assert!((width - expected).abs() < 1e-4);
+            stream_widths.push(width);
+        }
+        for pair in stream_widths.windows(2) {
+            assert!(pair[0] < pair[1]);
+        }
+
+        // Audio volume chip
+        let w_0 = WidgetChipSpec::Audio {
+            volume: 0,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        let w_50 = WidgetChipSpec::Audio {
+            volume: 50,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        let w_100 = WidgetChipSpec::Audio {
+            volume: 100,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        assert!(w_0 < w_50 && w_50 < w_100);
+    }
+}

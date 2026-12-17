@@ -1,5 +1,68 @@
 use super::*;
 
+#[test]
+fn three_dimensional_alt_tab_is_opt_in_and_round_trips() {
+    assert!(!DockSettings::default().enable_3d_alt_tab);
+    assert_eq!(
+        DockSettings::default().alt_tab_style,
+        AltTabStyle::CoverFlow
+    );
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.enable_3d_alt_tab);
+    assert_eq!(settings.alt_tab_style, AltTabStyle::CoverFlow);
+    settings.enable_3d_alt_tab = true;
+    let encoded = serde_json::to_string(&settings).unwrap();
+    let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
+    assert!(restored.enable_3d_alt_tab);
+    assert_eq!(restored.alt_tab_style, AltTabStyle::CoverFlow);
+}
+
+#[test]
+fn alt_tab_style_round_trips_every_variant_and_capture_flags() {
+    assert_eq!(AltTabStyle::ALL.len(), 5);
+    for style in AltTabStyle::ALL {
+        let settings = DockSettings {
+            alt_tab_style: style,
+            ..DockSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: DockSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.alt_tab_style, style);
+        assert_eq!(
+            style.uses_live_capture(),
+            !matches!(style, AltTabStyle::IconStrip | AltTabStyle::RadialWheel)
+        );
+    }
+}
+
+#[test]
+fn retired_and_unknown_alt_tab_styles_load_as_cover_flow() {
+    for name in [
+        "FlipStack",
+        "Cascade",
+        "Carousel",
+        "Helix",
+        "Fan",
+        "Panorama",
+        "Tunnel",
+        "Rolodex",
+        "Cube",
+        "Sphere",
+        "Shuffle",
+        "Domino",
+        "CompactGrid",
+        "TitledGrid",
+        "VerticalList",
+        "IconGrid",
+        "Unknown",
+        "UnrecognizedFutureStyle",
+    ] {
+        let settings: DockSettings =
+            serde_json::from_str(&format!(r#"{{"AltTabStyle":"{name}"}}"#)).unwrap();
+        assert_eq!(settings.alt_tab_style, AltTabStyle::CoverFlow, "{name}");
+    }
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ot-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -744,6 +807,19 @@ fn dynamic_island_settings_round_trip_with_reference_keys() {
 }
 
 #[test]
+fn dynamic_island_click_through_is_opt_in_and_persists() {
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.dynamic_island_click_through);
+
+    settings.dynamic_island_click_through = true;
+    let persisted = serde_json::to_value(&settings).unwrap();
+    assert_eq!(persisted["DynamicIslandClickThrough"], true);
+
+    let reloaded: DockSettings = serde_json::from_value(persisted).unwrap();
+    assert!(reloaded.dynamic_island_click_through);
+}
+
+#[test]
 fn dynamic_island_enable_default_and_reference_alias_agree() {
     // An absent reference key must keep the default; the reference spelling must override it.
     assert!(DockSettings::default().dynamic_island_enable);
@@ -1423,7 +1499,10 @@ fn legacy_file_with_retired_typed_and_extra_keys_still_loads() {
             "ScreenshotHotkey": "Ctrl+Shift+S",
             "ClipboardHotkey": "Ctrl+Shift+V",
             "enable_live_tray_host": true,
-            "ThemeApplicationIcons": true
+            "ThemeApplicationIcons": true,
+            "UptimeUrls": ["https://example.com", "http://example.org"],
+            "FinanceMonthlyGoalUsd": 25000.0,
+            "ShopifyStoreDomain": "my-store.myshopify.com"
         }"#,
     )
     .unwrap();
@@ -1471,6 +1550,15 @@ fn try_load_from_returns_errors_instead_of_silently_defaulting() {
     fs::write(&invalid, r#"{"FocusMinutes": 0}"#).unwrap();
     let err = try_load_from(&invalid).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+    // A pathological oversized file is rejected before it is read into memory.
+    let oversized = dir.join("oversized.json");
+    let file = fs::File::create(&oversized).unwrap();
+    file.set_len(MAX_SETTINGS_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let err = try_load_from(&oversized).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("read cap"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1600,12 +1688,28 @@ fn canonicalize_placements_preserves_recent_alias_updates() {
 
 #[test]
 fn local_productivity_widgets_are_supported_and_retired_ids_stay_rejected() {
-    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 76);
-    assert_eq!(CATALOG_WIDGET_COUNT, 74);
-    assert!(is_supported_widget_id("Calendar"));
-    assert!(is_supported_widget_id("calendar"));
-    assert!(is_supported_widget_id("Privacy"));
-    assert!(is_supported_widget_id("privacy"));
+    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 66);
+    assert_eq!(CATALOG_WIDGET_COUNT, 64);
+    for id in [
+        "Clock",
+        "Date",
+        "DayProgress",
+        "WeekProgress",
+        "MonthProgress",
+        "YearProgress",
+    ] {
+        assert!(is_supported_widget_id(id), "{id} should be supported");
+    }
+    assert!(!is_supported_widget_id("Markets"));
+    assert!(!is_supported_widget_id("markets"));
+    assert!(!is_supported_widget_id("Calendar"));
+    assert!(!is_supported_widget_id("calendar"));
+    // Pack 7 retired Privacy (and Uptime + fin_*): no longer supported.
+    assert!(!is_supported_widget_id("Privacy"));
+    assert!(!is_supported_widget_id("privacy"));
+    // The Color Picker widget is retired as well.
+    assert!(!is_supported_widget_id("ColorPicker"));
+    assert!(!is_supported_widget_id("colorpicker"));
     assert!(is_supported_widget_id("Kick"));
     assert!(is_supported_widget_id("kick"));
     assert!(is_supported_widget_id("Twitch"));
@@ -1685,7 +1789,11 @@ fn analytics_widget_ids_and_plausible_site_id_round_trip_and_normalize() {
 #[test]
 fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
     let mut settings = DockSettings::default();
-    assert_eq!(settings.email_client_id(), "");
+    let default_id = option_env!("OPENTASKBAR_MS_CLIENT_ID")
+        .and_then(normalized_microsoft_client_id)
+        .unwrap_or_default();
+    assert_eq!(settings.email_client_id(), default_id);
+    assert_eq!(settings.custom_email_client_id(), None);
     assert_eq!(settings.email_refresh_minutes(), 5);
     assert_eq!(settings.email_credential_revision(), 0);
 
@@ -1707,7 +1815,48 @@ fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
     settings.mark_email_credentials_changed();
     assert_eq!(settings.email_credential_revision(), 1);
     settings.clear_email_client_id();
-    assert_eq!(settings.email_client_id(), "");
+    assert_eq!(settings.custom_email_client_id(), None);
+    assert_eq!(settings.email_client_id(), default_id);
+}
+
+#[test]
+fn google_email_client_id_normalizes_and_migrates_variants() {
+    let mut settings = DockSettings::default();
+    let default_id = option_env!("OPENTASKBAR_GOOGLE_CLIENT_ID")
+        .and_then(normalized_google_client_id)
+        .unwrap_or_default();
+    assert_eq!(settings.google_email_client_id(), default_id);
+    assert_eq!(settings.custom_google_email_client_id(), None);
+    settings.set_google_email_client_id(" 123-abc.apps.googleusercontent.com ".to_owned());
+    assert_eq!(
+        settings.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    // A Microsoft GUID is not a Google client id and must not replace it.
+    settings.set_google_email_client_id("a0b1c2d3-e4f5-6789-abcd-0123456789ef".to_owned());
+    assert_eq!(
+        settings.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    settings.clear_google_email_client_id();
+    assert_eq!(settings.custom_google_email_client_id(), None);
+    assert_eq!(settings.google_email_client_id(), default_id);
+
+    // Legacy variant spellings in raw JSON adopt onto the canonical key.
+    let normalized =
+        normalize_legacy_json(r#"{"google_client_id":"123-abc.apps.googleusercontent.com"}"#);
+    let loaded: DockSettings = serde_json::from_str(&normalized).unwrap();
+    assert_eq!(
+        loaded.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    let normalized =
+        normalize_legacy_json(r#"{"GOOGLECLIENTID":"456-def.apps.googleusercontent.com"}"#);
+    let loaded: DockSettings = serde_json::from_str(&normalized).unwrap();
+    assert_eq!(
+        loaded.google_email_client_id(),
+        "456-def.apps.googleusercontent.com"
+    );
 }
 
 #[test]
@@ -1911,6 +2060,11 @@ fn awake_widget_id_and_settings_default_normalize_and_round_trip() {
 
 #[test]
 fn finance_widget_ids_and_settings_validation() {
+    // Pack 7 retired every fin_* widget: snake ids no longer canonicalize
+    // to PascalCase names and neither form is supported anymore. The typed
+    // settings fields were removed with the widgets; legacy files carry the
+    // dead keys only as unknown JSON, which load strips via
+    // `RETIRED_SETTINGS_KEYS`.
     for (snake, pascal) in [
         ("fin_total_revenue", "FinTotalRevenue"),
         ("fin_stripe", "FinStripe"),
@@ -1921,20 +2075,10 @@ fn finance_widget_ids_and_settings_validation() {
         ("fin_dodo", "FinDodo"),
         ("fin_shopify", "FinShopify"),
     ] {
-        assert_eq!(canonical_widget_setting_id(snake), pascal);
-        assert!(is_supported_widget_id(pascal));
+        assert_eq!(canonical_widget_setting_id(snake), snake);
+        assert!(!is_supported_widget_id(pascal), "{pascal}");
+        assert!(!is_supported_widget_id(snake), "{snake}");
     }
-
-    let mut s = DockSettings::default();
-    assert_eq!(s.finance_monthly_goal_usd, 15_000.0);
-    assert_eq!(s.shopify_store_domain, "");
-    assert_eq!(s.validate(), [] as [&str; 0]);
-
-    s.finance_monthly_goal_usd = 0.0;
-    assert!(s.validate().contains(&"FinanceMonthlyGoalOutOfRange"));
-    s.finance_monthly_goal_usd = f64::NAN;
-    assert!(s.validate().contains(&"FinanceMonthlyGoalOutOfRange"));
-    s.finance_monthly_goal_usd = 25_000.0;
 
     assert_eq!(
         normalize_shopify_store_domain("  HTTPS://My-Store.myshopify.com/  "),
@@ -1951,9 +2095,23 @@ fn finance_widget_ids_and_settings_validation() {
     ));
     assert!(!is_valid_shopify_store_domain("-bad.myshopify.com"));
 
-    s.shopify_store_domain = "http://bad.myshopify.com".to_owned();
-    assert!(s.validate().contains(&"ShopifyStoreDomainInvalid"));
-    s.shopify_store_domain = "my-store.myshopify.com".to_owned();
+    let mut s = DockSettings::default();
+    assert_eq!(s.validate(), [] as [&str; 0]);
+
+    // Non-finite glass/island/font values must fail validation so the save
+    // path cannot persist them as `null` and poison the next load.
+    s.glass_blur_sigma = f64::NAN;
+    assert!(s.validate().contains(&"GlassBlurSigmaOutOfRange"));
+    s.glass_blur_sigma = 12.0;
+    s.glass_saturation = f64::INFINITY;
+    assert!(s.validate().contains(&"GlassSaturationOutOfRange"));
+    s.glass_saturation = 1.0;
+    s.ui_font_size = f32::NAN;
+    assert!(s.validate().contains(&"UiFontSizeOutOfRange"));
+    s.ui_font_size = 13.0;
+    s.dynamic_island_opacity = 0.0;
+    assert!(s.validate().contains(&"DynamicIslandOpacityOutOfRange"));
+    s.dynamic_island_opacity = 1.0;
     assert_eq!(s.validate(), [] as [&str; 0]);
 }
 
@@ -2247,6 +2405,71 @@ fn crypto_settings_validate_watchlist_quote_refresh_and_period() {
 }
 
 #[test]
+fn crypto_pinned_symbol_honors_watchlist_without_reordering_and_round_trips_schema() {
+    let mut settings = DockSettings::default();
+    settings.set_crypto_watchlist(vec!["BTC".to_owned(), "ETH".to_owned(), "SOL".to_owned()]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+
+    settings.set_crypto_pinned(" sol ");
+    assert_eq!(settings.crypto_pinned_symbol().as_deref(), Some("SOL"));
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("SOL")
+    );
+    // Watchlist order must stay untouched so the snapshot cache remains valid.
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH", "SOL"]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto:ETH").as_deref(),
+        Some("ETH")
+    );
+
+    // Serde round-trip via PascalCase `CryptoPinnedSymbol`.
+    let serialized = serde_json::to_string(&settings).expect("serialize crypto pin");
+    assert!(
+        serialized.contains("\"CryptoPinnedSymbol\":\"SOL\""),
+        "expected CryptoPinnedSymbol in JSON: {serialized}"
+    );
+    let round_tripped: DockSettings =
+        serde_json::from_str(&serialized).expect("deserialize crypto pin");
+    assert_eq!(round_tripped.crypto_pinned_symbol().as_deref(), Some("SOL"));
+    assert_eq!(
+        round_tripped.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("SOL")
+    );
+
+    // Schema normalization adopts snake_case variants onto `CryptoPinnedSymbol` and drops `extra`.
+    let legacy_json = normalize_legacy_json(r#"{"crypto_pinned_symbol":"eth"}"#);
+    let mut migrated: DockSettings =
+        serde_json::from_str(&legacy_json).expect("deserialize migrated crypto pin");
+    migrated.migrate_legacy();
+    assert_eq!(migrated.crypto_pinned_symbol().as_deref(), Some("ETH"));
+    assert!(!migrated.extra.contains_key("crypto_pinned_symbol"));
+
+    // Removing the pinned symbol from watchlist falls back to the first watchlist entry.
+    settings.set_crypto_watchlist(vec!["BTC".to_owned(), "ETH".to_owned()]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+
+    // Clearing the pin also falls back to the first watchlist entry.
+    settings.set_crypto_pinned("ETH");
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("ETH")
+    );
+    settings.set_crypto_pinned("");
+    assert_eq!(settings.crypto_pinned_symbol(), None);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+}
+
+#[test]
 fn stock_market_settings_normalize_values_and_track_credential_changes() {
     let mut settings = DockSettings::default();
     assert_eq!(settings.stock_market_symbol(), "MSFT");
@@ -2293,6 +2516,100 @@ fn git_status_settings_normalize_refresh_and_keep_local_repository_path() {
 
     settings.set_git_status_refresh_seconds(1);
     assert_eq!(settings.git_status_refresh_seconds(), 15);
+
+    // Extra repositories: trimmed, deduped (case-insensitively), the primary
+    // excluded, and the total (primary + extras) capped at four.
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(settings.git_status_instance_ids(), ["gitstatus"]);
+    settings.set_git_status_extra_repo_paths(vec![
+        " D:\\repos\\other ".to_owned(),
+        "d:\\repos\\OTHER".to_owned(),
+        "C:\\repos\\OpenTaskbar".to_owned(),
+        " D:\\repos\\third ".to_owned(),
+        " D:\\repos\\fourth ".to_owned(),
+        " D:\\repos\\fifth ".to_owned(),
+    ]);
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        ["D:\\repos\\other", "D:\\repos\\third", "D:\\repos\\fourth"]
+    );
+    assert_eq!(
+        settings.git_status_instance_ids(),
+        ["gitstatus", "gitstatus:1", "gitstatus:2", "gitstatus:3"]
+    );
+    assert_eq!(parse_git_status_instance_id("gitstatus:2"), Some(2));
+    assert_eq!(parse_git_status_instance_id("gitstatus"), None);
+    assert_eq!(parse_git_status_instance_id("gitstatus:0"), None);
+    assert_eq!(parse_git_status_instance_id("gitstatus:x"), None);
+    assert!(settings.remove_git_status_instance("gitstatus:2"));
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        ["D:\\repos\\other", "D:\\repos\\fourth"]
+    );
+    assert!(!settings.remove_git_status_instance("gitstatus"));
+    assert!(!settings.remove_git_status_instance("gitstatus:9"));
+}
+
+#[test]
+fn repository_input_accepts_clone_addresses_and_preserves_case() {
+    for prefix in [
+        "",
+        "https://github.com/",
+        "HTTP://GITHUB.COM/",
+        "github.com/",
+        "Www.GitHub.com/",
+        "https://www.github.com/",
+        "git@GitHub.com:",
+    ] {
+        for suffix in ["", "/", ".git", ".git/"] {
+            let input = format!(" {prefix}Owner/Repo_1.2{suffix} ");
+            assert_eq!(
+                normalized_github_repository(&input).as_deref(),
+                Some("Owner/Repo_1.2"),
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn repository_input_rejects_invalid_paths_and_hosts() {
+    for input in [
+        "",
+        "owner",
+        "/repo",
+        "owner/",
+        "owner/.git",
+        "../repo",
+        "owner/..",
+        "owner/repo+filter",
+        "owner/repo//",
+        "owner/repo/issues",
+        "owner/repo?x",
+        "owner/repo#x",
+        "https://example.org/owner/repo",
+        "github.com.example.org/owner/repo",
+        "git@example.org:owner/repo",
+        "https://github.com/owner/repo/pulls",
+        "github.com/owner/repo.git?x",
+        "github.com/owner",
+        "https://github.com//owner/repo",
+        "https://github.com/owner/repo#readme",
+        "a/b c",
+        "a/b%20c",
+    ] {
+        assert_eq!(normalized_github_repository(input), None, "{input}");
+    }
+    let max = format!("{}/{}", "a".repeat(39), "b".repeat(100));
+    assert_eq!(
+        normalized_github_repository(&format!("https://github.com/{max}.git/")),
+        Some(max.clone())
+    );
+    assert_eq!(normalized_github_repository(&format!("a{max}")), None);
+    assert_eq!(normalized_github_repository(&format!("{max}b")), None);
 }
 
 #[test]
@@ -2317,6 +2634,55 @@ fn github_activity_settings_validate_repository_and_track_credentials() {
     assert_eq!(settings.github_activity_repository(), "alztrk/OpenTaskbar");
     assert_eq!(settings.github_activity_refresh_minutes(), 5);
     assert!(normalized_github_repository("owner/repo+filter").is_none());
+
+    // Extra usernames: GitHub login validation, deduped, capped at three
+    // extras (four instances in total including the primary account chip).
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(settings.github_activity_instance_ids(), ["githubactivity"]);
+    assert_eq!(
+        normalized_github_username(" @Octo-Cat "),
+        Some("Octo-Cat".to_owned())
+    );
+    assert_eq!(normalized_github_username("-octocat"), None);
+    assert_eq!(normalized_github_username("octocat-"), None);
+    assert_eq!(normalized_github_username("octo cat"), None);
+    assert_eq!(normalized_github_username("owner/repo"), None);
+    assert_eq!(normalized_github_username(&"a".repeat(40)), None);
+    settings.set_github_activity_extra_usernames(vec![
+        "octocat".to_owned(),
+        "OCTOCAT".to_owned(),
+        "-bad".to_owned(),
+        "hubber".to_owned(),
+        "mona".to_owned(),
+        "extra".to_owned(),
+    ]);
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        ["octocat", "hubber", "mona"]
+    );
+    assert_eq!(
+        settings.github_activity_instance_ids(),
+        [
+            "githubactivity",
+            "githubactivity:1",
+            "githubactivity:2",
+            "githubactivity:3"
+        ]
+    );
+    assert_eq!(
+        parse_github_activity_instance_id("githubactivity:1"),
+        Some(1)
+    );
+    assert_eq!(parse_github_activity_instance_id("githubactivity:0"), None);
+    assert!(settings.remove_github_activity_instance("githubactivity:1"));
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        ["hubber", "mona"]
+    );
+    assert!(!settings.remove_github_activity_instance("githubactivity"));
 }
 
 #[test]
@@ -2479,4 +2845,243 @@ fn media_excluded_sources_toggle_case_insensitively_and_round_trip() {
     s.set_media_excluded_sources(Vec::new());
     assert_eq!(s.media_excluded_sources(), [] as [String; 0]);
     assert!(!s.extra.contains_key("MediaExcludedSources"));
+}
+
+#[test]
+fn currency_instance_ids_parse_and_format() {
+    assert_eq!(currency_instance_id("usd", " try "), "currency:USD-TRY");
+    assert_eq!(
+        parse_currency_instance_id("currency:USD-TRY"),
+        Some(("USD".to_owned(), "TRY".to_owned()))
+    );
+    assert_eq!(
+        parse_currency_instance_id(" Currency:eur-gbp "),
+        Some(("EUR".to_owned(), "GBP".to_owned()))
+    );
+    for invalid in [
+        "currency",
+        "currency:",
+        "currency:USD",
+        "currency:USD-USD",
+        "currency:USDT-TRY",
+        "currency:U$D-TRY",
+        "currency:USD-TRY-EUR",
+        "crypto:USD-TRY",
+        "custom:USD-TRY",
+    ] {
+        assert_eq!(parse_currency_instance_id(invalid), None, "{invalid}");
+    }
+    // Instance IDs stay distinct dock-order tokens instead of collapsing onto `Currency`
+    // (two `Currency` entries would trip the duplicate check and reset the file).
+    assert_eq!(
+        canonical_widget_setting_id("currency:EUR-TRY"),
+        "currency:EUR-TRY"
+    );
+    assert_eq!(
+        canonicalize_widget_token("widget:currency:EUR-TRY"),
+        "widget:currency:EUR-TRY"
+    );
+    assert!(!is_supported_widget_id("currency:EUR-TRY"));
+}
+
+#[test]
+fn currency_pairs_are_independent_deduplicated_and_capped() {
+    let mut s = DockSettings::default();
+    assert_eq!(s.currency_pairs(), [("USD".to_owned(), "TRY".to_owned())]);
+    assert_eq!(s.currency_instance_ids(), ["currency"]);
+
+    let pair = |base: &str, quote: &str| (base.to_owned(), quote.to_owned());
+    s.set_currency_extra_pairs(&[
+        pair("eur", "try"),
+        pair("USD", "TRY"), // equal to the primary pair
+        pair("EUR", "TRY"), // duplicate
+        pair("GBP", "GBP"), // self-pair
+        pair("GBP", "TRY"),
+    ]);
+    assert_eq!(
+        s.currency_instance_ids(),
+        ["currency", "currency:EUR-TRY", "currency:GBP-TRY"]
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("Currency"),
+        Some(pair("USD", "TRY"))
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("currency:EUR-TRY"),
+        Some(pair("EUR", "TRY"))
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("currency:GBP-TRY"),
+        Some(pair("GBP", "TRY"))
+    );
+    // Changing the primary pair leaves the additional pairs alone.
+    s.set_currency_base("JPY".to_owned());
+    assert_eq!(
+        s.currency_pair_for_widget("currency"),
+        Some(pair("JPY", "TRY"))
+    );
+    assert_eq!(s.currency_extra_pairs().len(), 2);
+
+    assert!(s.remove_currency_instance("currency:EUR-TRY"));
+    assert!(!s.remove_currency_instance("currency:EUR-TRY"));
+    assert!(!s.remove_currency_instance("currency"));
+    assert_eq!(s.currency_instance_ids(), ["currency", "currency:GBP-TRY"]);
+
+    let many: Vec<_> = ["EUR", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK"]
+        .iter()
+        .map(|base| pair(base, "TRY"))
+        .collect();
+    s.set_currency_extra_pairs(&many);
+    assert_eq!(s.currency_pairs().len(), MAX_CURRENCY_PAIRS);
+
+    s.set_currency_extra_pairs(&[]);
+    assert!(!s.extra.contains_key("CurrencyExtraPairs"));
+    assert_eq!(s.currency_instance_ids(), ["currency"]);
+}
+
+#[test]
+fn multi_instance_widget_order_tokens_keep_the_instance_id() {
+    let pairs = [
+        ("widget:worldclock@tokyo", "widget:WorldClock@tokyo"),
+        ("widget:worldclock@london", "widget:WorldClock@london"),
+        ("widget:weather@london", "widget:Weather@london"),
+        ("widget:weather@tokyo", "widget:Weather@tokyo"),
+        ("widget:prayer@istanbul", "widget:Prayer@istanbul"),
+        ("widget:prayer@ankara", "widget:Prayer@ankara"),
+    ];
+    for (input, expected) in pairs {
+        assert_eq!(canonicalize_widget_token(input), expected);
+    }
+
+    let mut settings = DockSettings {
+        dock_item_order: pairs.iter().map(|(input, _)| (*input).to_owned()).collect(),
+        ..DockSettings::default()
+    };
+    settings.canonicalize_widget_keys();
+    assert_eq!(
+        settings.dock_item_order,
+        pairs.map(|(_, expected)| expected)
+    );
+}
+
+#[test]
+fn legacy_single_currency_file_opens_as_one_instance_and_keeps_its_keys() {
+    let dir = temp_dir("cfg-currency-legacy");
+    let path = dir.join("settings.json");
+    // A file written before multi-pair support: the `Currency` widget plus the
+    // single-pair extras.
+    let raw = r#"{
+            "EnabledWidgets": ["Clock", "Currency"],
+            "InstalledWidgets": ["Clock", "Currency"],
+            "DockItemOrder": ["widget:Currency", "widget:Clock"],
+            "CurrencyBase": "EUR",
+            "CurrencyQuote": "TRY",
+            "CurrencyRefreshMinutes": 60,
+            "CurrencyShowChange": false
+        }"#;
+    fs::write(&path, raw).unwrap();
+
+    let mut loaded = load_from(&path);
+    assert!(loaded.is_widget_enabled("Currency"));
+    assert_eq!(
+        loaded.currency_pairs(),
+        [("EUR".to_owned(), "TRY".to_owned())]
+    );
+    assert_eq!(loaded.currency_instance_ids(), ["currency"]);
+    assert_eq!(loaded.currency_refresh_minutes(), 60);
+    assert!(!loaded.currency_show_change());
+
+    // Adding a pair keeps the legacy keys as the primary pair and survives a round trip.
+    loaded.set_currency_extra_pairs(&[("USD".to_owned(), "TRY".to_owned())]);
+    loaded
+        .dock_item_order
+        .push("widget:currency:USD-TRY".to_owned());
+    save_to(&path, &loaded).unwrap();
+    let reloaded = load_from(&path);
+    assert_eq!(
+        reloaded.extra.get("CurrencyBase").and_then(Value::as_str),
+        Some("EUR")
+    );
+    assert_eq!(
+        reloaded.extra.get("CurrencyQuote").and_then(Value::as_str),
+        Some("TRY")
+    );
+    assert_eq!(
+        reloaded.currency_instance_ids(),
+        ["currency", "currency:USD-TRY"]
+    );
+    assert!(
+        reloaded
+            .dock_item_order
+            .iter()
+            .any(|token| token == "widget:currency:USD-TRY")
+    );
+    assert!(reloaded.is_widget_enabled("Currency"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn period_progress_chip_mode_keys_round_trip_and_sanitize() {
+    let dir = temp_dir("cfg-period-progress-modes");
+    let path = dir.join("settings.json");
+
+    // Defaults to "both" for all four period progress widgets.
+    let mut s = DockSettings::default();
+    for id in [
+        "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
+    ] {
+        assert_eq!(
+            s.period_progress_chip_mode(id),
+            PeriodProgressChipMode::Both
+        );
+    }
+
+    // Typed round-trip through JSON with all valid modes.
+    s.set_period_progress_chip_mode("dayprogress", PeriodProgressChipMode::Bar);
+    s.set_period_progress_chip_mode("weekprogress", PeriodProgressChipMode::Percent);
+    s.set_period_progress_chip_mode("monthprogress", PeriodProgressChipMode::Both);
+    s.set_period_progress_chip_mode("yearprogress", PeriodProgressChipMode::Bar);
+    save_to(&path, &s).unwrap();
+    let reloaded = try_load_from(&path).unwrap();
+    assert_eq!(reloaded.day_progress_chip_mode, "bar");
+    assert_eq!(reloaded.week_progress_chip_mode, "percent");
+    assert_eq!(reloaded.month_progress_chip_mode, "both");
+    assert_eq!(reloaded.year_progress_chip_mode, "bar");
+    assert_eq!(
+        reloaded.period_progress_chip_mode("dayprogress"),
+        PeriodProgressChipMode::Bar
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("weekprogress"),
+        PeriodProgressChipMode::Percent
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("monthprogress"),
+        PeriodProgressChipMode::Both
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("yearprogress"),
+        PeriodProgressChipMode::Bar
+    );
+
+    // Invalid values sanitize to "both"; legacy snake_case / mixed-case variants adopt cleanly.
+    let messy = r#"{
+        "DayProgressChipMode": "  PERCENT ",
+        "week_progress_chip_mode": "Bar",
+        "MonthProgressChipMode": "unknown_mode",
+        "year_progress_chip_mode": "invalid"
+    }"#;
+    fs::write(&path, messy).unwrap();
+    let sanitized = try_load_from(&path).unwrap();
+    assert_eq!(sanitized.day_progress_chip_mode, "percent");
+    assert_eq!(sanitized.week_progress_chip_mode, "bar");
+    assert_eq!(sanitized.month_progress_chip_mode, "both");
+    assert_eq!(sanitized.year_progress_chip_mode, "both");
+    assert!(!sanitized.extra.contains_key("week_progress_chip_mode"));
+    assert!(!sanitized.extra.contains_key("year_progress_chip_mode"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

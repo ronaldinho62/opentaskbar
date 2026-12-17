@@ -1,7 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
-use crate::dock::dcomp::WidgetChipSpec;
-use crate::dock::layout::ScalarSpringParams;
 use crate::dock::*;
 
 pub fn guid_eq(a: windows_sys::core::GUID, b: windows_sys::core::GUID) -> bool {
@@ -12,8 +9,23 @@ pub fn full_width_active(settings: &DockSettings) -> bool {
     layout::themed_full_width_active(settings)
 }
 
+// Settings and monitor changes replace EffectiveMetrics. These inputs can also
+// change in place between reloads (resize, edit mode and live content).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowInputs {
+    slots: usize,
+    folders: usize,
+    monitor_width: f32,
+    dpi: f32,
+    custom: Option<f32>,
+    live: Option<f32>,
+    reserve: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct EffectiveMetrics {
+    pub(crate) active_widgets: Option<Vec<&'static widgets::WidgetDescriptor>>,
+    pub(crate) window: std::cell::Cell<Option<(WindowInputs, (f32, f32))>>,
     pub(crate) width_dips: Option<f32>,
     pub(crate) height_dips: Option<f32>,
     pub(crate) top_gap_dips: Option<i32>,
@@ -23,16 +35,29 @@ pub struct EffectiveMetrics {
     /// trail, and viewport insets). Lets the window grow with dynamic widget widths
     /// (Clock seconds, Stats columns, ...) that the static descriptors don't know.
     pub(crate) live_rest_content_dips: Option<f32>,
+    /// Main-axis span held for the edit-mode Done slot (0 outside edit mode).
+    pub(crate) edit_reserve_dips: f32,
 }
 
 impl EffectiveMetrics {
     pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, dpi_scale: f32) -> Self {
         let positive = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
         let mut widget_densities = HashMap::new();
-        for wd in widgets::active_widgets(settings) {
+        let active_widgets = widgets::active_widgets(settings);
+        for wd in &active_widgets {
             let density = settings::widget_density_for(settings, wd.id);
             if density.is_finite() && density > 0.0 {
                 widget_densities.insert(wd.id.to_owned(), density);
+                // Additional finance instance chips share their parent widget's density.
+                let extra_ids = match wd.id {
+                    "currency" => settings.currency_instance_ids(),
+                    "crypto" => settings.crypto_instance_ids(),
+                    "stockmarket" => settings.stock_market_instance_ids(),
+                    _ => Vec::new(),
+                };
+                for id in extra_ids.into_iter().skip(1) {
+                    widget_densities.insert(id, density);
+                }
             }
         }
         // Only override content-fitted dimensions when the user selected an explicit
@@ -73,9 +98,45 @@ impl EffectiveMetrics {
             } else {
                 settings::effective_bottom_gap(settings)
             }),
+            active_widgets: Some(active_widgets),
+            window: std::cell::Cell::default(),
             widget_densities,
             live_rest_content_dips: None,
+            edit_reserve_dips: 0.0,
         }
+    }
+
+    pub(crate) fn refresh_widget_list(&mut self, settings: &DockSettings) {
+        self.active_widgets = Some(widgets::active_widgets(settings));
+        self.window.set(None);
+    }
+
+    pub(crate) fn window_dips(
+        &self,
+        settings: &DockSettings,
+        animations: &IconAnimationSettings,
+        slots: usize,
+        monitor_width: f32,
+        dpi: f32,
+    ) -> (f32, f32) {
+        let inputs = WindowInputs {
+            slots,
+            folders: settings.stack_folders.len(),
+            monitor_width,
+            dpi,
+            custom: settings.dock_custom_width_dips,
+            live: self.live_rest_content_dips,
+            reserve: self.edit_reserve_dips,
+        };
+        if let Some((key, size)) = self.window.get()
+            && key == inputs
+        {
+            return size;
+        }
+        let size =
+            compute_window_dips_with_animations(settings, animations, slots, monitor_width, self);
+        self.window.set(Some((inputs, size)));
+        size
     }
 
     pub(crate) fn size_profile(&self, settings: &DockSettings) -> layout::SizeProfile {
@@ -114,6 +175,7 @@ pub fn is_sizing_only_change(current: &DockSettings, next: &DockSettings) -> boo
         return false;
     }
     let mut probe = current.clone();
+    probe.position = next.position;
     probe.size = next.size;
     probe.dock_height_mode = next.dock_height_mode;
     probe.dock_scale = next.dock_scale;
@@ -128,6 +190,22 @@ pub fn is_sizing_only_change(current: &DockSettings, next: &DockSettings) -> boo
     probe.dock_width_mode = next.dock_width_mode;
     probe.dock_custom_width_dips = next.dock_custom_width_dips;
     probe.edge = next.edge;
+    match next
+        .extra
+        .get(opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+    {
+        Some(value) => {
+            probe.extra.insert(
+                opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY.to_owned(),
+                value.clone(),
+            );
+        }
+        None => {
+            probe
+                .extra
+                .remove(opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
+        }
+    }
     probe == *next
 }
 
@@ -231,6 +309,10 @@ pub fn idle_millis() -> Option<u64> {
     Some(u64::from(now.wrapping_sub(info.dwTime)))
 }
 
+pub(crate) fn widget_needs_shrink(overflow_dips: f32) -> bool {
+    overflow_dips.is_finite() && overflow_dips > 0.5
+}
+
 /// ShrinkPriority compaction: when the resting widgets overflow by `overflow_dips`, the
 /// lowest-priority widgets (`widget_shrink_priority`) are compacted first until the
 /// overflow is absorbed. `bias > 0` compacts harder and reaches higher priorities,
@@ -243,7 +325,7 @@ pub fn widget_shrink_factors(
     clock_min_width_dips: f32,
 ) -> HashMap<&'static str, f32> {
     let mut out = HashMap::new();
-    if !overflow_dips.is_finite() || overflow_dips <= 0.5 || widths.is_empty() {
+    if !widget_needs_shrink(overflow_dips) || widths.is_empty() {
         return out;
     }
     let bias = bias.clamp(-10, 10);
@@ -273,6 +355,9 @@ pub fn widget_shrink_factors(
         let widget_scale = match id {
             "clock" => scale.max(clock_min_width_dips * widget_fit_scale / width),
             "stopwatch" => scale.max(crate::widgets::STOPWATCH_MIN_WIDTH_DIPS / width),
+            // These chips have no abbreviated state. Keep their glyphs and counts at
+            // the same minimum scale as the audio readout instead of clipping them.
+            "audio" | "dev_github_notifications" => scale.max(0.90),
             // Fork: the chip is sized to the controls chosen for it and draws them
             // unscaled, so overflow never narrows it.
             "quicksettings" => 1.0,
@@ -319,6 +404,20 @@ fn compact_stopwatch_has_room_for_minutes_and_seconds() {
         - STOPWATCH_TEXT_GAP_DIPS;
     // Allow 9 DIP per character, above the 11 DIP semibold UI font's tabular advances.
     assert!(available >= 5.0 * 9.0);
+}
+
+#[cfg(test)]
+#[test]
+fn github_pr_issues_keeps_the_audio_minimum_width_when_dock_overflows() {
+    let scales = widget_shrink_factors(
+        &[("audio", 84.0), ("dev_github_notifications", 84.0)],
+        1_000.0,
+        0,
+        1.0,
+        0.0,
+    );
+    assert_eq!(scales["audio"], 0.90);
+    assert_eq!(scales["dev_github_notifications"], 0.90);
 }
 
 #[cfg(test)]

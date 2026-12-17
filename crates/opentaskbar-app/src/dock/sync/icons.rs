@@ -1,8 +1,97 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
+use crate::dock::worker_queue::IdleExitQueue;
 use crate::dock::*;
+
+/// Longest a dock goes without validating tray registrations when nothing asks for it.
+const TRAY_VALIDATION_BACKOFF: Duration = Duration::from_secs(30);
+
+/// What the last tray validation of a dock saw.
+#[derive(Default)]
+pub(crate) struct TrayValidationState {
+    last_run: Option<Instant>,
+    taskbar_generation: usize,
+    running_set: u64,
+    unobserved_pins: Vec<String>,
+}
+
+/// Facts about the present that can make a validation due.
+struct TrayValidationInputs<'a> {
+    observer_running: bool,
+    taskbar_generation: usize,
+    running_set: u64,
+    unobserved_pins: &'a [String],
+    pin_owner_gone: bool,
+}
+
+/// Tray changes arrive as events, so validation only has to cover what those
+/// events cannot report.
+fn tray_validation_due(
+    state: &TrayValidationState,
+    inputs: &TrayValidationInputs<'_>,
+    now: Instant,
+) -> bool {
+    !inputs.observer_running
+        || inputs.pin_owner_gone
+        || inputs.taskbar_generation != state.taskbar_generation
+        || inputs.unobserved_pins != state.unobserved_pins
+        // Only unobserved pins can change their answer when processes come and go.
+        || (!inputs.unobserved_pins.is_empty() && inputs.running_set != state.running_set)
+        || state
+            .last_run
+            .is_none_or(|last| now.saturating_duration_since(last) >= TRAY_VALIDATION_BACKOFF)
+}
+
+/// Order-independent fingerprint of the tracked windows.
+fn running_set_signature(windows: &[RunningWindow]) -> u64 {
+    windows.iter().fold(0, |signature: u64, window| {
+        signature.wrapping_add(
+            (window.hwnd as u64 ^ (u64::from(window.pid) << 32))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        )
+    })
+}
+
+struct TrayValidationRequest {
+    hwnd: usize,
+    pins: Vec<String>,
+    reply: mpsc::Sender<Vec<String>>,
+}
+
+static TRAY_VALIDATION_REQUESTS: IdleExitQueue<TrayValidationRequest> = IdleExitQueue::new();
+
+/// Serves every dock's pending validation, then exits.
+fn tray_validation_worker_main() {
+    while let Some(request) = TRAY_VALIDATION_REQUESTS.next_or_retire() {
+        // A panic drops the reply sender, which the dock reads as "try again".
+        let active = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = crate::platform::live_tray::snapshot();
+            tray::fallback_active_pins(&request.pins)
+        }));
+        if let Ok(active) = active
+            && request.reply.send(active).is_ok()
+        {
+            // SAFETY: posting a wake-up message to the dock window.
+            unsafe {
+                PostMessageW(request.hwnd as HWND, WM_APP_ICONS, 0, 0);
+            }
+        }
+    }
+}
+
+fn queue_tray_validation(request: TrayValidationRequest) -> bool {
+    if !TRAY_VALIDATION_REQUESTS.push(request) {
+        return true;
+    }
+    let started = std::thread::Builder::new()
+        .name("otb-tray-validate".into())
+        .spawn(tray_validation_worker_main);
+    if started.is_err() {
+        drop(TRAY_VALIDATION_REQUESTS.abort_start());
+    }
+    started.is_ok()
+}
 
 impl DockState {
     /// Binds a glyph surface and its optional silhouette halo onto the two
@@ -21,6 +110,8 @@ impl DockState {
         &mut self,
         key: String,
         surface: IDCompositionSurface,
+        surface_px: u32,
+        requested_px: u32,
         raw: Option<RawIcon>,
         upgrade_prefix_len: usize,
     ) {
@@ -44,6 +135,8 @@ impl DockState {
             key,
             LoadedIconSurface {
                 surface,
+                surface_px: surface_px.max(1),
+                requested_px: requested_px.max(1),
                 generation,
                 upgrade_prefix_len,
                 raw,
@@ -83,33 +176,56 @@ impl DockState {
 
     /// Validate registrations and resolve missing legacy registrations off the dock thread.
     pub(crate) fn request_tray_refresh(&mut self) {
+        if self.tray_refresh_rx.is_none() {
+            let pins = self.unobserved_tray_pins();
+            self.start_tray_validation(pins, Instant::now());
+        }
+    }
+
+    /// Periodic variant of [`Self::request_tray_refresh`]: validates only when
+    /// something the tray events cannot report may have changed.
+    pub(crate) fn request_tray_refresh_if_stale(&mut self, now: Instant) {
         if self.tray_refresh_rx.is_some() {
             return;
         }
-        let hwnd = self.hwnd;
-        let (tx, rx) = std::sync::mpsc::channel();
+        let pins = self.unobserved_tray_pins();
+        let inputs = TrayValidationInputs {
+            observer_running: crate::platform::live_tray::is_running(),
+            taskbar_generation: crate::platform::live_tray::taskbar_generation(),
+            running_set: running_set_signature(&self.running_windows),
+            unobserved_pins: &pins,
+            pin_owner_gone: self.tray_pin_owner_gone,
+        };
+        if tray_validation_due(&self.tray_validation, &inputs, now) {
+            self.start_tray_validation(pins, now);
+        }
+    }
+
+    fn unobserved_tray_pins(&self) -> Vec<String> {
         let observed = crate::platform::live_tray::observed_pin_keys();
-        let pins: Vec<String> = self
-            .settings
+        self.settings
             .user_pinned_background_apps
             .iter()
             .filter(|pin| !observed.contains(&tray_host::canonical_pin_key(pin)))
             .cloned()
-            .collect();
-        if std::thread::Builder::new()
-            .name("otb-tray-refresh".into())
-            .spawn(move || {
-                let _ = crate::platform::live_tray::snapshot();
-                let active = tray::fallback_active_pins(&pins);
-                if tx.send(active).is_ok() {
-                    // SAFETY: posting a wake-up message to the dock window.
-                    unsafe {
-                        PostMessageW(hwnd as HWND, WM_APP_ICONS, 0, 0);
-                    }
-                }
-            })
-            .is_ok()
-        {
+            .collect()
+    }
+
+    fn start_tray_validation(&mut self, pins: Vec<String>, now: Instant) {
+        let (reply, rx) = mpsc::channel();
+        let state = TrayValidationState {
+            last_run: Some(now),
+            taskbar_generation: crate::platform::live_tray::taskbar_generation(),
+            running_set: running_set_signature(&self.running_windows),
+            unobserved_pins: pins.clone(),
+        };
+        let request = TrayValidationRequest {
+            hwnd: self.hwnd,
+            pins,
+            reply,
+        };
+        if queue_tray_validation(request) {
+            self.tray_validation = state;
             self.tray_refresh_rx = Some(rx);
         }
     }
@@ -142,6 +258,14 @@ impl DockState {
             })
             .cloned()
             .collect();
+        // A process that died without deregistering leaves its icon behind until
+        // the next validation prunes it, so ask for one right away.
+        self.tray_pin_owner_gone = active.iter().any(|pin| {
+            tray::live_pin_icon(&icons, pin).is_some_and(|icon| {
+                // SAFETY: `IsWindow` only inspects the handle value.
+                unsafe { IsWindow(icon.hwnd as HWND) == 0 }
+            })
+        });
         let mut changed = self.active_tray_pins != active;
         if changed {
             self.active_tray_pins = active;
@@ -185,7 +309,14 @@ impl DockState {
                     icon_cache::ICON_PX,
                     icon_cache::ICON_PX,
                 ) {
-                    self.insert_loaded_icon_surface(key, surface, Some(image.clone()), 0);
+                    self.insert_loaded_icon_surface(
+                        key,
+                        surface,
+                        icon_cache::ICON_PX,
+                        icon_cache::ICON_PX,
+                        Some(image.clone()),
+                        0,
+                    );
                     changed = true;
                 }
             } else if self.icon_surfaces.remove(&key).is_some() {
@@ -201,7 +332,8 @@ impl DockState {
     pub(crate) fn request_missing_icons(&mut self) {
         crate::platform::live_tray::subscribe_updates(self.hwnd, WM_APP_ICONS);
         let now = Instant::now();
-        let mut requested: Vec<(String, Vec<String>, Option<isize>)> = Vec::with_capacity(
+        let target_px = self.dock_icon_target_px();
+        let mut requested: Vec<(String, Vec<String>, Option<isize>, u32)> = Vec::with_capacity(
             self.slots.len() + self.tray_pin_visuals.len() + self.stack_visuals.len(),
         );
         for slot in &self.slots {
@@ -216,7 +348,7 @@ impl DockState {
                 Vec::new()
             };
             let primary_key = key.into_owned();
-            requested.push((primary_key.clone(), candidates, slot.rep_hwnd));
+            requested.push((primary_key.clone(), candidates, slot.rep_hwnd, target_px));
             // Mosaic members 2-4 load through the same cache/worker path;
             // member 1 is the slot's own icon above. Identical keys (two
             // members sharing an executable) collapse to one load.
@@ -239,7 +371,7 @@ impl DockState {
                 } else {
                     Vec::new()
                 };
-                requested.push((member_key, member_candidates, member.rep_hwnd));
+                requested.push((member_key, member_candidates, member.rep_hwnd, target_px));
             }
         }
         for pin in self
@@ -266,22 +398,26 @@ impl DockState {
                     candidates.push(pin.clone());
                 }
                 if !candidates.is_empty() {
-                    requested.push((pin.clone(), candidates, None));
+                    requested.push((pin.clone(), candidates, None, icon_cache::ICON_PX));
                 }
             }
         }
         for sv in &self.stack_visuals {
             if !sv.path.is_empty() {
-                requested.push((sv.path.clone(), vec![sv.path.clone()], None));
+                requested.push((sv.path.clone(), vec![sv.path.clone()], None, target_px));
             }
         }
 
         let mut missing: Vec<IconLoadRequest> = Vec::new();
-        for (key, candidates, rep_hwnd) in requested {
+        for (key, candidates, rep_hwnd, size_px) in requested {
             // Window-keyed icons must be obtained from their own HWND first.
             // A cached executable icon might otherwise hide a Chrome profile badge.
             if key.starts_with("hwnd:") && rep_hwnd.is_some() {
-                if !self.icon_surfaces.contains_key(&key)
+                let needs_load = self
+                    .icon_surfaces
+                    .get(&key)
+                    .is_none_or(|loaded| loaded.requested_px != size_px);
+                if needs_load
                     && IconRetryState::should_attempt(self.icon_retries.get(&key), &candidates, now)
                     && self.in_flight_icons.insert(key.clone())
                 {
@@ -289,18 +425,21 @@ impl DockState {
                         key,
                         candidates,
                         rep_hwnd,
+                        size_px,
                     });
                 }
                 continue;
             }
-            if let Some(loaded) = self.icon_surfaces.get(&key) {
+            if let Some(loaded) = self.icon_surfaces.get(&key)
+                && loaded.requested_px == size_px
+            {
                 let prefix_len = loaded.upgrade_prefix_len.min(candidates.len());
                 if prefix_len == 0 {
                     continue;
                 }
                 let upgrade_candidates = candidates[..prefix_len].to_vec();
                 match probe_cached_icon_candidates(&upgrade_candidates, |cand| {
-                    icon_cache::read_cached_raw(cand).and_then(|raw| {
+                    icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
                         self.dcomp
                             .create_app_icon_surface(&raw)
                             .ok()
@@ -308,16 +447,20 @@ impl DockState {
                     })
                 }) {
                     IconCacheProbe::PrimaryHit((surf, raw)) => {
-                        self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
+                        let surf_px = raw.width.max(1);
+                        self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
                         continue;
                     }
                     IconCacheProbe::FallbackHit {
                         surface: (surface, raw),
                         upgrade_prefix_len,
                     } => {
+                        let surf_px = raw.width.max(1);
                         self.insert_loaded_icon_surface(
                             key.clone(),
                             surface,
+                            surf_px,
+                            size_px,
                             Some(raw),
                             upgrade_prefix_len,
                         );
@@ -329,6 +472,7 @@ impl DockState {
                                 key,
                                 candidates: higher,
                                 rep_hwnd: None,
+                                size_px,
                             });
                         }
                         continue;
@@ -344,6 +488,7 @@ impl DockState {
                                 key,
                                 candidates: upgrade_candidates,
                                 rep_hwnd: None,
+                                size_px,
                             });
                         }
                         continue;
@@ -352,7 +497,7 @@ impl DockState {
             }
             // Fast synchronous hit from memory/disk cache before spawning a worker.
             match probe_cached_icon_candidates(&candidates, |cand| {
-                icon_cache::read_cached_raw(cand).and_then(|raw| {
+                icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
                     self.dcomp
                         .create_app_icon_surface(&raw)
                         .ok()
@@ -360,16 +505,20 @@ impl DockState {
                 })
             }) {
                 IconCacheProbe::PrimaryHit((surf, raw)) => {
-                    self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
+                    let surf_px = raw.width.max(1);
+                    self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
                     continue;
                 }
                 IconCacheProbe::FallbackHit {
                     surface: (surface, raw),
                     upgrade_prefix_len,
                 } => {
+                    let surf_px = raw.width.max(1);
                     self.insert_loaded_icon_surface(
                         key.clone(),
                         surface,
+                        surf_px,
+                        size_px,
                         Some(raw),
                         upgrade_prefix_len,
                     );
@@ -384,6 +533,7 @@ impl DockState {
                             key,
                             candidates: upgrade_candidates,
                             rep_hwnd: None,
+                            size_px,
                         });
                     }
                     continue;
@@ -398,6 +548,7 @@ impl DockState {
                     key,
                     candidates,
                     rep_hwnd,
+                    size_px,
                 });
             }
         }
@@ -412,13 +563,14 @@ impl DockState {
             .spawn(move || {
                 let mut results = Vec::with_capacity(missing.len());
                 for req in missing {
+                    let size_px = req.size_px;
                     let window_icon = || {
-                        req.rep_hwnd.filter(|&hwnd| hwnd != 0).and_then(|hwnd| {
-                            icon_cache::extract_hwnd_icon_bgra(hwnd, icon_cache::ICON_PX)
-                        })
+                        req.rep_hwnd
+                            .filter(|&hwnd| hwnd != 0)
+                            .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, size_px))
                     };
                     let candidate_icon =
-                        || icon_cache::resolve_first_valid(&req.candidates, icon_cache::ICON_PX);
+                        || icon_cache::resolve_first_valid(&req.candidates, size_px);
                     let resolved = if req.key.starts_with("hwnd:") {
                         window_icon().or_else(candidate_icon)
                     } else {
@@ -438,7 +590,7 @@ impl DockState {
                                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
                                 && let Some(icon) = icon_cache::resolve_first_valid(
                                     std::slice::from_ref(c),
-                                    icon_cache::ICON_PX,
+                                    size_px,
                                 )
                             {
                                 return Some(icon);
@@ -454,6 +606,7 @@ impl DockState {
                     results.push(IconLoadResult {
                         key: req.key,
                         signature: req.candidates,
+                        requested_px: size_px,
                         icon: resolved,
                     });
                 }
@@ -488,7 +641,15 @@ impl DockState {
                 if let Some(raw) = item.icon
                     && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
                 {
-                    self.insert_loaded_icon_surface(item.key, surface, Some(raw), 0);
+                    let surf_px = raw.width.max(1);
+                    self.insert_loaded_icon_surface(
+                        item.key,
+                        surface,
+                        surf_px,
+                        item.requested_px,
+                        Some(raw),
+                        0,
+                    );
                 } else {
                     let next = IconRetryState::record_failure(
                         self.icon_retries.get(&item.key),
@@ -566,5 +727,76 @@ impl DockState {
             self.tooltip_cache = None;
             self.update_visuals();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_validation_runs_on_generation_change_or_backoff_but_not_steady_state() {
+        assert_eq!(TRAY_VALIDATION_BACKOFF, Duration::from_secs(30));
+        let start = Instant::now();
+        let pins = vec![r"path:c:\apps\tray.exe".to_owned()];
+        let state = TrayValidationState {
+            last_run: Some(start),
+            taskbar_generation: 3,
+            running_set: 7,
+            unobserved_pins: pins.clone(),
+        };
+        let steady = || TrayValidationInputs {
+            observer_running: true,
+            taskbar_generation: 3,
+            running_set: 7,
+            unobserved_pins: &pins,
+            pin_owner_gone: false,
+        };
+        for tick in 0..37 {
+            let now = start + Duration::from_millis(800) * tick;
+            assert!(!tray_validation_due(&state, &steady(), now), "tick {tick}");
+        }
+        let due = |inputs: TrayValidationInputs<'_>| tray_validation_due(&state, &inputs, start);
+        assert!(due(TrayValidationInputs {
+            observer_running: false,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            taskbar_generation: 4,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            running_set: 8,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            unobserved_pins: &[],
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            pin_owner_gone: true,
+            ..steady()
+        }));
+        assert!(tray_validation_due(
+            &state,
+            &steady(),
+            start + TRAY_VALIDATION_BACKOFF
+        ));
+        assert!(tray_validation_due(
+            &TrayValidationState::default(),
+            &steady(),
+            start
+        ));
+
+        let observed = TrayValidationState {
+            unobserved_pins: Vec::new(),
+            ..state
+        };
+        let processes_changed = TrayValidationInputs {
+            running_set: 8,
+            unobserved_pins: &[],
+            ..steady()
+        };
+        assert!(!tray_validation_due(&observed, &processes_changed, start));
     }
 }

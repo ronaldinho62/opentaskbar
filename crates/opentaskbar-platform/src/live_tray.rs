@@ -61,6 +61,11 @@ mod store_api {
     pub fn taskbar_generation() -> usize {
         0
     }
+
+    #[must_use]
+    pub fn is_running() -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "store")]
@@ -73,7 +78,6 @@ const SHELL_TRAY_SIGNATURE: u32 = 0x3475_3423;
 pub const NIM_ADD: u32 = 0;
 pub const NIM_MODIFY: u32 = 1;
 pub const NIM_DELETE: u32 = 2;
-pub const NIM_SETFOCUS: u32 = 3;
 pub const NIM_SETVERSION: u32 = 4;
 
 /// `NOTIFYICONDATA.uFlags` bits.
@@ -313,6 +317,11 @@ pub fn parse_shell_tray_data(bytes: &[u8]) -> Option<ParsedTrayEvent> {
     })
 }
 
+/// Upper bound on tracked live tray icons. Real notification areas stay far
+/// below this; the cap only stops orphaned registrations (apps that died
+/// without `NIM_DELETE`) from growing the table without limit.
+pub const MAX_LIVE_TRAY_ICONS: usize = 128;
+
 /// Pure in-memory table of live notification icons.
 #[derive(Default, Debug)]
 pub struct LiveTrayStore {
@@ -393,6 +402,22 @@ impl LiveTrayStore {
                     self.icons.insert(key.clone(), old);
                 }
 
+                // Bound the table: at the cap, evict a hidden (orphan-prone)
+                // entry if one exists, otherwise refuse the new registration
+                // rather than evicting a live visible icon for it.
+                if !self.icons.contains_key(&key) && self.icons.len() >= MAX_LIVE_TRAY_ICONS {
+                    let evictable = self
+                        .icons
+                        .iter()
+                        .find(|(_, icon)| icon.hidden)
+                        .map(|(existing_key, _)| existing_key.clone());
+                    match evictable {
+                        Some(existing_key) => {
+                            self.icons.remove(&existing_key);
+                        }
+                        None => return,
+                    }
+                }
                 let entry = self.icons.entry(key).or_insert_with(|| LiveTrayIcon {
                     hwnd: event.hwnd,
                     uid: event.uid,

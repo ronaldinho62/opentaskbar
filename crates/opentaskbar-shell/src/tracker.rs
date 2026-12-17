@@ -62,7 +62,7 @@ enum VirtualDesktopCache {
 }
 
 thread_local! {
-    /// `IVirtualDesktopManager` is apartment-bound, so it is cached per dock UI thread.
+    /// The desktop manager is apartment-bound, so each calling thread has its own proxy.
     static VIRTUAL_DESKTOP_MANAGER: std::cell::RefCell<VirtualDesktopCache> =
         const { std::cell::RefCell::new(VirtualDesktopCache::Uninitialized) };
 }
@@ -88,6 +88,11 @@ pub(crate) fn has_cached_virtual_desktop_manager() -> bool {
 /// True when `hwnd` belongs to the active virtual desktop. Reader-friendly fallback:
 /// if the COM manager is unavailable (older Windows / no COM), keep the window visible.
 pub fn is_on_current_desktop(hwnd: usize) -> bool {
+    current_desktop_membership(hwnd).unwrap_or(true)
+}
+
+/// Keep a failed desktop query distinct from a confirmed current desktop.
+fn current_desktop_membership(hwnd: usize) -> Option<bool> {
     // Clone the COM interface out of the `RefCell` before making the out-of-proc STA
     // RPC call, which can pump inbound messages and re-enter this thread.
     let manager = VIRTUAL_DESKTOP_MANAGER.with(|cell| {
@@ -110,12 +115,11 @@ pub fn is_on_current_desktop(hwnd: usize) -> bool {
             VirtualDesktopCache::Uninitialized | VirtualDesktopCache::Unavailable => None,
         }
     });
-    let Some(manager) = manager else {
-        return true;
-    };
+    let manager = manager?;
     // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
     unsafe { manager.IsWindowOnCurrentVirtualDesktop(WinHwnd(hwnd as *mut core::ffi::c_void)) }
-        .map_or(true, windows::core::BOOL::as_bool)
+        .ok()
+        .map(windows::core::BOOL::as_bool)
 }
 
 #[derive(Clone, Debug)]
@@ -263,9 +267,51 @@ struct SnapshotCache {
     pass: u64,
     tick: u64,
     entries: HashMap<u32, PidCacheEntry>,
+    /// Last resolved window AUMIDs, so a failed property read keeps identity.
+    window_ids: HashMap<usize, WindowIdEntry>,
+}
+
+struct WindowIdEntry {
+    pid: u32,
+    aumid: String,
+    pass: u64,
+}
+
+/// A fresh read wins; otherwise the remembered AUMID stands, as long as the
+/// window is still owned by the process it was read from.
+fn merge_aumid(fresh: Option<String>, memo: Option<(u32, &str)>, live_pid: u32) -> Option<String> {
+    fresh.or_else(|| {
+        memo.filter(|&(pid, _)| pid == live_pid)
+            .map(|(_, aumid)| aumid.to_owned())
+    })
 }
 
 impl SnapshotCache {
+    /// The AUMID of a window in this pass: its property store, else what an
+    /// earlier pass resolved, else the hosting process's AUMID.
+    fn resolve_window_aumid(
+        &mut self,
+        hwnd: usize,
+        pid: u32,
+        property: Option<String>,
+        process: String,
+    ) -> String {
+        let memo = self
+            .window_ids
+            .get(&hwnd)
+            .map(|entry| (entry.pid, entry.aumid.as_str()));
+        let aumid = merge_aumid(property, memo, pid).unwrap_or(process);
+        if !aumid.is_empty() {
+            let entry = WindowIdEntry {
+                pid,
+                aumid: aumid.clone(),
+                pass: self.pass,
+            };
+            self.window_ids.insert(hwnd, entry);
+        }
+        aumid
+    }
+
     fn new() -> Self {
         Self::with_capacity(PID_CACHE_CAPACITY)
     }
@@ -276,6 +322,7 @@ impl SnapshotCache {
             pass: 0,
             tick: 0,
             entries: HashMap::new(),
+            window_ids: HashMap::new(),
         }
     }
 
@@ -288,6 +335,7 @@ impl SnapshotCache {
     fn end_pass(&mut self) {
         let pass = self.pass;
         self.entries.retain(|_, entry| entry.last_pass == pass);
+        self.window_ids.retain(|_, entry| entry.pass == pass);
     }
 
     /// Cached facts for `pid`. `anchor_alive` must be `true` only when the
@@ -382,6 +430,8 @@ struct EnumerationApartment(bool);
 
 impl Drop for EnumerationApartment {
     fn drop(&mut self) {
+        // The enumeration worker may have queried a shell-cloaked Settings frame.
+        release_thread_resources();
         if self.0 {
             // SAFETY: balances this thread's successful CoInitializeEx, including S_FALSE.
             unsafe { CoUninitialize() };
@@ -515,6 +565,28 @@ fn is_shell_noise(exe_path: &str) -> bool {
         || lower.ends_with(r"\lockapp.exe")
 }
 
+const SETTINGS_AUMID: &str =
+    "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+/// The shell also cloaks Settings frames kept in the background on the active
+/// desktop. Preserve minimized windows and the cross-desktop cloak exception.
+fn is_background_settings_frame(
+    cloak: u32,
+    aumid: &str,
+    exe_path: &str,
+    minimized: impl FnOnce() -> bool,
+    on_current_desktop: impl FnOnce() -> Option<bool>,
+) -> bool {
+    cloak == crate::window_rules::CLOAKED_SHELL
+        && (aumid.eq_ignore_ascii_case(SETTINGS_AUMID)
+            || (aumid.is_empty()
+                && std::path::Path::new(exe_path)
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("SystemSettings.exe"))))
+        && !minimized()
+        && on_current_desktop() == Some(true)
+}
+
 struct EnumCtx<'a> {
     self_pid: u32,
     has_com: bool,
@@ -533,7 +605,8 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // One authoritative shell-eligibility check: WS_EX owner/tool/noactivate
         // rules, ITaskbarList_Deleted, hidden DWM cloak (with the shell-cloak
         // exception) and hidden immersive frames.
-        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak_state(hwnd)) {
+        let cloak = cloak_state(hwnd);
+        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak) {
             return 1;
         }
         let title = window_title(hwnd);
@@ -570,12 +643,27 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if is_shell_noise(&info.exe_path) {
             return 1;
         }
+        let aumid = ctx
+            .cache
+            .resolve_window_aumid(hwnd as usize, pid, property_id, info.aumid);
+        if is_frame
+            && ctx.has_com
+            && is_background_settings_frame(
+                cloak,
+                &aumid,
+                &info.exe_path,
+                || IsIconic(hwnd) != 0,
+                || current_desktop_membership(hwnd as usize),
+            )
+        {
+            return 1;
+        }
         ctx.out.push(RunningWindow {
             hwnd: hwnd as usize,
             pid,
             title,
             exe_path: info.exe_path,
-            aumid: property_id.unwrap_or(info.aumid),
+            aumid,
             is_foreground: hwnd == ctx.foreground,
         });
         1
@@ -1001,26 +1089,6 @@ pub fn close_window(hwnd_val: usize) -> bool {
     unsafe { IsWindow(hwnd) != 0 && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 }
 }
 
-/// Forcefully terminates the process owning `hwnd_val`.
-pub fn terminate_window_process(hwnd_val: usize) {
-    if hwnd_val == 0 {
-        return;
-    }
-    // SAFETY: queries PID and terminates only the target window's process.
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd_val as HWND, &mut pid);
-        if pid == 0 || pid == std::process::id() {
-            return;
-        }
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            let _ = TerminateProcess(handle, 1);
-            CloseHandle(handle);
-        }
-    }
-}
-
 /// Cycles forward or backward through an app's open windows (e.g. mouse wheel on dock icon).
 pub fn cycle_windows(hwnds: &[usize], forward: bool) {
     if hwnds.is_empty() {
@@ -1040,38 +1108,6 @@ pub fn cycle_windows(hwnds: &[usize], forward: bool) {
     activate_window(next);
 }
 
-/// Cycles or toggles activation for a group of windows belonging to one app.
-/// Returns `true` if a live window was activated/toggled, or `false` if all HWNDs were stale
-/// (so the caller can launch a fresh instance instead of doing nothing, fixing issue #173).
-pub fn activate_or_toggle(hwnds: &[usize]) -> bool {
-    let live: Vec<usize> = hwnds
-        .iter()
-        .copied()
-        .filter(|&h| {
-            let hwnd = h as HWND;
-            unsafe { h != 0 && IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 }
-        })
-        .collect();
-    if live.is_empty() {
-        return false;
-    }
-    // SAFETY: standard Win32 activation calls on verified live windows.
-    unsafe {
-        let fg = GetForegroundWindow() as usize;
-        if live.len() == 1 {
-            let hwnd = live[0] as HWND;
-            if fg == live[0] && IsIconic(hwnd) == 0 {
-                ShowWindow(hwnd, SW_MINIMIZE);
-            } else {
-                activate_window(live[0]);
-            }
-            return true;
-        }
-        cycle_windows(&live, true);
-        true
-    }
-}
-
 /// The window a dock click treats as active. `GetForegroundWindow` is briefly
 /// NULL while activation moves between windows (seen right after restoring a
 /// minimized window); the last known foreground app is still the active one then.
@@ -1080,9 +1116,12 @@ pub const fn toggle_foreground(live: usize, last_known: usize) -> usize {
     if live == 0 { last_known } else { live }
 }
 
-/// Same as [`activate_or_toggle`], but drops windows whose HWND was recycled into a different
-/// process since the snapshot was captured. `last_foreground` stands in for a NULL foreground
-/// (see [`toggle_foreground`]); pass 0 when no such history exists.
+/// Cycles or toggles activation for a group of windows belonging to one app, dropping windows
+/// whose HWND was recycled into a different process since the snapshot was captured.
+/// Returns `true` if a live window was activated/toggled, or `false` if all HWNDs were stale
+/// (so the caller can launch a fresh instance instead of doing nothing, fixing issue #173).
+/// `last_foreground` stands in for a NULL foreground (see [`toggle_foreground`]);
+/// pass 0 when no such history exists.
 pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: usize) -> bool {
     let live: Vec<usize> = windows
         .iter()

@@ -275,7 +275,7 @@ fn archive_without_manifest_is_invalid() {
 }
 
 /// The old test only re-asserted the literal `version = 99` it had just
-/// written, which could never catch a missing gate in production. WS-1 added
+/// written, which could never catch a missing gate in production. This test drives
 /// the real core gate `backup_manifest_version_supported` that the backup
 /// pipeline must use to reject anything but `Version == 1`. Drive that
 /// production function with a real archive's `manifest.json` bytes instead of
@@ -319,7 +319,7 @@ fn production_import_rejects_unsupported_manifest_version() {
     // Keep the archive producer's literal pinned so a v1-only gate cannot be
     // silently paired with a producer that writes a different version.
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
             "fn inspect_backup(",
             "\"OpenTaskbarFullBackup\"",
@@ -428,11 +428,11 @@ fn production_settings_backup_round_trip_in_a_temp_directory() {
     assert!(!dir.exists());
 
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
             "fn build_backup(",
             "fn inspect_backup(",
-            "fn import_backup(",
+            "pub fn prepare(",
             "\"PinnedApps\"",
             "\"UnpinnedApps\"",
             "theme/",
@@ -472,7 +472,7 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
     assert!(settings.validate().contains(&"ThemePackInvalid"));
 
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &["fn safe_backup_path(", "ParentDir", "theme/"],
     );
     common::assert_source_has(
@@ -481,7 +481,7 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
     );
 }
 
-/// Production bridge: `import_backup_into` now stages every theme payload in a
+/// Production bridge: `PreparedBackupImport` now stages every theme payload in a
 /// unique `.staging-*` folder, commits it, and removes the folder on success,
 /// write failure and target conflict. The app crate's own unit tests call that
 /// real API against a temp directory; this bridge keeps the source contract
@@ -489,9 +489,10 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
 #[test]
 fn production_import_cleans_staging_directory() {
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
-            "fn import_backup_into(",
+            "pub fn prepare(",
+            "fn commit_themes(",
             "fn staging_dir(",
             "THEME_STAGING_PREFIX",
             "remove_dir_all",
@@ -499,7 +500,7 @@ fn production_import_cleans_staging_directory() {
         ],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/tests.rs",
+        "crates/opentaskbar-settings/src/tests.rs",
         &[
             "import_backup_stages_themes_and_cleans_staging_on_success",
             "import_backup_cleans_staging_when_commit_fails",

@@ -143,19 +143,6 @@ fn move_widget_only_swaps_one_step() {
 }
 
 #[test]
-fn set_expanded_starts_180ms_animation() {
-    let mut island = IslandState::new(pages());
-    let now = Instant::now();
-    assert!(!island.expanded);
-    assert!(island.set_expanded(true));
-    assert!(!island.set_expanded(true));
-    assert!(island.current_width(now) < 540.0);
-    assert!(island.animation_progress(now + Duration::from_millis(90)) <= 0.51);
-    assert!(island.animation_done(now + Duration::from_millis(181)));
-    assert!(island.current_width(now + Duration::from_millis(200)) >= 540.0 - 0.01);
-}
-
-#[test]
 fn pre_process_consumes_escape_and_arrows_only_when_expanded() {
     let mut island = IslandState::new(pages());
     assert_eq!(
@@ -182,40 +169,6 @@ fn pre_process_consumes_escape_and_arrows_only_when_expanded() {
         InputDisposition::Consumed
     );
     assert!(!island.expanded);
-}
-
-#[test]
-fn details_requested_fires_once_and_populates_panel() {
-    let mut island = IslandState::new(pages());
-    assert!(island.request_details(|id| {
-        Some(
-            WidgetDetails::new(id, "Date and time")
-                .line("Timezone", "Europe/Istanbul")
-                .line("Format", "24h"),
-        )
-    }));
-    assert!(island.expanded);
-    assert_eq!(island.details.as_ref().unwrap().lines.len(), 2);
-    // A second request on the same page must not fire the provider again.
-    assert!(!island.request_details(|_| panic!("provider must not be called twice")));
-}
-
-#[test]
-fn in_place_expand_grows_by_details_panel_and_escape_collapses() {
-    let mut island = IslandState::new(pages());
-    let collapsed = width_for_page("clock", false);
-    island.request_details(|id| {
-        Some(WidgetDetails::new(id, "Date and time").line("Timezone", "Europe/Istanbul"))
-    });
-    let now = Instant::now();
-    assert!(island.current_width(now + Duration::from_millis(200)) >= collapsed + 372.0 - 0.01);
-    assert_eq!(
-        island.pre_process_input(IslandInput::Escape),
-        InputDisposition::Consumed
-    );
-    assert!(!island.expanded);
-    assert!(island.details.is_none());
-    assert_eq!(island.current_width(now), collapsed);
 }
 
 #[test]
@@ -410,7 +363,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("render.rs"),
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
-        include_str!("builtin_atmosphere.rs"),
+        include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     let body = code
@@ -443,10 +396,15 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
         include_str!("model.rs"),
+        include_str!("detail_model.rs"),
         include_str!("render.rs"),
         include_str!("strip.rs"),
         include_str!("../dynamic_island.rs"),
-        include_str!("builtin_atmosphere.rs"),
+        include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
+        include_str!("suspension.rs"),
+        // Last: its unit tests would truncate the files after it.
+        include_str!("card_kit.rs"),
+        include_str!("motion.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));
@@ -503,6 +461,7 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "weather",
         "audio",
         "keyboard",
+        "storage",
         // Legacy PascalCase spellings resolve to the same widget.
         "SystemStats",
         "QuickSettings",
@@ -516,8 +475,9 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
     }
     for id in [
         "screenshot",
-        "media",
-        "Media",
+        "worldclock",
+        "battery",
+        "Battery",
         "bluetoothbattery",
         "btbattery",
     ] {
@@ -528,6 +488,22 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
     }
     assert!(!has_real_widget_flyout(""));
     assert!(!has_real_widget_flyout("custom:"));
+}
+
+#[test]
+fn handled_media_chip_click_expands_the_island_detail_card() {
+    // Media has no flyout, but its chip body click must still maximize the
+    // island to the dedicated media detail card (transport zones and album
+    // art return earlier and never reach this gate).
+    assert!(island_handled_click_expands("media", false, false));
+    assert!(island_handled_click_expands("Media", false, false));
+    // Flyout-capable widgets keep expanding on handled clicks...
+    assert!(island_handled_click_expands("stats", false, false));
+    // ...unless the click launched an app instead (Claude), and inline
+    // sub-controls never expand.
+    assert!(!island_handled_click_expands("aiusage_claude", false, true));
+    assert!(!island_handled_click_expands("media", true, false));
+    assert!(!island_handled_click_expands("stats", true, false));
 }
 
 #[test]
@@ -1034,6 +1010,11 @@ fn system_detail_layout_handles_non_finite_dimensions() {
     let card = SystemCard::Day {
         percent: "59%".into(),
         hours: 14.0,
+        segments: 24,
+        start_label: "00:00".into(),
+        end_label: "24:00".into(),
+        remaining: "10h left".into(),
+        metrics: [("70%".into(), "Week".into()), ("95%".into(), "Year".into())],
     };
     let layout = island_system_detail_layout(&card, f32::NAN, 34.0, 220.0, 8.0);
     let sys = layout.system.as_ref().unwrap();
@@ -1049,16 +1030,6 @@ fn system_detail_layout_handles_non_finite_dimensions() {
         .into_iter()
         .all(f32::is_finite)
     );
-}
-
-#[test]
-fn details_width_stays_within_reference_measure_budget() {
-    let details = WidgetDetails::new("clock", "Date and time")
-        .line("Timezone", "Europe/Istanbul")
-        .line("Format", "24h");
-    let width = details_desired_width(&details);
-    assert!(width > 0.0 && width <= 640.0);
-    assert_eq!(details_desired_width(&WidgetDetails::new("x", "")), 0.0);
 }
 
 #[test]
@@ -1616,42 +1587,6 @@ fn market_atmosphere_palettes_match_spec_and_meet_aa_contrast() {
 }
 
 #[test]
-fn calendar_surface_atmosphere_meets_wcag_aa_and_never_animates() {
-    use crate::widgets::media_ambient::wcag_contrast_ratio;
-    use crate::widgets::telemetry::CalendarMood;
-    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
-        let channel =
-            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
-        (channel(r, br), channel(g, bg), channel(b, bb))
-    };
-    for mood in CalendarMood::ALL {
-        assert!(!AtmosphereScene::Calendar { mood }.is_animated());
-        let scene = SurfaceAtmosphere::Calendar(mood);
-        for dark in [false, true] {
-            let ink = SurfaceAtmosphere::ink(dark);
-            let base = SurfaceAtmosphere::glass_base(dark);
-            let pal = scene.palette(dark);
-            for stop in pal.colors {
-                assert!(
-                    wcag_contrast_ratio(ink, stop) >= 4.5,
-                    "Calendar {mood:?} dark={dark} raw stop={stop:?} failed WCAG AA"
-                );
-                for wallpaper in [(0, 0, 0), (255, 255, 255)] {
-                    let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
-                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
-                        let painted = over(stop, surface, alpha);
-                        assert!(
-                            wcag_contrast_ratio(ink, painted) >= 4.5,
-                            "Calendar {mood:?} dark={dark} glass={painted:?} failed WCAG AA"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn glass_keeps_clock_and_weather_ink_legible_over_black_and_white_wallpapers() {
     use crate::widgets::WeatherKind;
     use crate::widgets::media_ambient::wcag_contrast_ratio;
@@ -1791,6 +1726,7 @@ fn surface_livestream_palette_changes_with_live_count() {
     assert_ne!(idle.colors, live.colors);
     assert_ne!(idle.accent, live.accent);
 }
+#[test]
 fn worldclock_and_notes_surface_atmospheres_meet_wcag_aa_contrast_and_are_distinct() {
     use crate::widgets::media_ambient::wcag_contrast_ratio;
 
@@ -2031,37 +1967,6 @@ fn developer_atmosphere_activity_state_controls_strength() {
 }
 
 #[test]
-fn finance_widgets_participate_in_dynamic_island_order_and_details() {
-    let mut settings = DockSettings::default();
-    let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
-    for id in [
-        "fin_total_revenue",
-        "fin_stripe",
-        "fin_polar",
-        "fin_lemon_squeezy",
-        "fin_paddle",
-        "fin_gumroad",
-        "fin_dodo",
-        "fin_shopify",
-    ] {
-        assert!(
-            DEFAULT_WIDGET_ORDER.contains(&id),
-            "{id} missing from Dynamic Island default order"
-        );
-        assert!(width_for_page(id, false) >= 120.0);
-        assert!(width_for_page(id, true) >= 540.0);
-        let detail = runtime.island_detail_spec(id, &settings);
-        assert_eq!(detail.widget_id, id);
-        assert!(detail.has_full_flyout, "{id} should expose full flyout");
-        assert!(
-            !detail.actions.is_empty(),
-            "{id} should expose island actions"
-        );
-        settings.set_widget_enabled(id, true);
-    }
-}
-
-#[test]
 fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_specs() {
     let settings = DockSettings::default();
     let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
@@ -2093,9 +1998,10 @@ fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_
             "{id} should build an IslandDevPill in compact island mode"
         );
         let detail = runtime.island_detail_spec(id, &settings);
-        assert!(
+        assert_ne!(
             detail.dev.is_some(),
-            "{id} should build an IslandDevDetail in expanded island mode"
+            detail.empty.is_some(),
+            "{id} should build a developer body or the shared empty state"
         );
     }
 
@@ -2131,101 +2037,100 @@ fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_
     assert!(layout.panel.3 - layout.panel.1 > 140.0);
 }
 
-mod finance_tests {
-    use super::*;
-    use crate::design::tokens::Rgba;
-    use crate::widgets::telemetry::FinanceWidget;
-
-    fn color((r, g, b): Rgb) -> Rgba {
-        Rgba::from_rgb(r, g, b)
-    }
-
-    #[test]
-    fn finance_palettes_distinguish_brands_and_momentum_with_aa_ink() {
-        let moods = [
-            FinanceMomentum::Growing,
-            FinanceMomentum::Steady,
-            FinanceMomentum::Declining,
-            FinanceMomentum::Setup,
-        ];
-        for dark in [false, true] {
-            let ink = color(SurfaceAtmosphere::ink(dark));
-            let mut palettes = Vec::new();
-            for brand in FinanceWidget::ALL {
-                for mood in moods {
-                    let scene = SurfaceAtmosphere::Finance { brand, mood };
-                    let palette = scene.palette(dark);
-                    assert!(
-                        !palettes.contains(&palette),
-                        "{scene:?} has a duplicate palette"
-                    );
-                    assert_ne!(palette, scene.palette(!dark));
-                    palettes.push(palette);
-                    for stop in palette.colors {
-                        let stop = color(stop);
-                        assert!(
-                            ink.contrast_ratio(stop) >= 4.5,
-                            "{scene:?}, dark={dark}, stop={stop:?}"
-                        );
-                        for backdrop in [(0, 0, 0), (255, 255, 255)] {
-                            let base = color(SurfaceAtmosphere::glass_base(dark))
-                                .with_alpha(
-                                    (SurfaceAtmosphere::GLASS_BASE_ALPHA * 255.0).round() as u8
-                                )
-                                .composite_over(color(backdrop));
-                            for alpha in [0, 64, 128, 192, 255] {
-                                let header = stop.with_alpha(alpha).composite_over(base);
-                                let badge =
-                                    color(palette.accent).with_alpha(26).composite_over(header);
-                                assert!(
-                                    ink.contrast_ratio(badge) >= 4.5,
-                                    "{scene:?}, dark={dark}, badge={badge:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+#[test]
+fn contributions_grid_fills_the_card_width() {
+    let grid_w = |m: DevHeatmapMetrics| m.cols as f32 * m.cell_w + (m.cols - 1) as f32 * m.col_gap;
+    let card = dev_heatmap_metrics(380.0, 118.0, 28);
+    assert_eq!((card.cols, card.cell_w, card.cell_h), (28, 10.0, 10.0));
+    assert!(card.months);
+    assert_eq!(dev_heatmap_metrics(240.0, 118.0, 28).cols, 20);
+    // Below 220 DIP the month row goes away, so the cells can grow.
+    assert_eq!(dev_heatmap_metrics(150.0, 118.0, 28).cols, 11);
+    // A short body drops the month row and keeps the spacing bounded.
+    let short = dev_heatmap_metrics(380.0, 78.0, 28);
+    assert!(!short.months && short.cell_h < card.cell_h && short.col_gap <= 4.0);
+    for body_h in [60.0, 78.0, 118.0] {
+        for width in (120..=380).step_by(20) {
+            let m = dev_heatmap_metrics(width as f32, body_h, 28);
+            assert!(
+                (grid_w(m) - width as f32).abs() < 0.05,
+                "{width} x {body_h}: {m:?}"
+            );
         }
     }
+    // A short history is never stretched into wide blocks.
+    let sparse = dev_heatmap_metrics(380.0, 118.0, 3);
+    assert_eq!((sparse.cols, sparse.cell_w), (3, 11.0));
 }
 
 #[test]
-fn privacy_atmosphere_is_static_and_meets_wcag_aa_in_both_themes() {
-    use crate::widgets::{media_ambient::wcag_contrast_ratio, telemetry::PrivacyMood};
-    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
-        let channel =
-            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
-        (channel(r, br), channel(g, bg), channel(b, bb))
-    };
-    for mood in [
-        PrivacyMood::Muted,
-        PrivacyMood::LiveActive,
-        PrivacyMood::ReadyStandby,
-    ] {
-        // Zero idle timer burn: Privacy scenes are static single-draw cached surfaces.
-        assert!(!AtmosphereScene::Privacy { mood }.is_animated());
+fn contributions_months_label_the_first_column_of_each_month() {
+    // 20_454 is 2026-01-01, so weekly columns change month at Feb 5, Mar 5 and Apr 2.
+    assert_eq!(
+        dev_heatmap_month_labels(20_454, 14),
+        [(0, 1), (5, 2), (9, 3), (13, 4)]
+    );
+    // Starting mid-month leaves the first column unlabelled.
+    assert_eq!(dev_heatmap_month_labels(20_468, 4), [(3, 2)]);
+}
 
+#[test]
+fn live_mesh_follows_media_motion_visibility_and_pause_settings() {
+    use crate::widgets::media_ambient::{AmbientRenderMode, ambient_blob_positions};
+    use crate::widgets::{LiveAmbient, LivePlatform, live_brand_palette};
+    let mut settings = DockSettings::default();
+    let mut source = LiveAmbient {
+        palette: live_brand_palette(LivePlatform::YouTube),
+        playing: true,
+    };
+    let animated = live_ambient_mode(Some(source), &settings, true, true);
+    let AmbientRenderMode::Animated { cycle_secs, .. } = animated else {
+        panic!("active live widget should animate");
+    };
+    assert_ne!(
+        ambient_blob_positions(0.0, cycle_secs),
+        ambient_blob_positions(cycle_secs / 4.0, cycle_secs)
+    );
+    assert!(!live_ambient_mode(Some(source), &settings, false, true).is_active());
+    assert!(!live_ambient_mode(Some(source), &settings, true, false).is_animated());
+    source.playing = false;
+    assert!(matches!(
+        live_ambient_mode(Some(source), &settings, true, true),
+        AmbientRenderMode::Static { .. }
+    ));
+    settings.set_media_pause_animation_when_idle(false);
+    assert_eq!(
+        live_ambient_mode(Some(source), &settings, true, true),
+        animated
+    );
+    assert!(!live_ambient_mode(None, &settings, true, true).is_active());
+    settings.set_media_adaptive_background_enabled(false);
+    assert!(!live_ambient_mode(Some(source), &settings, true, true).is_active());
+}
+
+#[test]
+fn live_pill_and_card_text_pass_aa_over_artwork_and_brand_stops() {
+    use crate::widgets::media_ambient::{composite_over, wcag_contrast_ratio};
+    use crate::widgets::{LivePlatform, live_brand_palette, live_scrim, live_wash};
+    for (platform, brand) in [
+        (LivePlatform::Twitch, (0x91, 0x46, 0xff)),
+        (LivePlatform::Kick, (0x53, 0xfc, 0x18)),
+        (LivePlatform::YouTube, (0xff, 0, 0x33)),
+    ] {
+        let colors = live_brand_palette(platform).colors;
+        assert_eq!(colors[0], brand);
+        assert_ne!(colors[0], colors[1]);
         for dark in [false, true] {
-            let ink = SurfaceAtmosphere::ink(dark);
-            let sky = SurfaceAtmosphere::Privacy(mood).palette(dark);
-            // Every raw gradient stop meets WCAG AA >= 4.5 against surface ink.
-            for stop in sky.colors {
-                assert!(
-                    wcag_contrast_ratio(ink, stop) >= 4.5,
-                    "raw Privacy({mood:?}) dark={dark} stop={stop:?} failed AA"
-                );
-            }
-            // Every composited glass wash over black/white wallpapers meets WCAG AA >= 4.5.
-            let base = SurfaceAtmosphere::glass_base(dark);
-            for wallpaper in [(0, 0, 0), (255, 255, 255)] {
-                let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
-                for stop in sky.colors {
-                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
-                        let painted = over(stop, surface, alpha);
+            let wash = live_wash(platform, true, dark);
+            let (veil, alpha) = live_scrim(dark);
+            for stop in colors.into_iter().chain([(0, 0, 0), (255, 255, 255)]) {
+                let surface = composite_over(veil, alpha, stop);
+                let badge = composite_over(wash.ink, 0.09, surface);
+                for ink in [wash.ink, wash.muted] {
+                    for bg in [surface, badge] {
                         assert!(
-                            wcag_contrast_ratio(ink, painted) >= 4.5,
-                            "composited Privacy({mood:?}) dark={dark} alpha={alpha} painted={painted:?} failed AA"
+                            wcag_contrast_ratio(ink, bg) >= 4.5,
+                            "{platform:?} {ink:?} on {bg:?}"
                         );
                     }
                 }
@@ -2524,13 +2429,30 @@ mod productivity {
     }
 
     #[test]
+    fn clock_card_keeps_its_fixed_heights() {
+        for inset in [
+            island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+            DETAILS_BOTTOM_WITH_DOTS_DIPS,
+        ] {
+            let height =
+                |drawer| expanded_detail_height(Some("clock"), FIXED_WIDTH_DIPS, inset, drawer);
+            assert_eq!(height(false), CLOCK_EXPANDED_HEIGHT_DIPS);
+            assert_eq!(
+                height(true),
+                CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
+            );
+        }
+        assert!(!card_kit::may_be_measured("clock"));
+    }
+
+    #[test]
     fn every_card_fits_its_island_and_lists_all_items() {
         for (id, detail) in details() {
-            let height = expanded_height(id).expect("productivity height");
             for inset in [
                 island_geo::DETAILS_PADDING_BOTTOM_DIPS,
                 DETAILS_BOTTOM_WITH_DOTS_DIPS,
             ] {
+                let height = expanded_detail_height(Some(id), FIXED_WIDTH_DIPS, inset, false);
                 let layout = island_productivity_layout(FIXED_WIDTH_DIPS, height, inset, &detail);
                 assert_eq!(layout.buttons.len(), detail.targets().len(), "{id}");
                 for rect in layout.rows.iter().chain(&layout.buttons) {
@@ -2564,7 +2486,7 @@ mod productivity {
     #[test]
     fn awake_pills_split_the_duration_track_evenly() {
         let (_, detail) = details().remove(3);
-        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 252.0, 12.0, &detail);
+        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 212.0, 12.0, &detail);
         let track = layout.rows[2];
         let pills = &layout.buttons[1..=AWAKE_ISLAND_PRESETS.len()];
         let width = pills[0].2 - pills[0].0;
@@ -2581,17 +2503,735 @@ mod productivity {
     #[test]
     fn only_a_running_timed_session_needs_the_second_tick() {
         let settings = DockSettings::default();
-        let awake = |countdown: &str, active| {
+        let awake = |countdown: &str, mood| {
             WidgetChipSpec::IslandProductivity(ProductivityChip::Awake {
                 countdown: countdown.to_owned(),
-                active,
+                mood,
             })
         };
-        assert!(chip_is_time_sensitive(&awake("00:42:18", true), &settings));
-        assert!(!chip_is_time_sensitive(&awake("\u{221E}", true), &settings));
-        assert!(!chip_is_time_sensitive(
-            &awake("01:00:00", false),
+        assert!(chip_is_time_sensitive(
+            &awake("00:42:18", crate::widgets::CaffeineMood::ActiveTimed),
             &settings
         ));
+        assert!(!chip_is_time_sensitive(
+            &awake("\u{221E}", crate::widgets::CaffeineMood::ActiveIndefinite),
+            &settings
+        ));
+        assert!(!chip_is_time_sensitive(
+            &awake("01:00:00", crate::widgets::CaffeineMood::Off),
+            &settings
+        ));
+    }
+}
+
+#[test]
+fn signed_out_email_layout_survives_narrow_cards() {
+    use crate::dock::dcomp::{IslandEmailDetail, IslandPack7Detail};
+    let detail = IslandPack7Detail::Email(IslandEmailDetail {
+        provider: crate::widgets::telemetry::EmailProvider::Outlook,
+        provider_name: "Outlook".to_owned(),
+        address: String::new(),
+        unread_count: None,
+        signed_out: true,
+        setup_title: "Not connected".to_owned(),
+        setup_message: "Connect an account".to_owned(),
+        setup_button: "Set up the account connection".to_owned(),
+        rows: Vec::new(),
+        folder_label: String::new(),
+        open_inbox_label: String::new(),
+        refresh_label: String::new(),
+    });
+    for width in [
+        200.0, 217.9, 218.0, 190.0, 160.0, 120.0, 40.0, 0.0, 300.0, 430.0,
+    ] {
+        let layout = island_pack7_detail_layout(
+            width,
+            MEDIA_EXPANDED_HEADER_DIPS,
+            EXPANDED_HEIGHT_DIPS,
+            DETAILS_BOTTOM_WITH_DOTS_DIPS,
+            &detail,
+        );
+        let button = layout.buttons[0];
+        assert!(
+            button.2 > button.0 && button.3 > button.1,
+            "{width}: {button:?}"
+        );
+        assert!(
+            button.0 >= layout.panel.0 && button.2 <= layout.panel.2,
+            "{width}: {button:?} leaves {:?}",
+            layout.panel
+        );
+    }
+}
+
+#[test]
+fn converter_result_stays_inside_the_card_at_every_width() {
+    for width in [180.0, 200.0, 240.0, 284.0, 420.0, 760.0] {
+        // Dock card: amount and unit only. Island card: plus the full-flyout button.
+        for open_full in [false, true] {
+            let (layout, _) = card_kit::quote_card_layout(
+                width,
+                16.0,
+                2,
+                card_kit::CURRENCY_ROW_H,
+                Some(("1000", "USD")),
+                open_full,
+                0.0,
+            );
+            let (viewport, _) = layout.quote_viewport.expect("quote viewport");
+            let result = converter_result_rect(&layout).expect("room for the result");
+            assert!(result.2 - result.0 >= 24.0, "{width}: {result:?}");
+            assert!(result.0 >= layout.buttons[1].2 && result.2 <= viewport.2);
+            assert!(layout.buttons[0].2 < layout.buttons[1].0);
+        }
+    }
+}
+
+#[test]
+fn island_media_clicks_hit_the_button_that_is_drawn() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    };
+    let commands = [
+        VK_MEDIA_PREV_TRACK,
+        VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_NEXT_TRACK,
+    ];
+    for (width, height) in [(200.0, 30.0), (240.0, 38.0), (360.0, 44.0)] {
+        let spans = island_media_button_spans(width, height);
+        for (zone, (span, command)) in spans.into_iter().zip(commands).enumerate() {
+            assert!(span.0 < span.1 && span.1 <= width);
+            for x in [span.0 + 0.5, (span.0 + span.1) * 0.5, span.1 - 0.5] {
+                assert_eq!(
+                    chip_sub_zone("media", x, width, height),
+                    Some(zone as u8),
+                    "x={x} of {width}"
+                );
+                assert_eq!(
+                    island_media_chip_command(x, width, height, true),
+                    Some(command)
+                );
+            }
+        }
+        // Artwork and title expand the page instead of sending a media key.
+        assert_eq!(
+            island_media_chip_command(spans[0].0 - 1.0, width, height, true),
+            None
+        );
+        assert_eq!(island_media_chip_command(10.0, width, height, false), None);
+    }
+}
+
+fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> DetailInputs<'_> {
+    DetailInputs {
+        settings,
+        is_dark: true,
+        width_dips: FIXED_WIDTH_DIPS,
+        height_dips: 320.0,
+        header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs {
+            selected_day: day,
+            note_draft: "",
+            note_input_focused: false,
+            hovered_day: None,
+            hovered_drawer_target: None,
+        },
+    }
+}
+
+#[test]
+fn weather_cache_key_follows_the_forecast() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    {
+        let mut cache = runtime.weather.lock().expect("weather cache");
+        cache.temp_c = "20".to_owned();
+        cache.temp_c_val = Some(20.0);
+        cache.forecast_days = ["Mon", "Tue", "Wed"]
+            .map(|day| (day.to_owned(), "Clear".to_owned(), "25/15".to_owned()))
+            .to_vec();
+        cache.forecast_hi_lo_c = vec![(Some(25.0), Some(15.0)); 3];
+    }
+    let mut model = build_detail_model(&mut runtime, "weather", &detail_inputs(&settings, None));
+    let key = |model: &DetailModel| model.cache_key("weather", 1.0, true, false, None, None, None);
+    let mut seen = vec![key(&model)];
+    assert_eq!(seen[0], key(&model));
+    type Change = fn(&mut crate::dock::dcomp::IslandWeatherForecastRow);
+    let changes: [Change; 6] = [
+        |row| row.day.push('!'),
+        |row| row.kind = crate::widgets::WeatherKind::Snow,
+        |row| row.low_text.push('1'),
+        |row| row.high_text.push('1'),
+        |row| row.bar_start += 0.1,
+        |row| row.bar_end += 0.1,
+    ];
+    for change in changes {
+        let weather = model.weather.as_mut().expect("weather detail");
+        change(weather.forecast.last_mut().expect("forecast row"));
+        let next = key(&model);
+        assert!(!seen.contains(&next), "stale key {next}");
+        seen.push(next);
+    }
+}
+
+#[test]
+fn day_drawer_shows_the_newest_notes_and_says_when_more_exist() {
+    let path = std::env::temp_dir().join(format!(
+        "opentaskbar-day-drawer-{}.json",
+        std::process::id()
+    ));
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    runtime.reminders = widgets::reminders::ReminderService::with_path(path.clone());
+    let day = (2026, 12, 12);
+    for index in 1..=3 {
+        runtime
+            .reminders
+            .add_note(day, &format!("note {index}"))
+            .expect("save notes")
+            .expect("valid note");
+    }
+    let drawer = |runtime: &mut WidgetRuntime| {
+        let model = build_detail_model(runtime, "clock", &detail_inputs(&settings, Some(day)));
+        let clock = model.clock.expect("clock detail");
+        let texts: Vec<_> = clock
+            .selected_day_notes
+            .iter()
+            .map(|note| note.text.clone())
+            .collect();
+        (clock.selected_day_heading, texts)
+    };
+    let (heading, texts) = drawer(&mut runtime);
+    assert_eq!(texts, ["note 3", "note 2", "note 1"]);
+    assert!(!heading.contains("3/"));
+
+    runtime
+        .reminders
+        .add_note(day, "note 4")
+        .expect("save notes")
+        .expect("valid note");
+    let (heading, texts) = drawer(&mut runtime);
+    assert_eq!(texts, ["note 4", "note 3", "note 2"]);
+    assert!(heading.ends_with("3/4"), "{heading}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn dock_markets_card_uses_the_markets_cache_while_the_island_lists_stocks() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let inputs = detail_inputs(&settings, None);
+    let dock = build_dock_detail_model(&mut runtime, "markets", &inputs);
+    let island = build_detail_model(&mut runtime, "markets", &inputs);
+    let tickers = |model: &DetailModel| -> Vec<String> {
+        let rows = model.quotes.as_ref().expect("quote list");
+        rows.iter().map(|row| row.ticker.clone()).collect()
+    };
+    assert!(tickers(&dock).iter().any(|ticker| ticker == "BTC"));
+    assert!(tickers(&island).iter().all(|ticker| ticker != "BTC"));
+}
+
+#[test]
+fn dock_card_backdrop_matches_the_page_and_respects_reduced_motion() {
+    use crate::widgets::media_ambient::AmbientRenderMode;
+    if win32::forced_colors_enabled() {
+        return;
+    }
+    let mut settings = DockSettings {
+        animations_enabled: true,
+        focus_mode: false,
+        ..DockSettings::default()
+    };
+    let mut runtime = WidgetRuntime::default();
+    let moving = card_backdrop(&mut runtime, "clock", &settings, true, true);
+    assert!(moving.palette.is_some());
+    assert!(matches!(moving.scene, Some(AtmosphereScene::Clock { .. })));
+    assert!(matches!(moving.mode, AmbientRenderMode::Animated { .. }));
+    for (animations, os_animations) in [(true, false), (false, true)] {
+        settings.animations_enabled = animations;
+        let still = card_backdrop(&mut runtime, "clock", &settings, true, os_animations);
+        assert!(matches!(still.mode, AmbientRenderMode::Static { .. }));
+    }
+    let plain = card_backdrop(&mut runtime, "gitstatus", &settings, true, true);
+    assert!(plain.palette.is_none() && plain.scene.is_none());
+}
+
+// Relocated from the settings suite (exercises dock-side island
+// resolution; the settings crate cannot depend on dock internals).
+#[test]
+fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
+    use std::collections::HashSet;
+
+    use crate::dock::dynamic_island::{
+        is_dynamic_island_active_on_monitor, is_widget_visible_on_dock,
+        resolve_dynamic_island_displays, resolve_island_target_monitor,
+    };
+    use opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS;
+    use opentaskbar_platform::monitors::MonitorInfo;
+
+    let m1 = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let m2 = MonitorInfo {
+        handle: 2,
+        device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: false,
+    };
+    let monitors = vec![m1.clone(), m2.clone()];
+
+    // Enabling DISPLAY2 explicitly with empty widget assignments must NOT remove
+    // DISPLAY1's automatic main-display fallback.
+    let mut empty_widgets_settings = DockSettings {
+        dynamic_island_enable: true,
+        show_on_all_monitors: false,
+        ..Default::default()
+    };
+    empty_widgets_settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let resolved = resolve_dynamic_island_displays(&monitors, &empty_widgets_settings, &[]);
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].0.device_name, m1.device_name);
+    assert_eq!(resolved[1].0.device_name, m2.device_name);
+
+    // Clearing DISPLAY2's override returns to automatic (main display only).
+    empty_widgets_settings.clear_dynamic_island_display_override(&m2.device_name);
+    assert_eq!(
+        empty_widgets_settings.dynamic_island_display_override(&m2.device_name),
+        None
+    );
+    let auto_only = resolve_dynamic_island_displays(&monitors, &empty_widgets_settings, &[]);
+    assert_eq!(auto_only.len(), 1);
+    assert_eq!(auto_only[0].0.device_name, m1.device_name);
+
+    // With "" (all displays), both monitors host Dynamic Island.
+    let mut settings = DockSettings {
+        dynamic_island_enable: true,
+        show_on_all_monitors: false,
+        ..Default::default()
+    };
+    settings.set_widget_enabled("clock", true);
+    settings.dynamic_island_widget_orders.insert(
+        "DISPLAY2".to_owned(),
+        vec!["clock".to_owned(), "weather".to_owned()],
+    );
+    assert!(opentaskbar_settings::apply_widget_island_placement(
+        &mut settings,
+        "clock",
+        Some(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    ));
+    let active = resolve_dynamic_island_displays(&monitors, &settings, &["clock".to_owned()]);
+    assert_eq!(active.len(), 2);
+
+    // Disabling Dynamic Island on DISPLAY2 removes DISPLAY2's island WITHOUT deleting "" placement or widget order.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, false);
+    assert_eq!(settings.validate(), [] as [&str; 0]);
+    assert!(is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m1.device_name
+    ));
+    assert!(!is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m2.device_name
+    ));
+    assert_eq!(
+        settings
+            .dynamic_island_placements
+            .get(&opentaskbar_core::settings::canonical_widget_setting_id(
+                "clock"
+            ))
+            .map(String::as_str),
+        Some(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    );
+    assert_eq!(
+        settings.dynamic_island_widget_orders.get("DISPLAY2"),
+        Some(&vec!["clock".to_owned(), "weather".to_owned()])
+    );
+
+    // A legacy custom position pointing at disabled DISPLAY2 must NOT move DISPLAY1's island there.
+    settings.set_dynamic_island_custom_position(
+        &m1.device_name.to_ascii_lowercase(),
+        &m2.device_name,
+        24.0,
+        0.0,
+    );
+    let claimed: HashSet<String> = [m1.device_name.to_ascii_lowercase()].into_iter().collect();
+    let target = resolve_island_target_monitor(
+        &m1.device_name.to_ascii_lowercase(),
+        m1.clone(),
+        &monitors,
+        &settings,
+        &claimed,
+    );
+    assert_eq!(target.device_name, m1.device_name);
+
+    // A legacy custom position pointing at an already-claimed monitor must NOT duplicate islands.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let both_claimed: HashSet<String> = [
+        m1.device_name.to_ascii_lowercase(),
+        m2.device_name.to_ascii_lowercase(),
+    ]
+    .into_iter()
+    .collect();
+    let target_no_dup = resolve_island_target_monitor(
+        &m1.device_name.to_ascii_lowercase(),
+        m1.clone(),
+        &monitors,
+        &settings,
+        &both_claimed,
+    );
+    assert_eq!(target_no_dup.device_name, m1.device_name);
+
+    // Focus Mode filters out non-focus widgets while keeping main fallback island intact.
+    settings.focus_mode = true;
+    settings.set_dynamic_island_show_focus_widgets(false);
+    settings.set_dynamic_island_display_enabled(&m2.device_name, false);
+    assert!(is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m1.device_name
+    ));
+    assert!(!is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m2.device_name
+    ));
+
+    // Disabling DISPLAY1 as well leaves clock visible on the dock so it never vanishes.
+    settings.focus_mode = false;
+    settings.set_dynamic_island_display_enabled(&m1.device_name, false);
+    assert!(is_widget_visible_on_dock(&settings, "clock", &monitors, ""));
+
+    // Round-trip serialization preserves per-display overrides.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let json = serde_json::to_string(&settings).unwrap();
+    let roundtrip: DockSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        roundtrip.dynamic_island_display_override(&m2.device_name),
+        Some(true)
+    );
+    assert_eq!(
+        roundtrip.dynamic_island_display_override(&m1.device_name),
+        Some(false)
+    );
+}
+
+#[test]
+fn github_three_column_layout_and_empty_column_geometry() {
+    use crate::widgets::IslandGitHubColumn;
+    use crate::widgets::telemetry::GitHubItemSummary;
+
+    let item = |n: u32| GitHubItemSummary {
+        number: n,
+        title: format!("Item {n}"),
+        html_url: format!("https://github.com/alztrk/opentaskbar/pull/{n}"),
+    };
+    let columns = vec![
+        IslandGitHubColumn {
+            label: "Pull requests".to_owned(),
+            count: 5,
+            items: (1..=5).map(item).collect(),
+        },
+        IslandGitHubColumn {
+            label: "Issues".to_owned(),
+            count: 0,
+            items: Vec::new(),
+        },
+        IslandGitHubColumn {
+            label: "Reviews".to_owned(),
+            count: 2,
+            items: vec![item(10), item(11)],
+        },
+    ];
+
+    let (layout, height) = island_github_columns_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+        &columns,
+        "Refresh",
+        None,
+    );
+    assert!(
+        (228.0..=276.0).contains(&height),
+        "expected dynamic height in 228..=276 DIP, got {height}"
+    );
+    // buttons[0] = Refresh, followed by 5 + 0 + 2 = 7 clickable item rows.
+    assert_eq!(layout.buttons.len(), 8);
+    let refresh = layout.buttons[0];
+    assert!((refresh.3 - refresh.1 - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).abs() < 0.01);
+    assert!(refresh.2 - refresh.0 >= 74.0 && refresh.2 - refresh.0 <= 168.0);
+
+    let geo = island_github_columns_geometry(layout.panel, refresh.1, &columns);
+    assert_eq!(geo.columns.len(), 3);
+    // Columns are equal width with 8 DIP gaps and sit above the footer button.
+    let w0 = geo.columns[0].box_rect.2 - geo.columns[0].box_rect.0;
+    let w1 = geo.columns[1].box_rect.2 - geo.columns[1].box_rect.0;
+    let w2 = geo.columns[2].box_rect.2 - geo.columns[2].box_rect.0;
+    assert!((w0 - w1).abs() < 0.5 && (w1 - w2).abs() < 0.5);
+    assert!(
+        (geo.columns[1].box_rect.0 - geo.columns[0].box_rect.2 - GITHUB_COLUMNS_GAP_DIPS).abs()
+            < 0.5
+    );
+    assert!(geo.columns[0].box_rect.3 <= refresh.1);
+    // Middle column is empty: 0 clickable item rects, valid empty label rect inside box.
+    assert_eq!(geo.columns[1].item_rects, Vec::new());
+    assert!(geo.columns[1].empty_rect.1 >= geo.columns[1].header_rect.3);
+    assert!(geo.columns[1].empty_rect.3 <= geo.columns[1].box_rect.3);
+    // Item hit rects in layout.buttons match column item rects verbatim.
+    assert_eq!(&layout.buttons[1..6], geo.columns[0].item_rects.as_slice());
+    assert_eq!(&layout.buttons[6..8], geo.columns[2].item_rects.as_slice());
+
+    // All-empty state stays compact at 228 DIP with 1 button (Refresh).
+    let empty_cols: Vec<IslandGitHubColumn> = columns
+        .iter()
+        .map(|c| IslandGitHubColumn {
+            label: c.label.clone(),
+            count: 0,
+            items: Vec::new(),
+        })
+        .collect();
+    let (empty_layout, empty_h) = island_github_columns_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+        &empty_cols,
+        "Refresh",
+        None,
+    );
+    assert_eq!(empty_layout.buttons.len(), 1);
+    assert!((empty_h - 228.0).abs() < 0.5, "empty height: {empty_h}");
+}
+
+#[test]
+fn detail_layout_uses_30_dip_action_buttons_capped_at_168_dips() {
+    let layout = island_detail_layout(
+        FIXED_WIDTH_DIPS,
+        COMPACT_HEIGHT_DIPS,
+        EXPANDED_HEIGHT_DIPS,
+        2,
+        1,
+    );
+    assert_eq!(layout.buttons.len(), 1);
+    let btn = layout.buttons[0];
+    assert!((btn.3 - btn.1 - 30.0).abs() < 0.01, "btn={btn:?}");
+    assert!((btn.2 - btn.0 - 168.0).abs() < 0.01, "btn={btn:?}");
+}
+
+mod suspension_state {
+    use super::super::suspension::{TimedState, discard_suspended_overlays};
+    use super::*;
+
+    struct Fields {
+        fast_tick: bool,
+        waveform_timer: bool,
+        atmosphere_timer: bool,
+        hide_last_tick: Option<Instant>,
+        slide_anim: Option<SlideAnim>,
+        slide_offset_px: f32,
+        entrance: Option<Instant>,
+        detail_transition: Option<(Instant, i32)>,
+        morph_anim: Option<(Instant, bool)>,
+    }
+
+    impl Fields {
+        fn resting() -> Self {
+            Self {
+                fast_tick: false,
+                waveform_timer: false,
+                atmosphere_timer: false,
+                hide_last_tick: None,
+                slide_anim: None,
+                slide_offset_px: 0.0,
+                entrance: None,
+                detail_transition: None,
+                morph_anim: None,
+            }
+        }
+
+        fn settle(&mut self) -> bool {
+            TimedState {
+                fast_tick: &mut self.fast_tick,
+                waveform_timer: &mut self.waveform_timer,
+                atmosphere_timer: &mut self.atmosphere_timer,
+                hide_last_tick: &mut self.hide_last_tick,
+                slide_anim: &mut self.slide_anim,
+                slide_offset_px: &mut self.slide_offset_px,
+                entrance: &mut self.entrance,
+                detail_transition: &mut self.detail_transition,
+                morph_anim: &mut self.morph_anim,
+            }
+            .settle()
+        }
+    }
+
+    #[test]
+    fn timer_flags_left_by_killed_timers_are_cleared() {
+        let mut fields = Fields {
+            fast_tick: true,
+            waveform_timer: true,
+            atmosphere_timer: true,
+            hide_last_tick: Some(Instant::now()),
+            ..Fields::resting()
+        };
+        assert!(!fields.settle());
+        assert!(!fields.fast_tick && !fields.waveform_timer && !fields.atmosphere_timer);
+        assert!(fields.hide_last_tick.is_none());
+    }
+
+    #[test]
+    fn a_slide_lands_on_its_target() {
+        let mut fields = Fields {
+            slide_anim: Some(SlideAnim {
+                from_px: 10.0,
+                to_px: 240.0,
+                start: Instant::now(),
+            }),
+            slide_offset_px: 37.0,
+            ..Fields::resting()
+        };
+        assert!(!fields.settle());
+        assert!(fields.slide_anim.is_none());
+        assert!((fields.slide_offset_px - 240.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_entrance_on_its_first_frame_is_finished() {
+        let mut fields = Fields {
+            entrance: Some(Instant::now()),
+            ..Fields::resting()
+        };
+        assert!(!fields.settle());
+        assert!(fields.entrance.is_none());
+    }
+
+    #[test]
+    fn an_interrupted_morph_or_detail_asks_for_an_identity_transform() {
+        let mut morph = Fields {
+            morph_anim: Some((Instant::now(), true)),
+            ..Fields::resting()
+        };
+        assert!(morph.settle());
+        assert!(morph.morph_anim.is_none());
+
+        let mut detail = Fields {
+            detail_transition: Some((Instant::now(), -1)),
+            ..Fields::resting()
+        };
+        assert!(detail.settle());
+        assert!(detail.detail_transition.is_none());
+
+        let mut both = Fields {
+            morph_anim: Some((Instant::now(), false)),
+            detail_transition: Some((Instant::now(), 1)),
+            ..Fields::resting()
+        };
+        assert!(both.settle());
+        assert!(both.morph_anim.is_none() && both.detail_transition.is_none());
+        assert!(!both.settle(), "settling twice changes nothing");
+    }
+
+    fn notification(prayer_reminder: bool, timestamp_unix: u64) -> IslandOverlay {
+        IslandOverlay::Notification(
+            opentaskbar_platform::notification_listener::IslandNotification {
+                prayer_reminder,
+                id: timestamp_unix,
+                app_name: "App".to_owned(),
+                title: "Title".to_owned(),
+                body: String::new(),
+                timestamp_unix,
+                target_hwnd: 0,
+            },
+        )
+    }
+
+    fn hud() -> IslandOverlay {
+        IslandOverlay::Hud(opentaskbar_platform::hud_monitor::HudEvent {
+            kind: opentaskbar_platform::hud_monitor::HudKind::Volume,
+            icon: "",
+            title: "Volume".to_owned(),
+            subtitle: String::new(),
+            progress: Some(0.5),
+            accent_rgb: None,
+            duration_ms: 1500,
+        })
+    }
+
+    #[test]
+    fn stale_toasts_huds_and_shell_alerts_do_not_survive_a_suspension() {
+        let mut active = Some(Box::new(hud()));
+        let mut queue =
+            VecDeque::from([notification(false, 1_000), hud(), notification(false, 999)]);
+        assert!(discard_suspended_overlays(
+            &mut active,
+            &mut queue,
+            Some(1_000)
+        ));
+        assert!(active.is_none());
+        assert!(queue.is_empty());
+        assert!(!discard_suspended_overlays(
+            &mut active,
+            &mut queue,
+            Some(1_000)
+        ));
+    }
+
+    #[test]
+    fn only_a_current_prayer_reminder_stays_queued() {
+        let mut active = None;
+        let mut queue = VecDeque::from([
+            notification(true, 900),
+            notification(false, 1_000),
+            notification(true, 970),
+            hud(),
+        ]);
+        assert!(!discard_suspended_overlays(
+            &mut active,
+            &mut queue,
+            Some(1_000)
+        ));
+        assert_eq!(Vec::from(queue), [notification(true, 970)]);
+    }
+
+    #[test]
+    fn a_current_prayer_reminder_shown_while_suspended_is_queued_again() {
+        let mut active = Some(Box::new(notification(true, 990)));
+        let mut queue = VecDeque::from([hud()]);
+        assert!(discard_suspended_overlays(
+            &mut active,
+            &mut queue,
+            Some(1_000)
+        ));
+        assert!(active.is_none());
+        assert_eq!(Vec::from(queue), [notification(true, 990)]);
+    }
+
+    #[test]
+    fn nothing_is_kept_without_a_clock() {
+        let mut active = Some(Box::new(notification(true, 990)));
+        let mut queue = VecDeque::new();
+        assert!(discard_suspended_overlays(&mut active, &mut queue, None));
+        assert!(queue.is_empty());
     }
 }

@@ -1,4 +1,4 @@
-//! GPU snapshot and per-application audio mixer data providers (data layer only, no UI).
+//! HID collection diagnostics, GPU snapshot and per-application audio mixer data providers (data layer only, no UI).
 //!
 //! GPU utilization, engine name and temperature come from `telemetry`; this module only assembles
 //! them into `GpuSnapshot` for the stats flyout. Application audio sessions are enumerated through
@@ -8,16 +8,15 @@
 //! All COM objects are reference-counted `windows` interfaces and are released by their `Drop`
 //! implementation. Strings returned by COM are freed with `CoTaskMemFree`, and COM initialization
 //! is balanced by `ComGuard`.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 
 use std::collections::{HashMap, HashSet};
 
 use opentaskbar_core::i18n as loc;
+pub use opentaskbar_platform::wireless_battery::request_hid_collection_dump;
 
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::{
@@ -34,10 +33,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-use opentaskbar_platform::core_audio::{
-    AppAudioSession as CoreAppAudioSession, AppAudioSessionState, AudioEvent, AudioEventKind,
-    find_app_session,
-};
+use opentaskbar_platform::core_audio::{AppAudioSession as CoreAppAudioSession, find_app_session};
 
 // ---------------------------------------------------------------------------
 // Small pure helpers (also used by the unit tests at the bottom).
@@ -423,7 +419,7 @@ pub fn set_app_mute(id: &str, muted: bool) -> bool {
 mod tests;
 
 // ---------------------------------------------------------------------------
-// WS-G: session lifetime / optimistic volume rollback (core_audio based).
+// session lifetime / optimistic volume rollback (core_audio based).
 // ---------------------------------------------------------------------------
 
 /// A single optimistic volume change with rollback support.
@@ -465,10 +461,6 @@ impl VolumeRollback {
     /// Restores the original level if the write failed (or the session vanished).
     pub fn rollback(&self) -> Option<(f32, bool)> {
         (!self.committed).then_some((self.previous_volume, self.previous_mute))
-    }
-
-    pub fn needs_rollback(&self) -> bool {
-        !self.committed
     }
 }
 
@@ -538,32 +530,6 @@ impl SessionRegistry {
 
     pub fn active_count(&self) -> usize {
         self.sessions.len()
-    }
-
-    /// Drops sessions whose audio event says the endpoint/app went away.
-    pub fn on_events(&mut self, events: &[AudioEvent]) -> usize {
-        let mut removed = 0usize;
-        for event in events {
-            if !matches!(
-                event.kind,
-                AudioEventKind::DefaultDeviceChanged
-                    | AudioEventKind::DeviceRemoved
-                    | AudioEventKind::DeviceStateChanged
-            ) {
-                continue;
-            }
-            let stale: Vec<u32> = self
-                .sessions
-                .iter()
-                .filter(|(_, s)| s.state == AppAudioSessionState::Unavailable)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in stale {
-                self.release(id);
-                removed += 1;
-            }
-        }
-        removed
     }
 }
 

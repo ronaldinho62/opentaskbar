@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::implicit_clone,
     clippy::map_unwrap_or,
@@ -12,16 +10,11 @@ use crate::design::spatial_glass::GlassRect;
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
+use opentaskbar_ui::motion::snap_if_rest;
 
-/// Resolved binding for one mosaic member icon: `(cache key, glyph surface,
-/// halo backdrop surface, has real icon, surface generation)`.
-type MemberIconBinding = (
-    String,
-    Option<IDCompositionSurface>,
-    Option<IDCompositionSurface>,
-    bool,
-    u64,
-);
+pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, bool, u64)) -> bool {
+    bound != current
+}
 
 fn position_shell_bubble(
     node: &VisualNode,
@@ -111,7 +104,47 @@ impl WidgetVisual {
 }
 
 impl DockState {
+    /// Whether the glass hover light exists for this dock: the spatial glass
+    /// host must be attached with its pointer light turned on. Without it the
+    /// smoothing channels would spin for nothing, so every aim/step is gated.
+    pub(crate) fn glass_light_available(&self) -> bool {
+        self.spatial_glass
+            .as_ref()
+            .is_some_and(|glass| glass.pointer_light_enabled())
+    }
+
+    /// Aims the glass hover light at the pointer (window px). Called at most
+    /// once per coalesced `WM_MOUSEMOVE`; the follow spring does the gliding
+    /// on the next frame, so a 1-8 kHz mouse never commits more than that.
+    pub(crate) fn aim_glass_light(&mut self, x_px: f32, y_px: f32) {
+        if !self.glass_light_available() {
+            return;
+        }
+        self.glass_light
+            .aim(x_px, y_px, self.animations_effective());
+        self.ensure_animation();
+    }
+
+    /// The pointer left the dock: the light freezes in place and its intensity
+    /// fades out with the shared `Gentle` settle, then parks off-screen.
+    pub(crate) fn exit_glass_light(&mut self) {
+        if !self.glass_light_available() {
+            // No smoothing to run: park the light immediately as before.
+            if let Some(glass) = &mut self.spatial_glass {
+                glass.clear_pointer();
+            }
+            return;
+        }
+        self.glass_light.exit(self.animations_effective());
+        self.ensure_animation();
+    }
+
     pub(crate) fn update_visuals(&mut self) {
+        self.draw_frame(None);
+    }
+
+    /// Returns whether the window input region is current after the commit.
+    pub(crate) fn draw_frame(&mut self, prepared: Option<sync::FrameGeometry>) -> bool {
         let now = Instant::now();
         if self.sync_hover_effect(now) {
             self.ensure_animation();
@@ -121,15 +154,41 @@ impl DockState {
         let profile = self.size_profile();
         let base = profile.cell;
         let icon_size = profile.icon;
-        let (win_w, win_h) = self.window_dips_for_layout();
-        let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        let frame = if let Some(frame) = prepared {
+            if scratch.placed_cells.is_empty() {
+                self.place_frame_cells(&frame, &scratch.widths, &mut scratch.placed_cells);
+            }
+            frame
+        } else {
+            self.frame_geometry(now, &mut scratch)
+        };
+        let (win_w, win_h) = frame.window;
+        let (pill_left, pill_top, pill_w, pill_h) = frame.pill;
+        let sm = frame.scroll;
+        let slot_count = self.slots.len().min(self.slot_visuals.len());
+        scratch.reset(slot_count, sm.apps_start_x, self.stack_visuals.len());
+        let FrameScratch {
+            app_centers,
+            stack_rects,
+            widget_rects,
+            placed_cells: content,
+            ..
+        } = &mut scratch;
 
         // Auto-hide slide translation on root visual (zero child recalculation).
+        // While a native compositor flight plays, the root offsets/opacity are
+        // bound to its curves; a static write here would fight them, so only
+        // the CPU-side progress is kept fresh for hit testing and the settle.
+        if self.hide_native {
+            self.hide_motion.sample(now);
+        }
+        let native_hide_flight = self.hide_native && self.hide_motion.active;
         let edge = effective_edge(&self.settings);
         let vertical = layout::is_vertical(edge);
         let axis = layout::axis_for_edge(edge);
         let pill_thickness = if vertical { pill_w } else { pill_h };
-        let hide_shift_px = (self.hide_progress
+        let hide_shift_px = (self.hide_motion.value
             * hide_offset(edge, pill_thickness + VERTICAL_EDGE_GAP + 10.0)
             * dpi)
             .round();
@@ -144,10 +203,12 @@ impl DockState {
             burn_in_shift_px(&self.settings, self.burn_in_epoch.elapsed().as_secs() / 60);
         let hide_x_px = hide_x_px + (burn_dx as f32 * dpi).round();
         let hide_y_px = hide_y_px + (burn_dy as f32 * dpi).round();
-        self.dcomp.set_root_offset_x(hide_x_px);
-        self.dcomp.set_root_offset_y(hide_y_px);
-        let hide_opacity = (1.0 - self.hide_progress * 0.85).clamp(0.0, 1.0);
-        if (hide_opacity - self.hide_opacity_applied).abs() > f32::EPSILON {
+        if !native_hide_flight {
+            self.dcomp.set_root_offset_x(hide_x_px);
+            self.dcomp.set_root_offset_y(hide_y_px);
+        }
+        let hide_opacity = (1.0 - self.hide_motion.value * 0.85).clamp(0.0, 1.0);
+        if !native_hide_flight && (hide_opacity - self.hide_opacity_applied).abs() > f32::EPSILON {
             let target_alpha = (self.ambient_opacity * hide_opacity).clamp(0.0, 1.0);
             self.dcomp
                 .animate_root_opacity(target_alpha, target_alpha, 0.0);
@@ -157,16 +218,10 @@ impl DockState {
             self.hide_opacity_applied = hide_opacity;
         }
 
-        let sm = self.scroll_metrics_for_pill_at(
-            (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h),
-            now,
-            false,
-        );
-        let apps_w = self.app_strip_width_at(now, false);
-        let pill_rect = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
+        let pill_rect = frame.rect();
         let (main_start, main_end) = axis.main_span(pill_rect);
         let (cross_start, cross_end) = axis.cross_span(pill_rect);
-        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, apps_w);
+        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, frame.apps_w, content);
         let to_pixels = |(start, end): (f32, f32)| {
             let rect = axis.rect(start, cross_start, end, cross_end);
             let x_px = (rect.0 * dpi).round();
@@ -190,6 +245,9 @@ impl DockState {
                 (hide_x_px, hide_y_px),
                 glass_animating,
             );
+            // The hover light only moves composition properties (offset +
+            // intensity); the sheen surface itself is never re-rasterized.
+            self.glass_light.apply(glass);
         }
         if self.settings.dock_shell_style == DockShellStyle::Bare {
             self.pill.hide();
@@ -224,7 +282,7 @@ impl DockState {
         let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let box_sz_px = (base * dpi).ceil();
         let small = layout::small_dock_factor(pill_thickness);
-        let glyph_surf_px = (shell_glyph_size_dips(base, pill_thickness) * dpi).ceil();
+        let shell_glyph_surf_px = self.shell_glyph_surf_px.max(1) as f32;
         let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil();
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
@@ -240,7 +298,7 @@ impl DockState {
                 continue;
             }
             // Single source of truth with hit testing and Start anchoring.
-            let main_start = self.shell_center_x_in(kind, &sm) - base * 0.5;
+            let main_start = self.shell_center_in_cells(kind, &sm, content) - base * 0.5;
             let (box_x, box_y, _, _) = axis.rect(
                 main_start,
                 shell_cross_start,
@@ -253,7 +311,8 @@ impl DockState {
             let pressed = self.pressed_shell == Some(kind);
             let hover_t = ((self.shell_scales[i] - 1.0) / 0.07).clamp(0.0, 1.0);
             let press_scale = self.shell_press_scales[i];
-            let scale = self.shell_scales[i] * press_scale;
+            let (rem_scale, rem_opacity) = self.edit.shell_removal_pose(kind).unwrap_or((1.0, 1.0));
+            let scale = self.shell_scales[i] * press_scale * rem_scale;
             let press_dip_px = (1.0 - press_scale) * 10.0 * dpi;
             let lift_px = if pressed {
                 0.6 * dpi
@@ -270,7 +329,9 @@ impl DockState {
             } else {
                 lift_px
             };
-            if let Some(bubble) = &self.icon_bubble {
+            if rem_opacity < 1.0 {
+                self.shell_bgs[i].hide();
+            } else if let Some(bubble) = &self.icon_bubble {
                 position_shell_bubble(
                     &self.shell_bgs[i],
                     bubble,
@@ -311,19 +372,16 @@ impl DockState {
                 self.shell_bgs[i].hide();
             }
 
-            let scale = scale * glyph_scale;
-            let drawn_px = glyph_surf_px * scale;
-            let gx_px = box_x_px
-                + (box_sz_px - drawn_px) * 0.5
-                + if vertical { cross_shift_px } else { 0.0 };
-            let gy_px = box_y_px
-                + (box_sz_px - drawn_px) * 0.5
-                + if vertical {
-                    0.0
-                } else {
-                    lift_px + press_dip_px
-                };
-            self.shell_icons[i].set_transform(scale, scale, gx_px, gy_px);
+            let drawn_px = shell_glyph_surf_px * scale;
+            let shift_x_px = if vertical { cross_shift_px } else { 0.0 };
+            let shift_y_px = if vertical {
+                0.0
+            } else {
+                lift_px + press_dip_px
+            };
+            let gx_px = shell_glyph_origin_px(box_x_px, box_sz_px, drawn_px, shift_x_px, scale);
+            let gy_px = shell_glyph_origin_px(box_y_px, box_sz_px, drawn_px, shift_y_px, scale);
+            self.shell_icons[i].set_rect_and_opacity(scale, scale, gx_px, gy_px, rem_opacity);
         }
 
         let divider_cross = pill_cross_center;
@@ -367,7 +425,8 @@ impl DockState {
             scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
         let clip_main_start = main_start + clip_inset_px / dpi + chevron_left_dips;
         let clip_main_end =
-            (main_end - clip_inset_px / dpi - chevron_right_dips).max(clip_main_start);
+            (main_end - self.edit.reserve_dips() - clip_inset_px / dpi - chevron_right_dips)
+                .max(clip_main_start);
         let clip_cross_start = cross_start + clip_inset_px / dpi;
         let clip_cross_end = (cross_end - clip_inset_px / dpi).max(clip_cross_start);
         let pill_clip = axis.rect(
@@ -421,12 +480,7 @@ impl DockState {
 
         // 3. Unified main strip (apps, folder stacks, widgets) computed once per frame.
         let active_drag = self.drag.filter(|d| d.active);
-        let content = self.content_cells(&sm, pill_top, pill_h, now, false);
-        let slot_count = self.slots.len().min(self.slot_visuals.len());
-        let mut app_centers = vec![sm.apps_start_x; slot_count];
-        let mut stack_rects = vec![(0.0, 0.0, 0.0, 0.0); self.stack_visuals.len()];
-        let mut widget_rects = Vec::with_capacity(self.widget_visuals.len());
-        for cell in &content {
+        for cell in content.iter() {
             match cell.item {
                 layout::ContentItem::App(index) if index < slot_count => {
                     app_centers[index] = cell.center();
@@ -440,32 +494,42 @@ impl DockState {
             indicator_dimensions(self.settings.active_indicator_style);
         let dot_surf_w_px = (indicator_max * dpi).ceil();
         let dot_surf_h_px = (indicator_height * dpi).ceil();
+        // An app slot that lands after a drop stays hidden behind its ghost.
+        let landing_app = match self.landing_item() {
+            Some((layout::ContentItem::App(index), _)) => Some(index),
+            _ => None,
+        };
+        // `(slot, main center, icon bottom, icon size)` the ghost lowers onto.
+        let mut ghost_anchor = None;
+        // A held press squishes the icon along the press axis (none with motion off).
+        let held_press = press_scale_for(animations.press_depth);
+        let motion_on = self.animations_effective();
         for (idx, &slot_center) in app_centers.iter().enumerate() {
             let dragging_this = active_drag.is_some_and(|d| d.idx == idx);
             let press_factor = self.slots[idx].press_scale;
+            let (squish_x, squish_y) =
+                axis_scale(press_squish(press_factor, held_press, motion_on), vertical);
             let press_dip_dips = (1.0 - press_factor) * 14.0;
             // Icon artwork is smaller than the cell (reference icon 28/34/38 vs cell 38/44/50).
             let dim = icon_size * self.slots[idx].scale * press_factor;
             let events = self.slot_event_pose(idx, &animations, now);
-            let lift = self.slot_lift(&self.slots[idx]);
+            let lift = self.slot_lift(self.slots[idx].scale, pill_top, pill_h);
             let slide_x = self.slots[idx].slide_x;
             // `ApplicationIconProvider.UseHoverIcon`: only swap when a hover
             // variant actually exists and the icon is magnified by the pointer.
-            let base_source = slot_icon_key(&self.slots[idx])
-                .map(Cow::into_owned)
-                .unwrap_or_default();
-            let hover_key = icon_cache::hover_variant_key(&base_source, true);
-            let has_hover_variant = self.icon_surfaces.contains_key(&hover_key);
-            let source_key = if use_hover_icon(
-                self.hovered_idx == Some(idx),
-                self.slots[idx].scale > 1.05,
-                has_hover_variant,
-            ) {
-                hover_key
+            let base_source = slot_icon_key(&self.slots[idx]).unwrap_or(Cow::Borrowed(""));
+            let source_key = if self.hovered_idx == Some(idx) && self.slots[idx].scale > 1.05 {
+                let hover_key = icon_cache::hover_variant_key(&base_source, true);
+                let has_hover_variant = self.icon_surfaces.contains_key(&hover_key);
+                if use_hover_icon(true, true, has_hover_variant) {
+                    Cow::Owned(hover_key)
+                } else {
+                    base_source
+                }
             } else {
                 base_source
             };
-            let source_ref = source_key.as_str();
+            let source_ref = source_key.as_ref();
             let close = close_progress(
                 self.slots[idx].close_started,
                 self.slots[idx].close_duration,
@@ -491,7 +555,13 @@ impl DockState {
             } else {
                 IconPose::REST
             };
-            let pose = events.combine(arrival).combine(departure);
+            let mut pose = events.combine(arrival).combine(departure);
+            if let Some((rem_scale, rem_opacity)) = self.edit.app_removal_pose(&self.slots[idx].key)
+            {
+                pose.scale_x *= rem_scale;
+                pose.scale_y *= rem_scale;
+                pose.opacity *= rem_opacity;
+            }
             let desired_opacity = pose.opacity;
             if desired_opacity < 1.0 || self.slot_visuals[idx].fading {
                 self.slot_visuals[idx].icon.set_opacity(desired_opacity);
@@ -501,6 +571,8 @@ impl DockState {
             let loaded_icon = self.icon_surfaces.get(source_ref);
             let has_real_icon = loaded_icon.is_some();
             let surface_gen = loaded_icon.map_or(0, |entry| entry.generation);
+            let primary_icon_px =
+                loaded_icon.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.slot_visuals[idx].bound_source != source_ref
                 || self.slot_visuals[idx].bound_has_icon != has_real_icon
                 || self.slot_visuals[idx].bound_surface_gen != surface_gen
@@ -526,7 +598,13 @@ impl DockState {
             }
 
             let layout_frac = self.slots[idx].layout_fraction(now);
-            if dragging_this {
+            if dragging_this || landing_app == Some(idx) {
+                ghost_anchor = Some((
+                    idx,
+                    slot_center + slide_x,
+                    icon_base_bottom - lift * layout_frac,
+                    dim,
+                ));
                 if let Some(sec) = &self.slot_visuals[idx].secondary_icon {
                     sec.hide();
                 }
@@ -550,9 +628,15 @@ impl DockState {
                 if let Some(badge) = &self.slot_visuals[idx].badge {
                     badge.hide();
                 }
+                if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                    badge.hide();
+                }
             } else {
-                let (width, height, sink) =
-                    (dim * pose.scale_x, dim * pose.scale_y, dim * pose.sink);
+                let (width, height, sink) = (
+                    dim * pose.scale_x * squish_x,
+                    dim * pose.scale_y * squish_y,
+                    dim * pose.sink,
+                );
                 // Effects scale with the dock; positive lift moves away from the
                 // screen edge on every dock edge, shift runs along the dock.
                 let lift_away = bounce_direction(edge) * pose.lift * small;
@@ -588,46 +672,54 @@ impl DockState {
                 let pri_cx = base_cx;
                 let pri_cy = base_cy;
                 let (ix, iy) = (pri_cx - pri_w * 0.5, pri_cy - pri_h * 0.5);
-                let icon_px = icon_cache::ICON_PX as f32;
 
-                // Mosaic cells (fractions of the slot icon rect) plus, for
-                // members 2-4, their bound surfaces resolved up front so the
-                // visual mutation below needs no `&mut self` interleaving.
-                let mosaic_cells = if in_mosaic {
-                    group_mosaic_cells(mosaic_count)
+                let extra_count = if in_mosaic {
+                    self.slots[idx].group_members.len().saturating_sub(4)
                 } else {
-                    Vec::new()
+                    0
                 };
-                let mut member_bindings: Vec<MemberIconBinding> = Vec::new();
-                if in_mosaic {
-                    let members: Vec<(String, String)> = self.slots[idx]
-                        .group_members
-                        .iter()
-                        .skip(1)
-                        .take(3)
-                        .map(|member| {
-                            (
-                                group_member_icon_key(member)
-                                    .map(Cow::into_owned)
-                                    .unwrap_or_default(),
-                                member.label.clone(),
-                            )
-                        })
-                        .collect();
-                    for (key, label) in members {
-                        let loaded = self.icon_surfaces.get(&key);
-                        let has_icon = loaded.is_some();
-                        let generation = loaded.map_or(0, |entry| entry.generation);
-                        let (mut surf, backdrop) = match loaded {
-                            Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
-                            None => (None, None),
-                        };
-                        if surf.is_none() {
-                            surf = self.fallback_surface_for(&label);
+                if extra_count == 0 {
+                    if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                        badge.hide();
+                    }
+                    self.slot_visuals[idx].group_overflow_badge_count = 0;
+                } else {
+                    if self.slot_visuals[idx].group_overflow_badge_count != extra_count
+                        && let Ok(surface) = self.dcomp.create_group_overflow_badge_surface(
+                            extra_count,
+                            self.is_dark,
+                            dpi,
+                        )
+                    {
+                        if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                            badge.set_content(Some(&surface));
                         }
-                        member_bindings.push((key, surf, backdrop, has_icon, generation));
+                        self.slot_visuals[idx].group_overflow_badge_count = extra_count;
+                    }
+                    let (badge_width, badge_height, _) =
+                        crate::dock::dcomp::group_overflow_badge_layout(extra_count);
+                    let badge_width = badge_width * small;
+                    let badge_height = badge_height * small;
+                    let center = if vertical {
+                        axis.point(
+                            icon_main_center - height * 0.28,
+                            icon_cross_center + bounce_direction(edge) * width * 0.28,
+                        )
+                    } else {
+                        (ix + width * 0.78, iy + height * 0.22)
+                    };
+                    if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                        badge.set_opacity(desired_opacity);
+                        badge.set_transform(
+                            small,
+                            small,
+                            (center.0 * dpi - badge_width * dpi * 0.5).round(),
+                            (center.1 * dpi - badge_height * dpi * 0.5).round(),
+                        );
                     }
                 }
+
+                let mosaic_cells = group_mosaic_cells(mosaic_count);
                 let cell_rect = |cell: MosaicCell| {
                     let cw = pri_w * cell.size;
                     let ch = pri_h * cell.size;
@@ -638,44 +730,76 @@ impl DockState {
                         ch,
                     )
                 };
-                let place_cell = |node: &VisualNode, rect: (f32, f32, f32, f32)| {
-                    let (cx0, cy0, cw, ch) = rect;
-                    let w = cw * glyph_scale;
-                    let h = ch * glyph_scale;
-                    let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
-                    let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
-                    node.set_opacity(desired_opacity);
-                    node.set_rotated_transform(
-                        w * dpi / icon_px,
-                        h * dpi / icon_px,
-                        x * dpi,
-                        y * dpi,
-                        pose.angle_degrees,
-                        ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
-                    );
-                };
+                let place_cell =
+                    |node: &VisualNode, rect: (f32, f32, f32, f32), cell_icon_px: f32| {
+                        let (cx0, cy0, cw, ch) = rect;
+                        let w = cw * glyph_scale;
+                        let h = ch * glyph_scale;
+                        let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
+                        let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
+                        node.set_opacity(desired_opacity);
+                        node.set_rotated_transform(
+                            w * dpi / cell_icon_px,
+                            h * dpi / cell_icon_px,
+                            x * dpi,
+                            y * dpi,
+                            pose.angle_degrees,
+                            ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
+                        );
+                    };
 
                 if in_mosaic {
-                    // Member 2 rides the existing secondary group.
-                    if let Some(binding) = member_bindings.first() {
+                    // Member 2 uses the secondary visual, members 3 and 4 use dedicated cells.
+                    let mut member_icon_px = [icon_cache::ICON_PX as f32; 4];
+                    for member_idx in 1..mosaic_count {
+                        let member = &self.slots[idx].group_members[member_idx];
+                        let key = group_member_icon_key(member).unwrap_or_default();
+                        let loaded = self.icon_surfaces.get(key.as_ref());
+                        let has_icon = loaded.is_some();
+                        let generation = loaded.map_or(0, |entry| entry.generation);
+                        member_icon_px[member_idx] = loaded
+                            .map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
+                        let sv = &self.slot_visuals[idx];
+                        let bound = if member_idx == 1 {
+                            (
+                                sv.bound_secondary_source.as_str(),
+                                sv.bound_secondary_has_icon,
+                                sv.bound_secondary_surface_gen,
+                            )
+                        } else if let Some(cell) = sv.mosaic_cells.get(member_idx - 2) {
+                            (
+                                cell.bound_source.as_str(),
+                                cell.bound_has_icon,
+                                cell.bound_surface_gen,
+                            )
+                        } else {
+                            continue;
+                        };
+                        if !mosaic_binding_changed(bound, (&key, has_icon, generation)) {
+                            continue;
+                        }
+                        let key = key.into_owned();
+                        let (surface, backdrop) = if let Some(entry) = loaded {
+                            (Some(entry.surface.clone()), entry.backdrop.clone())
+                        } else {
+                            let label = member.label.clone();
+                            (self.fallback_surface_for(&label), None)
+                        };
                         let sv = &mut self.slot_visuals[idx];
-                        if sv.bound_secondary_source != binding.0
-                            || sv.bound_secondary_has_icon != binding.3
-                            || sv.bound_secondary_surface_gen != binding.4
-                        {
-                            if let (Some(glyph), Some(backdrop_node)) =
-                                (&sv.secondary_glyph, &sv.secondary_backdrop)
-                            {
-                                Self::bind_icon_group(
-                                    glyph,
-                                    backdrop_node,
-                                    binding.1.as_ref(),
-                                    binding.2.as_ref(),
-                                );
-                            }
-                            sv.bound_secondary_source.clone_from(&binding.0);
-                            sv.bound_secondary_has_icon = binding.3;
-                            sv.bound_secondary_surface_gen = binding.4;
+                        let (glyph, halo) = if member_idx == 1 {
+                            sv.bound_secondary_source = key;
+                            sv.bound_secondary_has_icon = has_icon;
+                            sv.bound_secondary_surface_gen = generation;
+                            (&sv.secondary_glyph, &sv.secondary_backdrop)
+                        } else {
+                            let cell = &mut sv.mosaic_cells[member_idx - 2];
+                            cell.bound_source = key;
+                            cell.bound_has_icon = has_icon;
+                            cell.bound_surface_gen = generation;
+                            (&cell.glyph, &cell.backdrop)
+                        };
+                        if let (Some(glyph), Some(halo)) = (glyph, halo) {
+                            Self::bind_icon_group(glyph, halo, surface.as_ref(), backdrop.as_ref());
                         }
                     }
                     if let (Some(cell), Some(sec_node)) = (
@@ -683,40 +807,14 @@ impl DockState {
                         self.slot_visuals[idx].secondary_icon.as_ref(),
                     ) {
                         let rect = cell_rect(*cell);
-                        place_cell(sec_node, rect);
-                    }
-                    // Members 3 and 4 ride the dedicated mosaic cells.
-                    for (cell_i, binding) in member_bindings.iter().enumerate().skip(1) {
-                        let Some(cell_vis) =
-                            self.slot_visuals[idx].mosaic_cells.get_mut(cell_i - 1)
-                        else {
-                            continue;
-                        };
-                        if cell_vis.bound_source != binding.0
-                            || cell_vis.bound_has_icon != binding.3
-                            || cell_vis.bound_surface_gen != binding.4
-                        {
-                            if let (Some(glyph), Some(backdrop_node)) =
-                                (&cell_vis.glyph, &cell_vis.backdrop)
-                            {
-                                Self::bind_icon_group(
-                                    glyph,
-                                    backdrop_node,
-                                    binding.1.as_ref(),
-                                    binding.2.as_ref(),
-                                );
-                            }
-                            cell_vis.bound_source.clone_from(&binding.0);
-                            cell_vis.bound_has_icon = binding.3;
-                            cell_vis.bound_surface_gen = binding.4;
-                        }
+                        place_cell(sec_node, rect, member_icon_px[1]);
                     }
                     for (cell_i, cell_vis) in self.slot_visuals[idx].mosaic_cells.iter().enumerate()
                     {
                         match mosaic_cells.get(cell_i + 2).zip(cell_vis.icon.as_ref()) {
                             Some((cell, node)) => {
                                 let rect = cell_rect(*cell);
-                                place_cell(node, rect);
+                                place_cell(node, rect, member_icon_px[cell_i + 2]);
                             }
                             None => {
                                 if let Some(node) = &cell_vis.icon {
@@ -752,8 +850,8 @@ impl DockState {
                     (icon_y0 + icon_h0 * 0.5) * dpi,
                 );
                 self.slot_visuals[idx].icon.set_rotated_transform(
-                    icon_width_px / icon_px,
-                    icon_height_px / icon_px,
+                    icon_width_px / primary_icon_px,
+                    icon_height_px / primary_icon_px,
                     icon_x_px,
                     icon_y_px,
                     pose.angle_degrees,
@@ -763,6 +861,8 @@ impl DockState {
                 // Distortion-free active indicator morph (symmetric rounded clip on 16 DIP pill).
                 let presence = self.slots[idx].indicator_presence;
                 let active_t = self.slots[idx].indicator_active;
+                // The active pill handed over from a sibling slot slides in.
+                let indicator_shift = self.indicator_slide.offset_for(&self.slots[idx].key);
                 let attention = self.slots[idx].attention_lit();
                 if self.slot_visuals[idx].bg.is_some()
                     || self.slot_visuals[idx].active_tile.is_some()
@@ -848,7 +948,7 @@ impl DockState {
                     };
                     if vertical {
                         let dot_center = axis.point(
-                            icon_main_center,
+                            icon_main_center + indicator_shift,
                             pill_cross_center - bounce_direction(edge) * (base * 0.5 - 7.5 * small),
                         );
                         let center_px = (dot_center.0 * dpi, dot_center.1 * dpi);
@@ -862,7 +962,8 @@ impl DockState {
                             center_px,
                         );
                     } else {
-                        let dx_px = (slot_center + slide_x) * dpi - dot_surf_w_px * 0.5 * dot_scale;
+                        let dx_px = (slot_center + slide_x + indicator_shift) * dpi
+                            - dot_surf_w_px * 0.5 * dot_scale;
                         let dy_px = (dot_top + indicator_height * 0.5 * small) * dpi
                             - dot_surf_h_px * 0.5 * dot_scale;
                         self.slot_visuals[idx].dot.set_rect_and_opacity(
@@ -1032,9 +1133,35 @@ impl DockState {
             }
         }
 
-        self.update_stack_visuals(&stack_rects, pill_rect, icon_size);
-        if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
-            && let Some(visual) = self.stack_visuals.get(sdrag.from_index)
+        self.update_stack_visuals(stack_rects, pill_rect, pill_h, icon_size);
+        // The folder stack whose ghost is up: dragged, or landing onto its
+        // sliding cell after a drop.
+        let stack_ghost = if let Some(sdrag) = self.stack_drag.filter(|d| d.active) {
+            Some((
+                sdrag.from_index,
+                self.drag_pose(
+                    layout::ContentItem::Stack(sdrag.from_index),
+                    sdrag.current_x,
+                    sdrag.grab_offset_x,
+                ),
+            ))
+        } else if let Some((layout::ContentItem::Stack(index), pose)) = self.landing_item()
+            && let Some(&rect) = stack_rects.get(index)
+        {
+            let (start, end) = axis.main_span(rect);
+            let slide = self.content_item_slide_x(layout::ContentItem::Stack(index));
+            Some((
+                index,
+                DragPose {
+                    center: (start + end) * 0.5 + slide,
+                    ..pose
+                },
+            ))
+        } else {
+            None
+        };
+        if let Some((index, _)) = stack_ghost
+            && let Some(visual) = self.stack_visuals.get(index)
         {
             visual.bg.hide();
             visual.icon.hide();
@@ -1045,7 +1172,7 @@ impl DockState {
         let glass_chips = dcomp::ChipChrome::for_dock(&self.settings) == dcomp::ChipChrome::Glass;
         let animate_widget_hover = self.animations_effective();
         let os_animations = crate::platform::win32::client_area_animations_enabled();
-        let dock_visible = !self.is_suspended() && self.hide_progress < 0.98;
+        let dock_visible = !self.is_suspended() && self.hide_motion.value < 0.98;
         let media_palette = if !vertical && self.widget_visuals.iter().any(|wv| wv.id == "media") {
             self.widget_runtime.media_ambient_palette()
         } else {
@@ -1063,7 +1190,25 @@ impl DockState {
             )
         });
         let media_chip_radius_px = dcomp::preview_chip_radius(widget_h) * dpi;
-        for (orig_idx, rect) in widget_rects {
+        // The lifted widget: dragged (its pose follows the pointer) or landing
+        // (its pose is centered on its sliding cell).
+        let lifted_pose = if let Some(wdrag) = active_widget_drag {
+            Some((
+                wdrag.from_index,
+                self.drag_pose(
+                    layout::ContentItem::Widget(wdrag.from_index),
+                    wdrag.current_x,
+                    wdrag.grab_offset_x,
+                ),
+                true,
+            ))
+        } else if let Some((layout::ContentItem::Widget(index), pose)) = self.landing_item() {
+            Some((index, pose, false))
+        } else {
+            None
+        };
+        let mut lifted_widget = None;
+        for (orig_idx, rect) in widget_rects.drain(..) {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);
             let (cross_start, cross_end) = axis.cross_span(rect);
@@ -1076,16 +1221,65 @@ impl DockState {
             let (wx, widget_top, right, bottom) = rect;
             let widget_width = right - wx;
             let widget_height = bottom - widget_top;
-            if let Some(wdrag) = active_widget_drag
-                && orig_idx == wdrag.from_index
+            // Sub-pixel while the slide spring moves, pixel-snapped at rest.
+            let (slide_vel_x, slide_vel_y) = if vertical {
+                (0.0, wv.slide_vel_x)
+            } else {
+                (wv.slide_vel_x, 0.0)
+            };
+            let wx_px = snap_if_rest(wx * dpi, slide_vel_x);
+            let widget_top_px = snap_if_rest(widget_top * dpi, slide_vel_y);
+            if let Some((scale, opacity)) = self.edit.removal_pose(wv.id) {
+                wv.glass_hover = None;
+                wv.bg.hide();
+                if let Some(ambient) = wv.media_ambient.as_deref_mut() {
+                    ambient.hide_and_pause();
+                }
+                if let Some(live) = wv.live_ambient.as_ref() {
+                    live.anchor.set_opacity(opacity);
+                }
+                wv.pulsing = false;
+                let x = wx + widget_width * (1.0 - scale) * 0.5;
+                let y = widget_top + widget_height * (1.0 - scale) * 0.5;
+                wv.node.set_rect_and_opacity(
+                    scale,
+                    scale,
+                    (x * dpi).round(),
+                    (y * dpi).round(),
+                    opacity,
+                );
+            } else if let Some((_, pose, follows_pointer)) =
+                lifted_pose.filter(|(index, _, _)| *index == orig_idx)
             {
                 wv.glass_hover = None;
                 wv.bg.hide();
-                let drag_main = (wdrag.current_x - wdrag.grab_offset_x - wv.width_dips * 0.5)
-                    .clamp(sm.vp_left, (sm.vp_right - wv.width_dips).max(sm.vp_left));
-                let drag_rect =
-                    axis.rect(drag_main, cross_start, drag_main + wv.width_dips, cross_end);
+                let pose = if follows_pointer {
+                    pose
+                } else {
+                    DragPose {
+                        center: (main_start + main_end) * 0.5 + wv.slide_x,
+                        center_vel: wv.slide_vel_x,
+                        ..pose
+                    }
+                };
+                let drag_rect = edit_mode::dragged_widget_rect(
+                    axis,
+                    effective_edge(&self.settings),
+                    rect,
+                    pose.center,
+                    pose.lift,
+                    &sm,
+                );
+                lifted_widget = Some((drag_rect, pose.lift));
                 let (drag_x, drag_y, drag_right, drag_bottom) = drag_rect;
+                // Sub-pixel while the follow and lift springs move.
+                let (vel_x, vel_y) = if vertical {
+                    (pose.lift_vel, pose.center_vel)
+                } else {
+                    (pose.center_vel, pose.lift_vel)
+                };
+                let drag_x_px = snap_if_rest(drag_x * dpi, vel_x);
+                let drag_y_px = snap_if_rest(drag_y * dpi, vel_y);
                 if let Some(ambient) = wv.media_ambient.as_deref_mut()
                     && let Some(mode) = media_ambient_mode
                 {
@@ -1093,24 +1287,23 @@ impl DockState {
                         &self.dcomp,
                         media_palette,
                         mode,
-                        (drag_x * dpi).round(),
-                        (drag_y * dpi).round(),
+                        drag_x_px,
+                        drag_y_px,
                         ((drag_right - drag_x) * dpi).round(),
                         ((drag_bottom - drag_y) * dpi).round(),
                         media_chip_radius_px,
                     );
                 }
-                wv.set_chip_opacity(0.92);
-                wv.node
-                    .set_transform(1.0, 1.0, (drag_x * dpi).round(), (drag_y * dpi).round());
+                wv.set_chip_opacity(1.0);
+                wv.node.set_transform(1.0, 1.0, drag_x_px, drag_y_px);
             } else {
                 if glass_chips {
                     let hovered = self.hovered_widget == Some(wv.id);
                     wv.position_glass_hover(
                         &self.dcomp,
                         GlassRect {
-                            x_px: (wx * dpi).round(),
-                            y_px: (widget_top * dpi).round(),
+                            x_px: wx_px,
+                            y_px: widget_top_px,
                             w_px: (widget_width * dpi).round(),
                             h_px: (widget_height * dpi).round(),
                             radius_px: dcomp::GLASS_CHIP_RADIUS_DIPS.min(widget_h * 0.5) * dpi,
@@ -1132,8 +1325,8 @@ impl DockState {
                         &self.dcomp,
                         media_palette,
                         mode,
-                        (wx * dpi).round(),
-                        (widget_top * dpi).round(),
+                        wx_px,
+                        widget_top_px,
                         (widget_width * dpi).round(),
                         (widget_height * dpi).round(),
                         media_chip_radius_px,
@@ -1151,8 +1344,7 @@ impl DockState {
                     }
                 }
                 wv.set_chip_opacity(1.0);
-                wv.node
-                    .set_transform(1.0, 1.0, (wx * dpi).round(), (widget_top * dpi).round());
+                wv.node.set_transform(1.0, 1.0, wx_px, widget_top_px);
             }
         }
 
@@ -1174,7 +1366,7 @@ impl DockState {
                 self.bin_node.hide();
             }
 
-            if let Some(tray_rect) = self.tray_button_rect_in(&content, pill_top, pill_h) {
+            if let Some(tray_rect) = self.tray_button_rect_in(content, pill_rect) {
                 let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
                 let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
                 let tray_cross_center = if vertical {
@@ -1186,16 +1378,38 @@ impl DockState {
                     tray_main_center - base * 0.5,
                     tray_cross_center - base * 0.5,
                 );
-                let box_x_px = (box_x * dpi).round();
-                let box_y_px = (box_y * dpi).round();
-                let scale = self.tray_hover_scale * self.tray_press_scale;
+                let (tray_main_vel, tray_cross_vel) =
+                    if let Some(tdrag) = self.tray_drag.filter(|d| d.active) {
+                        let pose = self.drag_pose(
+                            layout::ContentItem::Tray,
+                            tdrag.current_x,
+                            tdrag.grab_offset_x,
+                        );
+                        (pose.center_vel, pose.lift_vel)
+                    } else if let Some(pose) = self.landing_pose(layout::ContentItem::Tray) {
+                        (self.edit.tray_velocity, pose.lift_vel)
+                    } else {
+                        (self.edit.tray_velocity, 0.0)
+                    };
+                let (tray_vel_x, tray_vel_y) = if vertical {
+                    (tray_cross_vel, tray_main_vel)
+                } else {
+                    (tray_main_vel, tray_cross_vel)
+                };
+                let box_x_px = snap_if_rest(box_x * dpi, tray_vel_x);
+                let box_y_px = snap_if_rest(box_y * dpi, tray_vel_y);
+                let (tray_rem_scale, tray_rem_opacity) =
+                    self.edit.tray_removal_pose().unwrap_or((1.0, 1.0));
+                let scale = self.tray_hover_scale * self.tray_press_scale * tray_rem_scale;
                 let tray_press_dip = (1.0 - self.tray_press_scale) * 10.0 * dpi;
                 let tray_cross_shift_px = if vertical {
                     -bounce_direction(edge) * tray_press_dip
                 } else {
                     tray_press_dip
                 };
-                if let Some(bubble) = &self.icon_bubble {
+                if tray_rem_opacity < 1.0 {
+                    self.tray_bg.hide();
+                } else if let Some(bubble) = &self.icon_bubble {
                     position_shell_bubble(
                         &self.tray_bg,
                         bubble,
@@ -1227,15 +1441,13 @@ impl DockState {
                 } else {
                     self.tray_bg.hide();
                 }
-                let scale = scale * glyph_scale;
-                let drawn_px = glyph_surf_px * scale;
-                let tx_px = box_x_px
-                    + (box_sz_px - drawn_px) * 0.5
-                    + if vertical { tray_cross_shift_px } else { 0.0 };
-                let ty_px = box_y_px
-                    + (box_sz_px - drawn_px) * 0.5
-                    + if vertical { 0.0 } else { tray_cross_shift_px };
-                self.tray_node.set_transform(scale, scale, tx_px, ty_px);
+                let drawn_px = shell_glyph_surf_px * scale;
+                let shift_x_px = if vertical { tray_cross_shift_px } else { 0.0 };
+                let shift_y_px = if vertical { 0.0 } else { tray_cross_shift_px };
+                let tx_px = shell_glyph_origin_px(box_x_px, box_sz_px, drawn_px, shift_x_px, scale);
+                let ty_px = shell_glyph_origin_px(box_y_px, box_sz_px, drawn_px, shift_y_px, scale);
+                self.tray_node
+                    .set_rect_and_opacity(scale, scale, tx_px, ty_px, tray_rem_opacity);
                 self.update_tray_pin_visuals(tray_rect, pill_rect);
             } else {
                 self.tray_bg.hide();
@@ -1243,7 +1455,7 @@ impl DockState {
             }
 
             let divider_x = self
-                .trail_divider_x(&content, &sm)
+                .trail_divider_x(content, &sm)
                 .filter(|x| show_dividers && !tray_span.is_some_and(|(left, _)| *x < left));
             if let Some(wdiv_x) = divider_x {
                 if vertical {
@@ -1279,7 +1491,8 @@ impl DockState {
             self.bin_node.hide();
         }
 
-        self.sync_keyboard_focus_visual(&content, dpi);
+        self.sync_keyboard_focus_visual(content, dpi);
+        self.sync_edit_visuals(content, pill_rect, &sm);
 
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
         if sm.can_scroll_left {
@@ -1345,21 +1558,51 @@ impl DockState {
             self.scroll_next_node.hide();
         }
 
-        // 5. Floating cursor-tracking drag ghost.
-        if let Some(drag) = active_drag
-            && let Some(slot) = self.slots.get(drag.idx)
+        // 5. Floating drag ghost. It follows the pointer while dragged, then
+        // lowers onto its slot's sliding cell after a drop or a cancel; the
+        // lift spring grows it from the resting icon to the raised size.
+        let mut ghost_rect = None;
+        let app_ghost = if let Some(drag) = active_drag {
+            Some((
+                drag.idx,
+                self.drag_pose(
+                    layout::ContentItem::App(drag.idx),
+                    drag.current_x,
+                    drag.grab_offset_x,
+                ),
+                ghost_anchor.filter(|(idx, ..)| *idx == drag.idx),
+            ))
+        } else if let Some((idx, main, ..)) = ghost_anchor
+            && let Some(pose) = self.landing_pose(layout::ContentItem::App(idx))
         {
-            let source = slot_icon_key(slot).map(Cow::into_owned).unwrap_or_default();
-            let label = slot.label.clone();
-            let surface_gen = self
-                .icon_surfaces
-                .get(&source)
-                .map_or(0, |entry| entry.generation);
+            Some((
+                idx,
+                DragPose {
+                    center: main,
+                    ..pose
+                },
+                ghost_anchor,
+            ))
+        } else {
+            None
+        };
+        if let Some((ghost_idx, pose, anchor)) = app_ghost
+            && let Some(slot) = self.slots.get(ghost_idx)
+        {
+            let source = slot_icon_key(slot).unwrap_or_default();
+            let loaded_ghost = self.icon_surfaces.get(source.as_ref());
+            let surface_gen = loaded_ghost.map_or(0, |entry| entry.generation);
+            let ghost_icon_px =
+                loaded_ghost.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self
                 .drag_ghost_source
                 .as_ref()
-                .is_none_or(|(bound, bound_gen)| bound != &source || *bound_gen != surface_gen)
+                .is_none_or(|(bound, bound_gen)| {
+                    bound != source.as_ref() || *bound_gen != surface_gen
+                })
             {
+                let source = source.into_owned();
+                let label = slot.label.clone();
                 let surf = self
                     .icon_surfaces
                     .get(&source)
@@ -1368,33 +1611,54 @@ impl DockState {
                 self.drag_ghost.set_content(surf.as_ref());
                 self.drag_ghost_source = Some((source, surface_gen));
             }
-            let ghost_dim = base * 1.14;
+            let ghost_lift = pose.lift.clamp(0.0, 1.0);
+            let raised_dim = base * 1.14;
+            let raised_bottom = win_h - VERTICAL_EDGE_GAP - 20.0;
+            // Without a resting slot to lower onto, the ghost stays raised.
+            let (rest_bottom, rest_dim) = anchor
+                .map_or((raised_bottom, raised_dim), |(_, _, bottom, dim)| {
+                    (bottom, dim)
+                });
+            let ghost_dim = rest_dim + (raised_dim - rest_dim) * ghost_lift;
             let (gx, gy) = if vertical {
-                let main = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
+                let main = (pose.center - ghost_dim * 0.5)
                     .clamp(sm.vp_left, (sm.vp_right - ghost_dim).max(sm.vp_left));
                 axis.point(main, pill_cross_center - ghost_dim * 0.5)
             } else {
-                let x = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
-                    .clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
-                (x, win_h - VERTICAL_EDGE_GAP - 20.0 - ghost_dim)
+                let x =
+                    (pose.center - ghost_dim * 0.5).clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
+                let bottom = rest_bottom + (raised_bottom - rest_bottom) * ghost_lift;
+                (x, bottom - ghost_dim)
             };
-            let s = (ghost_dim * dpi) / icon_cache::ICON_PX as f32;
+            let s = (ghost_dim * dpi) / ghost_icon_px;
             self.drag_ghost.set_transform(s, s, gx * dpi, gy * dpi);
-        } else if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
-            && let Some((source, label)) = self
-                .stack_visuals
-                .get(sdrag.from_index)
-                .map(|visual| (visual.path.clone(), visual.label.clone()))
+            // The shadow keeps the raised footprint, so its surface is never
+            // re-rasterized while the ghost grows; only its opacity follows the lift.
+            let (cx, bottom) = (gx + ghost_dim * 0.5, gy + ghost_dim);
+            ghost_rect = Some((
+                (
+                    cx - raised_dim * 0.5,
+                    bottom - raised_dim,
+                    cx + raised_dim * 0.5,
+                    bottom,
+                ),
+                ghost_lift,
+            ));
+        } else if let Some((stack_idx, pose)) = stack_ghost
+            && let Some(visual) = self.stack_visuals.get(stack_idx)
         {
-            let surface_gen = self
-                .icon_surfaces
-                .get(&source)
-                .map_or(0, |entry| entry.generation);
+            let source = visual.path.as_str();
+            let loaded_stack_ghost = self.icon_surfaces.get(source);
+            let surface_gen = loaded_stack_ghost.map_or(0, |entry| entry.generation);
+            let stack_ghost_icon_px = loaded_stack_ghost
+                .map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self
                 .drag_ghost_source
                 .as_ref()
-                .is_none_or(|(bound, bound_gen)| bound != &source || *bound_gen != surface_gen)
+                .is_none_or(|(bound, bound_gen)| bound != source || *bound_gen != surface_gen)
             {
+                let source = source.to_owned();
+                let label = visual.label.clone();
                 let surf = self
                     .icon_surfaces
                     .get(&source)
@@ -1404,12 +1668,13 @@ impl DockState {
                 self.drag_ghost.set_content(surf.as_ref());
                 self.drag_ghost_source = Some((source, surface_gen));
             }
-            let dim = icon_size * 1.12;
-            let drag_cx = (sdrag.current_x - sdrag.grab_offset_x).clamp(
+            let ghost_lift = pose.lift.clamp(0.0, 1.0);
+            let dim = icon_size * (1.0 + 0.12 * ghost_lift);
+            let drag_cx = pose.center.clamp(
                 sm.vp_left + dim * 0.5,
                 (sm.vp_right - dim * 0.5).max(sm.vp_left),
             );
-            let s = (dim * glyph_scale * dpi) / icon_cache::ICON_PX as f32;
+            let s = (dim * glyph_scale * dpi) / stack_ghost_icon_px;
             if vertical {
                 let (ghost_x, ghost_y) = axis.point(
                     drag_cx - dim * glyph_scale * 0.5,
@@ -1422,12 +1687,15 @@ impl DockState {
                     s,
                     s,
                     (drag_cx - dim * glyph_scale * 0.5) * dpi,
-                    (icon_base_bottom - dim - 4.0 + dim * (1.0 - glyph_scale) * 0.5) * dpi,
+                    (icon_base_bottom - dim - 4.0 * ghost_lift + dim * (1.0 - glyph_scale) * 0.5)
+                        * dpi,
                 );
             }
         } else {
             self.drag_ghost.hide();
         }
+
+        self.sync_drag_shadows(ghost_rect, lifted_widget);
 
         // 6. Auto-height tooltip rendered last (suppressed when live thumbnail preview is shown).
         // The stack tooltip may refresh its cached item count (`&mut self`), so it
@@ -1456,6 +1724,8 @@ impl DockState {
             || self.hover_flyout_open
         {
             None
+        } else if let Some((text, center)) = self.edit.tooltip() {
+            Some((Cow::Owned(text), center, pill_top - 8.0))
         } else if let Some(is_next) = self.hovered_scroll {
             let cx = if is_next {
                 sm.vp_right - SCROLL_EDGE_W_DIPS * 0.5
@@ -1476,12 +1746,12 @@ impl DockState {
             let cx = bin_rc.map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
         } else if self.hovered_tray {
-            let tray_rc = self.tray_button_rect_in(&content, pill_top, pill_h);
+            let tray_rc = self.tray_button_rect_in(content, pill_rect);
             let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
-            && let Some(tray) = self.tray_button_rect_in(&content, pill_top, pill_h)
+            && let Some(tray) = self.tray_button_rect_in(content, pill_rect)
         {
             let (left, _, right, _) = tray_pin_rect(
                 tray,
@@ -1543,14 +1813,14 @@ impl DockState {
         } else if let Some(shell) = self.hovered_shell {
             Some((
                 Cow::Owned(shell.label()),
-                self.live_shell_center_x(shell),
+                self.shell_center_in_cells(shell, &sm, content),
                 pill_top - 8.0,
             ))
         } else if let Some(idx) = self.hovered_idx
             && let Some(slot) = self.slots.get(idx)
             && preview_showing_for.as_deref() != Some(slot.key.as_str())
         {
-            let lift = self.slot_lift(slot);
+            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
             let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
             let top_edge = icon_top.min(pill_top);
             let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
@@ -1573,7 +1843,7 @@ impl DockState {
                         .menu_border_color
                         .as_deref()
                         .and_then(design::parse_hex_rgb)
-                        .unwrap_or(design::palette(self.is_dark).border_rgb),
+                        .unwrap_or(design::active_palette(self.is_dark).border_rgb),
                     self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
                 ) {
                     Ok((surf, w_dips, h_dips)) => {
@@ -1608,8 +1878,12 @@ impl DockState {
             self.tooltip_node.hide();
         }
 
+        self.frame_scratch = scratch;
         self.dcomp.commit_if_dirty();
-        self.sync_input_region();
+        if let Some(glass) = self.spatial_glass.as_ref() {
+            glass.commit_if_dirty();
+        }
+        self.sync_input_region_at(Some(pill_top))
     }
 
     pub(crate) fn cancel_preview_timers(&self) {
@@ -1737,7 +2011,12 @@ impl DockState {
                 .as_deref()
                 .and_then(|p| p.try_borrow().ok())
                 .is_some_and(|p| {
-                    p.is_visible() && p.owner_key() == Some(self.slots[idx].key.as_str())
+                    // A window opened/closed behind this icon since the show
+                    // must re-show (fresh thumbnails) instead of keeping the
+                    // stale card set for the whole hover.
+                    p.is_visible()
+                        && p.owner_key() == Some(self.slots[idx].key.as_str())
+                        && p.matches_items(&self.slots[idx].windows)
                 });
             if already_showing_this {
                 return;
@@ -1803,15 +2082,16 @@ impl DockState {
             .unwrap_or_else(|| self.window_rect_for_layout());
         let (pill_left, pill_top, pill_w, _) = self.live_pill_geometry();
         let profile = self.size_profile();
+        // `ComputePreviewClearance`: keep the thumbnail clear of the hovered
+        // icon as magnified *right now*, including the 1 DIP lift. Reserving
+        // the peak possible growth instead anchored the popup far above the
+        // dock whenever the icon had barely begun to magnify.
         let effective_max =
             if fisheye_enabled(&self.settings) && !magnification_expands_dock(&self.settings) {
-                profile_max_scale_with_animations(&self.settings, &self.icon_animations)
-                    .min(self.session_max_scale)
+                slot.scale.max(1.0)
             } else {
                 1.0
             };
-        // `ComputePreviewClearance`: keep the thumbnail clear of the tallest
-        // possible magnified icon, including the 1 DIP lift.
         let clearance = compute_preview_clearance(profile.icon, effective_max);
         // Resting center on the main axis: with fixed-point anchoring the
         // hovered icon stays at its rest position, so the preview stays
@@ -1877,7 +2157,7 @@ impl DockState {
     }
 
     // ---------------------------------------------------------------------
-    // WidgetHoverCoordinator wiring (WS-D message loop ↔ WS-C hover policy).
+    // WidgetHoverCoordinator wiring (message loop ↔ hover policy).
     // ---------------------------------------------------------------------
 
     /// Physical dock rect in pixels, used as the window-picker anchor. Both the
@@ -1897,29 +2177,6 @@ impl DockState {
                 self.monitor.bottom,
             ))
         }
-    }
-
-    /// Ctrl+right-click on a running app exposes that app's own menu commands
-    /// through the WS-B `native_app_menu_entries` / `invoke_native_app_command`
-    /// wrappers, remapped so their ids cannot collide with our menu.
-    pub(crate) fn show_native_app_menu(&self, target_hwnd: usize) -> bool {
-        let entries = menu::native_app_menu_entries(target_hwnd);
-        if entries.is_empty() {
-            return false;
-        }
-        let (commands, items) = remap_native_app_menu_entries(entries);
-        let chosen = menu::show_popup_menu_with_anchor(
-            self.hwnd,
-            self.is_dark,
-            &items,
-            BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-            self.dock_menu_anchor(),
-        )
-        .unwrap_or(0);
-        if let Some((_, original)) = commands.into_iter().find(|(id, _)| *id == chosen) {
-            menu::invoke_native_app_command(target_hwnd, original);
-        }
-        true
     }
 
     /// The pointer's main-axis position in dock client DIPs, read live from the OS.
@@ -1988,91 +2245,10 @@ impl DockState {
             .map(flyout_icon_from_tuple)
     }
 
-    /// Partner picker behind the context menu's "Create group": lists the
-    /// other dock apps; choosing one merges the two slots through
-    /// `merge_slots_into_app_group` (which creates or joins a group and
-    /// saves). A group formed this way always has two members, so the
-    /// stack is visible immediately — unlike a one-member group, which
-    /// collapses to a plain slot and looks like nothing happened.
-    pub(crate) fn open_group_picker(&mut self, source_idx: usize) {
-        if self.hover_flyout_open {
-            return;
-        }
-        let candidates: Vec<usize> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(i, slot)| {
-                *i != source_idx && !slot.launch_path.trim().is_empty() && !slot.is_exiting()
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if candidates.is_empty() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorAppGroupNoPartner"));
-            return;
-        }
-        let mut blocks = Vec::new();
-        for (offset, &cand_idx) in candidates.iter().enumerate() {
-            let slot = &self.slots[cand_idx];
-            blocks.push(FlyoutBlock::ActionRow {
-                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                title: slot.label.clone(),
-                subtitle: Some(format!(
-                    "{} · {}",
-                    slot.windows.len(),
-                    loc::t("WidgetInstalled")
-                )),
-                badge: None,
-                icon: self.resolve_group_member_flyout_icon(&slot.launch_path.clone()),
-                destructive: false,
-            });
-        }
-        let spec = FlyoutSpec {
-            atmosphere: None,
-            title: loc::t("NewGroup"),
-            subtitle: None,
-            width_dips: 316.0,
-            blocks,
-        };
-        let (anchor_x, anchor_y) = {
-            let cx = self.rest_slot_center_x(source_idx);
-            let cell = self.size_profile().cell;
-            let (_, pill_top, _, pill_h) = self.live_pill_geometry();
-            self.flyout_anchor_px((
-                cx - cell * 0.5,
-                pill_top,
-                cx + cell * 0.5,
-                pill_top + pill_h,
-            ))
-        };
-        self.hide_tooltip_for_flyout();
-        self.hover_flyout_open = true;
-        let action = {
-            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            crate::ui::flyout::show_primary_with_options(
-                self.hwnd,
-                self.is_dark,
-                anchor_x,
-                anchor_y,
-                spec,
-                BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-                FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
-            )
-        };
-        self.hover_flyout_open = false;
-        if let Some(id) = action
-            && id >= GROUP_FLYOUT_ROW_ID_BASE
-            && let Some(&cand_idx) = candidates.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
-            && !self.merge_slots_into_app_group(source_idx, cand_idx)
-        {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
-        }
-    }
-
-    /// Group flyout: a compact adaptive grid of the group's real app icons
-    /// with short names underneath. No header/count chrome — the shared
-    /// flyout surface (theme, radius, material) carries it, and the engine
-    /// clamps/scrolls it inside the work area on small screens.
+    /// Group flyout: the group name and app count as the flyout header, a
+    /// compact adaptive grid of the real app icons with short names, and an
+    /// edit action that opens the group editor in edit mode.
+    /// Right-clicking a member tile offers removing it from the group.
     pub(crate) fn open_group_flyout(&mut self, group_index: usize, slot_path: &str) {
         if self.hover_flyout_open {
             return;
@@ -2102,29 +2278,54 @@ impl DockState {
             );
         }
         let cols = group_flyout_columns(group.executable_paths.len());
-        let width_dips = 2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
+        let width_dips = (2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
             + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
-            + (cols.saturating_sub(1)) as f32 * 8.0;
-        let build_spec = |order: &[String]| FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips,
-            blocks: vec![FlyoutBlock::AppTileGrid(
-                order
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, path)| crate::ui::flyout::AppTile {
-                        id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                        title: titles.get(path).cloned().unwrap_or_default(),
-                        icon: icons.get(path).cloned().flatten(),
-                        running: running.get(path).copied().unwrap_or(false),
-                    })
-                    .collect(),
-            )],
+            + (cols.saturating_sub(1)) as f32 * 8.0)
+            .max(236.0);
+        let accent = design::active_palette(self.is_dark).accent;
+        let build_spec = |order: &[String], title: &str, editing_title: bool| {
+            let title_block = if editing_title {
+                FlyoutBlock::TextInput {
+                    id: GROUP_FLYOUT_TITLE_ID,
+                    label: loc::t("AppGroupEditorNameLabel"),
+                    value: title.to_owned(),
+                    numeric: false,
+                    password: false,
+                    min: 0.0,
+                    max: 0.0,
+                }
+            } else {
+                FlyoutBlock::EditableTitle {
+                    id: GROUP_FLYOUT_TITLE_ID,
+                    edit_id: GROUP_FLYOUT_EDIT_ACTION_ID,
+                    title: title.to_owned(),
+                    glyph_color: accent,
+                }
+            };
+            FlyoutSpec {
+                atmosphere: None,
+                title: String::new(),
+                subtitle: None,
+                width_dips,
+                blocks: vec![
+                    title_block,
+                    FlyoutBlock::AppTileGrid(
+                        order
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, path)| crate::ui::flyout::AppTile {
+                                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
+                                title: titles.get(path).cloned().unwrap_or_default(),
+                                icon: icons.get(path).cloned().flatten(),
+                                running: running.get(path).copied().unwrap_or(false),
+                            })
+                            .collect(),
+                    ),
+                ],
+            }
         };
-        let mut order = group.executable_paths.clone();
-        let spec = build_spec(&order);
+        let order = std::rc::Rc::new(std::cell::RefCell::new(group.executable_paths.clone()));
+        let spec = build_spec(&order.borrow(), &group.name, false);
         let group_tag = group.id.clone();
         let (anchor_x, anchor_y) = self
             .slots
@@ -2150,20 +2351,65 @@ impl DockState {
         self.hide_tooltip_for_flyout();
         self.hover_flyout_open = true;
         let mut chosen: Option<String> = None;
+        let mut remove_target: Option<String> = None;
+        let mut edit_requested = false;
+        let mut editing_title = false;
+        let mut renamed_title: Option<String> = None;
         {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
+            let mut on_secondary = |id: u32| -> bool {
+                if id < GROUP_FLYOUT_ROW_ID_BASE {
+                    return false;
+                }
+                let Some(path) = order
+                    .borrow()
+                    .get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
+                    .cloned()
+                else {
+                    return false;
+                };
+                let remove = crate::platform::win32::show_group_member_context_menu(
+                    self.hwnd,
+                    self.is_dark,
+                    &self.settings,
+                    None,
+                );
+                if remove {
+                    remove_target = Some(path);
+                }
+                remove
+            };
             let mut on_live = |event: crate::ui::flyout::LiveEvent| {
                 use crate::ui::flyout::{LiveEvent, LiveOutcome};
                 match event {
+                    LiveEvent::Click(GROUP_FLYOUT_EDIT_ACTION_ID) => {
+                        edit_requested = true;
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(GROUP_FLYOUT_TITLE_ID) => {
+                        editing_title = true;
+                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, true))
+                    }
+                    LiveEvent::TextCommit { id, text } if id == GROUP_FLYOUT_TITLE_ID => {
+                        renamed_title = Some(text.clone());
+                        editing_title = false;
+                        LiveOutcome::Update(build_spec(&order.borrow(), &text, false))
+                    }
                     LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
-                        chosen = order.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize).cloned();
+                        chosen = order
+                            .borrow()
+                            .get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
+                            .cloned();
                         LiveOutcome::Close
                     }
                     LiveEvent::Reorder { from, to, .. } => {
-                        order = layout::group_reorder(&order, from, to);
-                        LiveOutcome::Update(build_spec(&order))
+                        let mut current = order.borrow_mut();
+                        *current = layout::group_reorder(&current, from, to);
+                        LiveOutcome::Update(build_spec(&current, &group.name, editing_title))
                     }
-                    _ => LiveOutcome::Update(build_spec(&order)),
+                    _ => {
+                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, editing_title))
+                    }
                 }
             };
             let _ = crate::ui::flyout::show_flyout_interactive_live_with_options(
@@ -2173,21 +2419,65 @@ impl DockState {
                 anchor_x,
                 anchor_y,
                 spec,
-                None,
+                Some(&mut on_secondary),
                 BorderStyle::from_menu_settings(self.is_dark, &self.settings),
                 FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
                 &mut on_live,
             );
         }
         self.hover_flyout_open = false;
-        if order != group.executable_paths {
-            if let Some(member) = self.settings.app_groups.get_mut(group_index) {
-                member.executable_paths.clone_from(&order);
+        let order = order.borrow().clone();
+        let mut renamed = false;
+        if let Some(name) = renamed_title {
+            let name = name.trim();
+            let mut candidate = self.settings.clone();
+            if let Some(candidate_group) = candidate
+                .app_groups
+                .iter_mut()
+                .find(|candidate_group| candidate_group.id == group_tag)
+            {
+                name.clone_into(&mut candidate_group.name);
             }
+            let valid_name = !name.is_empty()
+                && name.chars().count() <= opentaskbar_core::settings::GROUP_NAME_MAX_CHARS
+                && !candidate.validate().contains(&"AppGroupsInvalid");
+            if valid_name {
+                if let Some(current_group) = self
+                    .settings
+                    .app_groups
+                    .iter_mut()
+                    .find(|current_group| current_group.id == group_tag)
+                {
+                    renamed = current_group.name != name;
+                    name.clone_into(&mut current_group.name);
+                }
+            } else {
+                self.open_app_group_editor(Some(group_tag), Vec::new());
+                return;
+            }
+        }
+        // A drag reorder is persisted first so a member removal or the editor
+        // (which reads the saved file) never starts from the stale order.
+        let reordered = order != group.executable_paths;
+        if reordered && let Some(member) = self.settings.app_groups.get_mut(group_index) {
+            member.executable_paths.clone_from(&order);
+        }
+        let removed = remove_target.is_some_and(|path| {
+            opentaskbar_core::settings::remove_member(&mut self.settings, &group_tag, &path)
+        });
+        if reordered || removed || renamed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
-                opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
+                opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
+                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
             }
             self.reload_settings_live();
+        }
+        if removed {
+            return;
+        }
+        if edit_requested {
+            self.open_app_group_editor(Some(group_tag), Vec::new());
+            return;
         }
         if let Some(path) = chosen {
             self.activate_group_member(&path);
@@ -2203,22 +2493,71 @@ impl DockState {
             .filter(|window| group_member_matches_window(path, window))
             .map(|window| (window.hwnd, window.pid))
             .collect();
-        if !live.is_empty()
-            && tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd)
-        {
-            self.note_external_foreground();
-            return;
+        if !live.is_empty() {
+            let slot_idx = live
+                .first()
+                .and_then(|(hwnd, _)| self.find_slot_index_for_hwnd(*hwnd))
+                .or_else(|| {
+                    self.slots.iter().position(|slot| {
+                        group_member_matches_slot(path, slot, &self.pins, &self.running_windows)
+                    })
+                });
+            let handled = if let Some(idx) = slot_idx {
+                self.activate_dock_windows(idx, &live)
+            } else {
+                let ok = tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd);
+                self.note_external_foreground();
+                ok
+            };
+            if handled {
+                return;
+            }
         }
         pins::launch_app(path.to_owned(), live.first().map(|w| w.0), false);
     }
 
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from
-    /// the dock edge. The Keyboard flyout targets the last external foreground
-    /// window, never the dock or one of our popups.
+    /// the dock edge. Catalog widgets show their maximized Dynamic Island card
+    /// 1:1 (`ui::flyout::island_card`); the system families listed in
+    /// `keeps_dock_flyout` keep the dock flyout, and World Clock and Currency have none.
     pub(crate) fn open_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
         if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
             return false;
         }
+        if crate::widgets::registry::widget_opens_no_dock_popup(id) {
+            crate::ui::flyout::set_next_hover_anchor(None);
+            return false;
+        }
+        if crate::ui::flyout::opens_island_card(id) {
+            return self.open_island_card_at(id, rc);
+        }
+        self.open_dock_widget_flyout_at(id, rc)
+    }
+
+    /// Shared setup + modal pump for dock-anchored popups (the island card and
+    /// the dock's own widget flyout): tooltip/foreground/keyboard-target
+    /// propagation, anchor/edge, the single-chip and all-chips repainters, the
+    /// background clock tick, and the modal guard. The dock's handlers wait
+    /// while the popup runs, so value changes repaint through the given
+    /// closures; `body` receives them (as the dyn signatures the popup APIs
+    /// take) plus the runtime/settings split borrows.
+    #[allow(clippy::too_many_arguments)]
+    fn with_dock_popup_session<R>(
+        &mut self,
+        id: &str,
+        rc: DipRect,
+        body: impl FnOnce(
+            &mut dyn FnMut(&dcomp::WidgetChipSpec),
+            &mut dyn FnMut(&crate::widgets::ChipSpecSource<'_>),
+            i32,
+            i32,
+            crate::ui::flyout::FlyoutEdge,
+            &mut crate::widgets::WidgetRuntime,
+            &mut DockSettings,
+            usize,
+            bool,
+        ) -> R,
+    ) -> R {
         self.hide_tooltip_for_flyout();
         self.note_external_foreground();
         if self.keyboard_target_hwnd != 0 {
@@ -2228,22 +2567,18 @@ impl DockState {
         let (ax, ay) = self.flyout_anchor_px(rc);
         let edge = self.dock_flyout_edge();
         self.hover_flyout_open = true;
-        // The dock's own handlers wait while the flyout runs, so a flyout whose
-        // values change repaints its chip through `refresh_chip`, and the
-        // runtime's once-a-second background poll repaints every chip through
-        // `refresh_all`.
         let open_id: Option<&'static str> = self
             .widget_visuals
             .iter()
             .map(|wv| wv.id)
             .find(|chip_id| *chip_id == id);
-        let paint = self.chip_paint();
+        let clock_settings = self.settings.clone();
+        let paint = self.chip_paint(&clock_settings);
         let engine = &self.dcomp;
         let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
-        let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
+        let scratch = std::cell::RefCell::new(String::new());
         let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
             let mut visuals = visuals.borrow_mut();
-            let mut keys = keys.borrow_mut();
             visuals
                 .iter_mut()
                 .find(|wv| wv.id == chip_id)
@@ -2253,7 +2588,7 @@ impl DockState {
                         wv,
                         spec,
                         WidgetInteraction::Idle,
-                        keys.entry(chip_id).or_default(),
+                        &mut scratch.borrow_mut(),
                     )
                 })
         };
@@ -2265,29 +2600,88 @@ impl DockState {
             }
         };
         let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
-            let ids: Vec<&'static str> = visuals.borrow().iter().map(|wv| wv.id).collect();
             let mut changed = false;
-            for chip_id in ids {
-                changed |= repaint(chip_id, &spec_for(chip_id));
+            for wv in visuals.borrow_mut().iter_mut() {
+                let spec = spec_for(wv.id);
+                changed |= paint.repaint(
+                    engine,
+                    wv,
+                    &spec,
+                    WidgetInteraction::Idle,
+                    &mut scratch.borrow_mut(),
+                );
             }
             if changed {
                 engine.commit();
             }
         };
-        // Fallback for a flyout that cannot reach the runtime: the dock clock
-        // needs nothing but the settings and the local time.
-        let clock_settings = self.settings.clone();
         let mut background_tick = || {
             if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
                 engine.commit();
             }
         };
-        let changed = {
+        let result = {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
             let runtime = &mut self.widget_runtime;
             let settings = &mut self.settings;
             let (hwnd, is_dark) = (self.hwnd, self.is_dark);
             crate::ui::flyout::with_background_tick(&mut background_tick, || {
+                body(
+                    &mut refresh_chip,
+                    &mut refresh_all,
+                    ax,
+                    ay,
+                    edge,
+                    runtime,
+                    settings,
+                    hwnd,
+                    is_dark,
+                )
+            })
+        };
+        self.hover_flyout_open = false;
+        result
+    }
+
+    /// Shows the 1:1 maximized island card of `id` above its dock chip. A card
+    /// control that asks for the full flyout opens it once the card closed.
+    pub(crate) fn open_island_card_at(&mut self, id: &str, rc: DipRect) -> bool {
+        let result = self.with_dock_popup_session(
+            id,
+            rc,
+            |_refresh_chip, refresh_all, ax, ay, edge, runtime, settings, hwnd, is_dark| {
+                crate::ui::flyout::show_island_card_popup(crate::ui::flyout::IslandCardRequest {
+                    widget_id: id,
+                    owner_hwnd: hwnd,
+                    is_dark,
+                    anchor_x_px: ax,
+                    anchor_y_px: ay,
+                    edge,
+                    runtime,
+                    settings,
+                    refresh_chips: refresh_all,
+                })
+            },
+        );
+        let mut changed = result.settings_changed;
+        if let crate::ui::flyout::IslandCardExit::OpenFlyout(target) = result.exit {
+            crate::ui::flyout::set_next_hover_anchor(None);
+            changed |= self.open_dock_widget_flyout_at(&target, rc);
+        }
+        changed
+    }
+
+    /// Opens the dock's own widget flyout anchored on the dock item `rc`, opening
+    /// away from the dock edge. The Keyboard flyout targets the last external
+    /// foreground window, never the dock or one of our popups.
+    pub(crate) fn open_dock_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
+        if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
+            return false;
+        }
+        self.with_dock_popup_session(
+            id,
+            rc,
+            |refresh_chip, refresh_all, ax, ay, edge, runtime, settings, hwnd, is_dark| {
                 runtime.open_widget_flyout_with_chip_refresh(
                     id,
                     hwnd,
@@ -2296,13 +2690,11 @@ impl DockState {
                     ay,
                     edge,
                     settings,
-                    &mut refresh_chip,
-                    &mut refresh_all,
+                    refresh_chip,
+                    refresh_all,
                 )
-            })
-        };
-        self.hover_flyout_open = false;
-        changed
+            },
+        )
     }
 
     /// Remembers the last foreground window that is not OpenTaskbar's own dock,
@@ -2404,7 +2796,8 @@ impl DockState {
         let worker_handle = live_handle.clone();
         let pending_snaps = self.pending_folder_snapshots.clone();
         let dock_hwnd = self.hwnd;
-        let _ = std::thread::Builder::new()
+        let spawn_failure_tx = tx.clone();
+        let spawn_result = std::thread::Builder::new()
             .name("dock-stack-hydrate".to_owned())
             .spawn(move || {
                 let entries = if needs_scan {
@@ -2478,6 +2871,15 @@ impl DockState {
                     }
                 }
             });
+        if let Err(error) = spawn_result {
+            // Without this the modal would sit on "Loading" forever: report
+            // the same Unreadable state a failed folder scan produces.
+            opentaskbar_core::log::warn(format!(
+                "stack flyout hydration thread spawn failed: {error}"
+            ));
+            let _ = spawn_failure_tx.send(StackHydrationMsg::Snapshot(None));
+            live_handle.notify();
+        }
 
         self.hide_tooltip_for_flyout();
         self.hover_flyout_open = true;
@@ -2498,7 +2900,16 @@ impl DockState {
                 |event| match event {
                     LiveEvent::Update => {
                         let mut changed = false;
-                        while let Ok(msg) = rx.try_recv() {
+                        let mut disconnected = false;
+                        loop {
+                            let msg = match rx.try_recv() {
+                                Ok(msg) => msg,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            };
                             match msg {
                                 StackHydrationMsg::Snapshot(Some(entries)) => {
                                     current_entries = Some(entries);
@@ -2517,6 +2928,14 @@ impl DockState {
                                     changed = true;
                                 }
                             }
+                        }
+                        // Worker died (panic) before any snapshot arrived:
+                        // surface Unreadable instead of eternal Loading. A
+                        // finished worker also disconnects, but by then the
+                        // snapshot is in, so Ready is preserved.
+                        if disconnected && !unreadable && current_entries.is_none() {
+                            unreadable = true;
+                            changed = true;
                         }
                         if changed {
                             let state = if unreadable {
@@ -2864,8 +3283,7 @@ impl DockState {
                 self.widget_runtime.advance_timers(&self.settings, elapsed);
             }
         }
-        let paint = self.chip_paint();
-        let mut key_scratch = String::with_capacity(256);
+        let paint = self.chip_paint(&self.settings);
         let mut changed = false;
         for wv in &mut self.widget_visuals {
             if !matches!(
@@ -2884,14 +3302,21 @@ impl DockState {
             let spec = self
                 .widget_runtime
                 .chip_spec(wv.id, &self.settings, self.is_dark);
-            changed |= paint.repaint(&self.dcomp, wv, &spec, interaction, &mut key_scratch);
+            changed |= paint.repaint(
+                &self.dcomp,
+                wv,
+                &spec,
+                interaction,
+                &mut self.widget_key_scratch,
+            );
         }
         changed
     }
 
     /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
-    pub(crate) fn chip_paint(&self) -> ChipPaint {
+    pub(crate) fn chip_paint<'a>(&self, settings: &'a DockSettings) -> ChipPaint<'a> {
         ChipPaint {
+            vertical_settings: layout::is_vertical(effective_edge(settings)).then_some(settings),
             widget_h: self.size_profile().cell,
             fit: self.widget_fit_scale(),
             dpi: self.dpi,
@@ -2908,7 +3333,8 @@ impl DockState {
 }
 
 /// What repainting one dock chip needs besides its spec and interaction state.
-pub(crate) struct ChipPaint {
+pub(crate) struct ChipPaint<'a> {
+    vertical_settings: Option<&'a DockSettings>,
     widget_h: f32,
     fit: f32,
     dpi: f32,
@@ -2918,7 +3344,33 @@ pub(crate) struct ChipPaint {
     chrome: dcomp::ChipChrome,
 }
 
-impl ChipPaint {
+#[test]
+fn vertical_chip_repaints_use_the_cell_width_and_widget_extent() {
+    let settings = DockSettings::default();
+    let mut paint = ChipPaint {
+        vertical_settings: Some(&settings),
+        widget_h: 40.0,
+        fit: 0.8,
+        dpi: 1.5,
+        is_dark: false,
+        border_rgb: None,
+        border_width: 0.0,
+        chrome: dcomp::ChipChrome::for_dock(&settings),
+    };
+    assert_eq!(paint.surface_size(60.0), (40.0, 60.0));
+    paint.vertical_settings = None;
+    assert_eq!(paint.surface_size(60.0), (60.0, 40.0));
+}
+
+impl ChipPaint<'_> {
+    fn surface_size(&self, extent: f32) -> (f32, f32) {
+        if self.vertical_settings.is_some() {
+            (self.widget_h, extent)
+        } else {
+            (extent, self.widget_h)
+        }
+    }
+
     /// Repaints `wv` from `spec` when its surface key changed; true when it did.
     pub(crate) fn repaint(
         &self,
@@ -2928,32 +3380,92 @@ impl ChipPaint {
         interaction: WidgetInteraction,
         key: &mut String,
     ) -> bool {
+        let (width, height) = self.surface_size(wv.width_dips);
         spec.write_dock_surface_key(
             key,
-            (wv.width_dips, self.widget_h),
+            (width, height),
             self.is_dark,
             (self.border_rgb, self.border_width),
             interaction,
             self.chrome,
         );
+        let awake_crossfade = wv.awake_anim.as_ref().map(AwakeChipTransition::crossfade);
+        if let Some(cf) = &awake_crossfade {
+            use std::fmt::Write as _;
+            let _ = write!(
+                key,
+                "|aw={:?}:{}>{:?}:{}@{}",
+                cf.from.mood,
+                cf.from.text,
+                cf.to.mood,
+                cf.to.text,
+                (cf.progress.clamp(0.0, 1.0) * 100.0).round() as u32
+            );
+        }
+        if self.vertical_settings.is_some() {
+            key.push_str("|vertical");
+        }
         if *key == wv.last_key {
             return false;
         }
-        let Ok(surface) = engine.create_widget_chip_surface(
-            spec,
-            wv.width_dips / self.fit,
-            self.widget_h / self.fit,
-            self.dpi * self.fit,
-            self.is_dark,
-            interaction,
-            self.border_rgb,
-            self.border_width,
-            self.chrome,
-        ) else {
+        let surface = if let Some(settings) = self.vertical_settings {
+            engine.create_vertical_widget_chip_surface(
+                // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
+                widgets::canonical_widget_id(wv.id),
+                spec,
+                settings,
+                width,
+                height,
+                self.dpi,
+                self.is_dark,
+                interaction,
+                self.border_rgb,
+                self.border_width,
+                self.chrome,
+            )
+        } else {
+            let paint_data = match awake_crossfade {
+                Some(cf) => dcomp::ChipPaintData::AwakeTransition(cf),
+                None => dcomp::ChipPaintData::Live,
+            };
+            engine.create_widget_chip_surface_with_data(
+                spec,
+                width / self.fit,
+                height / self.fit,
+                self.dpi * self.fit,
+                self.is_dark,
+                interaction,
+                self.border_rgb,
+                self.border_width,
+                self.chrome,
+                &paint_data,
+            )
+        };
+        let Ok(surface) = surface else {
             return false;
         };
         wv.node.set_content(Some(&surface));
         wv.last_key.clone_from(key);
         true
+    }
+}
+
+/// Computes a shell glyph's physical pixel origin inside its button box.
+///
+/// Snaps to whole device pixels whenever the glyph is unscaled and stationary
+/// along that axis so the compositor's linear sampler stays 1:1 with no
+/// half-pixel blur.
+pub(crate) fn shell_glyph_origin_px(
+    box_pos_px: f32,
+    box_sz_px: f32,
+    drawn_px: f32,
+    shift_px: f32,
+    scale: f32,
+) -> f32 {
+    let pos = box_pos_px + (box_sz_px - drawn_px) * 0.5 + shift_px;
+    if (scale - 1.0).abs() < 1e-4 && shift_px.abs() < 1e-4 {
+        pos.round()
+    } else {
+        pos
     }
 }

@@ -17,33 +17,34 @@ doctest = false
 [[bin]]
 name = "OpenTaskBar"
 path = "src/main.rs"
-# Thin wrapper (`opentaskbar_app::run()` only, zero tests); `cargo build` and
-# `cargo clippy --workspace --all-targets` still compile and lint `src/main.rs`.
-test = false
 
 [lints]
 workspace = true
 
 [features]
 store = [
+  "opentaskbar-design/store",
   "opentaskbar-platform/store",
+  "opentaskbar-settings/store",
   "opentaskbar-shell/store",
+  "opentaskbar-ui/store",
   "opentaskbar-widgets/store",
+  "opentaskbar-widgets-ui/store",
 ]
 
 [dependencies]
 base64.workspace = true
-gpui.workspace = true
-image = { workspace = true, features = ["gif", "jpeg"] }
+image.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
+opentaskbar-design = { path = "../opentaskbar-design", features = ["gpui"] }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
-raw-window-handle.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 opentaskbar-platform = { path = "../opentaskbar-platform" }
+opentaskbar-settings = { path = "../opentaskbar-settings" }
+opentaskbar-ui = { path = "../opentaskbar-ui", features = ["gpui"] }
+opentaskbar-widgets-ui = { path = "../opentaskbar-widgets-ui" }
 opentaskbar-widgets = { path = "../opentaskbar-widgets" }
 windows = { workspace = true, features = [
   "ApplicationModel",
@@ -83,6 +84,7 @@ windows = { workspace = true, features = [
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Storage_FileSystem",
+  "Win32_System_Console",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
@@ -94,14 +96,9 @@ windows = { workspace = true, features = [
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_Shell_PropertiesSystem",
-  "Win32_Graphics_Dwm",
-  "Win32_System_LibraryLoader",
   "Win32_System_Ole",
   "Win32_System_SystemServices",
-  "Win32_System_Threading",
-  "Win32_UI_WindowsAndMessaging",
 ] }
-webview2-com = "0.39"
 windows-core.workspace = true
 windows-numerics.workspace = true
 windows-sys = { workspace = true, features = [
@@ -135,5 +132,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
-cc.workspace = true
 embed-resource = "3.0.12"
+
+[dev-dependencies]
+opentaskbar-design = { path = "../opentaskbar-design", features = ["testing"] }

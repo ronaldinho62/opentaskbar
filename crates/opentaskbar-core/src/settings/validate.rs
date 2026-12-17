@@ -180,58 +180,7 @@ pub fn is_valid_shopify_store_domain(domain: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
-/// Maximum monitored Site Uptime endpoints (`SiteUptimeWidget.MaxEndpoints`).
-pub const UPTIME_MAX_URLS: usize = 8;
-
-/// `true` for a valid `http://` or `https://` uptime endpoint: non-empty dotted
-/// host, optional explicit port, no userinfo credentials, no whitespace.
-pub fn is_valid_uptime_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.len() > 512 {
-        return false;
-    }
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or_default();
-    if rest.is_empty() {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse::<u16>().is_ok()),
-        None => (authority, true),
-    };
-    port && !host.is_empty()
-        && host.contains('.')
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !trimmed.chars().any(char::is_whitespace)
-}
-
 impl DockSettings {
-    /// Trims, validates, de-duplicates (case-insensitively) and caps the monitored
-    /// uptime URL list, mirroring the reference behaviour where an invalid import
-    /// value never rejects the whole settings file.
-    pub fn normalize_uptime_urls(&mut self) {
-        let mut urls: Vec<String> = Vec::with_capacity(self.uptime_urls.len().min(UPTIME_MAX_URLS));
-        for url in &self.uptime_urls {
-            let trimmed = url.trim();
-            if is_valid_uptime_url(trimmed)
-                && !urls.iter().any(|kept| kept.eq_ignore_ascii_case(trimmed))
-            {
-                urls.push(trimmed.to_owned());
-            }
-            if urls.len() == UPTIME_MAX_URLS {
-                break;
-            }
-        }
-        self.uptime_urls = urls;
-    }
-
     /// Normalizes imported prayer fields: upper-cased two-letter ISO country, trimmed
     /// city, unknown calculation method reset to auto, unknown lead reset to zero.
     /// Matches the reference behaviour where an invalid import value never rejects the
@@ -250,9 +199,6 @@ impl DockSettings {
         self.leetcode_username = self.leetcode_username.trim().to_owned();
         self.leetcode_username
             .truncate(self.leetcode_username.floor_char_boundary(64));
-        self.calendar_ics_path = self.calendar_ics_path.trim().trim_matches('"').to_owned();
-        self.calendar_ics_path
-            .truncate(self.calendar_ics_path.floor_char_boundary(512));
         self.prayer_city = self.prayer_city.trim().chars().take(80).collect();
         if self
             .prayer_method
@@ -289,19 +235,58 @@ impl DockSettings {
         }
     }
 
-    /// Normalizes `markets_primary_symbol` to one of the five supported canonical tickers.
+    /// Normalizes `markets_primary_symbol` to a canonical uppercase ticker.
     pub fn normalize_markets_fields(&mut self) {
-        let compact: String = self
-            .markets_primary_symbol
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-        self.markets_primary_symbol = if MARKETS_PRIMARY_SYMBOLS.contains(&compact.as_str()) {
-            compact
+        self.markets_primary_symbol = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+    }
+
+    /// Normalizes `crypto_pinned_symbol` to a canonical uppercase ticker (or empty when invalid).
+    pub fn normalize_crypto_fields(&mut self) {
+        self.crypto_pinned_symbol =
+            normalized_crypto_symbol(&self.crypto_pinned_symbol).unwrap_or_default();
+    }
+
+    /// Returns the sanitized display mode for a period progress widget.
+    pub fn period_progress_chip_mode(&self, widget_id: &str) -> PeriodProgressChipMode {
+        let raw = if eq_compact_ascii(widget_id, "weekprogress") {
+            &self.week_progress_chip_mode
+        } else if eq_compact_ascii(widget_id, "monthprogress") {
+            &self.month_progress_chip_mode
+        } else if eq_compact_ascii(widget_id, "yearprogress") {
+            &self.year_progress_chip_mode
         } else {
-            default_markets_primary_symbol()
+            &self.day_progress_chip_mode
         };
+        PeriodProgressChipMode::from_str_sanitized(raw)
+    }
+
+    /// Updates the display mode for a period progress widget.
+    pub fn set_period_progress_chip_mode(&mut self, widget_id: &str, mode: PeriodProgressChipMode) {
+        let value = mode.as_str().to_owned();
+        if eq_compact_ascii(widget_id, "weekprogress") {
+            self.week_progress_chip_mode = value;
+        } else if eq_compact_ascii(widget_id, "monthprogress") {
+            self.month_progress_chip_mode = value;
+        } else if eq_compact_ascii(widget_id, "yearprogress") {
+            self.year_progress_chip_mode = value;
+        } else {
+            self.day_progress_chip_mode = value;
+        }
+    }
+
+    /// Sanitizes all four period-progress chip mode strings to `"both" | "bar" | "percent"`.
+    pub fn normalize_period_progress_fields(&mut self) {
+        for field in [
+            &mut self.day_progress_chip_mode,
+            &mut self.week_progress_chip_mode,
+            &mut self.month_progress_chip_mode,
+            &mut self.year_progress_chip_mode,
+        ] {
+            PeriodProgressChipMode::from_str_sanitized(field)
+                .as_str()
+                .clone_into(field);
+        }
     }
 
     /// The validated Aladhan calculation method, or `None` while auto is selected.
@@ -536,6 +521,49 @@ impl DockSettings {
             errors.push("DockIconScaleOutOfRange");
         }
 
+        // Glass/island/font fields mirror the load-time clamps in
+        // `try_load_from`. Without finite checks here a programmatic NaN
+        // would serialize as `null` on save and poison the file for the
+        // next load (which then rejects the whole settings document).
+        for (code, value, range) in [
+            (
+                "DynamicIslandOpacityOutOfRange",
+                self.dynamic_island_opacity,
+                0.1..=1.0,
+            ),
+            (
+                "GlassBlurSigmaOutOfRange",
+                self.glass_blur_sigma,
+                0.0..=36.0,
+            ),
+            (
+                "GlassSaturationOutOfRange",
+                self.glass_saturation,
+                0.8..=2.0,
+            ),
+            ("GlassEdgeGlowOutOfRange", self.glass_edge_glow, 0.0..=1.0),
+            (
+                "IconContainerOpacityOutOfRange",
+                self.icon_container_opacity,
+                0.0..=1.0,
+            ),
+            ("GlassNoiseOutOfRange", self.glass_noise, 0.0..=1.0),
+            (
+                "GlassReadabilityOutOfRange",
+                self.glass_readability,
+                0.0..=1.0,
+            ),
+            (
+                "UiFontSizeOutOfRange",
+                f64::from(self.ui_font_size),
+                9.0..=24.0,
+            ),
+        ] {
+            if !is_finite(value) || !range.contains(&value) {
+                errors.push(code);
+            }
+        }
+
         // Pin order.
         if let Some(order) = &self.pin_order
             && (contains_blank(order) || has_duplicates_ignore_case(order))
@@ -751,17 +779,6 @@ impl DockSettings {
         }
         if self.social_x_handle.len() > 128 {
             errors.push("SocialXHandleTooLong");
-        }
-        if !is_finite(self.finance_monthly_goal_usd)
-            || !(FINANCE_MONTHLY_GOAL_MIN_USD..=FINANCE_MONTHLY_GOAL_MAX_USD)
-                .contains(&self.finance_monthly_goal_usd)
-        {
-            errors.push("FinanceMonthlyGoalOutOfRange");
-        }
-        if !self.shopify_store_domain.trim().is_empty()
-            && !is_valid_shopify_store_domain(&self.shopify_store_domain)
-        {
-            errors.push("ShopifyStoreDomainInvalid");
         }
         if !(15..=300).contains(&self.wireless_battery_poll_seconds) {
             errors.push("WirelessPollOutOfRange");

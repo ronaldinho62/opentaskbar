@@ -1,9 +1,9 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::uninlined_format_args)]
 use crate::dock::dynamic_island::*;
+pub use opentaskbar_platform::monitors::{is_focus_mode_widget, island_widget_matches};
 
 /// What an island button / chip click must do. Pure so the flyout dispatch can be
-/// unit tested without a HWND (WS-C: no island click may end in a dead end).
+/// unit tested without a HWND (: no island click may end in a dead end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandClickAction {
     PrevPage,
@@ -62,15 +62,19 @@ pub fn has_real_widget_flyout(widget_id: &str) -> bool {
     is_custom || registry::widget_has_flyout(registry::canonical_widget_id(id))
 }
 
-/// `true` when two widget IDs name the same widget (`stats` / `SystemStats`, ...).
-pub fn island_widget_matches(a: &str, b: &str) -> bool {
-    policy::same_widget_id(a, b)
-}
-
-/// Clock and Focus stay visible in the island during Focus Mode when
-/// `DynamicIslandShowFocusWidgets` is on.
-pub fn is_focus_mode_widget(widget_id: &str) -> bool {
-    island_widget_matches(widget_id, "clock") || island_widget_matches(widget_id, "focus")
+/// Whether an in-place (`Handled`) island chip click should expand the inline
+/// detail card. Flyout-capable widgets expand unless the click launches an app
+/// instead (Claude); Media is flyout-free by design but has a full detail card,
+/// so its body click expands too (transport zones are dispatched earlier and
+/// never reach this gate).
+pub(crate) fn island_handled_click_expands(
+    widget_id: &str,
+    on_control: bool,
+    click_opens_app: bool,
+) -> bool {
+    !on_control
+        && (registry::canonical_widget_id(widget_id) == "media"
+            || (has_real_widget_flyout(widget_id) && !click_opens_app))
 }
 
 /// Every widget has an expanded live detail card (`WidgetRuntime::island_detail_spec`);
@@ -88,37 +92,6 @@ pub fn island_button_click_action(button: IslandButton) -> IslandClickAction {
         IslandButton::Pin => IslandClickAction::TogglePin,
         IslandButton::Dot(page) => IslandClickAction::GoToPage(usize::from(page)),
     }
-}
-
-/// `PageCount.Text` uses culture-aware `{0:00} / {1:00}` formatting. The
-/// catalog key is requested first; locales that omit it fall back to the
-/// numeric format instead of displaying a raw key.
-pub fn page_count_text(current_page: usize, total_pages: usize) -> String {
-    const KEY: &str = "DynamicIslandPageCount";
-    let template = loc::t(KEY);
-    if template == KEY {
-        format!("{:02} / {:02}", current_page + 1, total_pages)
-    } else {
-        loc::t_fmt(
-            KEY,
-            &[
-                &format!("{:02}", current_page + 1),
-                &format!("{:02}", total_pages),
-            ],
-        )
-    }
-}
-
-/// Approximates `_details.Measure(new Size(640, ...)).DesiredSize.Width`.
-pub fn details_desired_width(details: &WidgetDetails) -> f32 {
-    let longest = details
-        .lines
-        .iter()
-        .map(|line| line.label.chars().count() + line.value.chars().count() + 2)
-        .max()
-        .unwrap_or(0)
-        .max(details.title.chars().count());
-    (longest as f32 * 7.0).clamp(0.0, 640.0)
 }
 
 /// Widest Strip pill for a monitor of `monitor_dips` width.

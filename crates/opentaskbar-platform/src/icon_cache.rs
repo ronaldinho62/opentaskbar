@@ -13,13 +13,10 @@
 //!   3. `SHGetFileInfoW(SHGFI_ICON | SHGFI_LARGEICON)`
 //! - Every extracted, cached, or decoded buffer passes a strict visibility gate (`max_alpha > 0`)
 //!   and aspect-ratio-preserving square normalization before being returned or cached.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::cast_lossless,
@@ -52,13 +49,17 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::core::HSTRING;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, HRSRC, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP as SYS_BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
     DeleteDC, DeleteObject as SysDeleteObject, GetDIBits, GetObjectW as SysGetObjectW,
     HBITMAP as SYS_HBITMAP, HDC,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::System::LibraryLoader::{
+    EnumResourceNamesW, FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+};
 use windows_sys::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
     SHGSI_LARGEICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER,
@@ -66,8 +67,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GCLP_HICON, GCLP_HICONSM, GET_CLASS_LONG_INDEX, GetIconInfo, HICON, ICON_BIG,
-    ICON_SMALL, ICON_SMALL2, ICONINFO, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    WM_GETICON,
+    ICON_SMALL, ICON_SMALL2, ICONINFO, PrivateExtractIconsW, RT_GROUP_ICON, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETICON,
 };
 
 pub const WORKER_ARG: &str = "--extract-icons";
@@ -84,6 +85,12 @@ pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 const CACHE_MAGIC: &[u8; 8] = b"OTICON10";
 const CACHE_HEADER_LEN: usize = 24;
 const MAX_DIM: u32 = 256;
+/// Pre-decode gates for [`decode_image_file`]: legitimately oversized pack
+/// icons (above [`MAX_DIM`]) are downscaled, but a decompression bomb must
+/// not force a giant allocation in the calling process first.
+const MAX_DECODE_DIM: u32 = 4096;
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DECODE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MEMORY_CACHE_CAPACITY: usize = 256;
 /// Upper bound on BGRA payload bytes held by the memory cache (high-DPI churn guard).
 /// 12 MiB still holds 150+ dock icons at 64px (16 KiB each) while halving peak idle RAM.
@@ -794,6 +801,7 @@ fn fingerprint(spec: &str) -> Option<u64> {
     Some(combine_fingerprint(len, modified, idx))
 }
 
+#[cfg(test)]
 fn cache_path(spec: &str) -> PathBuf {
     cache_path_for_size(spec, ICON_PX)
 }
@@ -807,11 +815,20 @@ fn cache_path_for_size(spec: &str, size: u32) -> PathBuf {
 }
 
 pub fn read_cached_raw(spec: &str) -> Option<RawIcon> {
-    if let Some(hit) = lookup_memory_cached_raw(spec, ICON_PX) {
+    read_cached_raw_sized(spec, ICON_PX)
+}
+
+/// Reads an icon from the in-memory or persistent disk cache at the requested
+/// physical pixel size (`1..=256`).
+pub fn read_cached_raw_sized(spec: &str, size: u32) -> Option<RawIcon> {
+    if size == 0 || size > MAX_DIM {
+        return None;
+    }
+    if let Some(hit) = lookup_memory_cached_raw(spec, size) {
         return Some(hit);
     }
-    let icon = read_cached_sized(spec, ICON_PX)?;
-    insert_memory_cache(spec, ICON_PX, &icon);
+    let icon = read_cached_sized(spec, size)?;
+    insert_memory_cache(spec, size, &icon);
     Some(icon)
 }
 
@@ -1468,6 +1485,16 @@ pub fn extract_default_folder_icon() -> Option<RawIcon> {
         .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)
 }
 
+/// Nonblocking lookup for the mixer paint path. Only workers should extract artwork.
+#[must_use]
+pub fn cached_process_icon(exe_path: &str) -> Option<RawIcon> {
+    let cache = PROCESS_ICON_CACHE.try_lock().ok()?;
+    cache
+        .get(&exe_path.trim().to_ascii_lowercase())
+        .cloned()
+        .flatten()
+}
+
 /// Extracts and caches a 32x32 straight-BGRA executable icon for flyout rows
 /// (System Stats top processes and Audio per-app mixer). Bounded to 96 entries / 384 KiB.
 pub fn extract_process_icon_cached(exe_path: &str) -> Option<RawIcon> {
@@ -1481,7 +1508,7 @@ pub fn extract_process_icon_cached(exe_path: &str) -> Option<RawIcon> {
     {
         return cached.clone();
     }
-    let icon = extract_private_icon(trimmed, 32);
+    let icon = extract_private_icon(trimmed, 32).or_else(|| extract_shell_icon_path(trimmed, 32));
     if let Ok(mut cache) = PROCESS_ICON_CACHE.lock() {
         cache.insert(key, icon.clone());
     }
@@ -1533,6 +1560,170 @@ fn extract_private_icon_with_upscale(
     extract_private_icon_by_path_index(path, index, size, allow_upscale)
 }
 
+/// Parses frame edge lengths from an `.ico` header (`ICONDIR` + `ICONDIRENTRY` table).
+/// Width/height byte `0` encodes 256 px per the ICO specification.
+fn parse_ico_frame_edges(bytes: &[u8]) -> Vec<u32> {
+    parse_icon_dir_edges(bytes, 16)
+}
+
+/// Parses frame edge lengths from a PE `RT_GROUP_ICON` resource (`GRPICONDIR` + `GRPICONDIRENTRY`).
+fn parse_group_icon_frame_edges(bytes: &[u8]) -> Vec<u32> {
+    parse_icon_dir_edges(bytes, 14)
+}
+
+fn parse_icon_dir_edges(bytes: &[u8], entry_stride: usize) -> Vec<u32> {
+    if bytes.len() < 6 {
+        return Vec::new();
+    }
+    let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+    if reserved != 0 || kind != 1 || count == 0 {
+        return Vec::new();
+    }
+    let max_entries = ((bytes.len() - 6) / entry_stride).min(count).min(64);
+    let mut edges = Vec::with_capacity(max_entries);
+    for idx in 0..max_entries {
+        let base = 6 + idx * entry_stride;
+        let w = if bytes[base] == 0 {
+            256
+        } else {
+            u32::from(bytes[base])
+        };
+        let h = if bytes[base + 1] == 0 {
+            256
+        } else {
+            u32::from(bytes[base + 1])
+        };
+        let edge = w.max(h);
+        if edge > 0 && edge <= MAX_DIM {
+            edges.push(edge);
+        }
+    }
+    edges
+}
+
+/// Picks which native frame edge to request from `PrivateExtractIconsW` so we
+/// avoid GDI StretchBlt upscaling or low-quality GDI downscaling.
+///
+/// - For small icons (`<= 32 px`), preserves hand-hinted small frames by
+///   choosing the smallest frame `>= target_size` (or largest available).
+/// - For dock/large icons (`> 32 px`), prefers the largest native frame up to
+///   [`MAX_DIM`] so [`normalize_to_square_with_upscale`] performs a single
+///   high-quality premultiplied Lanczos3 downscale.
+fn select_best_icon_frame_edge(frames: &[u32], target_size: u32) -> Option<u32> {
+    let mut valid = frames
+        .iter()
+        .copied()
+        .filter(|&edge| edge > 0 && edge <= MAX_DIM);
+    let first = valid.next()?;
+    if target_size <= 32 {
+        let mut best_ge: Option<u32> = None;
+        let mut largest = first;
+        for edge in std::iter::once(first).chain(valid) {
+            if edge >= target_size {
+                best_ge = Some(best_ge.map_or(edge, |cur| cur.min(edge)));
+            }
+            largest = largest.max(edge);
+        }
+        Some(best_ge.unwrap_or(largest))
+    } else {
+        Some(valid.fold(first, u32::max))
+    }
+}
+
+/// Reads the `RT_GROUP_ICON` directory of an `.exe`/`.dll` or `.ico` header to
+/// determine the sharpest native frame edge to extract.
+fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> {
+    if path.to_ascii_lowercase().ends_with(".ico") {
+        let mut file = fs::File::open(path).ok()?;
+        let mut header = [0u8; 6 + 64 * 16];
+        let mut filled = 0usize;
+        while filled < header.len() {
+            match file.read(&mut header[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(_) => break,
+            }
+        }
+        let edges = parse_ico_frame_edges(&header[..filled]);
+        return select_best_icon_frame_edge(&edges, target_size);
+    }
+
+    let wide_path = wide(path);
+    // SAFETY: loading read-only as an image/data resource executes no code in the target binary.
+    unsafe {
+        let module = LoadLibraryExW(
+            wide_path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        );
+        if module.is_null() {
+            return None;
+        }
+        let hrsrc = if index < 0 {
+            index.checked_neg().map_or(std::ptr::null_mut(), |res_id| {
+                FindResourceW(module, res_id as usize as *const u16, RT_GROUP_ICON)
+            })
+        } else {
+            struct EnumCtx {
+                target_index: i32,
+                seen: i32,
+                found: HRSRC,
+            }
+            unsafe extern "system" fn on_name(
+                module: HMODULE,
+                res_type: *const u16,
+                res_name: *const u16,
+                lparam: isize,
+            ) -> i32 {
+                // SAFETY: `lparam` points to `EnumCtx` for the duration of `EnumResourceNamesW`.
+                let ctx = unsafe { &mut *(lparam as *mut EnumCtx) };
+                if ctx.seen == ctx.target_index {
+                    // SAFETY: `res_name` and `res_type` are valid for the callback duration.
+                    ctx.found = unsafe { FindResourceW(module, res_name, res_type) };
+                    return 0;
+                }
+                ctx.seen += 1;
+                1
+            }
+            let mut ctx = EnumCtx {
+                target_index: index,
+                seen: 0,
+                found: std::ptr::null_mut(),
+            };
+            let _ = EnumResourceNamesW(
+                module,
+                RT_GROUP_ICON,
+                Some(on_name),
+                (&raw mut ctx) as isize,
+            );
+            ctx.found
+        };
+
+        let result = if hrsrc.is_null() {
+            None
+        } else {
+            let size_bytes = SizeofResource(module, hrsrc) as usize;
+            let loaded = LoadResource(module, hrsrc);
+            let ptr = if loaded.is_null() {
+                std::ptr::null()
+            } else {
+                LockResource(loaded).cast::<u8>()
+            };
+            if ptr.is_null() || size_bytes < 6 {
+                None
+            } else {
+                let slice = std::slice::from_raw_parts(ptr, size_bytes);
+                let edges = parse_group_icon_frame_edges(slice);
+                select_best_icon_frame_edge(&edges, target_size)
+            }
+        };
+        FreeLibrary(module);
+        result
+    }
+}
+
 /// Extracts an icon from an explicit `(path, index)` pair without comma-splitting `path`,
 /// supporting both 0-based positive indices and negative Win32 resource IDs.
 fn extract_private_icon_by_path_index(
@@ -1546,27 +1737,32 @@ fn extract_private_icon_by_path_index(
         return None;
     }
     let wide_path = wide(path);
-    let mut hicon: HICON = std::ptr::null_mut();
-    let mut icon_id: u32 = 0;
-    // SAFETY: PrivateExtractIconsW writes one owned HICON destroyed below.
-    unsafe {
-        let count = PrivateExtractIconsW(
-            wide_path.as_ptr(),
-            index,
-            size as i32,
-            size as i32,
-            &mut hicon,
-            &mut icon_id,
-            1,
-            0,
-        );
-        if count == 0 || count == u32::MAX || hicon.is_null() {
-            return None;
+    let preferred_px = native_extract_edge(path, index, size).unwrap_or(size);
+    let try_extract = |extract_px: u32| -> Option<RawIcon> {
+        let mut hicon: HICON = std::ptr::null_mut();
+        let mut icon_id: u32 = 0;
+        // SAFETY: PrivateExtractIconsW writes one owned HICON destroyed below.
+        unsafe {
+            let count = PrivateExtractIconsW(
+                wide_path.as_ptr(),
+                index,
+                extract_px as i32,
+                extract_px as i32,
+                &mut hicon,
+                &mut icon_id,
+                1,
+                0,
+            );
+            if count == 0 || count == u32::MAX || hicon.is_null() {
+                return None;
+            }
+            let icon = hicon_to_bgra(hicon);
+            DestroyIcon(hicon);
+            icon.and_then(|raw| normalize_to_square_with_upscale(raw, size, allow_upscale))
         }
-        let icon = hicon_to_bgra(hicon);
-        DestroyIcon(hicon);
-        icon.and_then(|raw| normalize_to_square_with_upscale(raw, size, allow_upscale))
-    }
+    };
+    try_extract(preferred_px)
+        .or_else(|| (preferred_px != size).then(|| try_extract(size)).flatten())
 }
 
 /// Tier 1 for shell items: `IShellItemImageFactory::GetImage(SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)`,
@@ -2021,6 +2217,7 @@ fn rank_mrt_asset_candidates_scored(
 }
 
 /// Ranks MRT-qualified PNG file paths matching `base_stem` (e.g. `Square44x44Logo`), best first.
+#[cfg(test)]
 fn rank_mrt_asset_candidates(
     base_stem: &str,
     candidates: &[PathBuf],
@@ -2727,7 +2924,26 @@ impl Drop for Worker {
 /// Decodes an image file (PNG/ICO/JPG/BMP) into straight BGRA32, validates visible pixels,
 /// and normalizes it onto a square `size x size` canvas.
 fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
-    let decoded = image::open(path).ok()?.to_rgba8();
+    if std::fs::metadata(path).ok()?.len() > MAX_DECODE_FILE_BYTES {
+        return None;
+    }
+    let format = image::ImageFormat::from_path(path).ok()?;
+    let (header_w, header_h) = {
+        let mut header_reader = image::ImageReader::open(path).ok()?;
+        header_reader.set_format(format);
+        header_reader.into_dimensions().ok()?
+    };
+    if header_w == 0 || header_h == 0 || header_w > MAX_DECODE_DIM || header_h > MAX_DECODE_DIM {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(path).ok()?;
+    reader.set_format(format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIM);
+    limits.max_image_height = Some(MAX_DECODE_DIM);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?.to_rgba8();
     let (width, height) = decoded.dimensions();
     if width == 0 || height == 0 {
         return None;
@@ -3234,5 +3450,72 @@ mod bounded_cache_tests {
         let _ = fs::remove_dir_all(&tmp);
 
         assert_eq!(resolved, Some(exe_path));
+    }
+
+    #[test]
+    fn select_best_icon_frame_edge_prefers_largest_for_dock_sizes_and_hinted_for_small() {
+        let frames = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+        // Dock sizes (> 32 px) prefer the largest native frame so Lanczos3 downscales once.
+        assert_eq!(select_best_icon_frame_edge(&frames, 48), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 64), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 96), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 128), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 192), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 256), Some(256));
+
+        // Legacy icons without a 256 px frame pick their native max instead of GDI upscaling.
+        assert_eq!(select_best_icon_frame_edge(&[16, 32, 48], 96), Some(48));
+
+        // Small UI sizes (<= 32 px) preserve hinted small frames.
+        assert_eq!(select_best_icon_frame_edge(&frames, 16), Some(16));
+        assert_eq!(select_best_icon_frame_edge(&frames, 20), Some(20));
+        assert_eq!(select_best_icon_frame_edge(&frames, 32), Some(32));
+        assert_eq!(select_best_icon_frame_edge(&[16, 48, 256], 24), Some(48));
+        assert_eq!(select_best_icon_frame_edge(&[16], 32), Some(16));
+        assert_eq!(select_best_icon_frame_edge(&[], 64), None);
+    }
+
+    #[test]
+    fn parse_ico_and_group_icon_frame_edges_decode_zero_as_256() {
+        // ICONDIR header (count = 2) + 2 x 16-byte entries (32x32 and 0x0 -> 256).
+        let mut ico = vec![0u8; 6 + 2 * 16];
+        ico[2] = 1; // type = ICON
+        ico[4] = 2; // count = 2
+        ico[6] = 32;
+        ico[7] = 32;
+        ico[22] = 0;
+        ico[23] = 0;
+        assert_eq!(parse_ico_frame_edges(&ico), vec![32, 256]);
+
+        // GRPICONDIR header (count = 2) + 2 x 14-byte entries (48x48 and 0x0 -> 256).
+        let mut grp = vec![0u8; 6 + 2 * 14];
+        grp[2] = 1;
+        grp[4] = 2;
+        grp[6] = 48;
+        grp[7] = 48;
+        grp[20] = 0;
+        grp[21] = 0;
+        assert_eq!(parse_group_icon_frame_edges(&grp), vec![48, 256]);
+
+        // Invalid header returns empty.
+        assert_eq!(parse_ico_frame_edges(&[0, 0, 2, 0, 1, 0]).len(), 0);
+    }
+
+    #[test]
+    fn embedded_opentaskbar_ico_contains_all_expected_crisp_frames() {
+        let ico_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("opentaskbar-app")
+            .join("resources")
+            .join("OpenTaskBar.ico");
+        let bytes = fs::read(&ico_path).expect("read OpenTaskBar.ico");
+        let edges = parse_ico_frame_edges(&bytes);
+        assert_eq!(edges, vec![16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
+        let ico_str = ico_path.to_string_lossy();
+        for target in [64u32, 96, 128, 256] {
+            let extracted = extract_private_icon(&ico_str, target)
+                .unwrap_or_else(|| panic!("extract OpenTaskBar.ico at {target}px"));
+            assert_eq!((extracted.width, extracted.height), (target, target));
+        }
     }
 }

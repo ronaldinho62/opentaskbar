@@ -1,201 +1,10 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
-pub fn monitor_matches_target(monitor: &MonitorInfo, target: &str) -> bool {
-    let target_trimmed = target.trim();
-    if target_trimmed.is_empty() {
-        return false;
-    }
-    let label = monitor.display_label();
-    if monitor.settings_id().eq_ignore_ascii_case(target_trimmed)
-        || monitor.device_name.eq_ignore_ascii_case(target_trimmed)
-        || label.eq_ignore_ascii_case(target_trimmed)
-    {
-        return true;
-    }
-    let target_short = strip_display_prefix(target_trimmed);
-    !target_short.is_empty()
-        && (strip_display_prefix(&monitor.device_name).eq_ignore_ascii_case(target_short)
-            || label.eq_ignore_ascii_case(target_short))
-}
-
-/// Upgrades connected legacy GDI references together. Disconnected and ambiguous
-/// legacy targets are retained, and a previously saved stable reference wins.
-pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[MonitorInfo]) -> bool {
-    let stable_for = |target: &str| {
-        if target.starts_with("monitor-") {
-            return None;
-        }
-        let mut matches = monitors
-            .iter()
-            .filter(|monitor| monitor_matches_target(monitor, target));
-        let monitor = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        monitor.stable_id.as_deref()
-    };
-    let mut changed = false;
-    if let Some(id) = settings.target_display.as_deref().and_then(stable_for) {
-        settings.target_display = Some(id.to_owned());
-        changed = true;
-    }
-    for placement in settings.dynamic_island_placements.values_mut() {
-        let (prefix, target) = placement
-            .split_once(':')
-            .filter(|(prefix, _)| {
-                prefix.eq_ignore_ascii_case("dock") || prefix.eq_ignore_ascii_case("both")
-            })
-            .map_or(("", placement.as_str()), |(prefix, target)| {
-                (prefix, target)
-            });
-        if let Some(id) = stable_for(target) {
-            *placement = if prefix.is_empty() {
-                id.to_owned()
-            } else {
-                format!("{prefix}:{id}")
-            };
-            changed = true;
-        }
-    }
-
-    let mut order_keys: Vec<_> = settings
-        .dynamic_island_widget_orders
-        .keys()
-        .filter(|key| stable_for(key).is_some())
-        .cloned()
-        .collect();
-    order_keys.sort();
-    for key in order_keys {
-        if let Some(id) = stable_for(&key)
-            && let Some(order) = settings.dynamic_island_widget_orders.remove(&key)
-        {
-            settings
-                .dynamic_island_widget_orders
-                .entry(id.to_owned())
-                .or_insert(order);
-            changed = true;
-        }
-    }
-    for field in [
-        "DynamicIslandDisplayEnabled",
-        "DynamicIslandCustomPositions",
-        opentaskbar_core::settings::DISPLAY_DOCK_SCALE_KEY,
-    ] {
-        let Some(map) = settings
-            .extra
-            .get_mut(field)
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        let keys: Vec<_> = map
-            .keys()
-            .filter(|key| stable_for(key).is_some())
-            .cloned()
-            .collect();
-        for key in keys {
-            if let Some(id) = stable_for(&key)
-                && let Some(value) = map.remove(&key)
-            {
-                map.entry(id.to_owned()).or_insert(value);
-                changed = true;
-            }
-        }
-        if field == "DynamicIslandCustomPositions" {
-            for value in map.values_mut() {
-                if let Some(device) = value.get_mut("device")
-                    && let Some(id) = device.as_str().and_then(stable_for)
-                {
-                    *device = serde_json::Value::String(id.to_owned());
-                    changed = true;
-                }
-            }
-        }
-    }
-    changed
-}
-
-/// Persist migration only against a readable configuration, so a failed
-/// identity query or an unreadable file cannot erase saved preferences.
-pub fn migrate_saved_monitor_bindings(path: &std::path::Path, monitors: &[MonitorInfo]) {
-    let result = opentaskbar_core::settings::update_settings(path, |latest| {
-        let Ok(mut settings) = latest else {
-            return Ok(None);
-        };
-        Ok(migrate_monitor_bindings(&mut settings, monitors).then_some(settings))
-    });
-    if let Err(error) = result {
-        opentaskbar_core::log::warn(format!("Could not migrate monitor bindings: {error}"));
-    }
-}
-
-/// Only acquire the settings write lock if this already-loaded snapshot has
-/// migratable references. The persistence step still re-reads under the lock.
-pub fn migrate_reloaded_monitor_bindings(
-    path: &std::path::Path,
-    loaded: &mut DockSettings,
-    monitors: &[MonitorInfo],
-) -> bool {
-    if !migrate_monitor_bindings(loaded, monitors) {
-        return false;
-    }
-    migrate_saved_monitor_bindings(path, monitors);
-    true
-}
-
-/// Resolves the index of the user's chosen main dock monitor in `all_monitors`.
-/// Falls back to the Windows primary display, then index 0.
-pub fn main_dock_monitor_index(
-    all_monitors: &[MonitorInfo],
-    settings: &DockSettings,
-) -> Option<usize> {
-    if all_monitors.is_empty() {
-        return None;
-    }
-    Some(
-        settings
-            .target_display
-            .as_deref()
-            .filter(|target| !target.trim().is_empty())
-            .and_then(|target| {
-                all_monitors
-                    .iter()
-                    .position(|monitor| monitor_matches_target(monitor, target))
-            })
-            .or_else(|| all_monitors.iter().position(|monitor| monitor.is_primary))
-            .unwrap_or(0),
-    )
-}
-
-/// Resolves which monitors host dock windows and marks which one is the main dock.
-///
-/// The main dock is always placed FIRST in the returned vector so `created.first()`
-/// and the global hotkey owner always correspond to the user's chosen main display.
-/// When `show_on_all_monitors` is `false`, only the main dock monitor is returned even
-/// if a saved `mirror_main_dock` preference is `true`.
-pub fn resolve_dock_monitors(
-    all_monitors: &[MonitorInfo],
-    settings: &DockSettings,
-) -> Vec<(MonitorInfo, bool)> {
-    let Some(main_idx) = main_dock_monitor_index(all_monitors, settings) else {
-        return Vec::new();
-    };
-
-    if settings.show_on_all_monitors {
-        let mut resolved = Vec::with_capacity(all_monitors.len());
-        resolved.push((all_monitors[main_idx].clone(), true));
-        for (idx, monitor) in all_monitors.iter().enumerate() {
-            if idx != main_idx {
-                resolved.push((monitor.clone(), false));
-            }
-        }
-        resolved
-    } else {
-        vec![(all_monitors[main_idx].clone(), true)]
-    }
-}
+pub use opentaskbar_platform::monitors::{
+    main_dock_monitor_index, migrate_monitor_bindings, migrate_reloaded_monitor_bindings,
+    migrate_saved_monitor_bindings, monitor_matches_target, resolve_dock_monitors,
+};
 
 /// Combines Windows' display DPI with the user's per-display dock multiplier.
 /// The result applies to dock-local DIP geometry; monitor bounds stay physical pixels.
@@ -221,7 +30,7 @@ pub fn monitor_topology_changed(prev: &DockSettings, next: &DockSettings) -> boo
 pub type AnchorEntry = (usize, FlyoutKind, (i32, i32, i32, i32));
 
 /// Physical rects of every dock's shell buttons, keyed by (dock HWND, kind).
-/// `on_opened` (WS-B) runs on the WinEvent thread, so the registry is shared
+/// `on_opened` runs on the WinEvent thread, so the registry is shared
 /// rather than thread-local; the primary dock is registered first.
 pub static SHELL_BUTTON_ANCHORS: Mutex<Vec<AnchorEntry>> = Mutex::new(Vec::new());
 /// Gate shared with the global low-level keyboard hook, which has no `DockState`.
@@ -232,16 +41,6 @@ pub const START_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub fn anchor_is_valid(anchor: (i32, i32, i32, i32)) -> bool {
     anchor.2 > anchor.0 && anchor.3 > anchor.1
-}
-
-/// Hover must agree with the island's case-insensitive flyout lookup: legacy
-/// ids (`Clock`, `AiUsageClaude`, `CUSTOM:Usd-Try`) are valid settings keys but
-/// the registry's `widget_has_flyout` lookup is case-sensitive.
-pub fn widget_has_flyout_ci(id: &str) -> bool {
-    let canonical = registry::canonical_widget_id(id);
-    widgets::widget_has_flyout(canonical)
-        || registry::widget_descriptor(canonical).is_some_and(|widget| widget.has_flyout)
-        || widgets::widget_has_flyout(&id.to_ascii_lowercase())
 }
 
 /// Case-insensitive hover-flyout capability check for dock hover intent.
@@ -435,11 +234,6 @@ pub fn start_button_anchor_for_dock(flyout_hwnd: usize, dock_hwnd: usize) -> (i3
     } else {
         selected
     }
-}
-
-/// Back-compatible per-monitor Start lookup used by `on_opened`.
-pub fn start_button_anchor_for(hwnd: usize) -> (i32, i32, i32, i32) {
-    shell_button_anchor_for(hwnd, FlyoutKind::Start)
 }
 
 /// Drops every anchor published by `destroyed`, so a dock that was destroyed

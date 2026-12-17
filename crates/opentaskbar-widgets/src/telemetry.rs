@@ -1,12 +1,10 @@
 //! Native Win32 telemetry providers for all 23 dock widgets.
 //!
-//! Includes CPU/RAM + 45-sample sparkline history + top processes by memory, Core Audio output &
+//! Includes CPU/RAM + 60-sample sparkline history + top processes by memory, Core Audio output &
 //! input (microphone) volume/mute/device names, media transport keys, network throughput + session
 //! totals (`GetIfTable2`), system battery, Bluetooth PnP device battery, fixed storage drives,
 //! keyboard layout switcher with localized display names, day progress, cached weather (Open-Meteo),
 //! Recycle Bin status, AI CLI credential presence, and optional GPU usage/temperature sampling.
-
-#![allow(unused_imports)]
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -46,9 +44,6 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows_sys::Win32::System::ProcessStatus::{
-    EnumProcesses, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, RegCloseKey, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
@@ -57,8 +52,7 @@ use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GetSystemTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_VM_READ, QueryFullProcessImageNameW,
+    GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardLayoutList, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
@@ -81,13 +75,21 @@ mod analytics;
 mod app_traffic;
 mod audio;
 mod bluetooth;
-mod calendar;
+/// Shared lifecycle status for live-fetched widget symbol catalogs (zero hardcoded fallbacks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SymbolCatalogStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
 mod crypto;
 mod currency;
 mod detail;
 mod developer;
 mod email;
-mod finance;
 mod git_status;
 mod github_activity;
 mod gpu;
@@ -100,7 +102,6 @@ mod network;
 mod night_light;
 mod obs;
 mod prayer;
-mod privacy;
 mod process_usage;
 mod releases;
 mod religious_days;
@@ -108,8 +109,8 @@ mod seek;
 mod smtc;
 mod social;
 mod stock_market;
+mod storage_cleanup;
 mod twitch;
-mod uptime;
 mod weather;
 mod worldclock;
 mod yt_studio;
@@ -120,13 +121,11 @@ pub use self::analytics::*;
 pub use self::app_traffic::*;
 pub use self::audio::*;
 pub use self::bluetooth::*;
-pub use self::calendar::*;
 pub use self::crypto::*;
 pub use self::currency::*;
 pub use self::detail::*;
 pub use self::developer::*;
 pub use self::email::*;
-pub use self::finance::*;
 pub use self::git_status::*;
 pub use self::github_activity::*;
 pub use self::gpu::*;
@@ -139,7 +138,6 @@ pub use self::network::*;
 pub use self::night_light::*;
 pub use self::obs::*;
 pub use self::prayer::*;
-pub use self::privacy::*;
 pub use self::process_usage::*;
 pub use self::releases::*;
 pub use self::religious_days::*;
@@ -147,8 +145,8 @@ pub use self::seek::*;
 pub use self::smtc::*;
 pub use self::social::*;
 pub use self::stock_market::*;
+pub use self::storage_cleanup::*;
 pub use self::twitch::*;
-pub use self::uptime::*;
 pub use self::weather::*;
 pub use self::worldclock::*;
 pub use self::yt_studio::*;

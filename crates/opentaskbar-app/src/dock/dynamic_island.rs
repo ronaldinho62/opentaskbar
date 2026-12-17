@@ -64,7 +64,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::dcomp::{
     ChipChrome, DcompEngine, IslandButton, IslandChromeRender, IslandDetailRender,
     IslandOverlayButton, IslandOverlayContent, IslandOverlayRender, VisualNode, WidgetChipSpec,
-    WidgetInteraction,
+    WidgetInteraction, capsule_clip_inset_px,
 };
 use super::layout::{
     ISLAND_ANIM_MS, WheelDedup, WheelSource, cubic_ease_out, effective_animations_enabled,
@@ -96,16 +96,19 @@ thread_local! {
 }
 
 mod atmosphere;
-mod builtin_atmosphere;
+pub(crate) mod card_kit;
+mod detail_model;
 mod geometry;
 mod input;
 mod model;
+pub(crate) mod motion;
 mod render;
 mod strip;
+mod suspension;
 mod tooltip;
 
 pub use self::atmosphere::*;
-pub use self::builtin_atmosphere::*;
+pub(crate) use self::detail_model::*;
 pub use self::geometry::*;
 pub use self::input::*;
 pub use self::model::*;

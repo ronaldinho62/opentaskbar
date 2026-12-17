@@ -1,19 +1,23 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::cast_lossless,
     clippy::duration_suboptimal_units,
     clippy::fn_params_excessive_bools
 )]
+use crate::dock::dynamic_island::card_kit::{
+    ACTION_H, ACTION_MAX_SINGLE_W, CHIP_H, CardStack, chip_bar, metric_row,
+};
 use crate::dock::dynamic_island::*;
 use crate::widgets::island_productivity::{ProductivityChip, ProductivityDetail};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+};
 
 pub const COMPACT_HEIGHT_DIPS: f32 = island_geo::COMPACT_HEIGHT_DIPS;
+#[allow(dead_code)]
 pub const EXPANDED_HEIGHT_DIPS: f32 = island_geo::EXPANDED_HEIGHT_DIPS;
-pub const MAX_WIDTH_DIPS: f32 = island_geo::MAX_WIDTH_DIPS;
 /// Chip height when the header has no page dots (single page).
 pub const CHIP_H_DIPS: f32 = 38.0;
 /// Chip height when the bottom of the header carries the page dots.
@@ -71,7 +75,6 @@ pub const FLOATING_MARGIN_DIPS: f32 = 12.0;
 pub const FLOATING_EXPANDED_RADIUS_DIPS: f32 = 24.0;
 /// Symmetric header geometry.
 pub const HEADER_PAD_X_DIPS: f32 = 10.0;
-pub const NAV_BUTTON_DIPS: f32 = 28.0;
 pub const EXPAND_BUTTON_DIPS: f32 = 24.0;
 pub const CONTROL_GAP_DIPS: f32 = 4.0;
 pub const DOT_DIPS: f32 = 6.0;
@@ -96,6 +99,11 @@ pub const WM_APP_ISLAND_WHEEL_ROUTE: u32 =
     windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x20;
 
 pub const TIMER_VISIBILITY: usize = 1;
+/// `TIMER_VISIBILITY` cadence of an island that only rests on screen.
+pub const VISIBILITY_INTERVAL_MS: u32 = 400;
+/// `TIMER_VISIBILITY` cadence while the island has to notice the pointer (auto-hide,
+/// follow-mouse, resting hidden).
+pub const VISIBILITY_FAST_INTERVAL_MS: u32 = 120;
 /// 1 s tick, armed only while the visible page is time-sensitive (seconds clock,
 /// running stopwatch/countdown/focus) or the detail card is expanded. Everything
 /// else follows the dock's own 2 s widget tick through `DynamicIslandManager::tick`.
@@ -110,8 +118,6 @@ pub const TIMER_HOVER_EXPAND: usize = 6;
 pub const TIMER_AUTO_CLOSE: usize = 7;
 /// 15 Hz waveform, armed only while a visible waveform slot has a playing session.
 pub const TIMER_WAVEFORM: usize = 8;
-/// Short "gulp" bounce after files were dropped on the island.
-pub const TIMER_GULP: usize = 9;
 /// Advances both the entrance fade and the expand/collapse morph.
 pub const TIMER_TRANSITION: usize = 10;
 /// ~30 Hz atmospheric particle/sky layer for Weather & Clock when visible and animated.
@@ -130,6 +136,9 @@ pub const NOTIFICATION_OVERLAY_SIZE: (f32, f32) = (380.0, 66.0);
 pub const EDGE_REVEAL_DIPS: f32 = 6.0;
 /// The owner island polls HUD / notifications / privacy at most this often.
 pub const SERVICES_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Privacy indicator dots are currently not drawn on the capsule, so the consent-store
+/// scan behind them stays off as well.
+pub(crate) const PRIVACY_DOTS_ON_CAPSULE: bool = false;
 /// How long a Clipboard History row reads as copied after a click.
 pub const COPIED_FLASH: Duration = Duration::from_millis(1500);
 /// Auto-hide close delay once the pointer leaves the island (matches dock `AUTOHIDE_DELAY_MS`).
@@ -163,8 +172,6 @@ pub fn compute_auto_close_delay_ms(
 }
 /// An expiring overlay under the pointer is checked again after this delay.
 pub const OVERLAY_HOVER_RECHECK_MS: u32 = 800;
-pub const GULP_DURATION_SECS: f32 = 0.32;
-pub const GULP_SCALE: f32 = 0.08;
 pub const MORPH_DURATION_SECS: f32 = 0.20;
 pub const CLOSE_AFTER_MORPH_MS: u32 = (MORPH_DURATION_SECS * 1000.0) as u32 + 24;
 /// Lower-priority overlays waiting behind the active one.
@@ -205,14 +212,6 @@ pub const DEFAULT_WIDGET_ORDER_ARRAY: [&str; catalog_widget_count()] = build_def
 pub const DEFAULT_WIDGET_ORDER: &[&str] = &DEFAULT_WIDGET_ORDER_ARRAY;
 
 use opentaskbar_core::wide;
-
-pub fn loword_i16(v: isize) -> f32 {
-    (v as u32 & 0xffff) as i16 as f32
-}
-
-pub fn hiword_i16(v: isize) -> f32 {
-    ((v as u32 >> 16) & 0xffff) as i16 as f32
-}
 
 /// Island-local rectangle in DIPs: `(left, top, right, bottom)`.
 pub type DipRect = (f32, f32, f32, f32);
@@ -525,6 +524,12 @@ impl IslandOverlay {
     pub(crate) fn has_progress(&self) -> bool {
         matches!(self, Self::Hud(event) if event.progress.is_some())
     }
+
+    /// A prayer reminder is worth showing for the minute that starts at its time.
+    pub(crate) fn is_current_prayer_reminder(&self, now_unix: u64) -> bool {
+        matches!(self, Self::Notification(n) if n.prayer_reminder
+            && (n.timestamp_unix..n.timestamp_unix + 60).contains(&now_unix))
+    }
 }
 
 /// Overlay geometry shared by the renderer and the hit tester (capsule-local DIPs).
@@ -668,15 +673,6 @@ pub fn truncate_line(text: &str, max_chars: usize) -> String {
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
-pub fn localized_or(key: &str, fallback: &str) -> String {
-    let text = loc::t(key);
-    if text == key || text.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        text
-    }
-}
-
 pub fn cursor_pos() -> Option<POINT> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: `pt` is a valid out pointer.
@@ -809,6 +805,14 @@ pub struct IslandLiveLayout {
     pub eyebrow: DipRect,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandPack7Layout {
+    pub header: DipRect,
+    pub body: DipRect,
+    pub footer: Option<DipRect>,
+    pub extra: Vec<DipRect>,
+}
+
 /// Expanded detail card geometry shared by the renderer and the hit tester.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IslandDetailLayout {
@@ -825,6 +829,7 @@ pub struct IslandDetailLayout {
     pub notch_stats: Option<IslandNotchStatsLayout>,
     pub live: Option<IslandLiveLayout>,
     pub(crate) system: Option<IslandSystemLayout>,
+    pub pack7: Option<IslandPack7Layout>,
 }
 
 /// Cycles an optional keyboard-focused control index forward or backward across `0..count`.
@@ -895,7 +900,7 @@ pub fn island_detail_layout_with_bottom_inset(
 
     let rows = rows.min(4);
     let buttons = buttons.min(4);
-    let btn_h = 28.0;
+    let btn_h = ACTION_H;
     let gap = 8.0;
     let mut button_rects = Vec::with_capacity(buttons);
     let content_b = if buttons > 0 {
@@ -918,7 +923,7 @@ pub fn island_detail_layout_with_bottom_inset(
         } else {
             let btn_top = (inner_b - btn_h).max(inner_t + 10.0);
             let bw = ((inner_w - gap * buttons.saturating_sub(1) as f32) / buttons as f32)
-                .clamp(1.0, 150.0);
+                .clamp(1.0, ACTION_MAX_SINGLE_W);
             let mut x = inner_l;
             for _ in 0..buttons {
                 button_rects.push((
@@ -996,6 +1001,7 @@ pub fn island_detail_layout_with_bottom_inset(
         notch_stats: None,
         live: None,
         system: None,
+        pack7: None,
     }
 }
 
@@ -1022,15 +1028,6 @@ pub fn island_quote_layout(
     let mid = (x + end) * 0.5;
     layout.title = (x, top + 8.0, mid, top + 32.0);
     layout.subtitle = (mid, top + 8.0, end, top + 32.0);
-    // Currency places its editable amount and base together above the full-flyout action.
-    if buttons == 3 {
-        let last = layout.buttons[2];
-        let y = last.1 - 40.0;
-        let span = end - x;
-        layout.buttons[0] = (x, y, x + span * 0.24, y + 32.0);
-        layout.buttons[1] = (x + span * 0.24 + 8.0, y, x + span * 0.48, y + 32.0);
-        layout.buttons[2] = (x, last.1, end, last.3);
-    }
     let top = top + 40.0;
     let bottom = layout
         .buttons
@@ -1048,6 +1045,15 @@ pub fn island_quote_layout(
         .collect();
     layout.quote_viewport = Some(((x, top, end, bottom), max_scroll));
     layout
+}
+
+/// Where the converted amount is drawn: right of the last button on the amount row,
+/// `None` when the row has no space left.
+pub(crate) fn converter_result_rect(layout: &IslandDetailLayout) -> Option<DipRect> {
+    let ((_, _, end, _), _) = layout.quote_viewport?;
+    let unit = layout.buttons.get(1)?;
+    let left = unit.2 + 8.0;
+    (end - left >= 24.0).then_some((left, unit.1, end, unit.3))
 }
 
 /// Expanded productivity card: a header (title + meta) above the widget body.
@@ -1108,10 +1114,17 @@ pub fn island_productivity_layout(
             (rows.clone(), rows)
         }
         ProductivityDetail::Awake { presets, .. } => {
-            let time = (left, body_top, right - 52.0, body_top + 36.0);
-            let ends = (left, time.3 + 4.0, right - 52.0, time.3 + 20.0);
-            let track = (left, ends.3 + 12.0, right, ends.3 + 48.0);
-            let option = (left, track.3 + 12.0, right, track.3 + 52.0);
+            // The status chip takes the header's meta slot.
+            let status = (mid, header.0, right, header.1);
+            let mut stack = CardStack {
+                l: left,
+                r: right,
+                y: header.1,
+            };
+            let row = stack.gap(4.0).row(40.0);
+            let time = (row.0, row.1, right - 52.0, row.3);
+            let track = stack.gap(10.0).row(32.0);
+            let option = stack.gap(20.0).row(28.0);
             let switch_y = (time.1 + time.3) * 0.5;
             let mut buttons = vec![(right - 40.0, switch_y - 12.0, right, switch_y + 12.0)];
             let count = presets.len().max(1) as f32;
@@ -1121,7 +1134,7 @@ pub fn island_productivity_layout(
                 buttons.push((x, track.1 + 2.0, x + pill_w, track.3 - 2.0));
             }
             buttons.push(option);
-            (vec![time, ends, track, option], buttons)
+            (vec![time, status, track, option], buttons)
         }
     };
     IslandDetailLayout {
@@ -1134,11 +1147,478 @@ pub fn island_productivity_layout(
         media: None,
         clock: None,
         weather: None,
+        quote_viewport: None,
+        notch_stats: None,
+        live: None,
+        system: None,
+        pack7: None,
+    }
+}
+
+/// Computes layout for Pack 7 expanded Dynamic Island cards (Email, Todo, FileDrop,
+/// KeyboardLayout, Screenshot) so rendering and hit-testing share one exact geometry snapshot.
+pub fn island_pack7_detail_layout(
+    width_dips: f32,
+    header_h: f32,
+    total_h: f32,
+    bottom_inset: f32,
+    detail: &crate::dock::dcomp::IslandPack7Detail,
+) -> IslandDetailLayout {
+    use crate::dock::dcomp::IslandPack7Detail;
+
+    let width = if width_dips.is_finite() {
+        width_dips.max(120.0)
+    } else {
+        island_geo::EXPANDED_PREFERRED_MIN_DIPS
+    };
+    let px = island_geo::DETAILS_PADDING_X_DIPS;
+    let top = header_h + island_geo::DETAILS_PADDING_TOP_DIPS;
+    let bottom = (total_h - bottom_inset.max(0.0)).max(top + 60.0);
+    let panel = (px, top, (width - px).max(px + 80.0), bottom);
+    let inner_l = panel.0 + 14.0;
+    let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
+    let inner_t = panel.1 + 10.0;
+    let inner_b = (panel.3 - 10.0).max(inner_t + 40.0);
+    let inner_w = inner_r - inner_l;
+
+    let hd_h = 22.0_f32;
+    let header = (inner_l, inner_t, inner_r, (inner_t + hd_h).min(inner_b));
+    let body_t = (header.3 + 8.0).min(inner_b);
+    let body = (inner_l, body_t, inner_r, inner_b);
+    let mut rows = Vec::new();
+    let mut buttons = Vec::new();
+    let mut footer = None;
+    let mut extra = Vec::new();
+
+    match detail {
+        IslandPack7Detail::Email(email) => {
+            if email.signed_out {
+                // Setup card: 38x38 icon box at left + text + primary button aligned under text.
+                let icon_rect = (inner_l, body_t + 4.0, inner_l + 38.0, body_t + 42.0);
+                let text_l = (inner_l + 50.0).min(inner_r - 20.0);
+                let btn_t = (body_t + 54.0).min(inner_b - 30.0).max(body_t + 26.0);
+                // Too narrow for a button aligned under the text: span the whole card.
+                const MIN_SETUP_BTN_W: f32 = 112.0;
+                let beside_icon = inner_r - text_l;
+                let (btn_l, btn_w) = if beside_icon < MIN_SETUP_BTN_W {
+                    (inner_l, inner_w)
+                } else {
+                    let natural = email.setup_button.chars().count() as f32 * 7.2 + 28.0;
+                    (text_l, natural.clamp(MIN_SETUP_BTN_W, beside_icon))
+                };
+                let btn = (
+                    btn_l,
+                    btn_t,
+                    (btn_l + btn_w).min(inner_r),
+                    (btn_t + 30.0).min(inner_b),
+                );
+                extra.push(icon_rect);
+                buttons.push(btn);
+            } else {
+                let foot_h = 26.0_f32;
+                let foot_t = (inner_b - foot_h).max(body_t + 24.0);
+                footer = Some((inner_l, foot_t, inner_r, inner_b));
+                let list_b = (foot_t - 6.0).max(body_t);
+                let count = email.rows.len().min(3);
+                if count > 0 {
+                    let rh = ((list_b - body_t) / count as f32).clamp(24.0, 38.0);
+                    for i in 0..count {
+                        let y0 = body_t + i as f32 * rh;
+                        rows.push((inner_l, y0, inner_r, (y0 + rh - 2.0).min(list_b)));
+                    }
+                }
+                let btn_h = 22.0_f32;
+                let btn_y = foot_t + (foot_h - btn_h) * 0.5;
+                let refresh_w = 68.0_f32;
+                let inbox_w = 84.0_f32;
+                let refresh_l = (inner_r - refresh_w).max(inner_l + 80.0);
+                let inbox_l = (refresh_l - 6.0 - inbox_w).max(inner_l + 40.0);
+                buttons.push((
+                    inbox_l,
+                    btn_y,
+                    (inbox_l + inbox_w).min(refresh_l - 4.0),
+                    btn_y + btn_h,
+                ));
+                buttons.push((refresh_l, btn_y, inner_r, btn_y + btn_h));
+            }
+        }
+        IslandPack7Detail::Todo(todo) => {
+            let compose_h = 34.0_f32;
+            let compose_t = (inner_b - compose_h).max(body_t + 20.0);
+            let compose_rect = (inner_l, compose_t, inner_r, inner_b);
+            let list_b = (compose_t - 8.0).max(body_t);
+            let count = todo.tasks.len().min(4);
+            if count > 0 {
+                let rh = ((list_b - body_t) / count as f32).clamp(22.0, 30.0);
+                for i in 0..count {
+                    let y0 = body_t + i as f32 * rh;
+                    let r = (inner_l, y0, inner_r, (y0 + rh - 2.0).min(list_b));
+                    rows.push(r);
+                    buttons.push(r);
+                }
+            }
+            footer = Some(compose_rect);
+            buttons.push(compose_rect);
+        }
+        IslandPack7Detail::FileDrop(fd) => {
+            // Header clear button on right of header
+            let clear_w = 62.0_f32;
+            buttons.push((
+                (inner_r - clear_w).max(inner_l + 60.0),
+                header.1,
+                inner_r,
+                header.3,
+            ));
+            // Dashed drop zone at top of body
+            let drop_h = 42.0_f32;
+            let drop_rect = (
+                inner_l,
+                body_t,
+                inner_r,
+                (body_t + drop_h).min(inner_b - 24.0),
+            );
+            extra.push(drop_rect);
+            buttons.push(drop_rect);
+            // Horizontal side-by-side equal columns (up to 3 tiles)
+            let tiles_t = (drop_rect.3 + 8.0).min(inner_b);
+            let tile_count = fd.files.len().min(3);
+            if tile_count > 0 && inner_b - tiles_t >= 28.0 {
+                let cols = 3usize;
+                let gap = 8.0_f32;
+                let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).max(40.0);
+                for i in 0..tile_count {
+                    let x0 = inner_l + i as f32 * (col_w + gap);
+                    let x1 = (x0 + col_w).min(inner_r);
+                    let tile_rect = (x0, tiles_t, x1, inner_b);
+                    let rm_rect = (
+                        (x1 - 20.0).max(x0),
+                        tiles_t + 3.0,
+                        x1 - 3.0,
+                        (tiles_t + 20.0).min(inner_b),
+                    );
+                    rows.push(tile_rect);
+                    // Put remove-x before tile_main because `hit_action` returns the first matching rect.
+                    buttons.push(rm_rect);
+                    buttons.push(tile_rect);
+                }
+            }
+        }
+        IslandPack7Detail::Keyboard(kb) => {
+            let count = kb.rows.len().min(4);
+            if count > 0 {
+                let gap = 3.0_f32;
+                let avail_h = (inner_b - body_t).max(20.0);
+                let rh = ((avail_h - gap * count.saturating_sub(1) as f32) / count as f32)
+                    .clamp(24.0, 36.0);
+                for i in 0..count {
+                    let y0 = body_t + i as f32 * (rh + gap);
+                    let r = (inner_l, y0, inner_r, (y0 + rh).min(inner_b));
+                    rows.push(r);
+                    buttons.push(r);
+                }
+            }
+        }
+        IslandPack7Detail::Screenshot(_) => {
+            // 3 equal-width capture mode buttons at top + compact last-capture row at bottom.
+            let last_h = 44.0_f32;
+            let last_t = (inner_b - last_h).max(body_t + 40.0);
+            let modes_b = (last_t - 10.0).max(body_t + 34.0);
+            let gap = 8.0_f32;
+            let mode_w = ((inner_w - gap * 2.0) / 3.0).max(40.0);
+            for i in 0..3 {
+                let x0 = inner_l + i as f32 * (mode_w + gap);
+                let x1 = (x0 + mode_w).min(inner_r);
+                buttons.push((x0, body_t, x1, modes_b));
+            }
+            footer = Some((inner_l, last_t, inner_r, inner_b));
+            // Bottom row: 52x32 thumbnail + filename + Copy / Folder buttons
+            let thumb = (
+                inner_l,
+                last_t + 6.0,
+                inner_l + 52.0,
+                (last_t + 38.0).min(inner_b),
+            );
+            extra.push(thumb);
+            let btn_h = 26.0_f32;
+            let btn_y = last_t + (last_h - btn_h) * 0.5;
+            let folder_w = 66.0_f32;
+            let copy_w = 68.0_f32;
+            let folder_l = (inner_r - folder_w).max(thumb.2 + 40.0);
+            let copy_l = (folder_l - 6.0 - copy_w).max(thumb.2 + 20.0);
+            buttons.push((
+                copy_l,
+                btn_y,
+                (copy_l + copy_w).min(folder_l - 4.0),
+                btn_y + btn_h,
+            ));
+            buttons.push((folder_l, btn_y, inner_r, btn_y + btn_h));
+        }
+    }
+
+    IslandDetailLayout {
+        panel,
+        title: header,
+        headline: header,
+        subtitle: header,
+        rows,
+        buttons,
+        media: None,
+        clock: None,
+        weather: None,
         notch_stats: None,
         live: None,
         quote_viewport: None,
         system: None,
+        pack7: Some(IslandPack7Layout {
+            header,
+            body,
+            footer,
+            extra,
+        }),
     }
+}
+
+/// Height of the month label row above the contributions grid, its spacing included.
+pub const DEV_HEATMAP_MONTHS_H: f32 = 14.0;
+/// Row spacing of the contributions grid; also the smallest column spacing.
+pub const DEV_HEATMAP_GAP: f32 = 2.0;
+
+/// Week grid of the contributions card: `cols` newest weeks of square-ish cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevHeatmapMetrics {
+    pub cols: usize,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub col_gap: f32,
+    pub months: bool,
+}
+
+/// Fits the grid to the card: the body height sets the cell size, as many weeks as fit are
+/// shown and the column spacing (then the cell width) takes up the rest of `inner_w`.
+pub fn dev_heatmap_metrics(inner_w: f32, body_h: f32, weeks: usize) -> DevHeatmapMetrics {
+    const ROWS: f32 = 7.0;
+    const CELL_MIN: f32 = 5.0;
+    const CELL_MAX: f32 = 11.0;
+    const GAP_MAX: f32 = 4.0;
+    const LEGEND_H: f32 = 20.0; // legend row and the space above it
+    let months = inner_w >= 220.0 && body_h >= 96.0;
+    let grid_h = body_h - LEGEND_H - if months { DEV_HEATMAP_MONTHS_H } else { 0.0 };
+    let cell_h = ((grid_h - DEV_HEATMAP_GAP * (ROWS - 1.0)) / ROWS)
+        .floor()
+        .clamp(CELL_MIN, CELL_MAX);
+    let fit = ((inner_w + DEV_HEATMAP_GAP) / (cell_h + DEV_HEATMAP_GAP)).floor() as usize;
+    let cols = weeks.min(fit).max(1);
+    let gaps = cols.saturating_sub(1).max(1) as f32;
+    let col_gap = ((inner_w - cols as f32 * cell_h) / gaps).clamp(DEV_HEATMAP_GAP, GAP_MAX);
+    let cell_w = ((inner_w - (cols - 1) as f32 * col_gap) / cols as f32).min(CELL_MAX);
+    DevHeatmapMetrics {
+        cols,
+        cell_w,
+        cell_h,
+        col_gap,
+        months,
+    }
+}
+
+/// `(column, month)` labels of a grid whose first cell is day `first_day`: a column is labelled
+/// when its month differs from the one before; the first only when its month starts there.
+pub fn dev_heatmap_month_labels(first_day: i64, cols: usize) -> Vec<(usize, u32)> {
+    let date = |col: usize| opentaskbar_core::civil_from_days(first_day + 7 * col as i64);
+    (0..cols)
+        .filter(|&col| {
+            let (_, month, day) = date(col);
+            if col == 0 {
+                day <= 7
+            } else {
+                month != date(col - 1).1
+            }
+        })
+        .map(|col| (col, date(col).1 as u32))
+        .collect()
+}
+
+pub const GITHUB_COLUMNS_ROW_HEIGHT_DIPS: f32 = 22.0;
+pub const GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS: f32 = 30.0;
+pub const GITHUB_COLUMNS_GAP_DIPS: f32 = 8.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandGitHubColumnRects {
+    pub box_rect: DipRect,
+    pub header_rect: DipRect,
+    pub empty_rect: DipRect,
+    pub item_rects: Vec<DipRect>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandGitHubColumnsGeometry {
+    pub columns: Vec<IslandGitHubColumnRects>,
+}
+
+/// Dynamic expanded height (`~228–276 DIP`) for the 3-column interactive GitHub card.
+#[must_use]
+pub fn island_github_columns_height(
+    columns: &[crate::widgets::IslandGitHubColumn],
+    bottom_inset: f32,
+) -> f32 {
+    let max_items = columns
+        .iter()
+        .map(|col| {
+            col.items
+                .len()
+                .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+        })
+        .max()
+        .unwrap_or(0);
+    let visible_rows = max_items.clamp(2, crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+    let box_h = 34.0 + visible_rows as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
+    let panel_h = 38.0 + box_h + 10.0 + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS + 10.0;
+    let top = (MEDIA_EXPANDED_HEADER_DIPS - 4.0).max(24.0);
+    (top + panel_h + bottom_inset.max(0.0)).max(228.0)
+}
+
+/// Shared 3-column box and clickable item-row geometry used by both layout hit-testing
+/// and D2D surface painting.
+#[must_use]
+pub fn island_github_columns_geometry(
+    panel: DipRect,
+    footer_top: f32,
+    columns: &[crate::widgets::IslandGitHubColumn],
+) -> IslandGitHubColumnsGeometry {
+    let inner_l = panel.0 + 14.0;
+    let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
+    let inner_t = panel.1 + 10.0;
+    let body_t = inner_t + 20.0 + 8.0;
+    let body_b = (footer_top - 10.0).max(body_t + 40.0);
+    let col_count = columns.len().clamp(1, 3);
+    let col_boxes = crate::dock::dynamic_island::card_kit::split(
+        (inner_l, body_t, inner_r, body_b),
+        col_count,
+        GITHUB_COLUMNS_GAP_DIPS,
+    );
+    let mut out = Vec::with_capacity(col_count);
+    for (col, &box_rect) in columns.iter().take(col_count).zip(&col_boxes) {
+        let pad_x = 8.0;
+        let pad_y = 6.0;
+        let cl = box_rect.0 + pad_x;
+        let cr = (box_rect.2 - pad_x).max(cl + 8.0);
+        let hdr_t = box_rect.1 + pad_y;
+        let hdr_b = (hdr_t + 18.0).min(box_rect.3 - pad_y).max(hdr_t);
+        let header_rect = (cl, hdr_t, cr, hdr_b);
+        let rows_t = hdr_b + 4.0;
+        let rows_b = (box_rect.3 - pad_y).max(rows_t);
+        let empty_rect = (
+            cl,
+            rows_t,
+            cr,
+            (rows_t + GITHUB_COLUMNS_ROW_HEIGHT_DIPS)
+                .min(rows_b)
+                .max(rows_t),
+        );
+        let item_count = col
+            .items
+            .len()
+            .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+        let mut item_rects = Vec::with_capacity(item_count);
+        for i in 0..item_count {
+            let rt = rows_t + i as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
+            let rb = (rt + GITHUB_COLUMNS_ROW_HEIGHT_DIPS).min(rows_b).max(rt);
+            item_rects.push((
+                box_rect.0 + 4.0,
+                rt,
+                (box_rect.2 - 4.0).max(box_rect.0 + 12.0),
+                rb,
+            ));
+        }
+        out.push(IslandGitHubColumnRects {
+            box_rect,
+            header_rect,
+            empty_rect,
+            item_rects,
+        });
+    }
+    IslandGitHubColumnsGeometry { columns: out }
+}
+
+/// Full expanded layout for the 3-column interactive GitHub card.
+/// `layout.buttons[0]` is the proportional Refresh button (`30 DIP` tall), followed by
+/// every clickable item row in `(column, index)` order, and an optional Open Details button.
+#[must_use]
+pub fn island_github_columns_layout(
+    width_dips: f32,
+    header_h: f32,
+    bottom_inset: f32,
+    columns: &[crate::widgets::IslandGitHubColumn],
+    refresh_label: &str,
+    open_full_label: Option<&str>,
+) -> (IslandDetailLayout, f32) {
+    let width = if width_dips.is_finite() {
+        width_dips.max(80.0)
+    } else {
+        FIXED_WIDTH_DIPS
+    };
+    let total_h = island_github_columns_height(columns, bottom_inset);
+    let px = island_geo::DETAILS_PADDING_X_DIPS;
+    let top = (header_h - 4.0).max(24.0);
+    let bottom = (total_h - bottom_inset.max(0.0)).max(top + 40.0);
+    let panel = (px, top, (width - px).max(px + 40.0), bottom);
+
+    let inner_l = panel.0 + 14.0;
+    let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
+    let inner_t = panel.1 + 10.0;
+    let inner_b = (panel.3 - 10.0).max(inner_t + 40.0);
+    let inner_w = (inner_r - inner_l).max(40.0);
+
+    let btn_top = (inner_b - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).max(inner_t + 40.0);
+    let refresh_w = (crate::dock::dynamic_island::card_kit::text_width(refresh_label, 12.0) + 26.0)
+        .clamp(74.0, 168.0)
+        .min(inner_w);
+    let refresh_rect = (
+        inner_l,
+        btn_top,
+        (inner_l + refresh_w).min(inner_r),
+        (btn_top + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).min(inner_b),
+    );
+
+    let geo = island_github_columns_geometry(panel, btn_top, columns);
+    let item_count: usize = geo.columns.iter().map(|c| c.item_rects.len()).sum();
+    let mut buttons = Vec::with_capacity(1 + item_count + usize::from(open_full_label.is_some()));
+    buttons.push(refresh_rect);
+    for col in &geo.columns {
+        buttons.extend_from_slice(&col.item_rects);
+    }
+    if let Some(open_label) = open_full_label {
+        let open_x = refresh_rect.2 + GITHUB_COLUMNS_GAP_DIPS;
+        if open_x + 40.0 <= inner_r {
+            let open_w = (crate::dock::dynamic_island::card_kit::text_width(open_label, 12.0)
+                + 26.0)
+                .clamp(74.0, 168.0)
+                .min(inner_r - open_x);
+            buttons.push((
+                open_x,
+                btn_top,
+                (open_x + open_w).min(inner_r),
+                (btn_top + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).min(inner_b),
+            ));
+        }
+    }
+
+    let layout = IslandDetailLayout {
+        panel,
+        title: (inner_l, inner_t, inner_r, (inner_t + 20.0).min(inner_b)),
+        headline: (0.0, 0.0, 0.0, 0.0),
+        subtitle: (0.0, 0.0, 0.0, 0.0),
+        rows: Vec::new(),
+        buttons,
+        media: None,
+        clock: None,
+        weather: None,
+        notch_stats: None,
+        pack7: None,
+        live: None,
+        quote_viewport: None,
+        system: None,
+    };
+    (layout, total_h)
 }
 
 /// Clean 8/12/16px-grid layout for Developer & Analytics unified expanded cards.
@@ -1196,6 +1676,7 @@ pub fn island_dev_detail_layout(
         clock: None,
         weather: None,
         notch_stats: None,
+        pack7: None,
         live: None,
         quote_viewport: None,
         system: None,
@@ -1384,6 +1865,7 @@ pub fn island_notch_stats_detail_layout(
         notch_stats: Some(notch_stats),
         live: None,
         system: None,
+        pack7: None,
     }
 }
 
@@ -1494,11 +1976,13 @@ pub fn island_media_detail_layout(
         notch_stats: None,
         live: None,
         system: None,
+        pack7: None,
     }
 }
 
 const LIVE_PAD_DIPS: f32 = 12.0;
 const LIVE_THUMB_MAX_H_DIPS: f32 = 220.0;
+const LIVE_THUMB_MIN_H_DIPS: f32 = 24.0;
 const LIVE_CHANNEL_ROW_DIPS: f32 = 26.0;
 const LIVE_TITLE_DIPS: f32 = 24.0;
 const LIVE_BAR_DIPS: f32 = 5.0;
@@ -1516,6 +2000,22 @@ fn live_thumbnail_size(panel_w: f32) -> (f32, f32) {
     let inner_w = (panel_w - LIVE_PAD_DIPS * 2.0).max(32.0);
     let w = inner_w.min(LIVE_THUMB_MAX_H_DIPS * 16.0 / 9.0);
     (w, w * 9.0 / 16.0)
+}
+
+/// Preview size of a card `total_h` DIPs tall. A card shortened to the monitor gives up
+/// preview height first, so the channel, timeline and link rows stay on screen.
+fn live_thumbnail_size_in(panel_w: f32, header_h: f32, total_h: f32, inset: f32) -> (f32, f32) {
+    let (w, h) = live_thumbnail_size(panel_w);
+    let room = total_h
+        - live_panel_top(header_h)
+        - LIVE_PAD_DIPS * 2.0
+        - live_body_height_dips()
+        - inset.max(0.0);
+    if !room.is_finite() || room >= h - 0.01 {
+        return (w, h);
+    }
+    let h = room.max(LIVE_THUMB_MIN_H_DIPS);
+    (h * 16.0 / 9.0, h)
 }
 
 /// Height of the stacked content below the preview (channel row through footer).
@@ -1571,7 +2071,8 @@ pub fn island_live_detail_layout(
     let inner_l = panel.0 + LIVE_PAD_DIPS;
     let inner_r = (panel.2 - LIVE_PAD_DIPS).max(inner_l + 32.0);
 
-    let (thumb_w, thumb_h) = live_thumbnail_size(panel.2 - panel.0);
+    let (thumb_w, thumb_h) =
+        live_thumbnail_size_in(panel.2 - panel.0, header_h, total_h, bottom_inset);
     let thumb_l = inner_l + ((inner_r - inner_l - thumb_w) * 0.5).max(0.0);
     let thumb_t = panel.1 + LIVE_PAD_DIPS;
     let thumbnail = (thumb_l, thumb_t, thumb_l + thumb_w, thumb_t + thumb_h);
@@ -1641,6 +2142,7 @@ pub fn island_live_detail_layout(
             eyebrow,
         }),
         quote_viewport: None,
+        pack7: None,
         system: None,
     }
 }
@@ -1841,12 +2343,8 @@ pub fn island_clock_detail_layout_with_notes(
         notch_stats: None,
         live: None,
         system: None,
+        pack7: None,
     }
-}
-
-#[must_use]
-pub(crate) fn point_in_rect(mx: f32, my: f32, r: DipRect) -> bool {
-    mx >= r.0 && mx <= r.2 && my >= r.1 && my <= r.3
 }
 
 /// Maps a DIP point inside `cal_grid` to the in-month day (`1..=days_in_month`),
@@ -1860,14 +2358,11 @@ pub fn hit_clock_calendar_day(
     mx: f32,
     my: f32,
 ) -> Option<u32> {
-    if !point_in_rect(mx, my, cal_grid) {
+    if !rect_contains(cal_grid, mx, my) {
         return None;
     }
-    let first_wd = crate::widgets::telemetry::weekday_of(year, month, 1);
-    let leading =
-        crate::widgets::telemetry::calendar_leading_blanks(first_day_of_week, first_wd) as i32;
-    let cur_days = crate::widgets::telemetry::days_in_month(year, month) as i32;
-    let week_rows = ((leading + cur_days + 6) / 7).clamp(5, 6);
+    let grid = crate::widgets::telemetry::CalendarGridInfo::new(year, month, first_day_of_week);
+    let week_rows = grid.week_rows as i32;
     let grid_w = (cal_grid.2 - cal_grid.0).max(1.0);
     let grid_h = (cal_grid.3 - cal_grid.1).max(1.0);
     let col = (((mx - cal_grid.0) / grid_w) * 7.0).floor() as i32;
@@ -1875,12 +2370,7 @@ pub fn hit_clock_calendar_day(
     if !(0..7).contains(&col) || !(0..week_rows).contains(&row) {
         return None;
     }
-    let d_idx = row * 7 + col - leading + 1;
-    if (1..=cur_days).contains(&d_idx) {
-        Some(d_idx as u32)
-    } else {
-        None
-    }
+    grid.day_at(row, col)
 }
 
 /// Dedicated expanded layout for the Dynamic Island Weather card:
@@ -2003,25 +2493,63 @@ pub fn island_weather_detail_layout(
         notch_stats: None,
         live: None,
         system: None,
+        pack7: None,
     }
 }
 
-/// Hover/press sub-zone inside a chip, mirroring the dock (`media` transport buttons,
+/// Horizontal spans of the Previous, Play/Pause and Next buttons the Island draws in its
+/// media chip (the bare branch of the chip painter). The Dock chip uses other offsets.
+pub(crate) fn island_media_button_spans(width: f32, chip_h: f32) -> [(f32, f32); 3] {
+    const GAP: f32 = 5.0;
+    let band_h = chip_h.max(16.0);
+    let art = 26.0_f32.min(band_h - 4.0).max(18.0);
+    let info_l = 7.0 + art + 8.0;
+    let side = 26.0_f32.min(band_h - 2.0).max(18.0);
+    let play = 28.0_f32.min(band_h - 1.0).max(20.0);
+    let total = side + GAP + play + GAP + side;
+    let prev = (width - total - 4.0).max(info_l + 24.0);
+    let play_l = prev + side + GAP;
+    let next = play_l + play + GAP;
+    [
+        (prev, prev + side),
+        (play_l, play_l + play),
+        (next, next + side),
+    ]
+}
+
+/// Media key the Island sends for a click at `rel_x`, `None` for the chip body.
+pub(crate) fn island_media_chip_command(
+    rel_x: f32,
+    width: f32,
+    chip_h: f32,
+    has_media: bool,
+) -> Option<u16> {
+    if !has_media {
+        // The idle chip draws a lone Play button at its right edge.
+        return (rel_x >= width - 38.0).then_some(VK_MEDIA_PLAY_PAUSE);
+    }
+    match chip_sub_zone("media", rel_x, width, chip_h)? {
+        0 => Some(VK_MEDIA_PREV_TRACK),
+        1 => Some(VK_MEDIA_PLAY_PAUSE),
+        _ => Some(VK_MEDIA_NEXT_TRACK),
+    }
+}
+
+/// Hover/press sub-zone inside a chip, mirroring its painter (`media` transport buttons,
 /// Quick Settings toggles, timer play/pause).
-pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32) -> Option<u8> {
+pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Option<u8> {
     match registry::canonical_widget_id(widget_id) {
         "media" => {
-            let controls_l = width - 116.0;
-            if rel_x < controls_l {
+            let [prev, play, next] = island_media_button_spans(width, chip_h);
+            // The gaps belong to the nearest button, so no click between two icons is lost.
+            if rel_x < prev.0 {
                 None
-            } else if rel_x < controls_l + 26.0 {
+            } else if rel_x < (prev.1 + play.0) * 0.5 {
                 Some(0)
-            } else if rel_x < controls_l + 55.0 {
+            } else if rel_x < (play.1 + next.0) * 0.5 {
                 Some(1)
-            } else if rel_x < controls_l + 82.0 {
-                Some(2)
             } else {
-                Some(3)
+                Some(2)
             }
         }
         "quicksettings" => Some(crate::dock::layout::quick_settings_zone(rel_x, width)),
@@ -2038,8 +2566,8 @@ pub fn chip_is_time_sensitive(spec: &WidgetChipSpec, settings: &DockSettings) ->
     match spec {
         WidgetChipSpec::Timed { running, .. } => *running,
         WidgetChipSpec::Clock { .. } => settings.clock_show_seconds,
-        WidgetChipSpec::IslandProductivity(ProductivityChip::Awake { active, countdown }) => {
-            *active && countdown.contains(':')
+        WidgetChipSpec::IslandProductivity(ProductivityChip::Awake { mood, countdown }) => {
+            mood.is_active() && countdown.contains(':')
         }
         _ => false,
     }
@@ -2077,15 +2605,9 @@ pub fn island_theme_tint(settings: &DockSettings) -> (Option<Rgb>, Option<Rgb>) 
 
 /// Solid / glass-fallback fill colour of the island capsule.
 pub fn island_fill_rgb(settings: &DockSettings, is_dark: bool) -> Rgb {
-    let neutral = if is_dark {
-        (0x2b, 0x2b, 0x30)
-    } else {
-        (0xf7, 0xf7, 0xfa)
-    };
+    let neutral = design::active_palette(is_dark).dock_pill;
     if settings.dynamic_island_use_theme {
-        island_theme_tint(settings)
-            .0
-            .unwrap_or_else(|| design::active_palette(is_dark).dock_pill)
+        island_theme_tint(settings).0.unwrap_or(neutral)
     } else {
         custom_island_rgb(settings).unwrap_or(neutral)
     }
@@ -2099,46 +2621,12 @@ pub struct DetailLine {
     pub accent: bool,
 }
 
-impl DetailLine {
-    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            value: value.into(),
-            accent: false,
-        }
-    }
-
-    pub fn accent(mut self) -> Self {
-        self.accent = true;
-        self
-    }
-}
-
 /// Per-widget details provider result (`GetDetails()` on TimedWidgetTile / Clock / etc.).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WidgetDetails {
     pub widget_id: String,
     pub title: String,
     pub lines: Vec<DetailLine>,
-}
-
-impl WidgetDetails {
-    pub fn new(widget_id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self {
-            widget_id: widget_id.into(),
-            title: title.into(),
-            lines: Vec::new(),
-        }
-    }
-
-    pub fn line(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
-        self.lines.push(DetailLine::new(label, value));
-        self
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
 }
 
 /// Global input pre-process outcome. `Consumed` means the dock must not forward
@@ -2154,24 +2642,27 @@ pub enum IslandInput {
     Escape,
     Left,
     Right,
-    Other,
 }
 
 /// Island page specification: collapsed chip width and optional expanded width.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct PageWidth {
     pub collapsed: f32,
     pub expanded: f32,
 }
 
+#[allow(dead_code)]
 pub const STANDARD_PAGE: PageWidth = PageWidth {
     collapsed: 168.0,
     expanded: island_geo::EXPANDED_PREFERRED_MIN_DIPS,
 };
+#[allow(dead_code)]
 pub const TIMED_PAGE: PageWidth = PageWidth {
     collapsed: 196.0,
     expanded: island_geo::EXPANDED_PREFERRED_MIN_DIPS,
 };
+#[allow(dead_code)]
 pub const MEDIA_PAGE: PageWidth = PageWidth {
     collapsed: 314.0,
     expanded: 560.0,
@@ -2209,7 +2700,9 @@ pub(crate) struct IslandSystemLayout {
     pub(crate) timeline_labels: Option<DipRect>,
 }
 
-/// Position of `x` along a slider track as `0..=1`.
+/// Position of `x` along a slider track as `0..=1`, with no thumb inset:
+/// system sliders fill edge-to-edge, unlike the media seek bar whose thumb
+/// travels inset by its radius (see `media_ext::island_slider_ratio_at`).
 pub(crate) fn island_slider_ratio(track: DipRect, x: f32) -> f32 {
     let width = track.2 - track.0;
     if !x.is_finite() || width <= 0.0 {
@@ -2227,7 +2720,7 @@ pub(crate) fn island_system_detail_layout(
     total_h: f32,
     bottom_inset: f32,
 ) -> IslandDetailLayout {
-    use crate::widgets::island_system::{ProcessList, SystemCard, SystemSlider};
+    use crate::widgets::island_system::{COUNTDOWN_PRESETS, ProcessList, SystemCard, SystemSlider};
     let width = if width_dips.is_finite() {
         width_dips.max(120.0)
     } else {
@@ -2336,17 +2829,39 @@ pub(crate) fn island_system_detail_layout(
             }
             push_slider(SystemSlider::Opacity);
         }
-        SystemCard::Timer { .. } => {
-            system.values.push((l, y, r, y + 48.0));
-            let t = y + 62.0;
+        SystemCard::Timer { countdown, .. } => {
             let button_w = ((w - 8.0) * 0.5).min(128.0);
-            buttons.push((l, t, l + button_w, t + 36.0));
-            buttons.push((l + button_w + 8.0, t, l + button_w * 2.0 + 8.0, t + 36.0));
+            let pair = |t: f32, buttons: &mut Vec<DipRect>| {
+                buttons.push((l, t, l + button_w, t + 36.0));
+                buttons.push((l + button_w + 8.0, t, l + button_w * 2.0 + 8.0, t + 36.0));
+            };
+            if countdown.is_some() {
+                let mut stack = CardStack {
+                    l,
+                    r,
+                    y: system.title.3,
+                };
+                system.values.push(stack.gap(8.0).row(44.0));
+                system.timeline = Some(stack.gap(10.0).row(6.0));
+                let chips = stack.gap(12.0).row(CHIP_H);
+                pair(stack.gap(10.0).row(36.0).1, &mut buttons);
+                // Action order: start/pause, reset, then the presets.
+                buttons.extend(chip_bar(chips, COUNTDOWN_PRESETS.len()));
+            } else {
+                system.values.push((l, y, r, y + 48.0));
+                pair(y + 62.0, &mut buttons);
+            }
         }
         SystemCard::Day { .. } => {
-            system.values.push((l, y, r, y + 48.0));
-            system.timeline = Some((l, y + 58.0, r, y + 82.0));
-            system.timeline_labels = Some((l, y + 86.0, r, y + 102.0));
+            let mut stack = CardStack {
+                l,
+                r,
+                y: system.title.3,
+            };
+            system.values.push(stack.gap(8.0).row(42.0));
+            system.timeline = Some(stack.gap(8.0).row(24.0));
+            system.timeline_labels = Some(stack.gap(4.0).row(14.0));
+            system.tiles = metric_row(stack.gap(12.0).row(46.0), 2);
         }
     }
     IslandDetailLayout {
@@ -2361,6 +2876,7 @@ pub(crate) fn island_system_detail_layout(
         weather: None,
         system: Some(system),
         notch_stats: None,
+        pack7: None,
         live: None,
         quote_viewport: None,
     }

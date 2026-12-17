@@ -3,13 +3,10 @@
 //! Registers the `OpenTaskbar` AppUserModelId under HKCU so unpackaged builds can show
 //! Action Center notifications, then renders a `ToastGeneric` XML template. The action
 //! button uses `activationType="protocol"`, so no WinRT event sink is required.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
@@ -17,10 +14,8 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use opentaskbar_core::i18n as loc;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
@@ -165,14 +160,6 @@ pub fn show_info_toast(message: &str) -> bool {
     )
 }
 
-/// Compatibility entry point for callers that already have a release tag/URL.
-pub fn show_update_toast_for_release(version_tag: &str, release_url: &str) -> bool {
-    let title = loc::t("UpdateAvailableTitle");
-    let body = loc::t_fmt("UpdateToastBody", &[version_tag]);
-    let action = loc::t_fmt("UpdateDownload", &[version_tag]);
-    show_update_toast(&title, &body, &action, release_url)
-}
-
 // ---- Toast lifecycle / activation ----
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -200,8 +187,6 @@ pub struct ActiveToast {
 #[derive(Default)]
 struct ToastStateStore {
     active: Vec<ActiveToast>,
-    update_subscribers: Vec<Sender<()>>,
-    registered: bool,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -275,28 +260,10 @@ pub fn active_toasts() -> Vec<ActiveToast> {
     state.active.clone()
 }
 
-/// Subscribes to the `UpdateRequested` event.
-pub fn subscribe_update_requests() -> Receiver<()> {
-    let (tx, rx) = mpsc::channel();
-    lock().update_subscribers.push(tx);
-    rx
-}
-
-/// Raises `UpdateRequested`. Called by `handle_activation_argument`.
-pub fn notify_update_requested() {
-    let mut state = lock();
-    state.update_subscribers.retain(|tx| tx.send(()).is_ok());
-}
-
 /// Handles a toast activation CLI argument (`--update`, `action=update` or an update URL).
 pub fn handle_activation_argument(argument: &str) -> bool {
     let normalized = argument.trim().trim_start_matches('-').to_ascii_lowercase();
-    if normalized == "update" || normalized.starts_with("action=update") {
-        notify_update_requested();
-        true
-    } else {
-        false
-    }
+    normalized == "update" || normalized.starts_with("action=update")
 }
 
 #[cfg(test)]

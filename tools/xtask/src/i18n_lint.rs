@@ -17,6 +17,7 @@ const MIN_MARKER_FREQUENCY: usize = 2;
 /// Helper name → indices of arguments that are user-visible text.
 const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("button", &[2]),
+    ("Button::with_id", &[1]),
     ("button_with_state", &[2]),
     ("card_button", &[3]),
     ("compact_card_button", &[2]),
@@ -24,7 +25,7 @@ const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("live_slider", &[4]),
     ("stepper", &[3]),
     ("sidebar_nav_item", &[3]),
-    ("section_card", &[1]),
+    ("setting_section", &[0]),
     ("setting_row", &[2]),
     ("setting_row_desc", &[2, 3]),
     ("setting_row_inner", &[3]),
@@ -41,6 +42,7 @@ const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("MenuEntry::item", &[2]),
     ("MenuEntry::destructive", &[2]),
     ("MenuEntry::submenu", &[1]),
+    ("FlyoutButton::new", &[1]),
     ("FlyoutBlock::Note", &[0]),
     ("show_action_error", &[1]),
     ("open_file", &[0, 1]),
@@ -192,6 +194,69 @@ fn is_symbol(arg: &str) -> bool {
     inner.is_empty() || inner.starts_with("\\u{") || inner.chars().all(|ch| !ch.is_alphanumeric())
 }
 
+/// Byte offsets of bare string literals used as the `label:` field of
+/// `StatRow`/`GlyphStatRow` literals. A value such as `"text".to_owned()` is
+/// not bare (matching the `TEXT_ARGS` semantics) and patterns without a
+/// `label:` field are ignored.
+fn stat_row_bare_labels(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut offsets = Vec::new();
+    for name in ["StatRow {", "GlyphStatRow {"] {
+        let mut search = 0;
+        while let Some(index) = text[search..].find(name) {
+            let start = search + index + name.len();
+            search = start;
+            // Only look at this literal: stop at the next StatRow-shaped block.
+            let window_end = ["StatRow {", "GlyphStatRow {"]
+                .iter()
+                .filter_map(|next| text[start..].find(next).map(|found| start + found))
+                .chain(std::iter::once(text.len()))
+                .min()
+                .unwrap_or(text.len())
+                .min(start + 512);
+            let Some(label_index) = text[start..window_end].find("label:") else {
+                continue;
+            };
+            let mut pos = start + label_index + "label:".len();
+            while pos < window_end && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= window_end || bytes[pos] != b'"' {
+                continue;
+            }
+            let mut end = pos + 1;
+            let mut escaped = false;
+            let mut closed = None;
+            while end < window_end {
+                let byte = bytes[end];
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    closed = Some(end);
+                    break;
+                }
+                end += 1;
+            }
+            let Some(end) = closed else {
+                continue;
+            };
+            let mut after = end + 1;
+            while after < window_end && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if after < window_end
+                && matches!(bytes[after], b',' | b'}')
+                && !is_symbol(&text[pos..=end])
+            {
+                offsets.push(pos);
+            }
+        }
+    }
+    offsets
+}
+
 fn literal_keys(text: &str) -> Vec<String> {
     let mut keys = Vec::new();
     for prefix in [
@@ -255,11 +320,18 @@ fn locales_from_source(root: &Path, errors: &mut Vec<String>) -> Vec<String> {
         errors.push("Cannot read i18n.rs for the language list".to_owned());
         return Vec::new();
     };
-    let Some(list) = source.split("pub const LANGUAGES").nth(1) else {
+    // The list lives in the `languages!` macro invocation (which generates
+    // both `LANGUAGES` and `CATALOG_SOURCES`); fall back to a literal
+    // `pub const LANGUAGES` array if one is ever restored.
+    let Some(list) = source
+        .split("languages! {")
+        .nth(1)
+        .or_else(|| source.split("pub const LANGUAGES").nth(1))
+    else {
         errors.push("LANGUAGES not found in i18n.rs".to_owned());
         return Vec::new();
     };
-    let Some(block) = list.split("];").next() else {
+    let Some(block) = list.split("\n}").next().or_else(|| list.split("];").next()) else {
         return Vec::new();
     };
     block
@@ -344,13 +416,9 @@ fn marker_counts<'a>(value: &str, markers: &'a [(String, Vec<String>)]) -> Vec<(
 /// product names and conventional technical terms.
 const SHARED_VALUE_KEYS: &[&str] = &[
     "WiFi",
-    "RadioWifi",
     "Bluetooth",
-    "RadioBluetooth",
     "Windows",
     "OpenTerminal",
-    "LauncherWifi",
-    "LauncherWindowsUpdate",
     "GitHub",
     "SearchLabelGitHub",
     "WidgetDevResend",
@@ -358,6 +426,7 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "WidgetDevSupabase",
     "WidgetDevGitHub",
     "Dock",
+    "SurfaceDock",
     "DynamicIslandTitle",
     "OpenTaskbar",
     "Ok",
@@ -367,30 +436,26 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "OpacityPercent",
     "GpuCelsius",
     "GpuFahrenheit",
+    "StatsGpuTooltip",
+    "StatsGpuTooltipWithTemp",
     "FisheyeNormal",
     "FisheyeAuto",
     "AnimationFpsAuto",
     "AnimationFpsAutoWithCap",
     "AnimationFpsValue",
-    "DimensionWithUnit",
     "PixelsValue",
-    "AiUsagePlan",
     "BackupErrorWithPath",
     "SettingsSaveErrorWithReason",
     "SettingsSearchResultLocation",
     "AiUsageStatusWithSource",
     "AiUsageEnvActiveWithVariable",
-    "AiUsageApiKeyPlaceholderWithVariable",
     "RestoreIgnoredCount",
     "BorderStyleRowLabel",
-    "WeatherCityWithUnit",
     "StatsCpuRamSummary",
     "HotkeyConflictPair",
     "HotkeyConflictWithDetail",
     "MillisecondsSuffix",
     "MinutesSuffix",
-    "TodoIcalUrlPlaceholder",
-    "DateFormatMmDdYyyy",
     "DateFormatDdMmYyyy",
     "DateFormatYyyyMmDd",
     "DateFormatDdMmYy",
@@ -400,6 +465,7 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "SpeedTestServerLine",
     "SystemInfoGpuDriver",
     "WidgetSocialYouTube",
+    "WidgetTwitch",
     // Legitimate single-word cognates across Germanic/Romance/Slavic locales.
     "DeveloperDomains",
     "DeveloperRegion",
@@ -407,13 +473,6 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "DeveloperWeekShort",
     "StickyNoteCountOne",
     "StickyNoteCount",
-    "WidgetFinStripe",
-    "WidgetFinPolar",
-    "WidgetFinLemonSqueezy",
-    "WidgetFinPaddle",
-    "WidgetFinGumroad",
-    "WidgetFinDodo",
-    "WidgetFinShopify",
     "WidgetKick",
     "KickChannelsPlaceholder",
     "KickOfflineSection",
@@ -442,7 +501,7 @@ fn is_format_or_term(key: &str, value: &str) -> bool {
 /// Flags values that still look like another language (typically untranslated English).
 /// Existing catalogs still contain a large legacy debt of values identical to en-US.
 /// New ones must not be added, but the debt is reported as a warning with a baseline count.
-const UNTRANSLATED_BASELINE: usize = 751;
+const UNTRANSLATED_BASELINE: usize = 346;
 
 fn check_language_mix(
     catalogs: &[(String, Vec<(String, String)>)],
@@ -530,6 +589,31 @@ fn check_language_mix(
                         "dock.LauncherHotkeyDescription",
                         "Atajo de teclado para abrir la búsqueda y el lanzador de aplicaciones."
                     )
+                    | (
+                        "es-ES",
+                        "settings.SettingDescWindowsTaskbar",
+                        "Restaura la barra de tareas nativa de Windows si está oculta."
+                    )
+                    | (
+                        "pt-BR",
+                        "widgets.CryptoAssetUnavailable",
+                        "Este par Spot está indisponível"
+                    )
+                    | (
+                        "pt-BR",
+                        "widgets.StockMarketExchangeDescription",
+                        "Bolsa exibida para este código."
+                    )
+                    | (
+                        "es-ES",
+                        "dock.StartPlacementDescription",
+                        "Ubicación del botón de inicio en la barra."
+                    )
+                    | (
+                        "pt-BR",
+                        "settings.SettingDescUriProtocolRegistration",
+                        "Registra o esquema opentaskbar:// para o usuário atual para que inicializadores e o Executar do Windows acionem diretamente ações do OpenTaskBar."
+                    )
             ) {
                 continue;
             }
@@ -599,8 +683,12 @@ pub fn run() -> Result<String, Vec<String>> {
     let mut files = Vec::new();
     for crate_name in [
         "opentaskbar-core",
+        "opentaskbar-design",
         "opentaskbar-platform",
+        "opentaskbar-settings",
+        "opentaskbar-ui",
         "opentaskbar-widgets",
+        "opentaskbar-widgets-ui",
         "opentaskbar-app",
     ] {
         rust_files(
@@ -655,14 +743,26 @@ pub fn run() -> Result<String, Vec<String>> {
                 }
             }
         }
+
+        for offset in stat_row_bare_labels(&text) {
+            errors.push(format!(
+                "{display}:{}: hardcoded text in StatRow `label` field; use a localization key",
+                line_of(&text, offset)
+            ));
+            checked_calls += 1;
+        }
     }
 
     let mut shell_sources = Vec::new();
     for crate_name in [
         "opentaskbar-app",
+        "opentaskbar-design",
         "opentaskbar-platform",
+        "opentaskbar-settings",
         "opentaskbar-shell",
+        "opentaskbar-ui",
         "opentaskbar-widgets",
+        "opentaskbar-widgets-ui",
     ] {
         rust_files(
             &root.join("crates").join(crate_name).join("src"),
@@ -739,12 +839,28 @@ mod tests {
 
     #[test]
     fn shared_terms_accept_grouped_catalog_keys() {
-        assert!(is_format_or_term("telemetry.RadioWifi", "Wi-Fi"));
-        assert!(is_format_or_term("other.DateFormatDdMmYy", "DD/MM/YY"));
+        assert!(is_format_or_term("other.WiFi", "Wi-Fi"));
+        assert!(is_format_or_term(
+            "other.DateFormatDdMmYyyy",
+            "DD/MM/YYYY (31/12/2026)"
+        ));
         assert!(!is_format_or_term(
             "settings.UntranslatedDescription",
             "Save changes"
         ));
+    }
+
+    #[test]
+    fn stat_row_bare_labels_are_detected() {
+        let bare = "FlyoutBlock::StatRow {\n    label: \"Volume\",\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(bare).len(), 1);
+        let localized =
+            "FlyoutBlock::GlyphStatRow {\n    label: loc::t(\"Volume\"),\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(localized), [] as [usize; 0]);
+        let owned = "FlyoutBlock::StatRow {\n    label: \"label\".to_owned(),\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(owned), [] as [usize; 0]);
+        let pattern = "matches!(block, FlyoutBlock::StatRow { label, .. })";
+        assert_eq!(stat_row_bare_labels(pattern), [] as [usize; 0]);
     }
 
     #[test]
@@ -800,6 +916,7 @@ let e = loc::language().to_ascii_lowercase();"#;
     fn catches_action_error_literals_and_fallback_wrapper_keys() {
         let source = r#"
             tray::show_action_error(hwnd, "Could not pin the app.");
+            setting_section("SectionDockPosition", rows);
             setting_row_stack(t, None, "Title", "Description", el);
             MenuEntry::item(1, MenuIcon::None, "Open");
             MenuEntry::destructive(2, MenuIcon::None, "Terminate");
@@ -814,6 +931,7 @@ let e = loc::language().to_ascii_lowercase();"#;
         assert_eq!(calls.len(), 1);
         assert!(is_bare_literal(calls[0].1[1].as_str()));
         for (name, idx) in [
+            ("setting_section", 0usize),
             ("setting_row_stack", 2usize),
             ("setting_row_stack", 3),
             ("MenuEntry::item", 2),

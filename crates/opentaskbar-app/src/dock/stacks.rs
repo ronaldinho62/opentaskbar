@@ -1,5 +1,6 @@
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
+pub use opentaskbar_platform::monitors::strip_display_prefix;
 
 #[derive(Eq, PartialEq)]
 pub struct HeapStackEntry {
@@ -93,12 +94,6 @@ pub fn read_stack_entries_bounded(
         .map(|item| item.entry)
         .collect();
     Some((ordered, total_count))
-}
-
-/// Reads one folder stack: visible (non-hidden, non-system, non-temp) children,
-/// bounded to the top `STACK_FLYOUT_MAX_ITEMS` entries. `None` when unreadable.
-pub fn read_stack_entries(path: &str) -> Option<Vec<layout::StackEntry>> {
-    read_stack_entries_bounded(path, layout::STACK_FLYOUT_MAX_ITEMS).map(|(entries, _)| entries)
 }
 
 /// Canonical string key for a folder stack path (pure string normalization, zero disk I/O).
@@ -369,10 +364,6 @@ pub fn build_stack_flyout_spec(
 
 pub fn open_folder_in_explorer(path: &str) {
     pins::launch_with_args("explorer.exe".to_owned(), format!("\"{path}\""));
-}
-
-pub fn strip_display_prefix(value: &str) -> &str {
-    value.trim().trim_start_matches(r"\\.\").trim()
 }
 
 /// Folder-stack row title: the file name without a shortcut's `.lnk` / `.url`

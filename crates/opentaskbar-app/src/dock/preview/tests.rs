@@ -20,6 +20,27 @@ fn invalid_windows_produce_unavailable_thumbnail() {
 }
 
 #[test]
+fn preview_card_items_match_detects_opened_and_closed_windows() {
+    let item = |hwnd: usize, pid: u32| PreviewItem {
+        hwnd,
+        pid,
+        title: String::new(),
+    };
+    let items = [item(10, 100), item(20, 200), item(30, 300)];
+    // Same leading sequence (overflow beyond the shown cards is ignored).
+    assert!(preview_card_items_match(&[(10, 100), (20, 200)], &items));
+    assert!(preview_card_items_match(&[], &items));
+    // A window closed behind the icon, a recycled HWND (same handle, new
+    // PID), and more shown cards than current items all count as stale.
+    assert!(!preview_card_items_match(&[(10, 100), (99, 900)], &items));
+    assert!(!preview_card_items_match(&[(10, 999)], &items));
+    assert!(!preview_card_items_match(
+        &[(10, 100), (20, 200), (30, 300), (40, 400)],
+        &items
+    ));
+}
+
+#[test]
 fn side_preview_sits_beside_the_icon_on_the_main_axis() {
     // Left dock: popup starts at the pill's right edge, vertically centered
     // on the icon (400x200 on a 1920x1080 work area).
@@ -73,6 +94,98 @@ fn preview_anchor_follows_the_dock_axis() {
         show.contains("preview::PreviewAnchor::AboveCenter {"),
         "horizontal preview keeps the above-icon anchor"
     );
+}
+
+fn three_items() -> Vec<PreviewItem> {
+    (1..=3)
+        .map(|hwnd| PreviewItem {
+            hwnd,
+            pid: 1,
+            title: String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn reflow_keeps_the_anchor_the_preview_was_opened_with() {
+    let items = three_items();
+    for anchor in [
+        // Left and right docks open beside the icon.
+        PreviewAnchor::BesideIcon {
+            center_y_px: 500,
+            near_x_px: 80,
+            to_right: true,
+        },
+        PreviewAnchor::BesideIcon {
+            center_y_px: 500,
+            near_x_px: 1840,
+            to_right: false,
+        },
+        // Top and bottom docks open centered above the anchor point.
+        PreviewAnchor::AboveCenter {
+            center_x_px: 960,
+            bottom_y_px: 980,
+        },
+    ] {
+        let (remaining, reflowed) =
+            reflow_plan(items.iter(), 1, Some(anchor)).expect("two cards remain");
+        assert_eq!(reflowed, anchor);
+        assert_eq!(remaining.iter().map(|i| i.hwnd).collect::<Vec<_>>(), [1, 3]);
+    }
+    let anchor = PreviewAnchor::AboveCenter {
+        center_x_px: 960,
+        bottom_y_px: 980,
+    };
+    assert!(reflow_plan(items[..1].iter(), 0, Some(anchor)).is_none());
+}
+
+#[test]
+fn narrower_reflowed_preview_stays_against_its_anchor() {
+    // Secondary monitor to the right of the primary; popup shrinks 600 -> 400.
+    let (origin, work) = ((1920, 0), (1920, 1080));
+    let at = |anchor, width| anchored_origin(anchor, (width, 200), origin, work, 8);
+
+    let left_dock = PreviewAnchor::BesideIcon {
+        center_y_px: 500,
+        near_x_px: 2000,
+        to_right: true,
+    };
+    assert_eq!(at(left_dock, 600), (2000, 400));
+    assert_eq!(at(left_dock, 400), (2000, 400));
+
+    let right_dock = PreviewAnchor::BesideIcon {
+        center_y_px: 500,
+        near_x_px: 3760,
+        to_right: false,
+    };
+    assert_eq!(at(right_dock, 600), (3160, 400));
+    assert_eq!(
+        at(right_dock, 400),
+        (3360, 400),
+        "right edge stays at the pill"
+    );
+
+    let bottom_dock = PreviewAnchor::AboveCenter {
+        center_x_px: 2880,
+        bottom_y_px: 980,
+    };
+    assert_eq!(at(bottom_dock, 600), (2580, 780));
+    assert_eq!(at(bottom_dock, 400), (2680, 780));
+}
+
+#[test]
+fn closing_a_card_reflows_through_the_stored_anchor() {
+    let src = include_str!("../preview.rs");
+    let close = src
+        .split("fn close_card_and_reflow(")
+        .nth(1)
+        .expect("close_card_and_reflow")
+        .split("fn handle_lbutton_up(")
+        .next()
+        .unwrap_or_default();
+    assert!(close.contains("reflow_plan("));
+    assert!(close.contains("self.show_anchored(&key, &remaining, anchor, self.is_dark)"));
+    assert!(src.contains("self.anchor = Some(anchor);"));
 }
 
 #[test]

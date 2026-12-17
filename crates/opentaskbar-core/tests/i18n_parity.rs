@@ -38,7 +38,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "ContentAlignStart",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "FocusSessionsLabel",
@@ -48,36 +47,10 @@ const C3_NEW_KEYS: &[&str] = &[
     // New feature keys (C3 prefixes).
     "SpeedTestDownload",
     "SpeedTestUpload",
-    "SpeedTestJitter",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
     "FocusSession",
-    "RadioWifi",
-    "RadioBluetooth",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorToken",
-    "ThemeEditorAdvanced",
-    "ThemeEditorAutosave",
-    "SeekTo",
-    "SeekLabel",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
     // Replacements for the remaining user-visible English literals.
     "PlacementInWidgets",
     // Prayer Times widget (Aladhan catalogue, periods, methods, reminders, a11y).
@@ -89,7 +62,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "PrayerMaghrib",
     "PrayerIsha",
     "PrayerNext",
-    "PrayerCurrent",
     "PrayerRemaining",
     "PrayerUnavailable",
     "PrayerChooseCity",
@@ -98,7 +70,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "PrayerReminders",
     // World Clock widget.
     "WidgetWorldClock",
-    "WidgetWorldClockDescription",
     "WorldClockYesterday",
     "WorldClockWatchlist",
     "WorldClockWatchlistDesc",
@@ -116,10 +87,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "PrayerStatusCached",
     "PrayerA11yNext",
     "PrayerA11yCurrent",
-    "PrayerDismiss",
     // Keep Awake widget.
     "WidgetAwake",
-    "WidgetAwakeDescription",
     "AwakeChipLabel",
     "AwakeStayAwake",
     "AwakeTurnOff",
@@ -150,11 +119,9 @@ const C3_NEW_KEYS: &[&str] = &[
     // Searchable country/city pickers and opt-in geolocation.
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
     "WeatherDetectLocation",
     "SettingDescWeatherDetectLocation",
     // Clear Crystal optical glass settings.
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -165,7 +132,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "WidgetCategoryFinance",
     "WidgetCurrency",
     "CurrencyPairDescription",
-    "CurrencyReferenceOnly",
+    "CurrencyExtraPairs",
+    "CurrencyAddPair",
     "CurrencyLoading",
     "OledReduceGlow",
     "OledReduceGlowHelp",
@@ -179,11 +147,7 @@ const C3_NEW_KEYS: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     // Theme gallery / shell-style slice T1.
-    "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
     "ClipboardCollection",
@@ -194,7 +158,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "ClipboardEnableHistory",
     "ClipboardClearConfirm",
     "ClipboardUnknownSource",
-    "ClipboardPinned",
     "ClipboardRetention",
     "ClipboardRetentionDescription",
     "ClipboardMaxItemsDescription",
@@ -209,7 +172,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "ClipboardDaysSuffix",
     "ClipboardManageExcludedApps",
     "WidgetCrypto",
-    "WidgetCryptoDescription",
     "CryptoWatchlist",
     "CryptoWatchlistDescription",
     "CryptoWatchlistSelected",
@@ -235,6 +197,9 @@ const C3_NEW_KEYS: &[&str] = &[
     "CryptoFailed",
     "CryptoStale",
     "CryptoAssetUnavailable",
+    "CryptoWatchlistTitle",
+    "CryptoPinToDock",
+    "CryptoPinnedToDock",
     // Stock Market widget and provider setup.
     "WidgetStockMarket",
     "StockMarketNotConfigured",
@@ -259,7 +224,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "StockMarketConnectButton",
     "StockMarketTicker",
     "StockMarketTickerDescription",
-    "StockMarketTickerChoose",
     "StockMarketExchange",
     "StockMarketExchangeDescription",
     "StockMarketRefreshDescription",
@@ -267,6 +231,10 @@ const C3_NEW_KEYS: &[&str] = &[
     "StockMarketTimezoneDescription",
     "StockMarketTimezoneAuto",
     "StockMarketOpenProvider",
+    "StockMarketPublicModeBadge",
+    "StockMarketPublicModeDescription",
+    "StockMarketOptionalKeyTitle",
+    "StockMarketOptionalKeyDescription",
     "WidgetGitStatus",
     "GitStatusChooseRepository",
     "GitStatusPickRepository",
@@ -315,9 +283,10 @@ const C3_NEW_KEYS: &[&str] = &[
     "GitHubActivityChooseRepository",
     "GitHubActivityRepository",
     "GitHubActivityRepositoryDescription",
-    "GitHubActivityRepositorySelected",
     "GitHubActivityInvalidRepository",
     "GitHubActivityAccount",
+    "GitHubActivityExtraAccountDescription",
+    "GitHubActivityInvalidUsername",
     "GitHubActivityTokenDescription",
     "GitHubActivityTokenPlaceholder",
     "GitHubActivityTokenStored",
@@ -330,14 +299,12 @@ const C3_NEW_KEYS: &[&str] = &[
     "GitHubActivityReviewAlertsDescription",
     "GitHubActivityOpenRepository",
     "GitHubActivityReviewAlert",
+    "GitHubIssuesUnknown",
     // Developer analytics widgets (Plausible, DataFast, Dub).
     "WidgetCategoryDeveloper",
     "WidgetDevPlausible",
-    "WidgetDevPlausibleDescription",
     "WidgetDevDataFast",
-    "WidgetDevDataFastDescription",
     "WidgetDevDub",
-    "WidgetDevDubDescription",
     "AnalyticsVisitors",
     "AnalyticsPageviews",
     "AnalyticsClicks",
@@ -363,7 +330,6 @@ const C3_NEW_KEYS: &[&str] = &[
     "AnalyticsErrorSaveKey",
     // Brightness widget (Monitorian-style multi-monitor brightness).
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessShowPercent",
@@ -372,12 +338,14 @@ const C3_NEW_KEYS: &[&str] = &[
     "BrightnessWheelStep",
     // Social widget (YouTube).
     "WidgetSocialYouTube",
-    "WidgetSocialYouTubeDescription",
     "SocialSubscribers",
     "SocialTotalViews",
     "SocialVideos",
     "SocialStatusConnected",
     "SocialStatusConfigure",
+    "SocialStatusApiKeyRequired",
+    "SocialSetupTokenHint",
+    "SocialSetupNoKeyHint",
     "SocialStatusAuthError",
     "SocialStatusNotFound",
     "SocialStatusRateLimited",
@@ -388,6 +356,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "SocialYoutubeApiKeyPlaceholder",
     "SettingDescSocialYoutubeChannel",
     "SettingDescSocialYoutubeApiKey",
+    "StartupElevated",
+    "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
     "SettingDescCommandPaletteCompat",
@@ -403,7 +373,55 @@ const C3_NEW_KEYS: &[&str] = &[
     "CalendarLongDateFormat",
     "CalendarFullDateFormat",
     "ClockDayAndShortDateFormat",
+    "ClockMonthDayWeekdayFormat",
     "ClockDateLayoutDateFirst",
+    "Settings3dAltTab",
+    "SettingDescEnable3dAltTab",
+    "SettingsAltTabStyle",
+    "SettingDescAltTabStyle",
+    // Dock edit mode.
+    "DockEditEnter",
+    "DockEditDone",
+    "DockEditRemoveWidget",
+    "DockEditRemoveItem",
+    // Period progress chip display modes.
+    "PeriodProgressChipMode",
+    "PeriodProgressChipModeBoth",
+    "PeriodProgressChipModeBar",
+    "PeriodProgressChipModePercent",
+    // Stopwatch flyout state captions and lap counter.
+    "StopwatchStateReady",
+    "StopwatchStateRunning",
+    "StopwatchStatePaused",
+    "StopwatchLapCount",
+    // App group editor modal, context actions and ungroup tooltip.
+    "AppGroupEditorCreateTitle",
+    "AppGroupEditorEditTitle",
+    "AppGroupEditorNameLabel",
+    "AppGroupEditorNamePlaceholder",
+    "AppGroupEditorSearchPlaceholder",
+    "AppGroupEditorSearchLabel",
+    "AppGroupEditorSortAscending",
+    "AppGroupEditorSortDescending",
+    "AppGroupEditorSortTooltip",
+    "AppGroupEditorAppsLabel",
+    "AppGroupEditorPreviewLabel",
+    "AppGroupEditorNoneSelected",
+    "AppGroupEditorOneSelected",
+    "AppGroupEditorSelectedCount",
+    "AppGroupEditorShowSelectedOnly",
+    "AppGroupEditorShowAll",
+    "AppGroupEditorInOtherGroup",
+    "AppGroupEditorNoResults",
+    "AppGroupEditorLoading",
+    "AppGroupEditorCreate",
+    "AppGroupEditorDelete",
+    "AppGroupEditorDeleteConfirm",
+    "AppGroupEditorSaveError",
+    "AppGroupEditGroup",
+    "AppGroupUngroup",
+    "AppGroupRemoveMember",
+    "DockEditUngroupItem",
 ];
 
 #[test]
@@ -482,22 +500,14 @@ fn missing_key_falls_back_to_the_key_itself_and_formatting_works() {
         i18n::tr("de-DE", "DefinitelyMissingKey_12345"),
         "DefinitelyMissingKey_12345"
     );
-    assert!(i18n::t_fmt("SeekTo", &["02:30"]).contains("02:30"));
 }
 
-/// The C3 merge overwrote nine genuine tr-TR labels with en-US (or ASCII-only)
+/// The C3 merge overwrote genuine tr-TR labels with en-US (or ASCII-only)
 /// text. Keep the Turkish values so a later merge cannot silently regress them.
 #[test]
-fn turkish_focus_and_radio_labels_stay_translated() {
+fn turkish_labels_stay_translated() {
     const TURKISH: &[(&str, &str)] = &[
-        ("FocusBreakTitle", "Mola zamanı"),
-        ("FocusBreakStart", "Molayı başlat"),
-        ("FocusBreakSkip", "Molayı atla"),
-        ("FocusBreakCountdown", "Mola {0} sn içinde başlıyor"),
-        ("FocusBreakComplete", "Mola tamamlandı"),
         ("FocusSession", "Oturum {0}"),
-        ("RadioOn", "Açık"),
-        ("RadioOff", "Kapalı"),
         ("DockBottomGap", "Alt boşluk"),
     ];
     for (key, expected) in TURKISH {
@@ -537,35 +547,12 @@ fn placeholders(value: &str) -> Vec<&str> {
 /// User-visible labels that are already translated in every non-English catalog. They must
 /// never regress to the en-US text (a C3-style catalog merge once did exactly that).
 const TRANSLATED_EVERYWHERE: &[&str] = &[
-    "WidgetPanelHint",
-    "WidgetPreviewFlyout",
     "WidgetFlyoutTrigger",
     "WidgetFlyoutTriggerClick",
     "WidgetFlyoutTriggerHover",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorAdvanced",
-    "SeekTo",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
-    "ErrorUpdateDockRunning",
     "ContentAlignmentDescription",
     "Settings",
     "WindowPickerTitle",
@@ -577,13 +564,11 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "SearchNoResults",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "WidgetDensityCompact",
     "WidgetDensityFull",
     "AiUsageRingLabel",
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -591,7 +576,6 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "SectionDisplayCare",
     "SurfaceTrueBlack",
     // Theme gallery / shell-style slice T1.
-    "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
     "CornerStyleLabel",
@@ -611,15 +595,11 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     "PlacementInWidgets",
     "OpenLocation",
     "GpuEngine",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
     "ErrorPinAppUnavailable",
     "ErrorPinBackgroundTargetEmpty",
     "ErrorSaveDockPin",
@@ -628,7 +608,6 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "HudNumLockOff",
     // Brightness widget (Monitorian-style multi-monitor brightness).
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessShowPercent",
@@ -640,28 +619,32 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "AwakeStayAwake",
     "AwakeTurnOff",
     "AwakeKeepDisplay",
+    // Storage widget Disk Cleanup action.
+    "StorageDiskCleanup",
 ];
 
 /// Baseline number of values that are byte-identical to en-US in each catalog. This is a
 /// regression budget, not a translation mandate: legacy debt keys (notably the Rust-only C3
 /// feature labels) are intentionally unchanged here. A mass overwrite with English text raises
 /// the count and fails the gate; adding a real translation only lowers it.
+// Mirrored in `tools/xtask/src/locale.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
-    // Five new format-only date patterns intentionally match en-US in these locales.
-    ("de-DE", 175 + 5),
-    ("es-ES", 213 + 5),
-    ("fr-FR", 234 + 5),
-    ("it-IT", 225 + 5),
-    ("ja-JP", 199 + 5),
-    ("ko-KR", 198 + 5),
-    ("nl-NL", 248 + 5),
-    ("pl-PL", 211 + 5),
-    ("pt-BR", 222 + 5),
-    ("ru-RU", 86 + 5),
-    ("tr-TR", 71 + 5),
-    ("uk-UA", 188 + 5),
-    ("zh-CN", 193),
-    ("zh-TW", 85),
+    // The month/day weekday pattern matches en-US where only the abbreviation is shown.
+    ("de-DE", 107),
+    ("es-ES", 84),
+    ("fr-FR", 113),
+    ("it-IT", 106),
+    ("ja-JP", 60),
+    ("ko-KR", 60),
+    ("nl-NL", 130),
+    ("pl-PL", 84),
+    ("pt-BR", 102),
+    ("ru-RU", 51),
+    // Includes the one-year chart range, which is "1Y" in Turkish as well.
+    ("tr-TR", 43),
+    ("uk-UA", 53),
+    ("zh-CN", 50),
+    ("zh-TW", 45),
 ];
 
 #[test]
@@ -731,7 +714,6 @@ fn new_widget_keys_and_weekdays_resolve_in_every_catalog() {
             "TodoMarkIncomplete",
             "TodoDeleteConfirm",
             "WidgetFileDrop",
-            "WidgetFileDropDesc",
             "FileDropCountOne",
             "FileDropCountMany",
             "FileDropDropHere",
@@ -785,5 +767,38 @@ fn no_catalog_has_empty_values_or_lost_placeholders() {
                 "{tag}/{key} lost or gained a placeholder",
             );
         }
+    }
+}
+
+#[test]
+fn alt_tab_style_keys_are_translated_in_every_language() {
+    for style in opentaskbar_core::settings::AltTabStyle::ALL {
+        let key = style.locale_key();
+        let english = i18n::tr(DEFAULT_LANGUAGE, key);
+        assert_ne!(english, key, "en-US missing {key}");
+        for tag in LANGS {
+            if *tag == DEFAULT_LANGUAGE {
+                continue;
+            }
+            let value = i18n::tr(tag, key);
+            assert_ne!(value, key, "{tag} missing {key}");
+            assert_ne!(value, english, "{tag}/{key} must be translated");
+        }
+    }
+}
+
+#[test]
+fn catalogs_are_utf8_without_bom() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    for tag in LANGS {
+        let bytes = std::fs::read(dir.join(format!("{tag}.json"))).unwrap();
+        assert!(
+            !bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "{tag}.json has a BOM"
+        );
+        assert!(
+            std::str::from_utf8(&bytes).is_ok(),
+            "{tag}.json is not UTF-8"
+        );
     }
 }

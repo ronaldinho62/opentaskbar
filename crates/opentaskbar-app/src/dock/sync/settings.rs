@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
@@ -13,11 +11,13 @@ pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
-            self.cancel_genie(!next.genie_effect || !next.animations_enabled || next.focus_mode);
+            self.cancel_genie(true);
         }
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
+        self.effective.window.set(None);
+        alt_tab_3d::apply_settings(&self.settings);
         super::super::genie::update_renderer(&self.settings);
         self.release_genie_snapshots_if_disabled();
         if had_widgets && self.renders_no_widgets() {
@@ -30,7 +30,14 @@ impl DockState {
     /// keeping stale readings, histories and caches alive. The box keeps its
     /// address; a fresh runtime starts polling again if widgets come back.
     fn release_widget_runtime_state(&mut self) {
-        *self.widget_runtime = WidgetRuntime::with_settings(&self.settings);
+        *self.widget_runtime = WidgetRuntime::with_shared_telemetry(&self.settings);
+        self.widget_runtime.install_host_callbacks(
+            std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+            std::sync::Arc::new(|target, action| {
+                crate::dock::post_genie_window_action(target, action)
+            }),
+            std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+        );
         self.ai_reset_watches = Vec::new();
         self.ai_reset_alerts = Vec::new();
     }
@@ -45,6 +52,8 @@ impl DockState {
     /// A file that is absent is a clean first run and is written normally; a file
     /// that exists but cannot be read is protected from being overwritten.
     pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
+        // Local edits (including widget removal and reorder) precede the save.
+        self.effective.refresh_widget_list(&self.settings);
         // A rejected settings file stays rejected for the session: replacing it with
         // the defaults this dock runs on would discard every stored preference.
         if self.settings_unreadable.is_some() {
@@ -62,6 +71,7 @@ impl DockState {
                 )
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
                 self.settings = merged.clone();
+                self.effective.refresh_widget_list(&self.settings);
                 merged
             }
             Ok(_) => self.settings.clone(),
@@ -84,9 +94,6 @@ impl DockState {
     }
 
     pub(crate) fn reload_settings_live(&mut self) {
-        // A settings change may disable previews or reorder the dock: close any
-        // modal picker instead of leaving a stale snapshot on screen.
-        window_picker::request_close_all();
         // Display/DPI changes rebuild the docks with a fresh monitor snapshot.
         // Ordinary live edits can arrive every 33 ms; reuse that snapshot here.
         let path = settings::settings_path();
@@ -109,11 +116,6 @@ impl DockState {
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
-        // Not forced: a reload (including rapid slider drags) must respect the
-        // 10-minute finance TTL. A changed provider fingerprint still polls
-        // immediately, and manual refresh keeps its own forced path.
-        crate::widgets::finance::poll(&next, false);
-        crate::widgets::calendar::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
         }
@@ -146,7 +148,7 @@ impl DockState {
             }
             self.cancel_size_settle();
         }
-        // Re-resolve WS-1 effective geometry/density for this monitor before any
+        // Re-resolve effective geometry/density for this monitor before any
         // rebuild; the cached values feed every subsequent hot-path frame.
         self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
         self.replace_settings(next);
@@ -156,7 +158,6 @@ impl DockState {
         self.invalidate_native_visibility();
         self.manual_hidden_override = None;
         self.widget_runtime.sync_countdown_default(&self.settings);
-        window_picker::set_picker_enabled(self.settings.previews_enabled);
         crate::platform::launcher_compat::set_enabled(self.settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
@@ -242,6 +243,9 @@ impl DockState {
     /// moves, so the move and the new frame reach the screen together. Slow
     /// shell work waits for `settle_live_resize`.
     pub(crate) fn apply_sizing_live(&mut self, next: DockSettings) {
+        if self.settings.edge != next.edge {
+            self.clear_edit_visuals();
+        }
         let old_profile = self.effective.size_profile(&self.settings);
         let old_base = old_profile.cell;
         let old_pill_h = self
@@ -293,12 +297,30 @@ impl DockState {
         if chip_geometry_changed {
             self.rebuild_theme_surfaces();
         }
-        self.update_widget_shrink();
-        for index in 0..self.widget_visuals.len() {
-            let id = self.widget_visuals[index].id;
-            let width_dips = self.widget_width_for(id);
-            let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips;
+        let mut awake_animating = false;
+        for (index, (id, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
+            if !chip_geometry_changed
+                && widgets::registry::canonical_widget_id(id) == "awake"
+                && self.awake_motion_enabled()
+            {
+                let (animating, _) = self.sync_awake_transition(index, width_dips);
+                awake_animating |= animating;
+                if animating {
+                    self.paint_dock_widget_chip(index);
+                }
+                continue;
+            }
+            let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips
+                || self.widget_visuals[index].awake_anim.is_some();
             self.widget_visuals[index].width_dips = width_dips;
+            self.widget_visuals[index].awake_anim = None;
+            if widgets::registry::canonical_widget_id(id) == "awake" {
+                let spec = self
+                    .widget_runtime
+                    .chip_spec(id, &self.settings, self.is_dark);
+                self.widget_visuals[index].awake_state =
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec);
+            }
             if chip_geometry_changed || widget_geometry_changed {
                 self.paint_dock_widget_chip(index);
             }
@@ -309,6 +331,9 @@ impl DockState {
             self.rebuild_visual_tree();
         }
         self.sync_window_bounds();
+        if awake_animating {
+            self.ensure_animation();
+        }
         let max_scroll = self.live_scroll_metrics().max_scroll;
         let clamped_scroll = preserved_scroll.clamp(0.0, max_scroll);
         self.scroll_offset = clamped_scroll;
@@ -339,7 +364,7 @@ impl DockState {
         }
     }
 
-    fn cancel_size_settle(&mut self) {
+    pub(crate) fn cancel_size_settle(&mut self) {
         self.size_settle_pending = false;
         unsafe {
             let _ = KillTimer(self.hwnd as HWND, TIMER_SIZE_SETTLE);

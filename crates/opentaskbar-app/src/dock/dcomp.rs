@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use opentaskbar_core::dynamic_island::geometry as island_geo;
 use opentaskbar_core::i18n as loc;
@@ -98,14 +98,18 @@ impl Drop for DrawingLayer<'_> {
 
 use crate::design::d2d::d2d_rect as rect;
 
+mod card_motion;
+mod card_paint;
 mod chips;
 mod glass;
+mod ink;
 mod live_card;
 mod model;
 mod surfaces;
 mod system_paint;
 mod text;
 
+pub(crate) use self::card_motion::*;
 pub use self::chips::*;
 pub use self::glass::*;
 pub use self::model::*;

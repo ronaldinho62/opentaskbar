@@ -56,6 +56,10 @@ const RULES: &[(&str, &[&str])] = &[
             "Taskbar",
             " tray",
             "Tray",
+            "AppGroupEditor",
+            "AppGroupEditGroup",
+            "AppGroupUngroup",
+            "AppGroupRemoveMember",
         ],
     ),
     (
@@ -90,6 +94,7 @@ const RULES: &[(&str, &[&str])] = &[
             "StockMarket",
             "GitStatus",
             "Email",
+            "Google",
             "LocalWidget",
             "TodoProgress",
             "TodoEmpty",
@@ -171,7 +176,7 @@ const RULES: &[(&str, &[&str])] = &[
 ];
 
 pub fn category_for(key: &str) -> &'static str {
-    // Frozen reference catalog stores the standalone "Calendar" label under `other`;
+    // The standalone "Calendar" label lives under `other`;
     // all Calendar widget keys (`Calendar*`) live under `widgets`.
     if key == "Calendar" {
         return "other";
@@ -197,7 +202,6 @@ mod tests {
     fn every_category_is_declared_and_paths_are_stable() {
         assert_eq!(CATEGORIES.len(), 8);
         assert_eq!(category_for("SettingsTitle"), "settings");
-        assert_eq!(path_for("WeatherCity"), "telemetry.WeatherCity");
         assert_eq!(category_for("PrayerFajr"), "widgets");
         assert_eq!(path_for("PrayerMethodLabel"), "widgets.PrayerMethodLabel");
         assert_eq!(path_for("QuickNotesEmpty"), "widgets.QuickNotesEmpty");
@@ -206,7 +210,6 @@ mod tests {
         assert_eq!(path_for("TodoProgress"), "widgets.TodoProgress");
         assert_eq!(path_for("LocalWidgetRetry"), "widgets.LocalWidgetRetry");
         assert_eq!(path_for("EmailConsentTitle"), "widgets.EmailConsentTitle");
-        assert_eq!(category_for("PrivacyGuardHeroMuted"), "widgets");
         assert_eq!(category_for("DeveloperConfigure"), "widgets");
         assert_eq!(category_for("AnalyticsVisitors"), "widgets");
         assert_eq!(path_for("AnalyticsTrend"), "widgets.AnalyticsTrend");
@@ -216,11 +219,12 @@ mod tests {
             "widgets.SocialYoutubeChannelLabel"
         );
         assert_eq!(path_for("AwakeKeepDisplay"), "widgets.AwakeKeepDisplay");
-        assert_eq!(category_for("FinanceConfigure"), "widgets");
-        assert_eq!(path_for("FinanceNet30d"), "widgets.FinanceNet30d");
         assert_eq!(category_for("Calendar"), "other");
         assert_eq!(category_for("CalendarJoinProvider"), "widgets");
         assert_eq!(category_for("MiddleClickClose"), "dock");
+        assert_eq!(category_for("AppGroupEditorCreateTitle"), "dock");
+        assert_eq!(category_for("AppGroupUngroup"), "dock");
+        assert_eq!(category_for("DockEditUngroupItem"), "dock");
         assert_eq!(category_for("ThemeFieldName"), "themes");
         assert_eq!(path_for("BrightnessLinkAll"), "widgets.BrightnessLinkAll");
         assert_eq!(category_for("CompletelyUnknown"), "other");

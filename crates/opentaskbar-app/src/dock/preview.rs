@@ -4,13 +4,10 @@
 //! dock icon with crisp window titles, hover states, click-to-activate, middle-click close,
 //! and an `X` close button per card. Uses 0% 3D GPU overhead because DWM composites thumbnails
 //! directly into the desktop pass.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::cast_lossless,
     clippy::manual_midpoint,
@@ -31,13 +28,12 @@ use opentaskbar_core::wide;
 use opentaskbar_shell::tracker;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::OnceLock;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize,
     DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties,
 };
@@ -48,11 +44,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowW, GWLP_USERDATA,
-    GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsIconic, IsWindow,
+    IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetLayeredWindowAttributes,
+    SetTimer, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::platform::win32;
@@ -81,7 +79,7 @@ const PEEK_TIMER_ID: usize = 0x5045;
 pub(crate) const PEEK_HOVER_DELAY_MS: u32 = 400;
 
 fn live_preview_fn() -> Option<LivePreviewFn> {
-    static FN: OnceLock<usize> = OnceLock::new();
+    static FN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let addr = *FN.get_or_init(|| {
         let name = wide("dwmapi.dll");
         // SAFETY: valid NUL-terminated module name; dwmapi stays loaded for
@@ -116,7 +114,8 @@ fn set_live_preview(target: Option<HWND>) -> bool {
     hr >= 0
 }
 
-/// Ends any active Aero Peek (used by the window picker activation path).
+/// Ends any active Aero Peek without stealing focus (used by popup hide and
+/// the window picker activation path).
 pub fn deactivate_live_preview() {
     if PEEKED.with(|cell| cell.replace(0)) != 0 {
         let _ = set_live_preview(None);
@@ -163,6 +162,62 @@ pub enum PreviewAnchor {
         /// `true` for a Left-edge dock (popup to the right of the pill).
         to_right: bool,
     },
+}
+
+/// Popup origin for `anchor`, clamped inside a work area of `work_size` whose
+/// top-left corner is `work_origin` (all physical screen pixels).
+fn anchored_origin(
+    anchor: PreviewAnchor,
+    size: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let (x, y) = match anchor {
+        PreviewAnchor::AboveCenter {
+            center_x_px,
+            bottom_y_px,
+        } => position_overlay_window(
+            size.0,
+            size.1,
+            center_x_px - work_origin.0,
+            bottom_y_px - work_origin.1,
+            work_size,
+            margin,
+        ),
+        PreviewAnchor::BesideIcon {
+            center_y_px,
+            near_x_px,
+            to_right,
+        } => side_preview_origin(
+            size.0,
+            size.1,
+            center_y_px - work_origin.1,
+            near_x_px - work_origin.0,
+            work_size,
+            margin,
+            to_right,
+        ),
+    };
+    (work_origin.0 + x, work_origin.1 + y)
+}
+
+/// What the popup shows after card `closed` goes away: the other items at the
+/// anchor it was opened with, or `None` when no card would be left.
+fn reflow_plan<'a>(
+    items: impl ExactSizeIterator<Item = &'a PreviewItem>,
+    closed: usize,
+    anchor: Option<PreviewAnchor>,
+) -> Option<(Vec<PreviewItem>, PreviewAnchor)> {
+    if items.len() <= 1 {
+        return None;
+    }
+    let remaining = items
+        .enumerate()
+        .filter(|&(i, _)| i != closed)
+        .map(|(_, item)| item.clone())
+        .collect();
+    Some((remaining, anchor?))
 }
 
 /// Clamps a side-anchored preview inside the work area: vertically centered
@@ -310,6 +365,7 @@ struct RegisteredCard {
 
 pub struct PreviewPopup {
     hwnd: HWND,
+    owner_dock_hwnd: usize,
     dpi: f32,
     card_w_dips: f32,
     card_h_dips: f32,
@@ -323,12 +379,24 @@ pub struct PreviewPopup {
     pointer_inside: bool,
     tracking_mouse: bool,
     owner_key: Option<String>,
+    /// Anchor of the current show, reused when closing a card reflows the popup.
+    anchor: Option<PreviewAnchor>,
     cards: Vec<RegisteredCard>,
     overflow_count: usize,
     hovered_card: Option<usize>,
     hovered_close: Option<usize>,
     live_preview_enabled: bool,
     on_pointer_leave: Box<dyn FnMut()>,
+}
+
+/// Pure comparison behind [`PreviewPopup::matches_items`]: the shown cards
+/// must be exactly the leading `items` by (HWND, PID).
+fn preview_card_items_match(cards: &[(usize, u32)], items: &[PreviewItem]) -> bool {
+    cards.len() <= items.len()
+        && cards
+            .iter()
+            .zip(items)
+            .all(|(&(hwnd, pid), item)| hwnd == item.hwnd && pid == item.pid)
 }
 
 fn unregister_unusable_thumbnail(thumb: isize) {
@@ -352,8 +420,17 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
     let mut src = SIZE { cx: 0, cy: 0 };
     let query_result = unsafe { DwmQueryThumbnailSourceSize(thumb, &mut src) };
     if query_result < 0 || src.cx <= 0 || src.cy <= 0 {
-        unregister_unusable_thumbnail(thumb);
-        return 0;
+        // DWM binds a fresh thumbnail to its source asynchronously; querying
+        // in the same instant (minimized or just-shown windows especially)
+        // can report no source size yet. Wait one compositor frame and ask
+        // once more before giving up — the watch timer retries later shows
+        // that still fail, but they should not have to wait for a re-hover.
+        let _ = unsafe { DwmFlush() };
+        let retry_result = unsafe { DwmQueryThumbnailSourceSize(thumb, &mut src) };
+        if retry_result < 0 || src.cx <= 0 || src.cy <= 0 {
+            unregister_unusable_thumbnail(thumb);
+            return 0;
+        }
     }
     let avail_w = (bounds.right - bounds.left).max(16);
     let avail_h = (bounds.bottom - bounds.top).max(16);
@@ -392,7 +469,10 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
 }
 
 impl PreviewPopup {
-    pub fn new(on_pointer_leave: impl FnMut() + 'static) -> Option<Rc<RefCell<Self>>> {
+    pub fn new(
+        owner_dock_hwnd: usize,
+        on_pointer_leave: impl FnMut() + 'static,
+    ) -> Option<Rc<RefCell<Self>>> {
         let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
         register_popup_class("OpenTaskBarPreview", preview_wnd_proc, hinstance, 0);
         let class_name = wide("OpenTaskBarPreview");
@@ -429,6 +509,7 @@ impl PreviewPopup {
         let dpi = win32::dpi_scale(hwnd as usize);
         let popup = Rc::new(RefCell::new(Self {
             hwnd,
+            owner_dock_hwnd,
             dpi,
             card_w_dips: CARD_W_DIPS,
             card_h_dips: CARD_H_DIPS,
@@ -442,6 +523,7 @@ impl PreviewPopup {
             pointer_inside: false,
             tracking_mouse: false,
             owner_key: None,
+            anchor: None,
             cards: Vec::new(),
             overflow_count: 0,
             hovered_card: None,
@@ -519,6 +601,52 @@ impl PreviewPopup {
         (ok != 0).then_some(rc)
     }
 
+    /// True when the registered cards still are the leading `items` (same
+    /// HWND + PID sequence), i.e. no window opened/closed behind this icon
+    /// since the show. Overflow beyond the shown cards is not compared.
+    pub fn matches_items(&self, items: &[PreviewItem]) -> bool {
+        preview_card_items_match(
+            &self
+                .cards
+                .iter()
+                .map(|card| (card.item.hwnd, card.item.pid))
+                .collect::<Vec<_>>(),
+            items,
+        )
+    }
+
+    /// Re-registers thumbnails that failed on the show that opened this popup
+    /// (the cold-source race in `register_dwm_thumbnail`). Bounded by the
+    /// watch timer cadence while the preview stays open; a card whose source
+    /// window is gone keeps its unavailable placeholder via `is_current`.
+    pub fn retry_failed_thumbnails(&mut self) {
+        let header_h = (HEADER_H_DIPS * self.dpi).round() as i32;
+        let inner_pad = (6.0 * self.dpi).round() as i32;
+        let mut changed = false;
+        for card in &mut self.cards {
+            if card.thumb != 0 || !card.item.is_current() {
+                continue;
+            }
+            let thumb_bounds = RECT {
+                left: card.card_rect.left + inner_pad,
+                top: card.card_rect.top + header_h,
+                right: card.card_rect.right - inner_pad,
+                bottom: card.card_rect.bottom - inner_pad,
+            };
+            let item = card.item.clone();
+            let thumb = register_dwm_thumbnail(self.hwnd, &item, thumb_bounds);
+            if thumb != 0 {
+                card.thumb = thumb;
+                changed = true;
+            }
+        }
+        if changed {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 1);
+            }
+        }
+    }
+
     fn clear_thumbnails(&mut self) {
         for card in self.cards.drain(..) {
             if card.thumb != 0 {
@@ -532,9 +660,6 @@ impl PreviewPopup {
     /// Aero Peek: DWM shows only the target window (and windows excluded from
     /// peek, such as the dock and this popup) until `deactivate_peek`.
     pub fn activate_peek(&mut self, item: &PreviewItem) -> bool {
-        if !item.is_current() {
-            return false;
-        }
         let target = item.hwnd;
         if PEEKED.with(std::cell::Cell::get) == target {
             return true;
@@ -565,32 +690,12 @@ impl PreviewPopup {
         self.pointer_inside = false;
         self.tracking_mouse = false;
         self.owner_key = None;
+        self.anchor = None;
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
         }
-    }
-
-    /// Shows live DWM thumbnails for `items` centered horizontally at `anchor_center_x_px`
-    /// with the popup bottom edge positioned at `anchor_bottom_y_px`.
-    pub fn show(
-        &mut self,
-        owner_key: &str,
-        items: &[PreviewItem],
-        anchor_center_x_px: i32,
-        anchor_bottom_y_px: i32,
-        is_dark: bool,
-    ) {
-        self.show_anchored(
-            owner_key,
-            items,
-            PreviewAnchor::AboveCenter {
-                center_x_px: anchor_center_x_px,
-                bottom_y_px: anchor_bottom_y_px,
-            },
-            is_dark,
-        );
     }
 
     /// Shows live DWM thumbnails for `items` at an axis-aware `anchor`
@@ -664,31 +769,13 @@ impl PreviewPopup {
         let total_w = pad * 2 + card_w * (count as i32) + gap * ((count as i32) - 1);
         let total_h = pad * 2 + card_h;
 
-        let (rel_x, rel_y) = match anchor {
-            PreviewAnchor::AboveCenter { .. } => position_overlay_window(
-                total_w,
-                total_h,
-                anchor_center_x_px - work.left,
-                anchor_bottom_y_px - work.top,
-                (work_w, work_h),
-                margin,
-            ),
-            PreviewAnchor::BesideIcon {
-                center_y_px,
-                near_x_px,
-                to_right,
-            } => side_preview_origin(
-                total_w,
-                total_h,
-                center_y_px - work.top,
-                near_x_px - work.left,
-                (work_w, work_h),
-                margin,
-                to_right,
-            ),
-        };
-        let x = work.left + rel_x;
-        let y = work.top + rel_y;
+        let (x, y) = anchored_origin(
+            anchor,
+            (total_w, total_h),
+            (work.left, work.top),
+            (work_w, work_h),
+            margin,
+        );
 
         unsafe {
             SetWindowPos(
@@ -739,6 +826,7 @@ impl PreviewPopup {
 
         self.visible = true;
         self.owner_key = Some(owner_key.to_owned());
+        self.anchor = Some(anchor);
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
@@ -767,164 +855,170 @@ impl PreviewPopup {
             .next()
             .unwrap_or('\u{E711}');
 
-        paint_dib_d2d(self.hwnd, self.dcomp_fg.as_mut(), |d2d, cw, ch| {
-            if let Some(glass) = spatial_glass {
-                glass.sync_rect(
-                    0.0,
-                    0.0,
-                    cw as f32,
-                    ch as f32,
-                    (14.0 * dpi).round(),
-                    dpi,
-                    0.0,
-                    0.0,
-                );
-            }
-            let bg = if use_spatial_glass {
-                d2d_rgba((0, 0, 0), 0.0)
-            } else if glass_mode {
-                let tint = if is_dark {
-                    (0x10_u8, 0x12_u8, 0x18_u8)
+        // SAFETY: `self.hwnd` is this preview popup's own window, painted on its owner thread.
+        unsafe {
+            paint_dib_d2d(self.hwnd, self.dcomp_fg.as_mut(), |d2d, cw, ch| {
+                if let Some(glass) = spatial_glass {
+                    glass.sync_rect(
+                        0.0,
+                        0.0,
+                        cw as f32,
+                        ch as f32,
+                        (14.0 * dpi).round(),
+                        dpi,
+                        0.0,
+                        0.0,
+                    );
+                }
+                let bg = if use_spatial_glass {
+                    d2d_rgba((0, 0, 0), 0.0)
+                } else if glass_mode {
+                    let tint = if is_dark {
+                        (0x10_u8, 0x12_u8, 0x18_u8)
+                    } else {
+                        (0xf6_u8, 0xf8_u8, 0xfc_u8)
+                    };
+                    d2d_rgba(tint, glass_tint_alpha.clamp(0.18, 0.48))
                 } else {
-                    (0xf6_u8, 0xf8_u8, 0xfc_u8)
+                    d2d_rgba(pal.surface, 1.0)
                 };
-                d2d_rgba(tint, glass_tint_alpha.clamp(0.18, 0.48))
-            } else {
-                d2d_rgba(pal.surface, 1.0)
-            };
-            d2d.clear(bg);
+                d2d.clear(bg);
 
-            // Subtle top specular highlight matching flyouts and menus.
-            let inset = 10.0 * dpi;
-            d2d.draw_line(
-                inset,
-                0.5,
-                (cw as f32 - inset).max(inset),
-                0.5,
-                d2d_rgba(pal.specular_top, if is_dark { 0.45 } else { 0.8 }),
-                1.0,
-            );
-
-            for (idx, card) in cards.iter().enumerate() {
-                let is_hovered = hovered_card == Some(idx);
-                let is_close_hovered = hovered_close == Some(idx);
-
-                let fill_col = d2d_rgba(if is_hovered { pal.hover } else { pal.elevated }, 1.0);
-                let stroke_col = if is_hovered {
-                    d2d_rgba(pal.selected_stroke, 1.0)
-                } else {
-                    d2d_rgba(pal.border_rgb, if is_dark { 0.65 } else { 0.9 })
-                };
-                d2d.fill_rrect_bordered(
-                    card.card_rect.left as f32,
-                    card.card_rect.top as f32,
-                    card.card_rect.right as f32,
-                    card.card_rect.bottom as f32,
-                    corner,
-                    fill_col,
-                    stroke_col,
+                // Subtle top specular highlight matching flyouts and menus.
+                let inset = 10.0 * dpi;
+                d2d.draw_line(
+                    inset,
+                    0.5,
+                    (cw as f32 - inset).max(inset),
+                    0.5,
+                    d2d_rgba(pal.specular_top, if is_dark { 0.45 } else { 0.8 }),
                     1.0,
                 );
 
-                if card.thumb == 0 {
-                    d2d.draw_text(
-                        &opentaskbar_core::i18n::t("PreviewUnavailable"),
-                        d2d_rect(
-                            card.card_rect.left as f32 + inner_pad,
-                            card.card_rect.top as f32 + header_h,
-                            card.card_rect.right as f32 - inner_pad,
-                            card.card_rect.bottom as f32 - inner_pad,
-                        ),
-                        11.0 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Center,
-                        d2d_rgba(pal.text_secondary, 1.0),
-                        false,
-                    );
-                }
+                for (idx, card) in cards.iter().enumerate() {
+                    let is_hovered = hovered_card == Some(idx);
+                    let is_close_hovered = hovered_close == Some(idx);
 
-                // Window title.
-                if !card.item.title.is_empty() {
-                    d2d.draw_text(
-                        &card.item.title,
-                        d2d_rect(
-                            card.card_rect.left as f32 + inner_pad,
-                            card.card_rect.top as f32,
-                            card.close_rect.left as f32 - 4.0 * dpi,
-                            card.card_rect.top as f32 + header_h,
-                        ),
-                        12.0 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Left,
-                        d2d_rgba(pal.text_primary, 1.0),
-                        false,
-                    );
-                }
-
-                // Anti-aliased close button (semantic `AppIcon::Close` glyph).
-                if is_hovered || is_close_hovered {
-                    let (btn_fill, btn_stroke, x_col) = if is_close_hovered {
-                        (
-                            d2d_rgba(pal.danger, 1.0),
-                            d2d_rgba(pal.danger, 1.0),
-                            d2d_rgba((0xff, 0xff, 0xff), 1.0),
-                        )
+                    let fill_col = d2d_rgba(if is_hovered { pal.hover } else { pal.elevated }, 1.0);
+                    let stroke_col = if is_hovered {
+                        d2d_rgba(pal.selected_stroke, 1.0)
                     } else {
-                        (
-                            d2d_rgba(pal.elevated, 0.9),
-                            d2d_rgba(pal.border_rgb, 0.85),
-                            d2d_rgba(pal.text_primary, 1.0),
-                        )
+                        d2d_rgba(pal.border_rgb, if is_dark { 0.65 } else { 0.9 })
                     };
                     d2d.fill_rrect_bordered(
-                        card.close_rect.left as f32,
-                        card.close_rect.top as f32,
-                        card.close_rect.right as f32,
-                        card.close_rect.bottom as f32,
-                        6.0 * dpi,
-                        btn_fill,
-                        btn_stroke,
+                        card.card_rect.left as f32,
+                        card.card_rect.top as f32,
+                        card.card_rect.right as f32,
+                        card.card_rect.bottom as f32,
+                        corner,
+                        fill_col,
+                        stroke_col,
                         1.0,
                     );
-                    d2d.draw_glyph(
-                        close_glyph,
-                        d2d_rect(
+
+                    if card.thumb == 0 {
+                        d2d.draw_text(
+                            &opentaskbar_core::i18n::t("PreviewUnavailable"),
+                            d2d_rect(
+                                card.card_rect.left as f32 + inner_pad,
+                                card.card_rect.top as f32 + header_h,
+                                card.card_rect.right as f32 - inner_pad,
+                                card.card_rect.bottom as f32 - inner_pad,
+                            ),
+                            11.0 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Center,
+                            d2d_rgba(pal.text_secondary, 1.0),
+                            false,
+                        );
+                    }
+
+                    // Window title.
+                    if !card.item.title.is_empty() {
+                        d2d.draw_text(
+                            &card.item.title,
+                            d2d_rect(
+                                card.card_rect.left as f32 + inner_pad,
+                                card.card_rect.top as f32,
+                                card.close_rect.left as f32 - 4.0 * dpi,
+                                card.card_rect.top as f32 + header_h,
+                            ),
+                            12.0 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Left,
+                            d2d_rgba(pal.text_primary, 1.0),
+                            false,
+                        );
+                    }
+
+                    // Anti-aliased close button (semantic `AppIcon::Close` glyph).
+                    if is_hovered || is_close_hovered {
+                        let (btn_fill, btn_stroke, x_col) = if is_close_hovered {
+                            (
+                                d2d_rgba(pal.danger, 1.0),
+                                d2d_rgba(pal.danger, 1.0),
+                                d2d_rgba((0xff, 0xff, 0xff), 1.0),
+                            )
+                        } else {
+                            (
+                                d2d_rgba(pal.elevated, 0.9),
+                                d2d_rgba(pal.border_rgb, 0.85),
+                                d2d_rgba(pal.text_primary, 1.0),
+                            )
+                        };
+                        d2d.fill_rrect_bordered(
                             card.close_rect.left as f32,
                             card.close_rect.top as f32,
                             card.close_rect.right as f32,
                             card.close_rect.bottom as f32,
-                        ),
-                        10.5 * dpi,
-                        x_col,
-                    );
-                }
+                            6.0 * dpi,
+                            btn_fill,
+                            btn_stroke,
+                            1.0,
+                        );
+                        d2d.draw_glyph(
+                            close_glyph,
+                            d2d_rect(
+                                card.close_rect.left as f32,
+                                card.close_rect.top as f32,
+                                card.close_rect.right as f32,
+                                card.close_rect.bottom as f32,
+                            ),
+                            10.5 * dpi,
+                            x_col,
+                        );
+                    }
 
-                // When more windows exist than fit in the hover preview, show a `+N` badge on
-                // the last card so users know additional windows are available in Window Picker.
-                if overflow_count > 0 && idx + 1 == cards.len() {
-                    let badge_txt = format!("+{overflow_count}");
-                    let bw = 34.0 * dpi;
-                    let bh = 18.0 * dpi;
-                    let br = card.card_rect.right as f32 - inner_pad;
-                    let bb = card.card_rect.bottom as f32 - inner_pad;
-                    let bl = (br - bw).max(card.card_rect.left as f32 + inner_pad);
-                    let bt = (bb - bh).max(card.card_rect.top as f32 + header_h);
-                    let accent =
-                        design::tokens::Rgba::from_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
-                    let fg = accent.contrast_foreground();
-                    d2d.fill_rrect(bl, bt, br, bb, 9.0 * dpi, d2d_rgba(pal.accent, 0.94));
-                    d2d.draw_text(
-                        &badge_txt,
-                        d2d_rect(bl, bt, br, bb),
-                        10.5 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Center,
-                        d2d_rgba((fg.r, fg.g, fg.b), 1.0),
-                        false,
-                    );
+                    // When more windows exist than fit in the hover preview, show a `+N` badge on
+                    // the last card so users know additional windows are available in Window Picker.
+                    if overflow_count > 0 && idx + 1 == cards.len() {
+                        let badge_txt = format!("+{overflow_count}");
+                        let bw = 34.0 * dpi;
+                        let bh = 18.0 * dpi;
+                        let br = card.card_rect.right as f32 - inner_pad;
+                        let bb = card.card_rect.bottom as f32 - inner_pad;
+                        let bl = (br - bw).max(card.card_rect.left as f32 + inner_pad);
+                        let bt = (bb - bh).max(card.card_rect.top as f32 + header_h);
+                        let accent = design::tokens::Rgba::from_rgb(
+                            pal.accent.0,
+                            pal.accent.1,
+                            pal.accent.2,
+                        );
+                        let fg = accent.contrast_foreground();
+                        d2d.fill_rrect(bl, bt, br, bb, 9.0 * dpi, d2d_rgba(pal.accent, 0.94));
+                        d2d.draw_text(
+                            &badge_txt,
+                            d2d_rect(bl, bt, br, bb),
+                            10.5 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Center,
+                            d2d_rgba((fg.r, fg.g, fg.b), 1.0),
+                            false,
+                        );
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 
     fn handle_mouse_move(&mut self, x: i32, y: i32) {
@@ -971,6 +1065,7 @@ impl PreviewPopup {
                     _ => self.deactivate_peek(),
                 }
             }
+            // SAFETY: `self.hwnd` is owned by `self` for the popup's lifetime.
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
@@ -1008,6 +1103,22 @@ impl PreviewPopup {
     /// (and its DWM thumbnail) on screen.
     fn close_card_and_reflow(&mut self, idx: usize) {
         let target = &self.cards[idx].item;
+        // SAFETY: `IsIconic` safely inspects `target.hwnd`.
+        let minimized = unsafe { IsIconic(target.hwnd as HWND) != 0 };
+        if !minimized
+            && target.is_current()
+            && super::genie::is_genie_globally_enabled()
+            && super::run::post_genie_window_action(
+                Some(self.owner_dock_hwnd),
+                super::run::GenieWindowAction::Close {
+                    hwnd: target.hwnd,
+                    pid: target.pid,
+                },
+            )
+        {
+            self.reflow_without(idx);
+            return;
+        }
         if !tracker::close_window_verified(target.hwnd, target.pid) {
             let target = target.clone();
             self.hide();
@@ -1034,27 +1145,21 @@ impl PreviewPopup {
             }
             return;
         }
+        self.reflow_without(idx);
+    }
+
+    /// Drops card `idx` and re-shows the rest, hiding the popup if none remain.
+    fn reflow_without(&mut self, idx: usize) {
         self.hovered_card = None;
         self.hovered_close = None;
-        if self.cards.len() <= 1 {
+        let Some((remaining, anchor)) =
+            reflow_plan(self.cards.iter().map(|c| &c.item), idx, self.anchor)
+        else {
             self.hide();
             return;
-        }
-        let remaining: Vec<PreviewItem> = self
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != idx)
-            .map(|(_, c)| c.item.clone())
-            .collect();
+        };
         let key = self.owner_key.clone().unwrap_or_default();
-        let mut rc: RECT = unsafe { std::mem::zeroed() };
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc);
-        }
-        let center_x = (rc.left + rc.right) / 2;
-        let bottom_y = rc.bottom;
-        self.show(&key, &remaining, center_x, bottom_y, self.is_dark);
+        self.show_anchored(&key, &remaining, anchor, self.is_dark);
     }
 
     fn handle_lbutton_up(&mut self, x: i32, y: i32) {
@@ -1069,8 +1174,17 @@ impl PreviewPopup {
             self.close_card_and_reflow(idx);
         } else {
             let target = self.cards[idx].item.clone();
+            let can_activate = target.is_current();
             self.hide();
-            if target.is_current() {
+            if can_activate
+                && !super::run::post_genie_window_action(
+                    Some(self.owner_dock_hwnd),
+                    super::run::GenieWindowAction::Activate {
+                        hwnd: target.hwnd,
+                        pid: target.pid,
+                    },
+                )
+            {
                 tracker::activate_window(target.hwnd);
             }
         }

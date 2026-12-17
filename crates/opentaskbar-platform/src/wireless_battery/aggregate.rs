@@ -1,10 +1,9 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless, clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::*;
 
-/// Settings consumed by the aggregator (the corresponding `DockSettings` fields are WS-A owned).
+/// Settings consumed by the aggregator (mirroring the corresponding `DockSettings` fields).
 #[derive(Clone, Debug)]
 pub struct AggregatorSettings {
     pub poll_seconds: u32,
@@ -375,6 +374,7 @@ impl WirelessBatteryAggregator {
         serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(raw)).ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn ensure_loaded(&mut self, now: Instant) {
         self.ensure_loaded_at(now, wall_clock_secs());
     }
@@ -493,6 +493,7 @@ impl WirelessBatteryAggregator {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn save(&self, now: Instant) {
         self.save_at(now, wall_clock_secs());
     }

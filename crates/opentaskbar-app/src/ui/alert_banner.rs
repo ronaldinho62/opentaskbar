@@ -249,7 +249,10 @@ impl Banner {
         let draw = |d2d: &mut DcD2d, w: i32, h: i32| {
             draw_banner(d2d, w as f32, h as f32, dpi, radius, is_dark, alpha, text);
         };
-        paint_buffered_d2d(self.hwnd, &mut self.buffer, self.foreground.as_mut(), draw);
+        // SAFETY: `self.hwnd` is this banner's own window, painted on its owner thread.
+        unsafe {
+            paint_buffered_d2d(self.hwnd, &mut self.buffer, self.foreground.as_mut(), draw);
+        }
     }
 }
 

@@ -5,26 +5,22 @@
 //! - `set_default_device(id)` -> bool via the undocumented `PolicyConfigClient`
 //!   (`SetDefaultEndpoint` for Console/Multimedia/Communications roles).
 //! - `subscribe()` -> shared ref-counted `AudioEndpointMonitor` with an `IMMNotificationClient`
-//!   feeding `take_events()`; `AudioEndpointMonitor::acquire_shared()` mirrors the reference ref-count.
+//!   `AudioEndpointMonitor::acquire_shared()` mirrors the reference ref-count.
 //! - `AppAudioSessionMatcher::score` + `find_app_session` for per-app mixer targeting.
 //!
 //! `platform::win32_ex::set_default_audio_device(id)` now delegates to
 //! [`set_default_device`]; this module owns the WASAPI implementation.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::bool_to_int_with_if,
     clippy::cast_lossless,
     clippy::map_unwrap_or
 )]
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::{
@@ -44,50 +40,6 @@ use windows_sys::Win32::System::Threading::{
 
 /// Endpoint as `(endpoint id, friendly name)`.
 pub type AudioDevice = (String, String);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum AudioEventKind {
-    DefaultDeviceChanged,
-    DeviceAdded,
-    DeviceRemoved,
-    DeviceStateChanged,
-}
-
-#[derive(Clone, Debug)]
-pub struct AudioEvent {
-    pub kind: AudioEventKind,
-    #[allow(dead_code)]
-    pub device_id: String,
-}
-
-static EVENTS: Mutex<VecDeque<AudioEvent>> = Mutex::new(VecDeque::new());
-const EVENT_CAP: usize = 128;
-
-/// Process-wide device generation. Every endpoint callback bumps it so consumers
-/// can invalidate cached device lists.
-static DEVICE_GENERATION: AtomicUsize = AtomicUsize::new(1);
-
-/// Current endpoint generation (increases on every consumed device event).
-pub fn device_generation() -> usize {
-    DEVICE_GENERATION.load(Ordering::Acquire)
-}
-
-#[cfg(test)]
-fn push_event(kind: AudioEventKind, id: &windows::core::PCWSTR) {
-    let device_id = if id.is_null() {
-        String::new()
-    } else {
-        unsafe { id.to_string().unwrap_or_default() }
-    };
-    if let Ok(mut q) = EVENTS.lock() {
-        if q.len() >= EVENT_CAP {
-            q.pop_front();
-        }
-        q.push_back(AudioEvent { kind, device_id });
-    }
-    DEVICE_GENERATION.fetch_add(1, Ordering::AcqRel);
-}
 
 // ---------------------------------------------------------------------------------------------
 // PolicyConfigClient (undocumented COM interface; declared locally to avoid Cargo.toml changes)
@@ -242,19 +194,6 @@ pub fn list_devices(is_recording: bool) -> Vec<AudioDevice> {
         }
     }
     collect(if is_recording { eCapture } else { eRender })
-}
-
-/// Drains queued endpoint events.
-pub fn take_events() -> Vec<AudioEvent> {
-    EVENTS
-        .lock()
-        .map(|mut q| q.drain(..).collect())
-        .unwrap_or_default()
-}
-
-/// True when any endpoint notification was received (used by the widget to re-query).
-pub fn has_pending_events() -> bool {
-    EVENTS.lock().map(|q| !q.is_empty()).unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -6,16 +6,25 @@
 //! two-letter language code, then `en-US`, then the key itself. Product names,
 //! keyboard shortcuts, URI schemes and OS identifiers stay untranslated.
 //!
-//! The catalogs intentionally mirror the `Services/Localization/Languages` files.
-//! Not every key is consumed by the Rust dock yet (theme packs, launcher, legacy-only
-//! dialogs, etc.); unused keys are kept for parity and for the en-US fallback chain,
-//! so they must not be pruned just because no Rust call site references them.
+//! The catalogs only carry keys referenced from Rust code. Keys without a call
+//! site are pruned so dead translations do not accumulate; key-set parity across
+//! the 15 languages is enforced by `cargo xtask gate locale`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 /// BCP 47 tag and native display name, in the order shown by the language picker.
-pub const LANGUAGES: &[(&str, &str)] = &[
+macro_rules! languages {
+    ($(($tag:literal, $name:literal)),+ $(,)?) => {
+        /// BCP 47 tag and native display name, in the order shown by the language picker.
+        pub const LANGUAGES: &[(&str, &str)] = &[$(($tag, $name)),+];
+
+        const CATALOG_SOURCES: &[(&str, &str)] =
+            &[$(($tag, include_str!(concat!("../locales/", $tag, ".json")))),+];
+    };
+}
+
+languages! {
     ("de-DE", "Deutsch"),
     ("en-US", "English"),
     ("es-ES", "Español"),
@@ -31,25 +40,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("uk-UA", "Українська"),
     ("zh-CN", "中文(简体)"),
     ("zh-TW", "中文(台灣)"),
-];
-
-const CATALOG_SOURCES: &[(&str, &str)] = &[
-    ("de-DE", include_str!("../locales/de-DE.json")),
-    ("en-US", include_str!("../locales/en-US.json")),
-    ("es-ES", include_str!("../locales/es-ES.json")),
-    ("fr-FR", include_str!("../locales/fr-FR.json")),
-    ("it-IT", include_str!("../locales/it-IT.json")),
-    ("ja-JP", include_str!("../locales/ja-JP.json")),
-    ("ko-KR", include_str!("../locales/ko-KR.json")),
-    ("nl-NL", include_str!("../locales/nl-NL.json")),
-    ("pl-PL", include_str!("../locales/pl-PL.json")),
-    ("pt-BR", include_str!("../locales/pt-BR.json")),
-    ("ru-RU", include_str!("../locales/ru-RU.json")),
-    ("tr-TR", include_str!("../locales/tr-TR.json")),
-    ("uk-UA", include_str!("../locales/uk-UA.json")),
-    ("zh-CN", include_str!("../locales/zh-CN.json")),
-    ("zh-TW", include_str!("../locales/zh-TW.json")),
-];
+}
 
 pub const DEFAULT_LANGUAGE: &str = "en-US";
 

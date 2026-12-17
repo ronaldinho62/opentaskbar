@@ -10,7 +10,6 @@
 //! `set` reports whether the request was *accepted*; the eventual WinRT result
 //! is published through `take_last_set_failure()`, and the cache is rolled back
 //! on failure so callers never keep showing an optimistic, false "on".
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::borrow_as_ptr,
     clippy::ref_as_ptr,
@@ -18,7 +17,6 @@
 )]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::bool_to_int_with_if, clippy::manual_assert)]
 
 use std::ffi::c_void;
@@ -214,12 +212,6 @@ fn record_set_failure(error: &'static str) {
     if let Ok(mut last) = LAST_SET_FAILURE.lock() {
         *last = Some(error);
     }
-}
-
-/// Error key for the last completed asynchronous `set()` request, if it failed.
-/// The failure stays visible until `take_last_set_failure()` consumes it.
-pub fn last_set_failure() -> Option<&'static str> {
-    *LAST_SET_FAILURE.lock().ok()?
 }
 
 /// Consumes the last asynchronous set failure (error key suitable for i18n).
@@ -540,7 +532,7 @@ pub fn normalize_kind(kind: &str) -> Option<i32> {
 
 /// True when the requested radio is on, read purely from the cache.
 ///
-/// WS-1: this is called from the dock UI thread, which also owns the
+/// this is called from the dock UI thread, which also owns the
 /// WH_MOUSE_LL / WH_KEYBOARD_LL hooks. It must NEVER do `thread::spawn + join`
 /// or COM polling here. A cold/unknown cache (`-1`) reads as `false`; the
 /// 30-second `install_state_monitor()` thread performs the real refresh.

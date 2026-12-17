@@ -1,0 +1,973 @@
+//! Opt-in Alt+Tab. The hook only posts commands. The dock UI thread owns
+//! the hidden message target, and only a visible session owns GPU resources.
+mod cache;
+mod capture;
+mod layout;
+mod scene;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use opentaskbar_core::{
+    i18n, log,
+    settings::{AltTabStyle, DockSettings},
+    wide,
+};
+use opentaskbar_shell::{
+    taskbar,
+    tracker::{self, RunningWindow},
+};
+use windows::core::{Error, Result};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+use cache::{
+    CachedPreview, PRE_SHOW_TIMER_SLACK, PRE_SHOW_WAIT, PreviewCache, PreviewKey, RevealDecision,
+    evaluate_reveal,
+};
+use capture::CapturedSnapshot;
+use layout::{Move, Spring, select_for_style};
+use scene::Scene;
+
+const CLASS: &str = "OpenTaskbarAltTab3D";
+const NAVIGATE: u32 = WM_APP + 1;
+const FINISH: u32 = WM_APP + 2;
+const CLOSE_SELECTED: u32 = WM_APP + 3;
+const FRAME_READY: u32 = WM_APP + 4;
+const FRAME: usize = 1;
+/// 10ms (`USER_TIMER_MINIMUM`) avoids 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
+const FRAME_MS: u32 = 10;
+const LIVE_CAPTURE_MS: u64 = 40;
+const FADE_IN_MS: f32 = 90.0;
+
+/// Shared across the dedicated keyboard hook thread, WGC callbacks, and the dock UI thread.
+static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FRAME_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
+
+struct HookThread {
+    thread_id: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl HookThread {
+    fn start() -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Result<u32>>(1);
+        let join = thread::Builder::new()
+            .name("alt-tab-hook".into())
+            .spawn(move || {
+                // SAFETY: installs a low-level keyboard hook on this dedicated
+                // message-only thread so dock UI/GPU work can never cause a
+                // Windows LowLevelHooksTimeout that drops Alt+Tab to Explorer.
+                unsafe {
+                    let instance = GetModuleHandleW(null());
+                    let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), instance, 0);
+                    if hook.is_null() {
+                        let _ = tx.send(Err(Error::from_thread()));
+                        return;
+                    }
+                    let mut msg = std::mem::zeroed::<MSG>();
+                    // Force message queue creation before publishing the thread ID.
+                    PeekMessageW(&raw mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+                    let _ = tx.send(Ok(GetCurrentThreadId()));
+                    while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                    }
+                    unhook(hook);
+                }
+            })
+            .map_err(|_| Error::from_thread())?;
+        let thread_id = rx.recv().map_err(|_| Error::from_thread())??;
+        Ok(Self {
+            thread_id,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        // SAFETY: thread_id is a live Win32 thread with a message queue.
+        unsafe {
+            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+thread_local! {
+    static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
+    static HOOK_THREAD: RefCell<Option<HookThread>> = const { RefCell::new(None) };
+    static MOTION: Cell<bool> = const { Cell::new(false) };
+    static STYLE: Cell<AltTabStyle> = const { Cell::new(AltTabStyle::CoverFlow) };
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
+    static LOW_MEMORY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn notify_frame_ready() {
+    if ACTIVE.load(Ordering::Acquire)
+        && !FRAME_NOTIFY_PENDING.swap(true, Ordering::AcqRel)
+        && !post(FRAME_READY, 0)
+    {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+    }
+}
+
+fn cache_allowed() -> bool {
+    !LOW_MEMORY.get()
+}
+
+fn lookup_cached_preview(
+    key: PreviewKey,
+    current_size: Option<(u32, u32)>,
+) -> Option<CachedPreview> {
+    if !cache_allowed() {
+        return None;
+    }
+    PREVIEW_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return None;
+        };
+        cache.get(key, current_size, Instant::now())
+    })
+}
+
+fn store_cached_preview(key: PreviewKey, snapshot: CapturedSnapshot) {
+    if !cache_allowed() {
+        return;
+    }
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            let _: bool = cache.insert(
+                key,
+                snapshot.width,
+                snapshot.height,
+                snapshot.bgra,
+                snapshot.source_size,
+                Instant::now(),
+            );
+        }
+    });
+}
+
+fn evict_cached_preview(key: PreviewKey) {
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            cache.remove(key);
+        }
+    });
+}
+
+fn clear_preview_cache() {
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            cache.clear();
+        }
+    });
+}
+
+fn prepare_preview_cache_for_session(windows: &[RunningWindow]) {
+    let mem = capture::system_memory_status();
+    let live_keys: HashSet<PreviewKey> = windows
+        .iter()
+        .filter(|w| w.hwnd != 0)
+        .map(|w| PreviewKey::new(w.hwnd, w.pid))
+        .collect();
+    PREVIEW_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
+        if let Some((load_pct, avail_phys)) = mem {
+            let under_pressure = cache.handle_memory_pressure(load_pct, avail_phys);
+            LOW_MEMORY.set(under_pressure);
+            if under_pressure {
+                return;
+            }
+        } else {
+            LOW_MEMORY.set(false);
+        }
+        cache.prune_to_live(&live_keys, Instant::now());
+    });
+}
+
+pub(super) struct Lifetime;
+
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        disable();
+    }
+}
+
+pub(super) fn sync_enabled(settings: &DockSettings) -> Lifetime {
+    apply_settings(settings);
+    Lifetime
+}
+
+pub(super) fn apply_settings(settings: &DockSettings) {
+    STYLE.set(settings.alt_tab_style);
+    if !settings.enable_3d_alt_tab {
+        disable();
+        return;
+    }
+    MOTION.set(super::layout::effective_decorative_motion_enabled(
+        settings.animations_enabled,
+        settings.focus_mode,
+    ));
+    if !TARGET.get().is_null() {
+        return;
+    }
+    // SAFETY: the registered class and callback live for the process. The
+    // hidden popup and hook are created and destroyed on this message loop.
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        crate::ui::register_popup_class(CLASS, wndproc, instance, 0);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            wide(CLASS).as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            log::warn(format!("Alt+Tab window: {}", Error::from_thread()));
+            return;
+        }
+        TARGET_HWND.store(hwnd as usize, Ordering::Release);
+        match HookThread::start() {
+            Ok(thread) => {
+                TARGET.set(hwnd);
+                HOOK_THREAD.with(|slot| *slot.borrow_mut() = Some(thread));
+            }
+            Err(err) => {
+                TARGET_HWND.store(0, Ordering::Release);
+                log::warn(format!("Alt+Tab keyboard hook: {err}"));
+                DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+fn unhook(handle: HHOOK) {
+    // SAFETY: callers remove each owned hook from storage before releasing it.
+    if !handle.is_null() && unsafe { UnhookWindowsHookEx(handle) } == 0 {
+        log::warn(format!("Alt+Tab unhook: {}", Error::from_thread()));
+    }
+}
+
+fn disable() {
+    TARGET_HWND.store(0, Ordering::Release);
+    ACTIVE.store(false, Ordering::Release);
+    FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+    clear_preview_cache();
+    HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
+    let hwnd = TARGET.replace(null_mut());
+    if !hwnd.is_null() {
+        // COM may pump a settings reload during a draw. In that case the
+        // outer dispatch drops the session and destroys the old target.
+        if !SESSION.with(|state| {
+            let Ok(mut slot) = state.try_borrow_mut() else {
+                return false;
+            };
+            drop(slot.take());
+            true
+        }) {
+            return;
+        }
+        // SAFETY: the owner thread just removed this HWND from dispatch.
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn down(key: u16) -> bool {
+    // SAFETY: read-only asynchronous virtual-key query.
+    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
+}
+
+fn post(message: u32, value: usize) -> bool {
+    let hwnd = TARGET_HWND.load(Ordering::Acquire) as HWND;
+    // SAFETY: only scalar commands go to our own UI thread.
+    !hwnd.is_null() && unsafe { PostMessageW(hwnd, message, value, 0) } != 0
+}
+
+fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) -> Option<u16> {
+    if blocked || flags & LLKHF_ALTDOWN == 0 {
+        return None;
+    }
+    match key {
+        VK_TAB => Some(if shift { VK_LEFT } else { VK_RIGHT }),
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_ESCAPE | VK_RETURN
+        | VK_SPACE | VK_DELETE
+            if active =>
+        {
+            Some(key)
+        }
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && data != 0 {
+        // SAFETY: WH_KEYBOARD_LL supplies this struct for HC_ACTION only.
+        let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
+        let key = event.vkCode as u16;
+        let active = ACTIVE.load(Ordering::Acquire);
+        if event.flags & LLKHF_UP != 0 {
+            if active && matches!(key, VK_LMENU | VK_RMENU | VK_MENU) && post(FINISH, 1) {
+                ACTIVE.store(false, Ordering::Release);
+            }
+        } else if event.flags & LLKHF_INJECTED == 0 {
+            let alt = event.flags & LLKHF_ALTDOWN != 0;
+            if alt && (active || key == VK_TAB) {
+                let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
+                if let Some(action) = navigation(key, active, event.flags, down(VK_SHIFT), blocked)
+                {
+                    let cancel = action == VK_ESCAPE;
+                    let confirm = matches!(action, VK_RETURN | VK_SPACE);
+                    let close_win = action == VK_DELETE;
+                    let (cmd, param, stay_active) = if cancel {
+                        (FINISH, 0, false)
+                    } else if confirm {
+                        (FINISH, 1, false)
+                    } else if close_win {
+                        (CLOSE_SELECTED, 0, true)
+                    } else {
+                        (NAVIGATE, usize::from(action), true)
+                    };
+                    if post(cmd, param) {
+                        ACTIVE.store(stay_active, Ordering::Release);
+                        return 1;
+                    }
+                } else if active
+                    && !matches!(
+                        key,
+                        VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_MENU | VK_LMENU | VK_RMENU
+                    )
+                    && post(FINISH, 0)
+                {
+                    ACTIVE.store(false, Ordering::Release);
+                }
+            }
+        }
+    }
+    // SAFETY: Alt (including its release) and unrelated shortcuts always pass through.
+    unsafe { CallNextHookEx(null_mut(), code, msg, data) }
+}
+
+unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
+    // A NOACTIVATE window cannot rely on foreground wheel routing.
+    if code == HC_ACTION as i32
+        && msg as u32 == WM_MOUSEWHEEL
+        && data != 0
+        && ACTIVE.load(Ordering::Acquire)
+    {
+        // SAFETY: WH_MOUSE_LL provides MSLLHOOKSTRUCT for the callback duration.
+        let delta = unsafe { (*(data as *const MSLLHOOKSTRUCT)).mouseData >> 16 } as i16;
+        if delta != 0
+            && post(
+                NAVIGATE,
+                usize::from(if delta > 0 { VK_LEFT } else { VK_RIGHT }),
+            )
+        {
+            return 1;
+        }
+    }
+    // SAFETY: chain all other mouse events without modifying them.
+    unsafe { CallNextHookEx(null_mut(), code, msg, data) }
+}
+
+struct Session {
+    hwnd: HWND,
+    style: AltTabStyle,
+    windows: Vec<RunningWindow>,
+    selected: usize,
+    scene: Option<Scene>,
+    revealed: bool,
+    reveal_started: Option<Instant>,
+    spring: Spring,
+    last: Instant,
+    next_capture: Instant,
+    shown_at: Option<Instant>,
+    fade_done: bool,
+    wheel: HHOOK,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+        unhook(self.wheel);
+        // SAFETY: the owning popup is destroyed only after the session ends.
+        unsafe {
+            KillTimer(self.hwnd, FRAME);
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+}
+
+impl Session {
+    fn start(hwnd: HWND, step: Move) -> Result<Option<Self>> {
+        let style = STYLE.get();
+        let mut windows = tracker::enumerate_windows();
+        if windows.is_empty() {
+            return Ok(None);
+        }
+        if style.uses_live_capture() {
+            prepare_preview_cache_for_session(&windows);
+        }
+        windows.push(RunningWindow {
+            hwnd: 0,
+            pid: 0,
+            title: i18n::t("Desktop"),
+            exe_path: String::new(),
+            aumid: String::new(),
+            is_foreground: false,
+        });
+        let current = windows.iter().position(|w| w.is_foreground);
+        let Some(selected) = select_for_style(style, windows.len(), current, step, 1) else {
+            return Ok(None);
+        };
+        let now = Instant::now();
+        let session = Self {
+            hwnd,
+            style,
+            windows,
+            selected,
+            scene: None,
+            revealed: false,
+            reveal_started: None,
+            spring: Spring::default(),
+            last: now,
+            next_capture: now,
+            shown_at: None,
+            fade_done: false,
+            wheel: null_mut(),
+        };
+        // A fast tap can commit straight from the snapshot, before allocating surfaces.
+        session.timer(10)?;
+        Ok(Some(session))
+    }
+
+    fn timer(&self, ms: u32) -> Result<()> {
+        // SAFETY: the zero-callback timer posts WM_TIMER to our popup only.
+        if unsafe { SetTimer(self.hwnd, FRAME, ms, None) } == 0 {
+            return Err(Error::from_thread());
+        }
+        Ok(())
+    }
+
+    fn prepare_scene(&mut self) -> Result<()> {
+        let monitor = super::foreground_monitor_or_cursor_fallback();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: initialized output and a live, hidden, non-activating popup.
+        unsafe {
+            if GetMonitorInfoW(monitor as _, &raw mut info) == 0 {
+                return Err(Error::from_thread());
+            }
+            let r = info.rcMonitor;
+            let (width, height) = (r.right - r.left, r.bottom - r.top);
+            if SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                r.left,
+                r.top,
+                width,
+                height,
+                SWP_NOACTIVATE,
+            ) == 0
+            {
+                return Err(Error::from_thread());
+            }
+            let mut scene = Scene::new(
+                self.hwnd as usize,
+                width as f32,
+                height as f32,
+                &self.windows,
+                self.style,
+            )?;
+            scene.focus(self.selected, &self.windows[self.selected])?;
+            scene.arrange(self.selected, 0.0)?;
+            // Start live capture for the focused window and visible side cards while hidden.
+            if self.style.uses_live_capture() {
+                drop(scene.refresh(&self.windows, self.selected, false, false, cache_allowed()));
+            }
+            self.scene = Some(scene);
+        }
+        self.reveal_started = Some(Instant::now());
+        let _: bool = self.try_reveal(Duration::ZERO)?;
+        Ok(())
+    }
+
+    fn try_reveal(&mut self, elapsed: Duration) -> Result<bool> {
+        if self.revealed {
+            return Ok(true);
+        }
+        let Some(scene) = &self.scene else {
+            return Ok(false);
+        };
+        let decision = evaluate_reveal(scene.readiness(self.selected), elapsed, PRE_SHOW_WAIT);
+        if matches!(
+            decision,
+            RevealDecision::RevealReady | RevealDecision::RevealTimeout
+        ) {
+            self.reveal_now()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn reveal_now(&mut self) -> Result<()> {
+        if self.revealed {
+            return Ok(());
+        }
+        self.revealed = true;
+        self.reveal_started = None;
+        let now = Instant::now();
+        self.last = now;
+        self.next_capture = now + Duration::from_millis(LIVE_CAPTURE_MS);
+        if let Some(scene) = &self.scene {
+            if MOTION.get() {
+                scene.set_root_opacity(0.0)?;
+                self.shown_at = Some(now);
+                self.fade_done = false;
+            } else {
+                scene.set_root_opacity(1.0)?;
+                self.fade_done = true;
+            }
+        }
+        // SAFETY: installs the session mouse-wheel hook and reveals the prepared popup.
+        unsafe {
+            self.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel), GetModuleHandleW(null()), 0);
+            if self.wheel.is_null() {
+                log::warn(format!("Alt+Tab wheel hook: {}", Error::from_thread()));
+            }
+            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(())
+    }
+
+    fn on_frame_ready(&mut self) -> Result<()> {
+        if !self.style.uses_live_capture() {
+            return Ok(());
+        }
+        let animating = self.revealed && self.spring.offset.abs() > 0.05;
+        let crossfade = self.revealed && MOTION.get();
+        let Some(scene) = &mut self.scene else {
+            return Ok(());
+        };
+        scene.refresh(
+            &self.windows,
+            self.selected,
+            animating,
+            crossfade,
+            cache_allowed(),
+        )?;
+        if !self.revealed {
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed());
+            if self.try_reveal(elapsed)? {
+                self.timer(FRAME_MS)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn navigate(&mut self, step: Move) -> Result<()> {
+        let grid_cols = self.scene.as_ref().map_or(1, |s| s.layout.grid_cols);
+        let Some(next) = select_for_style(
+            self.style,
+            self.windows.len(),
+            Some(self.selected),
+            step,
+            grid_cols,
+        ) else {
+            return Ok(());
+        };
+        if next == self.selected {
+            return Ok(());
+        }
+        self.selected = next;
+        let revealed = self.revealed;
+        if let Some(scene) = &mut self.scene {
+            if revealed && MOTION.get() {
+                self.spring.shift(step);
+            }
+            self.last = Instant::now();
+            self.next_capture = self.last;
+            scene.focus(next, &self.windows[next])?;
+            scene.arrange(next, self.spring.offset)?;
+            if !revealed && self.style.uses_live_capture() {
+                drop(scene.refresh(&self.windows, self.selected, false, false, cache_allowed()));
+            }
+        }
+        if !self.revealed && self.scene.is_some() {
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed());
+            let _: bool = self.try_reveal(elapsed)?;
+        }
+        if self.scene.is_some() {
+            self.timer(FRAME_MS)?;
+        }
+        Ok(())
+    }
+
+    /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
+    /// dismissing the switcher unless it was the last remaining real window.
+    fn close_window(&mut self, index: usize) -> Result<bool> {
+        let Some(window) = self.windows.get(index) else {
+            return Ok(false);
+        };
+        if window.hwnd == 0 {
+            // The Desktop entry cannot be closed.
+            return Ok(false);
+        }
+        evict_cached_preview(PreviewKey::new(window.hwnd, window.pid));
+        if capture::live(window) {
+            // SAFETY: posting WM_CLOSE requests graceful window close without blocking.
+            unsafe {
+                PostMessageW(window.hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+        self.windows.remove(index);
+        if !self.windows.iter().any(|w| w.hwnd != 0) {
+            return Ok(true);
+        }
+        if self.selected >= self.windows.len() {
+            self.selected = self.windows.len() - 1;
+        }
+        self.spring = Spring::default();
+        if self.scene.is_some() {
+            let monitor = super::foreground_monitor_or_cursor_fallback();
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: initialized output buffer for monitor query.
+            if unsafe { GetMonitorInfoW(monitor as _, &raw mut info) } != 0 {
+                let r = info.rcMonitor;
+                let (width, height) = (r.right - r.left, r.bottom - r.top);
+                let mut scene = Scene::new(
+                    self.hwnd as usize,
+                    width as f32,
+                    height as f32,
+                    &self.windows,
+                    self.style,
+                )?;
+                scene.focus(self.selected, &self.windows[self.selected])?;
+                scene.arrange(self.selected, 0.0)?;
+                if self.style.uses_live_capture() {
+                    drop(scene.refresh(
+                        &self.windows,
+                        self.selected,
+                        false,
+                        false,
+                        cache_allowed(),
+                    ));
+                }
+                self.scene = Some(scene);
+            }
+        }
+        Ok(false)
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        if self.scene.is_none() {
+            self.prepare_scene()?;
+            return self.timer(FRAME_MS);
+        }
+        if !self.revealed {
+            if let Some(scene) = &mut self.scene
+                && self.style.uses_live_capture()
+            {
+                scene.refresh(&self.windows, self.selected, false, false, cache_allowed())?;
+            }
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed())
+                .saturating_add(PRE_SHOW_TIMER_SLACK);
+            let _: bool = self.try_reveal(elapsed)?;
+            return self.timer(FRAME_MS);
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f32();
+        self.last = now;
+        let mut has_pending = false;
+        if let Some(scene) = &mut self.scene {
+            if !self.fade_done
+                && let Some(shown_at) = self.shown_at
+            {
+                let t = (shown_at.elapsed().as_secs_f32() * 1000.0 / FADE_IN_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                scene.set_root_opacity(eased)?;
+                if t >= 1.0 {
+                    self.fade_done = true;
+                }
+            }
+            if self.spring.offset != 0.0 {
+                self.spring.tick(dt);
+                scene.arrange(self.selected, self.spring.offset)?;
+            }
+            let animating = self.spring.offset.abs() > 0.05;
+            has_pending = scene.has_pending_previews();
+            if self.style.uses_live_capture() && (has_pending || now >= self.next_capture) {
+                scene.refresh(
+                    &self.windows,
+                    self.selected,
+                    animating,
+                    MOTION.get(),
+                    cache_allowed(),
+                )?;
+                self.next_capture = now + Duration::from_millis(LIVE_CAPTURE_MS);
+                has_pending = scene.has_pending_previews();
+            }
+        }
+        let idle_ms = if self.style.uses_live_capture() {
+            LIVE_CAPTURE_MS as u32
+        } else {
+            100
+        };
+        let needs_fast_tick = self.spring.offset != 0.0 || !self.fade_done || has_pending;
+        self.timer(if needs_fast_tick { FRAME_MS } else { idle_ms })
+    }
+
+    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        let scene = self.scene.as_ref()?;
+        scene.hit(self.windows.len(), self.selected, x, y)
+    }
+
+    fn hit_close(&self, x: f32, y: f32) -> Option<usize> {
+        let scene = self.scene.as_ref()?;
+        scene.hit_close(self.selected, x, y)
+    }
+}
+
+enum CommitAction {
+    Activate { hwnd: usize, pid: u32 },
+    ShowDesktop,
+}
+
+fn handle(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    slot: &mut Option<Session>,
+) -> Result<Option<CommitAction>> {
+    if msg == WM_DISPLAYCHANGE {
+        clear_preview_cache();
+    }
+    if msg == FRAME_READY {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+        if ACTIVE.load(Ordering::Acquire)
+            && let Some(session) = slot
+        {
+            session.on_frame_ready()?;
+        }
+        return Ok(None);
+    }
+    if msg == NAVIGATE {
+        let step = match w as u16 {
+            VK_LEFT => Move::Previous,
+            VK_UP => Move::Up,
+            VK_DOWN => Move::Down,
+            VK_HOME => Move::Home,
+            VK_END => Move::End,
+            _ => Move::Next,
+        };
+        if let Some(session) = slot {
+            session.navigate(step)?;
+        } else {
+            crate::dock::run::dismiss_active_popups();
+            *slot = Session::start(hwnd, step)?;
+            if slot.is_none() {
+                ACTIVE.store(false, Ordering::Release);
+            }
+        }
+        return Ok(None);
+    }
+    let Some(session) = slot else { return Ok(None) };
+    if msg == CLOSE_SELECTED {
+        if session.close_window(session.selected)? {
+            ACTIVE.store(false, Ordering::Release);
+            drop(slot.take());
+        }
+        return Ok(None);
+    }
+    if msg == WM_MBUTTONUP {
+        if let Some(idx) = session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
+            && session.close_window(idx)?
+        {
+            ACTIVE.store(false, Ordering::Release);
+            drop(slot.take());
+        }
+        return Ok(None);
+    }
+    if msg == WM_LBUTTONUP {
+        let (x, y) = (f32::from(l as i16), f32::from((l >> 16) as i16));
+        if let Some(idx) = session.hit_close(x, y) {
+            if session.close_window(idx)? {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+            }
+            return Ok(None);
+        }
+    }
+    let target = match msg {
+        FINISH => (w == 1).then_some(session.selected),
+        WM_LBUTTONUP => {
+            ACTIVE.store(false, Ordering::Release);
+            session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
+        }
+        // A release may arrive between PeekMessage and dispatch. Let the
+        // queued FINISH choose commit vs. cancel before tearing down the session.
+        WM_TIMER if !ACTIVE.load(Ordering::Acquire) => return Ok(None),
+        WM_TIMER if down(VK_MENU) => {
+            session.tick()?;
+            return Ok(None);
+        }
+        WM_TIMER => {
+            ACTIVE.store(false, Ordering::Release);
+            Some(session.selected)
+        }
+        _ => {
+            ACTIVE.store(false, Ordering::Release);
+            None
+        }
+    };
+    let action = target
+        .and_then(|i| session.windows.get(i))
+        .and_then(|window| {
+            if window.hwnd == 0 {
+                Some(CommitAction::ShowDesktop)
+            } else if unsafe { IsWindow(window.hwnd as HWND) != 0 } {
+                Some(CommitAction::Activate {
+                    hwnd: window.hwnd,
+                    pid: window.pid,
+                })
+            } else {
+                None
+            }
+        });
+    drop(slot.take());
+    Ok(action)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if hwnd == TARGET.get()
+        && matches!(
+            msg,
+            NAVIGATE
+                | FINISH
+                | CLOSE_SELECTED
+                | FRAME_READY
+                | WM_TIMER
+                | WM_CLOSE
+                | WM_DISPLAYCHANGE
+                | WM_LBUTTONUP
+                | WM_MBUTTONUP
+        )
+    {
+        if msg == FRAME_READY {
+            FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+        }
+        let result = SESSION.with(|state| {
+            // COM calls may pump messages. Never borrow or destroy a scene reentrantly.
+            let Ok(mut slot) = state.try_borrow_mut() else {
+                if msg != WM_TIMER && msg != FRAME_READY {
+                    // SAFETY: these private commands contain only scalar values.
+                    unsafe {
+                        PostMessageW(hwnd, msg, w, l);
+                    }
+                }
+                return Ok(None);
+            };
+            let result = handle(hwnd, msg, w, l, &mut slot);
+            if TARGET.get() != hwnd {
+                drop(slot.take());
+                // SAFETY: disable deferred destruction while the session was borrowed.
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+                return Ok(None);
+            }
+            if result.is_err() {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+            }
+            result
+        });
+        match result {
+            Ok(Some(CommitAction::Activate { hwnd, pid })) => {
+                if !crate::dock::run::post_genie_window_action(
+                    None,
+                    crate::dock::run::GenieWindowAction::Activate { hwnd, pid },
+                ) {
+                    tracker::activate_window(hwnd);
+                }
+            }
+            Ok(Some(CommitAction::ShowDesktop)) => taskbar::show_desktop(),
+            Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
+            Ok(None) => {}
+        }
+        return 0;
+    }
+    // SAFETY: unhandled messages use the default procedure for this HWND.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switcher_only_claims_its_own_shortcuts() {
+        assert_eq!(
+            navigation(VK_TAB, false, LLKHF_ALTDOWN, false, false),
+            Some(VK_RIGHT)
+        );
+        assert_eq!(
+            navigation(VK_TAB, false, LLKHF_ALTDOWN, true, false),
+            Some(VK_LEFT)
+        );
+        for key in [
+            VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_SPACE,
+            VK_DELETE,
+        ] {
+            assert_eq!(navigation(key, false, LLKHF_ALTDOWN, false, false), None);
+            assert_eq!(
+                navigation(key, true, LLKHF_ALTDOWN, false, false),
+                Some(key)
+            );
+        }
+        for key in [VK_TAB, VK_F4, VK_DELETE, VK_MENU, VK_ESCAPE, VK_RETURN] {
+            assert_eq!(navigation(key, true, LLKHF_ALTDOWN, false, true), None);
+            assert_eq!(navigation(key, true, 0, false, false), None);
+        }
+        assert_eq!(navigation(VK_F4, true, LLKHF_ALTDOWN, false, false), None);
+    }
+}

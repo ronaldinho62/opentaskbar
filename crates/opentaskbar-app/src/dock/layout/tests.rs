@@ -1,6 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::manual_string_new, clippy::uninlined_format_args)]
 use super::*;
 use serde_json::json;
@@ -222,14 +220,6 @@ fn full_width_side_dock_fills_monitor_height() {
 }
 
 #[test]
-fn scale_origin_bounce_and_hide_follow_edge() {
-    assert_eq!(icon_scale_origin(DockEdge::Bottom), (0.5, 1.0));
-    assert_eq!(icon_scale_origin(DockEdge::Right), (0.5, 0.5));
-    assert!(hide_offset(DockEdge::Left, 60.0) < 0.0);
-    assert!(hide_offset(DockEdge::Bottom, 60.0) > 0.0);
-}
-
-#[test]
 fn bounce_direction_points_inward_on_every_edge() {
     assert_eq!(bounce_direction(DockEdge::Bottom), -1.0);
     assert_eq!(bounce_direction(DockEdge::Left), 1.0);
@@ -273,32 +263,6 @@ fn side_dock_height_clamps_to_available_space() {
     let h = side_dock_height_dips(5, 38.0, 12.0, true, 900.0);
     assert!(h > 38.0 * 5.0);
     assert_eq!(side_dock_height_dips(30, 38.0, 12.0, false, 900.0), 900.0);
-}
-
-#[test]
-fn shell_overlay_and_fullscreen_filters() {
-    assert!(is_shell_overlay_class("XamlExplorerHostIslandWindow"));
-    assert!(is_shell_overlay_class("Shell_TrayWnd"));
-    assert!(!is_shell_overlay_class("Notepad"));
-    // Windows 10/11 Start surfaces must never count as overlapping app windows.
-    assert!(is_shell_overlay_class("Windows.UI.Core.CoreWindow"));
-    assert!(is_shell_overlay_class("StartMenuSizingFrame"));
-    assert!(is_shell_overlay_class("Shell_LightDismissOverlay"));
-    // A random UWP CoreWindow is not a shell overlay until its host PID/exe
-    // is validated by `win32_ex::is_shell_overlay`.
-    assert!(is_shell_overlay_class_for_host(
-        "Windows.UI.Core.CoreWindow",
-        true
-    ));
-    assert!(!is_shell_overlay_class_for_host(
-        "Windows.UI.Core.CoreWindow",
-        false
-    ));
-    assert!(is_shell_overlay_class_for_host("Shell_TrayWnd", false));
-    assert!(!is_shell_overlay_class_for_host("Notepad", true));
-    let m = monitor();
-    assert!(is_full_screen_on_monitor((0, 0, 1920, 1080), m.clone(), 2));
-    assert!(!is_full_screen_on_monitor((100, 0, 1820, 1080), m, 2));
 }
 
 #[test]
@@ -615,23 +579,6 @@ fn expansion_budget_is_continuous_under_overflow() {
 }
 
 #[test]
-fn spring_step_settles_without_overshoot() {
-    let mut value = 1.0;
-    let mut velocity = 0.0;
-    for _ in 0..120 {
-        let (v, vel, settled) = step_spring(value, 1.5, velocity, 1.0 / 60.0, 1.5);
-        value = v;
-        velocity = vel;
-        if settled {
-            break;
-        }
-    }
-    assert!((value - 1.5).abs() < 0.01);
-    assert!(value <= 1.52);
-    assert_eq!(compute_target_scale(1000.0, 100.0, 1.5), 1.0);
-}
-
-#[test]
 fn slot_extras_never_exceed_budget() {
     let extras = compute_slot_extras(&[1.5, 1.25, 1.0], &[40.0, 40.0, 40.0], 10.0);
     assert!(extras.iter().sum::<f32>() <= 10.0001);
@@ -715,15 +662,28 @@ fn every_spring_preset_settles_exactly_within_120_frames() {
 
 #[test]
 fn scalar_spring_damping_regimes_and_frame_rate_independence() {
-    // Critically damped presets approach from below without overshoot.
+    // Critically damped presets approach from below without overshoot. The
+    // auto-hide tuck keeps that regime; the reveal is the shared under-damped
+    // `Fluid` tuning and crosses a mid-range target slightly.
     let (mut value, mut vel) = (0.0, 0.0);
+    let mut peak = 0.0_f32;
     for _ in 0..120 {
-        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_TUCK);
         assert!(value <= 0.5, "{value}");
         if !moving {
             break;
         }
     }
+    assert_eq!((value, vel), (0.5, 0.0));
+    let (mut value, mut vel) = (0.0, 0.0);
+    for _ in 0..120 {
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        peak = peak.max(value);
+        if !moving {
+            break;
+        }
+    }
+    assert!(peak > 0.501, "Fluid reveal must overshoot: {peak}");
     assert_eq!((value, vel), (0.5, 0.0));
     // The release preset is under-damped: it overshoots, then comes back.
     let (mut value, mut vel) = (0.8, 0.0);
@@ -946,62 +906,12 @@ fn cubic_ease_out_clamps_and_ignores_nan() {
 }
 
 #[test]
-fn magnification_zone_guards() {
-    assert!(is_pointer_over_non_magnified_zone(
-        DockEdge::Bottom,
-        4.0,
-        15.0,
-        500.0
-    ));
-    assert!(!is_pointer_over_non_magnified_zone(
-        DockEdge::Bottom,
-        100.0,
-        15.0,
-        500.0
-    ));
-    assert!(is_native_shell_button("START"));
-    assert!(!is_native_shell_button("app:chrome"));
-    assert!(is_axis_in_non_magnified_rest_span(
-        DockEdge::Left,
-        5.0,
-        0.0,
-        900.0,
-        20.0,
-        800.0
-    ));
-    assert!(use_hover_icon(true, true, true));
-    assert!(!use_hover_icon(true, false, true));
-}
-
-#[test]
 fn ordering_insertion_has_hysteresis() {
     let slots = [(0.0, 40.0), (49.0, 40.0), (98.0, 40.0)];
     assert_eq!(insertion_index(&slots, 60.0, -1, 0.0), 1);
     assert_eq!(insertion_index(&slots, 60.0, 2, 5.0), 1);
     assert_eq!(insertion_index(&slots, 40.0, 2, 5.0), 1);
     assert_eq!(insertion_index(&slots, 20.0, 0, 0.0), 0);
-}
-
-#[test]
-fn ordering_slide_and_pinned_groups() {
-    assert_eq!(slide_for(1, 0, 2, 40.0), -40.0);
-    assert_eq!(slide_for(0, 2, 0, 40.0), 40.0);
-    assert_eq!(slide_for(1, 1, 2, 40.0), 0.0);
-    let mut settings = DockSettings::default();
-    settings
-        .extra
-        .insert("ShowSearchButton".into(), json!(true));
-    settings
-        .extra
-        .insert("ShowTaskViewButton".into(), json!(true));
-    let order = ["app:b", "bin", "app:a"].map(str::to_owned);
-    let applied = apply_pinned_groups(&order, &settings);
-    assert_eq!(
-        applied,
-        [
-            "start", "search", "taskview", "app:b", "app:a", "tray", "bin"
-        ]
-    );
 }
 
 #[test]
@@ -1188,20 +1098,6 @@ fn quoted_arguments_follow_windows_argv_rules() {
 }
 
 #[test]
-fn tray_pin_identity_supports_guid_uid_path_and_wildcard() {
-    let guid = parse_tray_pin_key("guid:{AAAA}");
-    assert!(tray_pin_matches(&guid, "{aaaa}", 0, "x"));
-    let uid = parse_tray_pin_key("uid:42|{BBBB}");
-    assert!(tray_pin_matches(&uid, "", 42, "x"));
-    let path = parse_tray_pin_key("path:C:\\Apps\\X.exe");
-    assert_eq!(path.kind, TrayPinKeyKind::Path);
-    assert!(tray_pin_matches(&path, "", 0, "c:\\apps\\x.exe"));
-    let wildcard = parse_tray_pin_key("path:*trayicon*");
-    assert_eq!(wildcard.kind, TrayPinKeyKind::Wildcard);
-    assert!(tray_pin_matches(&wildcard, "", 0, "custom trayicon host"));
-}
-
-#[test]
 fn stack_preview_badge_and_drop_rules() {
     let cells = folder_stack_preview_cells(10);
     assert_eq!(cells.len(), 8);
@@ -1272,18 +1168,6 @@ fn cubic_ease_and_auto_hide_guard() {
         false,
         false
     ));
-}
-
-#[test]
-fn keyboard_navigation_and_hover_panel_policy() {
-    assert_eq!(keyboard_next_index(None, 3, false), Some(0));
-    assert_eq!(keyboard_next_index(None, 3, true), Some(2));
-    assert_eq!(keyboard_next_index(Some(2), 3, false), None);
-    assert_eq!(focus_return_target(true, Some(2)), Some(2));
-    assert!(escape_closes_transient(false, true, false));
-    assert!(!hover_panel_stays_open(349, true, false, false));
-    assert!(hover_panel_stays_open(350, false, true, false));
-    assert!(!hover_panel_stays_open(500, true, true, true));
 }
 
 #[test]
@@ -1393,37 +1277,6 @@ fn animation_request_rate_limit_decision_table() {
 
 /// Pure decision table for the animation toggle / VSync chain:
 /// (in-app toggle, focus mode, motion pending) -> tick allowed.
-#[test]
-fn animation_toggle_decision_table_and_tick_counter() {
-    let table = [
-        (true, false, true, true),   // normal fisheye/spring/bounce
-        (true, false, false, false), // at rest: producer parks (0 CPU)
-        (true, true, true, false), // focus mode suppresses motion (reference EffectiveAnimationsEnabled)
-        (false, false, true, false), // toggle off: no VSync wake-ups
-        (false, true, true, false),
-    ];
-    for (enabled, focus_mode, moving, expected) in table {
-        let effective = effective_animations_enabled(enabled, focus_mode);
-        assert_eq!(
-            vsync_tick_allowed(effective, moving),
-            expected,
-            "animations_enabled={enabled} focus_mode={focus_mode} moving={moving}"
-        );
-    }
-
-    // 190 ms slide at a 60 Hz VSync cadence gets ~11 ticks.
-    assert_eq!(
-        animation_tick_count(Duration::from_millis(190), Duration::from_millis(16)),
-        11
-    );
-    // Disabled animations: producer never wakes, so no ticks are accumulated.
-    let effective = effective_animations_enabled(false, false);
-    assert!(!vsync_tick_allowed(effective, true));
-    assert_eq!(
-        animation_tick_count(Duration::from_secs(5), Duration::from_millis(16)),
-        312
-    );
-}
 
 #[test]
 fn resolve_motion_policy_combines_app_focus_and_os_preference() {
@@ -2052,43 +1905,6 @@ fn mirror_dock_overrides_light_strip_but_not_single_monitor_policy() {
 }
 
 #[test]
-fn critically_damped_hover_spring_never_overshoots() {
-    let (k, c) = fisheye_spring_params(true);
-    assert_eq!(k, HOVER_SPRING_STIFFNESS);
-    assert!((c - 2.0 * k.sqrt()).abs() < 1e-4);
-    let (release_k, release_c) = fisheye_spring_params(false);
-    assert!(release_k < k);
-    assert!((release_c - critical_damping(release_k)).abs() < 1e-4);
-
-    // Rising towards 1.5: never above the target.
-    let (mut scale, mut velocity) = (1.0_f32, 0.0_f32);
-    for _ in 0..240 {
-        let (next, v, _) = step_spring_with(scale, 1.5, velocity, 1.0 / 120.0, 1.5, k, c);
-        assert!(next <= 1.5 + 1e-4, "overshoot to {next}");
-        scale = next;
-        velocity = v;
-    }
-    assert!((scale - 1.5).abs() < 0.01);
-    // Decaying back to rest: never below 1.0 and settles.
-    let mut settled = false;
-    for _ in 0..240 {
-        let (next, v, done) =
-            step_spring_with(scale, 1.0, velocity, 1.0 / 120.0, 1.5, release_k, release_c);
-        assert!(next >= 1.0);
-        scale = next;
-        velocity = v;
-        settled |= done;
-    }
-    assert!(settled);
-    assert_eq!(scale, 1.0);
-    // The legacy entry point keeps its parameters.
-    assert_eq!(
-        step_spring(1.2, 1.0, 0.0, 0.016, 1.5),
-        step_spring_with(1.2, 1.0, 0.0, 0.016, 1.5, SPRING_STIFFNESS, SPRING_DAMPING)
-    );
-}
-
-#[test]
 fn fixed_width_fisheye_never_grows_and_expanding_uses_the_free_room() {
     assert_eq!(fisheye_growth_budget(false, true, 900.0, 600.0), 0.0);
     assert_eq!(fisheye_growth_budget(true, false, 900.0, 600.0), 0.0);
@@ -2336,27 +2152,6 @@ fn wheel_twins_from_hook_and_window_fire_once() {
 }
 
 #[test]
-fn widget_order_is_canonical_and_case_insensitive() {
-    let ids = ["clock", "stats", "audio", "media"];
-    let order = vec!["Audio".to_owned(), "SystemStats".to_owned()];
-    assert_eq!(
-        apply_widget_order(&ids, &order),
-        vec!["audio", "stats", "clock", "media"]
-    );
-    assert!(widget_order_matches("SystemStats", "stats"));
-    assert!(widget_order_matches("CLOCK", "clock"));
-
-    let visible = apply_widget_order(&ids, &order);
-    let moved = move_widget_in_order(&visible, &order, "clock", -1).expect("movable");
-    let moved_ids: Vec<&str> = ids.to_vec();
-    let reordered = apply_widget_order(&moved_ids, &moved);
-    assert_eq!(reordered, vec!["audio", "clock", "stats", "media"]);
-    assert!(move_widget_in_order(&visible, &order, "audio", -1).is_none());
-    assert!(move_widget_in_order(&visible, &order, "media", 1).is_none());
-    assert!(move_widget_in_order(&visible, &order, "missing", 1).is_none());
-}
-
-#[test]
 fn quick_settings_has_six_zones_with_the_chevron_last() {
     assert_eq!(quick_settings_zone(0.0, 216.0), 0);
     assert_eq!(quick_settings_zone(20.0, 216.0), 0);
@@ -2452,113 +2247,16 @@ fn folder_stack_entries_skip_hidden_system_and_temp_items() {
     assert!(!stack_entry_visible("movie.mkv.crdownload", false, false));
     assert!(!stack_entry_visible("~$draft.docx", false, false));
 
-    let entry = |name: &str, is_dir: bool, modified_secs: u64| StackEntry {
-        name: name.to_owned(),
-        path: format!(r"C:\Stack\{name}"),
-        is_dir,
-        modified_secs,
-    };
-    let ordered = order_stack_entries(
-        vec![
-            entry("old.txt", false, 10),
-            entry("beta", true, 0),
-            entry("new.txt", false, 99),
-            entry("Alpha", true, 0),
-        ],
-        3,
-    );
-    let names: Vec<&str> = ordered.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["Alpha", "beta", "new.txt"]);
-
     assert_eq!(stack_label(r"C:\Users\Me\Downloads\"), "Downloads");
     assert_eq!(stack_label(r"D:\"), r"D:\");
     assert_eq!(stack_tooltip("Downloads", Some(4)), "Downloads (4)");
     assert_eq!(stack_tooltip("Downloads", None), "Downloads");
-
-    let now = Instant::now();
-    assert!(stack_count_fresh(
-        Some((now, 3)),
-        now + Duration::from_millis(500)
-    ));
-    assert!(!stack_count_fresh(Some((now, 3)), now + STACK_COUNT_TTL));
-    assert!(!stack_count_fresh(None, now));
 
     let mut folders = vec![r"C:\Users\Me\Downloads".to_owned()];
     assert!(!add_stack_folder(&mut folders, r"c:\users\me\downloads"));
     assert!(add_stack_folder(&mut folders, r"C:\Projects"));
     assert!(!add_stack_folder(&mut folders, "  "));
     assert_eq!(folders.len(), 2);
-}
-
-#[test]
-fn order_stack_entries_precomputed_keys_cap_40_deterministically() {
-    let make = |name: String, is_dir: bool, modified_secs: u64| StackEntry {
-        path: format!(r"C:\Downloads\{name}"),
-        name,
-        is_dir,
-        modified_secs,
-    };
-
-    // Mix 12 folders + 90 files in scrambled order, including case variations and tied mtimes.
-    let mut raw = Vec::new();
-    for i in (0..90u64).rev() {
-        let name = if i % 2 == 0 {
-            format!("File_{i:03}.pdf")
-        } else {
-            format!("file_{i:03}.zip")
-        };
-        // Deliberately create ties every 5 files so lowercase-name tiebreaking is exercised.
-        raw.push(make(name, false, 1000 + (i / 5)));
-    }
-    for (idx, folder) in [
-        "zebra", "Alpha", "gamma", "Beta", "delta", "Epsilon", "omega", "Kappa", "sigma", "Tau",
-        "lambda", "Mu",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        raw.insert(idx * 3, make(folder.to_owned(), true, idx as u64));
-    }
-
-    let top_a = order_stack_entries(raw.clone(), STACK_FLYOUT_MAX_ITEMS);
-    let mut reversed = raw;
-    reversed.reverse();
-    let top_b = order_stack_entries(reversed, STACK_FLYOUT_MAX_ITEMS);
-
-    assert_eq!(top_a.len(), STACK_FLYOUT_MAX_ITEMS);
-    assert_eq!(
-        top_a, top_b,
-        "partitioned top-40 ordering must be deterministic across input permutations"
-    );
-
-    // First 12 entries are all folders sorted alphabetically case-insensitively.
-    let folder_names: Vec<&str> = top_a[..12].iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(
-        folder_names,
-        vec![
-            "Alpha", "Beta", "delta", "Epsilon", "gamma", "Kappa", "lambda", "Mu", "omega",
-            "sigma", "Tau", "zebra",
-        ]
-    );
-    assert!(top_a[..12].iter().all(|e| e.is_dir));
-    assert!(top_a[12..].iter().all(|e| !e.is_dir));
-
-    // Remaining 28 files are newest-first, then alphabetical case-insensitively on ties.
-    for pair in top_a[12..].windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        assert!(
-            a.modified_secs > b.modified_secs
-                || (a.modified_secs == b.modified_secs
-                    && a.name.to_lowercase() <= b.name.to_lowercase()),
-            "files out of order: {:?} before {:?}",
-            a,
-            b
-        );
-    }
-    assert_eq!(
-        order_stack_entries(top_a, 0),
-        [] as [crate::dock::layout::helpers::StackEntry; 0]
-    );
 }
 
 const ALL_DOCK_SIZES: [DockSize; 6] = [
@@ -2809,6 +2507,39 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
 }
 
 #[test]
+fn tray_group_does_not_move_when_reordering_other_content() {
+    assert!(!can_reorder_content_item(
+        ContentItem::Widget(0),
+        ContentItem::Tray
+    ));
+    assert!(!can_reorder_content_item(
+        ContentItem::App(0),
+        ContentItem::Tray
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Widget(0)
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Tray
+    ));
+}
+
+#[test]
+fn widget_drag_keeps_trailing_tray_after_the_reordered_widgets() {
+    let saved = ["widget:Clock", "widget:Master", "widget:Time", "tray-group"].map(str::to_owned);
+    let visible = ["widget:Clock", "widget:Master", "widget:Time"].map(str::to_owned);
+    let moved =
+        move_content_token_before_trailing_tray(&saved, &visible, "widget:Master", visible.len());
+
+    assert_eq!(
+        moved,
+        ["widget:Clock", "widget:Time", "widget:Master", "tray-group"]
+    );
+}
+
+#[test]
 fn urgent_window_snapshots_force_a_fresh_pass() {
     assert_eq!(window_snapshot_max_age(true), None);
     assert_eq!(
@@ -2833,5 +2564,214 @@ fn quick_settings_chip_width_fits_the_chosen_controls() {
         assert!((geometry.start - QUICK_SETTINGS_PAD).abs() < 0.01);
         let right = width - (geometry.start + geometry.total);
         assert!((right - QUICK_SETTINGS_PAD).abs() < 0.01);
+    }
+}
+
+#[test]
+fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
+    let mon = monitor();
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.5), 660);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 1.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.25), 336);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.75), 984);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, -1.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 2.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, f32::NAN), 660);
+
+    // Negative monitor coordinates stay within the monitor bounds.
+    let left_mon = MonitorInfo {
+        left: -1920,
+        right: 0,
+        ..mon.clone()
+    };
+    let (x, _, w, _) = window_rect_for_edge_with_ratio(
+        DockEdge::Bottom,
+        left_mon.clone(),
+        DockPosition::Center,
+        Some(0.25),
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(x, -1920 + 336);
+    assert!(x >= left_mon.left && x + w <= left_mon.right);
+
+    // A dock wider than `monitor.width() - 2 * margin` still clamps inside the monitor.
+    for ratio in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let x = horizontal_dock_origin_x(&mon, 1916, 12, ratio);
+        assert!(
+            x >= mon.left && x + 1916 <= mon.right,
+            "ratio {ratio}: x={x}"
+        );
+    }
+    assert_eq!(horizontal_dock_origin_x(&mon, 1920, 12, 1.0), mon.left);
+}
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let tokens: Vec<String> = (0..count).map(|i| format!("widget:instance-{i}")).collect();
+        let token_refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let template: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                PlacedCell {
+                    item: ContentItem::Widget(i),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = tokens.iter().rev().cloned().collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut cache = ContentOrderCache::default();
+        let mut placed = Vec::with_capacity(count);
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            placed.clear();
+            placed.extend_from_slice(black_box(&template));
+            cache.place_placed(&mut placed, black_box(&token_refs), black_box(&saved));
+            for (x, v) in &mut slides {
+                if *x == 0.0 && *v == 0.0 {
+                    continue;
+                }
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed.as_slice());
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "after {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow_baseline() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            let placed = baseline_content_cells(black_box(cells.clone()), black_box(&saved));
+            for (x, v) in &mut slides {
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed);
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "before {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+fn cached_order_follows_live_geometry_and_invalidates_on_identity_or_preview_change() {
+    let mut cache = ContentOrderCache::default();
+    let cell = |index, token: &str, left, right| ContentCell {
+        item: ContentItem::Widget(index),
+        token: token.to_owned(),
+        rect: (left, 1.0, right, 41.0),
+        axis: DockAxis::Horizontal,
+    };
+    let saved = ["widget:b".to_owned(), "widget:a".to_owned()];
+    let mut cells = [
+        cell(0, "widget:a", 0.0, 20.0),
+        cell(1, "widget:b", 24.0, 64.0),
+    ];
+    cache.place(&mut cells, &saved);
+    assert_eq!(cells[0].item, ContentItem::Widget(1));
+    let mut live = [
+        cell(0, "widget:a", 5.0, 45.0),
+        cell(1, "widget:b", 53.0, 83.0),
+    ];
+    cache.place(&mut live, &saved);
+    assert_eq!(live[0].rect, (5.0, 1.0, 35.0, 41.0));
+    assert_eq!(live[1].rect, (43.0, 1.0, 83.0, 41.0));
+    let mut changed = [
+        cell(0, "widget:b", 0.0, 20.0),
+        cell(1, "widget:a", 24.0, 64.0),
+    ];
+    cache.place(&mut changed, &saved);
+    assert_eq!(changed[0].item, ContentItem::Widget(0));
+    cache.place(&mut changed, &["widget:a".to_owned()]);
+    assert_eq!(changed[0].item, ContentItem::Widget(1));
+}
+
+#[test]
+fn placed_order_cache_matches_baseline_across_widget_counts() {
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 2.0, left + 60.0 + (i % 5) as f32 * 8.0, 42.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let expected = baseline_content_cells(cells.clone(), &saved);
+
+        let tokens: Vec<&str> = cells.iter().map(|cell| cell.token.as_str()).collect();
+        let mut placed: Vec<_> = cells
+            .iter()
+            .map(|cell| PlacedCell {
+                item: cell.item,
+                rect: cell.rect,
+                axis: cell.axis,
+            })
+            .collect();
+        let mut cache = ContentOrderCache::default();
+        // First pass populates cache; second pass exercises the zero-alloc hit path.
+        for _ in 0..2 {
+            for (dst, src) in placed.iter_mut().zip(&cells) {
+                *dst = PlacedCell {
+                    item: src.item,
+                    rect: src.rect,
+                    axis: src.axis,
+                };
+            }
+            cache.place_placed(&mut placed, &tokens, &saved);
+            assert_eq!(placed.len(), expected.len());
+            for (got, want) in placed.iter().zip(&expected) {
+                assert_eq!(got.item, want.item);
+                assert_eq!(got.rect, want.rect);
+            }
+        }
     }
 }

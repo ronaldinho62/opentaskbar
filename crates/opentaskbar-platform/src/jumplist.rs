@@ -26,7 +26,6 @@
 //! Callers should invoke these functions from a worker thread: each call takes
 //! a shared `ComApartment::sta()` guard, which balances its own initialization
 //! and tolerates a thread that is already initialized (`RPC_E_CHANGED_MODE`).
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::borrow_as_ptr,
     clippy::ref_as_ptr,
@@ -34,7 +33,6 @@
 )]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::map_unwrap_or,
     clippy::redundant_closure_for_method_calls,
@@ -44,7 +42,9 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -938,7 +938,6 @@ impl PropertyKey {
 
 /// `PROPVARIANT`: 16-byte header + 16-byte union (24 bytes on x64).
 #[repr(C)]
-#[allow(dead_code)]
 struct PropVariant {
     vt: u16,
     reserved1: u16,
@@ -948,8 +947,8 @@ struct PropVariant {
 }
 
 /// `KNOTIFICATION` layout used by the private destination list's GetCategory.
+/// Windows fills this struct by offset, so the padding/reserved fields must stay.
 #[repr(C)]
-#[allow(dead_code)]
 struct Category {
     category_type: i32,
     padding: i32,
@@ -960,7 +959,6 @@ struct Category {
 /// `SHELLEXECUTEINFOW` (112 bytes on x64). Reserved fields must be present
 /// because Windows reads them by offset.
 #[repr(C)]
-#[allow(dead_code)]
 struct ShellExecuteInfoW {
     cb_size: u32,
     f_mask: u32,
@@ -1925,7 +1923,7 @@ fn icon_executable_fallback(icon_path: &str) -> String {
 mod tests;
 
 // ---------------------------------------------------------------------------
-// WS-G: launch descriptors / Explorer-compatible argument quoting.
+// launch descriptors / Explorer-compatible argument quoting.
 // ---------------------------------------------------------------------------
 
 /// One resolved jump-list/item target.
@@ -2096,6 +2094,7 @@ pub fn resolve_working_directory(executable: &str, explicit: &str) -> String {
 }
 
 /// Explorer special-case: `explorer.exe /select,<path>` needs shell execute and `/select,`.
+#[cfg(test)]
 pub fn explorer_select(path: &str) -> BuildLaunchInfo {
     let mut info = BuildLaunchInfo::new("explorer.exe");
     info.arguments = format!("/select,{}", quote_argument(path));
@@ -2111,3 +2110,5 @@ pub fn explorer_select(path: &str) -> BuildLaunchInfo {
 #[cfg(test)]
 #[path = "../tests/unit/jumplist_ws_g_tests.rs"]
 mod ws_g_tests;
+
+pub mod broker;

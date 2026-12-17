@@ -1,5 +1,5 @@
-//! Direct2D painting of the Dynamic Island live-stream / video surfaces: the expanded
-//! Twitch / Kick / YouTube card and their compact island pills. Content and geometry come
+//! Direct2D foregrounds for expanded Twitch / Kick / YouTube cards and
+//! compact dock and island pills. Content and geometry come
 //! from `widgets::live_card` and `dynamic_island::island_live_detail_layout`, so drawing
 //! and hit testing share one snapshot. Everything is drawn once into cached surfaces;
 //! nothing here animates.
@@ -9,6 +9,10 @@ use crate::widgets::{
     IslandDetailAction, IslandLiveDetail, LiveChannelPill, LivePlatform, LiveWash,
     VideoPlaybackPill, live_wash,
 };
+pub use opentaskbar_ui::chip_spec::{
+    PILL_AVATAR_SIZE, PILL_BAR_H, PILL_BAR_W, PILL_CHIP_H, PILL_CHIP_PAD, PILL_EYE_W, PILL_GAP,
+    PILL_LOGO_SIZE, PILL_LOGO_X, PILL_NAME_MAX_W, PILL_RIGHT_PAD, pill_chip_width, pill_name_left,
+};
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1RenderTarget, ID2D1SolidColorBrush};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE;
 
@@ -17,18 +21,6 @@ const EYE_GLYPH: &str = "\u{E890}";
 /// Viewer badge chrome over the preview image (fixed: it sits on arbitrary artwork).
 const BADGE_FILL: (Rgb, f32) = ((0x11, 0x13, 0x19), 0.84);
 const BADGE_EDGE_ALPHA: f32 = 0.28;
-
-const PILL_LOGO_X: f32 = 10.0;
-const PILL_LOGO_SIZE: f32 = 16.0;
-const PILL_AVATAR_SIZE: f32 = 22.0;
-const PILL_NAME_MAX_W: f32 = 140.0;
-const PILL_GAP: f32 = 8.0;
-const PILL_RIGHT_PAD: f32 = 10.0;
-const PILL_CHIP_H: f32 = 20.0;
-const PILL_CHIP_PAD: f32 = 7.0;
-const PILL_EYE_W: f32 = 12.0;
-const PILL_BAR_W: f32 = 72.0;
-const PILL_BAR_H: f32 = 4.0;
 
 /// Text run options for [`DcompEngine::draw_live_text`].
 #[derive(Clone, Copy)]
@@ -53,29 +45,27 @@ struct PillColors {
     ink: Rgb,
     muted: Rgb,
     brand: Rgb,
-    forced: bool,
+    avatar_ink: Rgb,
 }
 
 impl PillColors {
     fn resolve(platform: LivePlatform, is_dark: bool, brand: Rgb) -> Self {
-        let pal = design::active_palette(is_dark);
+        let wash = live_wash(platform, true, is_dark);
         match crate::platform::win32::forced_window_colors() {
-            Some((ink, _)) => Self {
+            Some((ink, bg)) => Self {
                 ink,
                 muted: ink,
                 brand: ink,
-                forced: true,
+                avatar_ink: bg,
             },
             None => Self {
-                ink: pal.text_primary,
-                muted: pal.text_secondary,
+                ink: wash.ink,
+                muted: wash.muted,
                 brand: match platform {
                     LivePlatform::YouTube => brand,
-                    LivePlatform::Twitch | LivePlatform::Kick => {
-                        live_wash(platform, true, is_dark).accent
-                    }
+                    LivePlatform::Twitch | LivePlatform::Kick => wash.accent,
                 },
-                forced: false,
+                avatar_ink: wash.base,
             },
         }
     }
@@ -140,7 +130,7 @@ impl DcompEngine {
     }
 
     /// Width of `text` in `fmt`, capped at `max`.
-    fn live_text_width(&self, text: &str, fmt: &IDWriteTextFormat, max: f32) -> f32 {
+    pub(crate) fn live_text_width(&self, text: &str, fmt: &IDWriteTextFormat, max: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
@@ -168,6 +158,28 @@ impl DcompEngine {
         measured
             .unwrap_or_else(|| text.chars().count() as f32 * 7.0)
             .min(max)
+    }
+
+    /// Bold text format in the largest of `sizes` whose line fits `max_w`, else the smallest.
+    pub(crate) fn fitted_text_format(
+        &self,
+        text: &str,
+        sizes: &[f32],
+        align: u8,
+        max_w: f32,
+    ) -> Result<IDWriteTextFormat> {
+        let mut smallest = None;
+        for &size in sizes {
+            let fmt = self.cached_text_format(design::fonts::scaled_size(size), true, align)?;
+            if self.live_text_width(text, &fmt, f32::MAX) <= max_w {
+                return Ok(fmt);
+            }
+            smallest = Some(fmt);
+        }
+        match smallest {
+            Some(fmt) => Ok(fmt),
+            None => self.cached_text_format(design::fonts::scaled_size(11.0), true, align),
+        }
     }
 
     /// Circular avatar: a monogram on the accent fill with a subtle 1 DIP rim.
@@ -219,7 +231,7 @@ impl DcompEngine {
     ///
     /// # Safety
     /// `dc` must be between `BeginDraw` and `EndDraw`.
-    unsafe fn draw_live_thumbnail(
+    pub(super) unsafe fn draw_live_thumbnail(
         &self,
         dc: &ID2D1DeviceContext,
         dest: D2D1_ROUNDED_RECT,
@@ -376,10 +388,15 @@ impl DcompEngine {
 
         // SAFETY: every brush, geometry and layout below belongs to the live context.
         unsafe {
-            // 1. Ambient wash: opaque base plus two static radial glows.
+            // Keep the moving composition layer visible behind active cards.
             let card = rounded(rect(0.0, 0.0, pw, ph), 18.0);
-            dc.FillRoundedRectangle(&raw const card, &solid(wash.base, 1.0)?);
-            if forced.is_none() {
+            let (base, alpha) = if live.active && forced.is_none() {
+                crate::widgets::live_scrim(is_dark)
+            } else {
+                (wash.base, 1.0)
+            };
+            dc.FillRoundedRectangle(&raw const card, &solid(base, alpha)?);
+            if !live.active && forced.is_none() {
                 for (color, cx, cy) in [(wash.glow_a, 0.18, 0.65), (wash.glow_b, 0.78, 0.24)] {
                     let brush = Self::live_glow_brush(
                         dc,
@@ -574,7 +591,7 @@ impl DcompEngine {
                 };
                 if live.link.is_some() {
                     if state_alpha > 0.0 {
-                        dc.FillRoundedRectangle(&rounded(rc, 8.0), &solid(wash.ink, state_alpha)?);
+                        dc.FillRoundedRectangle(&rounded(rc, 8.0), &solid(wash.base, state_alpha)?);
                     }
                     let fmt_link =
                         self.cached_text_format(design::fonts::scaled_size(12.5), true, 2)?;
@@ -584,7 +601,7 @@ impl DcompEngine {
                         &fmt_link,
                         rect(rc.left + 6.0, rc.top, rc.right - 6.0, rc.bottom),
                         TextStyle {
-                            color: wash.accent,
+                            color: if live.active { wash.ink } else { wash.accent },
                             alpha: 1.0,
                             underline: true,
                         },
@@ -609,57 +626,16 @@ impl DcompEngine {
         Ok(())
     }
 
-    /// Measured island pill width for a live Twitch / Kick channel or a playing YouTube
-    /// video; `None` when the chip has no pill content and keeps its catalog width.
     pub(crate) fn live_pill_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
-        let name_fmt = self
-            .cached_text_format(design::fonts::scaled_size(13.0), true, 1)
-            .ok()?;
-        let small_fmt = self
-            .cached_text_format(design::fonts::scaled_size(11.5), true, 1)
-            .ok()?;
-        match spec {
-            WidgetChipSpec::Twitch {
-                live: Some(pill), ..
-            }
-            | WidgetChipSpec::Kick {
-                live: Some(pill), ..
-            } => {
-                let name_w = self.live_text_width(&pill.channel, &name_fmt, PILL_NAME_MAX_W);
-                let count_w = self.live_text_width(&pill.viewers, &small_fmt, 80.0);
-                Some(
-                    pill_name_left()
-                        + name_w
-                        + PILL_GAP
-                        + pill_chip_width(count_w)
-                        + PILL_RIGHT_PAD,
-                )
-            }
-            WidgetChipSpec::Social {
-                label,
-                playback: Some(playback),
-                ..
-            } => {
-                let name_w = self.live_text_width(label, &name_fmt, PILL_NAME_MAX_W);
-                let time_w = self.live_text_width(&playback.elapsed, &small_fmt, 80.0);
-                Some(
-                    PILL_LOGO_X
-                        + PILL_LOGO_SIZE
-                        + PILL_GAP
-                        + name_w
-                        + PILL_GAP
-                        + PILL_BAR_W
-                        + PILL_GAP
-                        + time_w
-                        + PILL_RIGHT_PAD,
-                )
-            }
-            _ => None,
-        }
+        spec.live_pill_width_with(|text, size, max| {
+            let format = self
+                .cached_text_format(design::fonts::scaled_size(size), true, 1)
+                .ok()?;
+            Some(self.live_text_width(text, &format, max))
+        })
     }
 
-    /// Compact island pill for a live channel: brand mark, avatar, name and a
-    /// right-aligned `eye + count` viewer chip, over a faint brand wash.
+    /// Live dock and island pill with brand, avatar, name and a trailing viewer badge.
     ///
     /// # Safety
     /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
@@ -677,9 +653,6 @@ impl DcompEngine {
         let cy = height * 0.5;
         // SAFETY: brushes and layouts belong to the live context.
         unsafe {
-            if !colors.forced {
-                self.fill_pill_wash(dc, colors.brand, width, height)?;
-            }
             design::brand_paths::draw_brand_logo(
                 &self.d2d_factory,
                 dc,
@@ -688,25 +661,32 @@ impl DcompEngine {
                 colors.brand,
                 0.98,
             )?;
-            let avatar_l = PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP;
-            let avatar_bg = live_wash(platform, true, is_dark).base;
-            self.draw_live_avatar(
-                dc,
-                rect(
-                    avatar_l,
-                    cy - PILL_AVATAR_SIZE * 0.5,
-                    avatar_l + PILL_AVATAR_SIZE,
-                    cy + PILL_AVATAR_SIZE * 0.5,
-                ),
-                &pill.monogram,
-                colors.brand,
-                if colors.forced { colors.ink } else { avatar_bg },
-                colors.ink,
-            )?;
             let small_fmt = self.cached_text_format(design::fonts::scaled_size(11.5), true, 1)?;
             let count_w = self.live_text_width(&pill.viewers, &small_fmt, 80.0);
             let chip_r = width - PILL_RIGHT_PAD;
-            let chip_l = chip_r - pill_chip_width(count_w);
+            let avatar_l = PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP;
+            let chip_l = (chip_r - pill_chip_width(count_w)).max(avatar_l);
+            let show_avatar = chip_l >= pill_name_left() + PILL_GAP + 20.0;
+            let name_l = if show_avatar {
+                pill_name_left()
+            } else {
+                avatar_l
+            };
+            if show_avatar {
+                self.draw_live_avatar(
+                    dc,
+                    rect(
+                        avatar_l,
+                        cy - PILL_AVATAR_SIZE * 0.5,
+                        avatar_l + PILL_AVATAR_SIZE,
+                        cy + PILL_AVATAR_SIZE * 0.5,
+                    ),
+                    &pill.monogram,
+                    colors.brand,
+                    colors.avatar_ink,
+                    colors.ink,
+                )?;
+            }
             let chip = rect(
                 chip_l,
                 cy - PILL_CHIP_H * 0.5,
@@ -756,18 +736,13 @@ impl DcompEngine {
                 dc,
                 &pill.channel,
                 &name_fmt,
-                rect(
-                    pill_name_left(),
-                    0.0,
-                    (chip_l - PILL_GAP).max(pill_name_left()),
-                    height,
-                ),
+                rect(name_l, 0.0, (chip_l - PILL_GAP).max(name_l), height),
                 TextStyle::solid(colors.ink),
             )
         }
     }
 
-    /// Compact YouTube island pill: logo, channel name, a slim progress bar and the
+    /// Compact YouTube dock and island pill: logo, channel name, a slim progress bar and the
     /// elapsed time of the matched video.
     ///
     /// # Safety
@@ -777,7 +752,7 @@ impl DcompEngine {
         &self,
         dc: &ID2D1DeviceContext,
         channel: &str,
-        playback: &VideoPlaybackPill,
+        playback: Option<&VideoPlaybackPill>,
         brand: Rgb,
         width: f32,
         height: f32,
@@ -796,48 +771,53 @@ impl DcompEngine {
                 0.98,
             )?;
             let small_fmt = self.cached_text_format(design::fonts::scaled_size(11.5), true, 1)?;
-            let time_w = self.live_text_width(&playback.elapsed, &small_fmt, 80.0);
+            let elapsed = playback.map_or("", |p| p.elapsed.as_str());
+            let time_w = self.live_text_width(elapsed, &small_fmt, 80.0);
             let time_l = width - PILL_RIGHT_PAD - time_w;
             self.draw_live_text(
                 dc,
-                &playback.elapsed,
+                elapsed,
                 &small_fmt,
                 rect(time_l, 0.0, width - PILL_RIGHT_PAD + 2.0, height),
                 TextStyle::solid(colors.muted),
             )?;
+            let name_l = PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP;
             let bar_r = time_l - PILL_GAP;
-            let bar_l = (bar_r - PILL_BAR_W).max(0.0);
-            let bar = rect(bar_l, cy - PILL_BAR_H * 0.5, bar_r, cy + PILL_BAR_H * 0.5);
-            let radius = PILL_BAR_H * 0.5;
-            let track = dc.CreateSolidColorBrush(
-                &color_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.12),
-                None,
-            )?;
-            dc.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: bar,
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &track,
-            );
-            let fill_w = (bar_r - bar_l) * f32::from(playback.ratio_permille.min(1000)) / 1000.0;
-            if fill_w >= 1.0 {
-                let fill = dc.CreateSolidColorBrush(
-                    &color_rgba(colors.muted.0, colors.muted.1, colors.muted.2, 1.0),
+            let bar_l = (bar_r - PILL_BAR_W).max(name_l + 30.0).min(bar_r);
+            if bar_r > bar_l {
+                let bar = rect(bar_l, cy - PILL_BAR_H * 0.5, bar_r, cy + PILL_BAR_H * 0.5);
+                let radius = PILL_BAR_H * 0.5;
+                let track = dc.CreateSolidColorBrush(
+                    &color_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.12),
                     None,
                 )?;
                 dc.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: rect(bar_l, bar.top, bar_l + fill_w, bar.bottom),
+                        rect: bar,
                         radiusX: radius,
                         radiusY: radius,
                     },
-                    &fill,
+                    &track,
                 );
+                let fill_w = (bar_r - bar_l)
+                    * f32::from(playback.map_or(0, |p| p.ratio_permille.min(1000)))
+                    / 1000.0;
+                if fill_w >= 1.0 {
+                    let fill = dc.CreateSolidColorBrush(
+                        &color_rgba(colors.muted.0, colors.muted.1, colors.muted.2, 1.0),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rect(bar_l, bar.top, bar_l + fill_w, bar.bottom),
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        &fill,
+                    );
+                }
             }
             let name_fmt = self.cached_text_format(design::fonts::scaled_size(13.0), true, 1)?;
-            let name_l = PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP;
             self.draw_live_text(
                 dc,
                 channel,
@@ -846,56 +826,6 @@ impl DcompEngine {
                 TextStyle::solid(colors.ink),
             )
         }
-    }
-
-    /// Faint left-to-right brand wash behind a live pill (13% fading out at 65%).
-    ///
-    /// # Safety
-    /// `dc` must be between `BeginDraw` and `EndDraw`.
-    unsafe fn fill_pill_wash(
-        &self,
-        dc: &ID2D1DeviceContext,
-        brand: Rgb,
-        width: f32,
-        height: f32,
-    ) -> Result<()> {
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: color_rgba(brand.0, brand.1, brand.2, 0.13),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.65,
-                color: color_rgba(brand.0, brand.1, brand.2, 0.0),
-            },
-        ];
-        // SAFETY: the gradient resources belong to the live context.
-        unsafe {
-            let target: &ID2D1RenderTarget = dc;
-            let collection = target.CreateGradientStopCollection(
-                &stops,
-                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = dc.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { X: 0.0, Y: 0.0 },
-                    endPoint: Vector2 { X: width, Y: 0.0 },
-                },
-                None,
-                &collection,
-            )?;
-            let radius = height * 0.5;
-            dc.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rect(0.0, 0.0, width, height),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &brush,
-            );
-        }
-        Ok(())
     }
 }
 
@@ -906,12 +836,4 @@ fn pill_logo_rect(cy: f32) -> D2D_RECT_F {
         PILL_LOGO_X + PILL_LOGO_SIZE,
         cy + PILL_LOGO_SIZE * 0.5,
     )
-}
-
-const fn pill_name_left() -> f32 {
-    PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP + PILL_AVATAR_SIZE + PILL_GAP
-}
-
-fn pill_chip_width(count_w: f32) -> f32 {
-    PILL_CHIP_PAD + PILL_EYE_W + 4.0 + count_w + PILL_CHIP_PAD
 }

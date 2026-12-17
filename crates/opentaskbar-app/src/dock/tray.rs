@@ -2,23 +2,20 @@
 //!
 //! Compact icon-bearing rows, scrollable overflow, toggle-close on the tray button,
 //! and right-click context menu to Open, Close Window, or End Process.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -29,11 +26,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
-    GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW,
-    SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER,
-    WS_EX_TOOLWINDOW,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK,
+    MessageBoxW, PostMessageW, SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
 use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
@@ -44,9 +41,7 @@ use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
 use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
-/// Remapped ids for the target app's own menu so its command ids (often `1`,
-/// `2`, ...) cannot collide with tray row ids or the footer ButtonBar ids.
-const NATIVE_MENU_COMMAND_BASE: u32 = 5000;
+use super::worker_queue::IdleExitQueue;
 
 /// First id reserved for background-app flyout rows (`ButtonBar` uses `1`/`2`).
 const APP_ROW_ID_BASE: u32 = 100;
@@ -163,63 +158,6 @@ fn app_row_ids(id: u32) -> (u32, u32, u32, u32) {
         id + APP_ROW_STOP_OFFSET,
         id + APP_ROW_CLOSE_OFFSET,
     )
-}
-
-/// Pure id remapping for the target's native menu. Kept separate from Win32 so
-/// the no-collision contract can be unit tested.
-fn remap_native_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)>, Vec<MenuEntry>) {
-    let mut commands = Vec::new();
-    let mut next = 0u32;
-    let items = remap_entries_inner(entries, &mut commands, &mut next);
-    (commands, items)
-}
-
-fn remap_entries_inner(
-    entries: Vec<MenuEntry>,
-    commands: &mut Vec<(u32, u32)>,
-    next: &mut u32,
-) -> Vec<MenuEntry> {
-    let mut items = Vec::new();
-    for entry in entries {
-        let offset = *next;
-        *next += 1;
-        let remapped = NATIVE_MENU_COMMAND_BASE + offset;
-        match entry {
-            MenuEntry::Item {
-                id,
-                icon,
-                image,
-                label,
-                shortcut,
-                destructive,
-                checked,
-                flush,
-            } => {
-                commands.push((remapped, id));
-                items.push(MenuEntry::Item {
-                    id: remapped,
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                    checked,
-                    flush,
-                });
-            }
-            MenuEntry::Submenu {
-                icon,
-                label,
-                items: children,
-            } => items.push(MenuEntry::Submenu {
-                icon,
-                label,
-                items: remap_entries_inner(children, commands, next),
-            }),
-            MenuEntry::Separator => items.push(MenuEntry::Separator),
-        }
-    }
-    items
 }
 
 #[derive(Clone, Debug, Default)]
@@ -366,42 +304,7 @@ struct TraySnapshotRequest {
     update: flyout::LiveUpdateHandle,
 }
 
-struct TraySnapshotWorkerState {
-    running: bool,
-    pending: Option<TraySnapshotRequest>,
-}
-
-struct TraySnapshotWorker {
-    state: Mutex<TraySnapshotWorkerState>,
-    ready: Condvar,
-}
-
-impl TraySnapshotWorker {
-    /// Stores `request` as the single pending item, replacing any request that
-    /// has not started yet. Returns whether this call is responsible for
-    /// spawning the worker and the request it superseded (if any).
-    fn enqueue(&self, request: TraySnapshotRequest) -> (bool, Option<TraySnapshotRequest>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let spawn = !state.running;
-        state.running = true;
-        (spawn, state.pending.replace(request))
-    }
-}
-
-static TRAY_SNAPSHOT_WORKER: OnceLock<TraySnapshotWorker> = OnceLock::new();
-
-fn tray_snapshot_worker() -> &'static TraySnapshotWorker {
-    TRAY_SNAPSHOT_WORKER.get_or_init(|| TraySnapshotWorker {
-        state: Mutex::new(TraySnapshotWorkerState {
-            running: false,
-            pending: None,
-        }),
-        ready: Condvar::new(),
-    })
-}
+static TRAY_SNAPSHOT_REQUESTS: IdleExitQueue<TraySnapshotRequest> = IdleExitQueue::new();
 
 fn mark_tray_request_failed(request: TraySnapshotRequest) {
     *request
@@ -442,6 +345,7 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *state = if let Ok(snapshot) = snapshot {
+        prune_name_caches(&snapshot, &request.pinned_paths);
         *last_tray_snapshot_cell()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot.clone());
@@ -454,60 +358,33 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
     request.update.notify();
 }
 
-fn tray_snapshot_worker_main(worker: &'static TraySnapshotWorker) {
-    loop {
-        let request = {
-            let mut state = worker
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while state.pending.is_none() {
-                state = worker
-                    .ready
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            state.pending.take()
-        };
-        if let Some(request) = request {
-            process_tray_snapshot_request(request);
-        }
+/// Serves pending requests, then exits: the thread only lives while there is work.
+fn tray_snapshot_worker_main() {
+    while let Some(request) = TRAY_SNAPSHOT_REQUESTS.next_or_retire() {
+        process_tray_snapshot_request(request);
     }
 }
 
 fn request_tray_snapshot(request: TraySnapshotRequest) -> bool {
-    let worker = tray_snapshot_worker();
     let state = request.state.clone();
-    let (spawn, superseded) = worker.enqueue(request);
+    let (spawn, superseded) = TRAY_SNAPSHOT_REQUESTS.replace(request);
     if let Some(superseded) = superseded
         && !Arc::ptr_eq(&state, &superseded.state)
     {
         mark_tray_request_failed(superseded);
     }
     if !spawn {
-        worker.ready.notify_one();
         return true;
     }
 
     let started = std::thread::Builder::new()
         .name("opentaskbar-tray-snapshot".into())
-        .spawn(move || tray_snapshot_worker_main(worker));
+        .spawn(tray_snapshot_worker_main);
     match started {
-        Ok(_) => {
-            worker.ready.notify_one();
-            true
-        }
+        Ok(_) => true,
         Err(error) => {
-            let failed = {
-                let mut state = worker
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.running = false;
-                state.pending.take()
-            };
             opentaskbar_core::log::warn(format!("Tray discovery worker failed to start: {error}"));
-            if let Some(request) = failed {
+            for request in TRAY_SNAPSHOT_REQUESTS.abort_start() {
                 mark_tray_request_failed(request);
             }
             false
@@ -633,20 +510,106 @@ fn clean_tooltip_line(raw: Option<&str>) -> Option<String> {
     })
 }
 
-fn version_name_cached(exe_path: &str) -> Option<String> {
-    use std::sync::{Mutex, OnceLock, PoisonError};
-    static VERSION_NAMES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-    let cache = VERSION_NAMES.get_or_init(Default::default);
-    let key = exe_path.to_lowercase();
-    if let Some(cached) = cache
+/// Upper bound of each executable name cache; far above the number of distinct
+/// background apps a session normally sees.
+const NAME_CACHE_CAPACITY: usize = 256;
+
+/// Least-recently-used map keyed by lowercase executable path.
+struct NameCache<V> {
+    map: HashMap<String, V>,
+    order: VecDeque<String>,
+    capacity: usize,
+}
+
+impl<V: Clone> NameCache<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<V> {
+        let value = self.map.get(key)?.clone();
+        if let Some(index) = self.order.iter().position(|cached| cached == key)
+            && let Some(touched) = self.order.remove(index)
+        {
+            self.order.push_back(touched);
+        }
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        if self.map.insert(key.clone(), value).is_some() {
+            return;
+        }
+        self.order.push_back(key);
+        if self.order.len() > self.capacity
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.map.remove(&oldest);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.map.retain(|key, _| keep(key));
+        self.order.retain(|key| keep(key));
+    }
+}
+
+/// `None` is cached too: an executable without version strings is read once.
+static VERSION_NAMES: LazyLock<Mutex<NameCache<Option<String>>>> =
+    LazyLock::new(|| Mutex::new(NameCache::new(NAME_CACHE_CAPACITY)));
+static NAMES: LazyLock<Mutex<NameCache<String>>> =
+    LazyLock::new(|| Mutex::new(NameCache::new(NAME_CACHE_CAPACITY)));
+
+/// Lowercase executable paths a fresh snapshot still refers to, including path pins.
+fn active_name_keys<'a>(
+    exe_paths: impl IntoIterator<Item = &'a str>,
+    pins: &'a [String],
+) -> HashSet<String> {
+    exe_paths
+        .into_iter()
+        .chain(
+            pins.iter()
+                .map(|pin| pin.strip_prefix("path:").unwrap_or(pin)),
+        )
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn prune_name_caches(snapshot: &TrayFlyoutSnapshot, pins: &[String]) {
+    let active = active_name_keys(
+        snapshot
+            .apps
+            .iter()
+            .map(|app| app.exe_path.as_str())
+            .chain(snapshot.rows.iter().map(|row| row.path.as_str())),
+        pins,
+    );
+    VERSION_NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return cached.clone();
+        .retain(|key| active.contains(key));
+    NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|key| active.contains(key));
+}
+
+fn version_name_cached(exe_path: &str) -> Option<String> {
+    let key = exe_path.to_lowercase();
+    // Bound first: the guard must not outlive the lookup.
+    let cached = VERSION_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key);
+    if let Some(cached) = cached {
+        return cached;
     }
     let resolved = version_name(exe_path);
-    cache
+    VERSION_NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key, resolved.clone());
@@ -657,19 +620,16 @@ fn version_name_cached(exe_path: &str) -> Option<String> {
 /// `FileDescription` / `ProductName`, cached per path, falling back to the
 /// capitalized file stem.
 pub(super) fn friendly_name(exe_path: &str) -> String {
-    use std::sync::{Mutex, OnceLock, PoisonError};
-    static NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    let names = NAMES.get_or_init(Default::default);
     let key = exe_path.to_lowercase();
-    if let Some(name) = names
+    let cached = NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return name.clone();
+        .get(&key);
+    if let Some(name) = cached {
+        return name;
     }
     let name = version_name_cached(exe_path).unwrap_or_else(|| stem_name(exe_path));
-    names
+    NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key, name.clone());
@@ -1174,26 +1134,6 @@ fn extra_flag(settings: &DockSettings, key: &str) -> bool {
                 .or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
         })
         .unwrap_or(false)
-}
-
-/// Which menu a right-clicked background-app row opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AppRowMenu {
-    /// The target's own `GetMenu` / `GetSystemMenu` entries.
-    Native,
-    /// Consistent fallback menu when the target exposes no native context menu
-    /// or native delivery is blocked (e.g., UIPI).
-    Fallback,
-}
-
-/// Pure policy for the row context menu after live tray callback dispatch.
-#[must_use]
-fn app_row_menu(has_native_menu: bool) -> AppRowMenu {
-    if has_native_menu {
-        AppRowMenu::Native
-    } else {
-        AppRowMenu::Fallback
-    }
 }
 
 /// Pure selection of Windows-promoted tray executables not already pinned.
@@ -1736,6 +1676,7 @@ fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> b
         };
         request_window_foreground(
             IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0,
+            GetForegroundWindow() == hwnd,
             || ShowWindowAsync(hwnd, show) != 0,
             || SetForegroundWindow(hwnd) != 0,
         )
@@ -1744,12 +1685,15 @@ fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> b
 
 fn request_window_foreground(
     needs_show: bool,
+    already_foreground: bool,
     show: impl FnOnce() -> bool,
     set_foreground: impl FnOnce() -> bool,
 ) -> bool {
     if needs_show {
         // ShowWindowAsync only acknowledges that restoration was requested.
         show();
+    } else if already_foreground {
+        return true;
     }
     set_foreground()
 }
@@ -1840,20 +1784,26 @@ fn activate_background_app(
     app.pid = pids.first().copied().unwrap_or(resolved_pid);
 
     let mut hidden_window = None;
-    for &pid in &pids {
-        if let Some(window) = tracker::find_app_window(pid) {
+    let mut activate_visible_window = || {
+        for &pid in &pids {
+            let Some(window) = tracker::find_app_window(pid) else {
+                continue;
+            };
             // SAFETY: the window was just found for this verified process.
             if unsafe { IsWindowVisible(window as HWND) } != 0 {
-                if double_click.is_none()
-                    && cached_window != Some((window, pid))
+                if (double_click.is_some() || cached_window != Some((window, pid)))
                     && try_window_activation(owner, window, pid, &app.exe_path, generation)
                 {
-                    return;
+                    return true;
                 }
             } else if hidden_window.is_none() {
                 hidden_window = Some((window, pid));
             }
         }
+        false
+    };
+    if double_click.is_none() && activate_visible_window() {
+        return;
     }
     // The process is verified running with the matching image path. Normally,
     // activation must reuse that instance (#425/#428).
@@ -1932,11 +1882,18 @@ fn activate_background_app(
         }
     }
     if double_click.is_some() {
-        if activation_is_current(generation)
-            && source_flyout
-                .as_ref()
-                .is_none_or(|handle| !handle.is_closed())
-        {
+        let gesture_is_current = || {
+            activation_is_current(generation)
+                && source_flyout
+                    .as_ref()
+                    .is_none_or(|handle| !handle.is_closed())
+        };
+        // Explorer can lack a clickable native icon while the Windows taskbar
+        // is hidden. A visible window can still satisfy the user's activation.
+        if gesture_is_current() && !multiple_icons && activate_visible_window() {
+            return;
+        }
+        if gesture_is_current() {
             show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
         }
         return;
@@ -2093,7 +2050,9 @@ fn match_pinned_app<'a>(apps: &'a [BackgroundApp], pin_key: &str) -> Option<&'a 
 #[derive(Clone, Copy)]
 struct PinnedMenuPlacement {
     point: POINT,
+    #[allow(dead_code)]
     align_bottom: bool,
+    #[allow(dead_code)]
     align_right: bool,
 }
 
@@ -2866,32 +2825,6 @@ fn try_place_external_menu_at(request: &ExternalMenuPlacementRequest) -> bool {
     }
 }
 
-/// Shows the target application's own remapped menu and forwards the chosen
-/// command to it.
-fn show_row_native_menu(
-    owner_hwnd: usize,
-    is_dark: bool,
-    settings: &DockSettings,
-    click_point: POINT,
-    app: &BackgroundApp,
-    native_commands: &[(u32, u32)],
-    native_items: Vec<MenuEntry>,
-) {
-    let chosen = menu::with_explicit_menu_origin(click_point, None, || {
-        menu::show_popup_menu_with_anchor(
-            owner_hwnd,
-            is_dark,
-            &native_items,
-            BorderStyle::from_menu_settings(is_dark, settings),
-            None,
-        )
-    })
-    .unwrap_or(0);
-    if let Some((_, command)) = native_commands.iter().find(|(item, _)| *item == chosen) {
-        menu::invoke_native_app_command(app.hwnd, *command);
-    }
-}
-
 /// Re-verifies `hwnd` still belongs to `expected_pid` and `expected_exe` before
 /// posting `WM_CLOSE`, preventing a stale HWND from closing an unrelated window
 /// after a modal menu returns.
@@ -3529,11 +3462,53 @@ pub(super) fn open_background_apps_flyout(
 mod tests;
 
 #[cfg(test)]
+mod name_cache_tests {
+    use super::{NAME_CACHE_CAPACITY, NameCache, active_name_keys};
+
+    #[test]
+    fn name_cache_evicts_at_capacity_and_touches_on_read() {
+        assert_eq!(NAME_CACHE_CAPACITY, 256);
+        let mut cache = NameCache::new(2);
+        cache.insert("a".to_owned(), 1);
+        cache.insert("b".to_owned(), 2);
+        assert_eq!(cache.get("a"), Some(1));
+        cache.insert("c".to_owned(), 3);
+        assert_eq!(cache.get("b"), None, "the least recently read key leaves");
+        assert_eq!(cache.get("a"), Some(1));
+        assert_eq!(cache.get("c"), Some(3));
+        cache.insert("c".to_owned(), 4);
+        assert_eq!(cache.map.len(), 2);
+        assert_eq!(cache.order.len(), 2);
+    }
+
+    #[test]
+    fn version_name_cache_keeps_negative_results() {
+        let mut cache: NameCache<Option<String>> = NameCache::new(4);
+        cache.insert("plain.exe".to_owned(), None);
+        assert_eq!(cache.get("plain.exe"), Some(None));
+    }
+
+    #[test]
+    fn tray_snapshot_refresh_prunes_stale_exe_names() {
+        let mut cache = NameCache::new(8);
+        for key in [r"c:\live.exe", r"c:\pinned.exe", r"c:\gone.exe"] {
+            cache.insert(key.to_owned(), 0);
+        }
+        let active = active_name_keys([r"C:\Live.exe"], &[r"path:c:\pinned.exe".to_owned()]);
+        cache.retain(|key| active.contains(key));
+        assert!(cache.get(r"c:\live.exe").is_some());
+        assert!(cache.get(r"c:\pinned.exe").is_some());
+        assert!(cache.get(r"c:\gone.exe").is_none());
+        assert_eq!(cache.order.len(), 2);
+    }
+}
+
+#[cfg(test)]
 mod tray_fix_tests {
     use super::{
-        AppRowMenu, BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, app_row_menu,
-        apply_promoted_tray_import, collect_promoted_pins, filter_and_deduplicate_live_apps,
-        matching_live_tray_icon, sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
+        BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, apply_promoted_tray_import,
+        collect_promoted_pins, filter_and_deduplicate_live_apps, matching_live_tray_icon,
+        sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
 
@@ -3555,27 +3530,46 @@ mod tray_fix_tests {
 
     #[test]
     fn accepted_restore_does_not_complete_failed_foreground_activation() {
-        assert!(!super::request_window_foreground(true, || true, || false));
-        assert!(!super::request_window_foreground(true, || false, || false));
-        assert!(super::request_window_foreground(true, || true, || true));
+        assert!(!super::request_window_foreground(
+            true,
+            false,
+            || true,
+            || false
+        ));
+        assert!(!super::request_window_foreground(
+            true,
+            false,
+            || false,
+            || false
+        ));
         assert!(super::request_window_foreground(
+            true,
+            false,
+            || true,
+            || true
+        ));
+        assert!(super::request_window_foreground(
+            false,
             false,
             || panic!("visible window"),
             || true
         ));
         assert!(!super::request_window_foreground(
             false,
+            false,
             || panic!("visible window"),
             || false
         ));
     }
 
-    /// The background-app row context menu: prefers the target's own native
-    /// menu and provides a consistent fallback when no native menu exists.
     #[test]
-    fn background_rows_prefer_native_menu_and_provide_consistent_fallback() {
-        assert_eq!(app_row_menu(false), AppRowMenu::Fallback);
-        assert_eq!(app_row_menu(true), AppRowMenu::Native);
+    fn visible_foreground_window_already_satisfies_activation() {
+        assert!(super::request_window_foreground(
+            false,
+            true,
+            || panic!("visible window"),
+            || panic!("already in the foreground")
+        ));
     }
 
     #[test]

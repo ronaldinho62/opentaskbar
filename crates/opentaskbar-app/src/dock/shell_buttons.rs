@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 use crate::dock::*;
 
@@ -76,8 +74,6 @@ pub fn start_toggle_allowed(last_toggle: Option<Instant>, now: Instant) -> bool 
     last_toggle.is_none_or(|last| now.saturating_duration_since(last) >= START_TOGGLE_DEBOUNCE)
 }
 
-use opentaskbar_core::wide;
-
 pub fn loword_i16(v: isize) -> f32 {
     (v as u32 & 0xffff) as i16 as f32
 }
@@ -96,19 +92,7 @@ pub fn is_shell_button_visible(settings: &DockSettings, kind: ShellButton) -> bo
     }
 }
 
-/// The user's colour for a Start, Search or Task View icon. `None` (unset or
-/// unreadable) follows the theme.
-pub fn shell_button_color(
-    settings: &DockSettings,
-    kind: ShellButton,
-) -> Option<design::tokens::Rgba> {
-    let value = match kind {
-        ShellButton::Start => &settings.start_button_color,
-        ShellButton::Search => &settings.search_button_color,
-        ShellButton::TaskView => &settings.task_view_button_color,
-    };
-    value.as_deref().and_then(design::brush::parse_hex)
-}
+pub use opentaskbar_ui::chip_spec::shell_button_color;
 
 pub fn is_lead_shell_button(settings: &DockSettings, kind: ShellButton) -> bool {
     is_shell_button_visible(settings, kind)
@@ -148,10 +132,18 @@ pub fn shell_section_width(settings: &DockSettings) -> f32 {
     }
 }
 
+#[cfg(test)]
 pub fn widgets_strip_width(settings: &DockSettings, has_apps: bool) -> f32 {
+    strip_width(settings, has_apps, &widgets::active_widgets(settings))
+}
+
+fn strip_width(
+    settings: &DockSettings,
+    has_apps: bool,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
     // `active_widgets` already honours the Settings toggle for every widget
     // (Media included); a second `show_media` gate hid a freshly enabled Media chip.
-    let active = widgets::active_widgets(settings);
     let start_in_widgets = layout::start_strip_group(settings)
         == layout::StartStripGroup::InWidgets
         && is_shell_button_visible(settings, ShellButton::Start);
@@ -229,12 +221,26 @@ pub fn visible_tray_pin_count(
     slot_count: usize,
     mon_w_dips: f32,
 ) -> usize {
+    pin_count_with_strip(settings, slot_count, mon_w_dips, || {
+        strip_width(
+            settings,
+            slot_count > 0 || stack_folder_count(settings) > 0,
+            &widgets::active_widgets(settings),
+        )
+    })
+}
+
+fn pin_count_with_strip(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    strip: impl FnOnce() -> f32,
+) -> usize {
     if !settings.show_tray_button || tray::tray_pins_in_flyout_only(settings) {
         return 0;
     }
     let base = layout::size_profile(settings).cell;
     let apps = app_strip_width(settings, slot_count);
-    let has_app_items = slot_count > 0 || stack_folder_count(settings) > 0;
     let magnification = if slot_count > 0 && fisheye_enabled(settings) {
         base * (1.0 + settings.fisheye_intensity.peak())
     } else {
@@ -246,7 +252,7 @@ pub fn visible_tray_pin_count(
         // The dock scrolls the app and widget strip with its trailing pins.
         pin_budget
     } else {
-        pin_budget - widgets_strip_width(settings, has_app_items) - apps - magnification
+        pin_budget - strip() - apps - magnification
     };
     ((available.max(0.0) / tray_pin_cell(base)).floor() as usize)
         .min(settings.user_pinned_background_apps.len())
@@ -266,10 +272,20 @@ pub fn tray_pin_visual_count_stale(
     visual_count != visible_tray_pin_count(settings, slot_count, mon_w_dips)
 }
 
-pub fn widgets_section_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
-    widgets_strip_width(settings, slot_count > 0 || stack_folder_count(settings) > 0)
+pub fn widgets_section_width(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
+    let strip = strip_width(
+        settings,
+        slot_count > 0 || stack_folder_count(settings) > 0,
+        active,
+    );
+    strip
         + base_trail_width(settings)
-        + visible_tray_pin_count(settings, slot_count, mon_w_dips) as f32
+        + pin_count_with_strip(settings, slot_count, mon_w_dips, || strip) as f32
             * tray_pin_cell(layout::size_profile(settings).cell)
 }
 

@@ -322,6 +322,55 @@ fn pid_cache_is_bounded_and_never_displaces_a_pid_seen_in_the_same_pass() {
 }
 
 #[test]
+fn settings_background_frame_requires_confirmed_current_desktop() {
+    use crate::window_rules::CLOAKED_SHELL;
+
+    let hidden = |cloak, id: &str, exe: &str, iconic, current| {
+        is_background_settings_frame(cloak, id, exe, || iconic, || current)
+    };
+    let exe = r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe";
+    let settings =
+        "WINDOWS.IMMERSIVECONTROLPANEL_CW5N1H2TXYEWY!Microsoft.Windows.ImmersiveControlPanel";
+    assert!(hidden(CLOAKED_SHELL, settings, "", false, Some(true)));
+    assert!(hidden(CLOAKED_SHELL, "", exe, false, Some(true)));
+    assert!(!hidden(0, settings, exe, false, Some(true)));
+    assert!(!hidden(CLOAKED_SHELL, settings, exe, true, Some(true)));
+    for desktop in [Some(false), None] {
+        assert!(!hidden(CLOAKED_SHELL, settings, exe, false, desktop));
+    }
+    assert!(!hidden(
+        CLOAKED_SHELL,
+        "another!Settings",
+        exe,
+        false,
+        Some(true)
+    ));
+    assert!(!hidden(
+        CLOAKED_SHELL,
+        "",
+        "ApplicationFrameHost.exe",
+        false,
+        Some(true)
+    ));
+}
+
+#[test]
+fn only_a_cloaked_settings_candidate_needs_an_extra_window_query() {
+    for (cloak, app) in [
+        (0, SETTINGS_AUMID),
+        (crate::window_rules::CLOAKED_SHELL, "other!App"),
+    ] {
+        assert!(!is_background_settings_frame(
+            cloak,
+            app,
+            "",
+            || unreachable!("unrelated windows need no extra style check"),
+            || unreachable!("unrelated windows need no desktop query"),
+        ));
+    }
+}
+
+#[test]
 fn virtual_desktop_manager_cache_releases_before_com_uninitialize() {
     std::thread::spawn(|| {
         // SAFETY: dedicated STA thread initializes COM, exercises the thread-local
@@ -413,4 +462,37 @@ fn snapshot_pass_reuse_honours_every_max_age_in_the_batch() {
         fresh_enough,
         [periodic, None].into_iter()
     ));
+}
+
+#[test]
+fn aumid_memo_survives_a_transient_property_store_failure() {
+    let memo = Some((7, "App.Id"));
+    assert_eq!(
+        merge_aumid(Some("New.Id".to_owned()), memo, 7).as_deref(),
+        Some("New.Id")
+    );
+    assert_eq!(merge_aumid(None, memo, 7).as_deref(), Some("App.Id"));
+    assert_eq!(merge_aumid(None, memo, 8), None);
+    assert_eq!(merge_aumid(None, None, 7), None);
+
+    let mut cache = SnapshotCache::new();
+    let pass = |cache: &mut SnapshotCache, pid: u32, property: Option<&str>| {
+        cache.begin_pass();
+        let aumid =
+            cache.resolve_window_aumid(1, pid, property.map(str::to_owned), "process".to_owned());
+        cache.end_pass();
+        aumid
+    };
+    assert_eq!(pass(&mut cache, 7, Some("App.Id")), "App.Id");
+    assert_eq!(pass(&mut cache, 7, None), "App.Id");
+    assert_eq!(pass(&mut cache, 8, None), "process", "a recycled handle");
+
+    // A pass that no longer sees the window forgets it.
+    cache.begin_pass();
+    cache.end_pass();
+    assert_eq!(pass(&mut cache, 8, None), "process");
+    assert!(cache.window_ids.contains_key(&1));
+    cache.begin_pass();
+    cache.end_pass();
+    assert!(cache.window_ids.is_empty());
 }

@@ -1,5 +1,4 @@
-//! Locale key-parity gate over the 15 frozen reference catalogs and the
-//! 15 embedded Rust catalogs (formerly `scripts/check-locale-parity.ps1`).
+//! Locale key-parity gate over the 15 embedded Rust catalogs.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,8 +12,6 @@ const LANGS: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
     "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
-const EXPECTED_REFERENCE_KEYS: usize = 1045;
-
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
     "HudNumLockOff",
@@ -32,8 +29,6 @@ const REQUIRED: &[&str] = &[
     "DisplayIslandEnabled",
     "DisplayIslandEnabledDesc",
     "DisplayIslandPositionDesc",
-    "DisplayIslandWidgets",
-    "DisplayIslandWidgetsDesc",
     "DisplayOpenSettings",
     "DisplaySingleMonitorHint",
     "DisplayDisconnectedNote",
@@ -52,7 +47,6 @@ const REQUIRED: &[&str] = &[
     "ClipboardEnableHistory",
     "ClipboardClearConfirm",
     "ClipboardUnknownSource",
-    "ClipboardPinned",
     "ClipboardRetention",
     "ClipboardRetentionDescription",
     "ClipboardMaxItemsDescription",
@@ -78,7 +72,6 @@ const REQUIRED: &[&str] = &[
     "ContentAlignStart",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "FocusSessionsLabel",
@@ -88,36 +81,10 @@ const REQUIRED: &[&str] = &[
     // New Rust workspace feature keys.
     "SpeedTestDownload",
     "SpeedTestUpload",
-    "SpeedTestJitter",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
     "FocusSession",
-    "RadioWifi",
-    "RadioBluetooth",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorToken",
-    "ThemeEditorAdvanced",
-    "ThemeEditorAutosave",
-    "SeekTo",
-    "SeekLabel",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
     "PlacementInWidgets",
     "OpenLocation",
     "GpuEngine",
@@ -126,7 +93,6 @@ const REQUIRED: &[&str] = &[
     "Documents",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
     "WeatherDetectLocation",
     "SettingDescWeatherDetectLocation",
     // Developer widgets.
@@ -140,6 +106,7 @@ const REQUIRED: &[&str] = &[
     "DeveloperRateLimited",
     "DeveloperCached",
     "DeveloperHealthy",
+    "DeveloperCurrentStreak",
     "DeveloperDays",
     "DeveloperSentWeek",
     "DeveloperDelivered",
@@ -148,7 +115,6 @@ const REQUIRED: &[&str] = &[
     "DeveloperInProgress",
     "DeveloperProjectRef",
     "DeveloperRequestsDay",
-    "DeveloperUnread",
     "DeveloperWeek",
     "DeveloperStreak",
     "DeveloperOpenPulls",
@@ -174,50 +140,10 @@ const REQUIRED: &[&str] = &[
     "DeveloperDecimal",
     // Finance / Revenue widgets.
     "WidgetCategoryFinance",
-    "WidgetFinTotalRevenue",
-    "WidgetFinStripe",
-    "WidgetFinPolar",
-    "WidgetFinLemonSqueezy",
-    "WidgetFinPaddle",
-    "WidgetFinGumroad",
-    "WidgetFinDodo",
-    "WidgetFinShopify",
-    "FinanceConfigure",
-    "FinanceAccessDenied",
-    "FinanceRateLimited",
-    "FinanceInvalidDomain",
-    "FinanceCached",
-    "FinanceLive",
-    "FinanceNet30d",
-    "FinanceNet14d",
-    "FinanceDailyAvg",
-    "FinanceTransactions",
-    "FinanceTrend14d",
-    "FinanceDailyBreakdown",
-    "FinanceProviderBreakdown",
-    "FinanceMonthlyGoal",
-    "FinanceGoalProgress",
-    "FinanceMonthPace",
-    "FinancePaceShort",
-    "FinanceConnectedProviders",
-    "FinanceNoProvidersConnected",
-    "FinanceShopifyDomain",
-    "FinanceShopifyToken",
-    "FinanceInvalidInput",
-    "FinanceInvalidShopifyDomain",
-    "FinanceInvalidGoal",
-    "FinancePollingHelp",
-    "FinanceCountK",
-    "FinanceCountM",
-    "FinanceCountB",
-    "FinanceDecimal",
-    "FinanceToday",
-    "FinanceDaysAgo",
     // Prayer Times widget.
     "WidgetPrayer",
     "PrayerChooseCity",
     "PrayerReminders",
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -237,11 +163,7 @@ const REQUIRED: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     // Theme gallery / shell-style slice T1.
-    "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
     // Local Quick Notes and Todo widgets.
@@ -271,7 +193,6 @@ const REQUIRED: &[&str] = &[
     "TodoMarkIncomplete",
     "TodoDeleteConfirm",
     "WidgetFileDrop",
-    "WidgetFileDropDesc",
     "FileDropCountOne",
     "FileDropCountMany",
     "FileDropDropHere",
@@ -295,7 +216,6 @@ const REQUIRED: &[&str] = &[
     "LocalWidgetInputInvalid",
     "LocalWidgetRetry",
     "WidgetCrypto",
-    "WidgetCryptoDescription",
     "CryptoWatchlist",
     "CryptoWatchlistDescription",
     "CryptoWatchlistSelected",
@@ -345,7 +265,6 @@ const REQUIRED: &[&str] = &[
     "StockMarketConnectButton",
     "StockMarketTicker",
     "StockMarketTickerDescription",
-    "StockMarketTickerChoose",
     "StockMarketExchange",
     "StockMarketExchangeDescription",
     "StockMarketRefreshDescription",
@@ -401,9 +320,14 @@ const REQUIRED: &[&str] = &[
     "GitHubActivityChooseRepository",
     "GitHubActivityRepository",
     "GitHubActivityRepositoryDescription",
-    "GitHubActivityRepositorySelected",
+    "GitHubActivityRepositoryDuplicate",
+    "GitHubActivityRepositoryLimit",
     "GitHubActivityInvalidRepository",
+    "SocialFollowerTokenLabel",
+    "SocialFollowerTokenPlaceholder",
     "GitHubActivityAccount",
+    "GitHubActivityExtraAccountDescription",
+    "GitHubActivityInvalidUsername",
     "GitHubActivityTokenDescription",
     "GitHubActivityTokenPlaceholder",
     "GitHubActivityTokenStored",
@@ -417,7 +341,6 @@ const REQUIRED: &[&str] = &[
     "GitHubActivityOpenRepository",
     "GitHubActivityReviewAlert",
     "WidgetEmail",
-    "WidgetEmailDescription",
     "EmailUnread",
     "EmailUnreadCount",
     "EmailConnectedAccounts",
@@ -450,7 +373,6 @@ const REQUIRED: &[&str] = &[
     "EmailConfigureClientId",
     "EmailBrowserAuthSuccess",
     "EmailBrowserAuthFailure",
-    "EmailOtherAccounts",
     // Developer analytics widgets (Plausible, DataFast, Dub).
     "WidgetCategoryDeveloper",
     "WidgetDevPlausible",
@@ -465,20 +387,17 @@ const REQUIRED: &[&str] = &[
     "AnalyticsSiteDomainLabel",
     // Brightness widget (Monitorian-style multi-monitor brightness).
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessUnison",
     // World Clock widget.
     "WidgetWorldClock",
-    "WidgetWorldClockDescription",
     "WorldClockYesterday",
     "WorldClockWatchlist",
     "WorldClockWatchlistDesc",
     "WorldClockResetDefaults",
     // Social widget (YouTube).
     "WidgetSocialYouTube",
-    "WidgetSocialYouTubeDescription",
     "SocialSubscribers",
     "SocialStatusConnected",
     "SocialStatusConfigure",
@@ -488,6 +407,8 @@ const REQUIRED: &[&str] = &[
     "SocialStatusUnavailable",
     "SettingDescSocialYoutubeChannel",
     "SettingDescSocialYoutubeApiKey",
+    "StartupElevated",
+    "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
     "SettingDescCommandPaletteCompat",
@@ -499,7 +420,6 @@ const REQUIRED: &[&str] = &[
     "UriProtocolStoreManaged",
     // Keep Awake widget.
     "WidgetAwake",
-    "WidgetAwakeDescription",
     "AwakeChipLabel",
     "AwakeStayAwake",
     "AwakeTurnOff",
@@ -527,7 +447,6 @@ const REQUIRED: &[&str] = &[
     "AwakeMiddleClickHint",
     // Markets widget.
     "WidgetMarkets",
-    "WidgetMarketsDescription",
     "MarketsPrimarySymbol",
     "SettingDescMarketsPrimarySymbol",
     "MarketsRefreshNote",
@@ -544,7 +463,37 @@ const REQUIRED: &[&str] = &[
     "CalendarLongDateFormat",
     "CalendarFullDateFormat",
     "ClockDayAndShortDateFormat",
+    "ClockMonthDayWeekdayFormat",
     "ClockDateLayoutDateFirst",
+    "DisabledReasonWindowsAnimationsOff",
+    // App group editor modal, context actions and ungroup tooltip.
+    "AppGroupEditorCreateTitle",
+    "AppGroupEditorEditTitle",
+    "AppGroupEditorNameLabel",
+    "AppGroupEditorNamePlaceholder",
+    "AppGroupEditorSearchPlaceholder",
+    "AppGroupEditorSearchLabel",
+    "AppGroupEditorSortAscending",
+    "AppGroupEditorSortDescending",
+    "AppGroupEditorSortTooltip",
+    "AppGroupEditorAppsLabel",
+    "AppGroupEditorPreviewLabel",
+    "AppGroupEditorNoneSelected",
+    "AppGroupEditorOneSelected",
+    "AppGroupEditorSelectedCount",
+    "AppGroupEditorShowSelectedOnly",
+    "AppGroupEditorShowAll",
+    "AppGroupEditorInOtherGroup",
+    "AppGroupEditorNoResults",
+    "AppGroupEditorLoading",
+    "AppGroupEditorCreate",
+    "AppGroupEditorDelete",
+    "AppGroupEditorDeleteConfirm",
+    "AppGroupEditorSaveError",
+    "AppGroupEditGroup",
+    "AppGroupUngroup",
+    "AppGroupRemoveMember",
+    "DockEditUngroupItem",
 ];
 
 /// High-visibility labels that are already translated everywhere and must
@@ -560,7 +509,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "EmailUnreadOnly",
     "EmailPreviewsUnavailable",
     "EmailOpenInbox",
-    "EmailOtherAccounts",
     "SettingsPageDisplaysDescription",
     "DisplayLayoutHeading",
     "DisplaySelectedHeading",
@@ -581,13 +529,11 @@ const HIGH_VISIBILITY: &[&str] = &[
     "SearchNoResults",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "WidgetDensityCompact",
     "WidgetDensityFull",
     "AiUsageRingLabel",
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -606,44 +552,17 @@ const HIGH_VISIBILITY: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     "PlacementInWidgets",
     "OpenLocation",
     "GpuEngine",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
-    "WidgetPanelHint",
-    "WidgetPreviewFlyout",
     "WidgetFlyoutTrigger",
     "WidgetFlyoutTriggerClick",
     "WidgetFlyoutTriggerHover",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorAdvanced",
-    "SeekTo",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
-    "ErrorUpdateDockRunning",
     "ContentAlignmentDescription",
     "ErrorPinAppUnavailable",
     "ErrorPinBackgroundTargetEmpty",
@@ -674,7 +593,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "StockMarketConnectButton",
     "StockMarketTicker",
     "StockMarketTickerDescription",
-    "StockMarketTickerChoose",
     "StockMarketExchange",
     "StockMarketExchangeDescription",
     "StockMarketRefreshDescription",
@@ -691,7 +609,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "AnalyticsSiteDomainLabel",
     // Brightness widget labels rendered on the dock chip, flyout and island.
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessUnison",
@@ -706,22 +623,23 @@ const HIGH_VISIBILITY: &[&str] = &[
 
 /// Bounded legacy debt: en-US-identical values that are still acceptable in
 /// each translated catalog (units, placeholders, format examples, product names).
+// Mirrored in `crates/opentaskbar-core/tests/i18n_parity.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 14] = [
-    // Five new format-only date patterns intentionally match en-US in these locales.
-    ("de-DE", 182 + 5),
-    ("es-ES", 220 + 5),
-    ("fr-FR", 241 + 5),
-    ("it-IT", 232 + 5),
-    ("ja-JP", 207 + 5),
-    ("ko-KR", 206 + 5),
-    ("nl-NL", 255 + 5),
-    ("pl-PL", 218 + 5),
-    ("pt-BR", 229 + 5),
-    ("ru-RU", 86 + 5),
-    ("tr-TR", 71 + 5),
-    ("uk-UA", 195 + 5),
-    ("zh-CN", 201),
-    ("zh-TW", 85),
+    // The month/day weekday pattern matches en-US where only the abbreviation is shown.
+    ("de-DE", 107),
+    ("es-ES", 84),
+    ("fr-FR", 113),
+    ("it-IT", 106),
+    ("ja-JP", 60),
+    ("ko-KR", 60),
+    ("nl-NL", 130),
+    ("pl-PL", 84),
+    ("pt-BR", 102),
+    ("ru-RU", 51),
+    ("tr-TR", 43),
+    ("uk-UA", 53),
+    ("zh-CN", 50),
+    ("zh-TW", 45),
 ];
 
 /// Nested catalog: category → key → value.
@@ -782,7 +700,7 @@ fn placeholder_indices(value: &str) -> Result<Vec<usize>, String> {
     Ok(indices)
 }
 
-/// Regex-free validation of the flat map contract declared in `schemas/locale.schema.json`.
+/// Regex-free validation of the nested category contract declared in `schemas/locale.schema.json`.
 /// JSON Schema cannot express cross-file/per-key rules; those stay procedural below.
 fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &mut Vec<String>) {
     let schema_path = root.join("schemas/locale.schema.json");
@@ -803,21 +721,24 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         failures.push("Locale schema must declare type: object".to_owned());
     }
-    let min = schema
+    let min_categories = schema
         .get("minProperties")
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
     let max_length = schema
         .get("additionalProperties")
+        .and_then(|value| value.get("additionalProperties"))
         .and_then(|value| value.get("maxLength"))
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
 
     let mut reference: Option<(&str, &Catalog)> = None;
     for (lang, catalog) in catalogs {
-        let total: usize = catalog.values().map(BTreeMap::len).sum();
-        if total < min {
-            failures.push(format!("{lang}: schema minProperties {min}, got {total}"));
+        if catalog.len() < min_categories {
+            failures.push(format!(
+                "{lang}: schema minProperties {min_categories}, got {} categories",
+                catalog.len()
+            ));
         }
         for (category, group) in catalog {
             if !crate::locale_groups::CATEGORIES.contains(&category.as_str()) {
@@ -977,22 +898,14 @@ fn fork_partial_locale(lang: &str) -> bool {
 
 pub fn run() -> Result<String, Vec<String>> {
     let root = repo_root();
-    let reference_dir = root.join("tests/reference/locales");
     let rust_dir = root.join("crates/opentaskbar-core/locales");
     let mut failures = Vec::new();
     if let Err(error) = validate_msix_languages(&root) {
         failures.push(error);
     }
-    let mut reference = BTreeMap::new();
     let mut rust = BTreeMap::new();
 
     for &lang in &LANGS {
-        match read_catalog(&reference_dir.join(format!("{lang}.json"))) {
-            Ok(catalog) => {
-                reference.insert(lang, catalog);
-            }
-            Err(error) => failures.push(error),
-        }
         match read_catalog(&rust_dir.join(format!("{lang}.json"))) {
             Ok(catalog) => {
                 rust.insert(lang, catalog);
@@ -1001,10 +914,6 @@ pub fn run() -> Result<String, Vec<String>> {
         }
     }
 
-    let Some(reference_en) = reference.get("en-US") else {
-        failures.push("Reference en-US catalog is unavailable".to_owned());
-        return Err(failures);
-    };
     let Some(rust_en) = rust.get("en-US") else {
         failures.push("Rust en-US catalog is unavailable".to_owned());
         return Err(failures);
@@ -1017,41 +926,12 @@ pub fn run() -> Result<String, Vec<String>> {
         failures.push("Rust en-US catalog is empty".to_owned());
     }
 
-    validate_schema(&root, &reference, &mut failures);
     validate_schema(&root, &rust, &mut failures);
 
-    if catalog_paths(reference_en).len() != EXPECTED_REFERENCE_KEYS {
-        failures.push(format!(
-            "Reference en-US has {} keys; expected {EXPECTED_REFERENCE_KEYS}",
-            catalog_paths(reference_en).len()
-        ));
-    }
-
     for &lang in &LANGS {
-        let Some(reference_catalog) = reference.get(lang) else {
-            continue;
-        };
         let Some(catalog) = rust.get(lang) else {
             continue;
         };
-        if catalog_paths(reference_catalog).len() != EXPECTED_REFERENCE_KEYS {
-            failures.push(format!(
-                "Frozen reference catalog {lang} has {} keys; expected {EXPECTED_REFERENCE_KEYS}",
-                catalog_paths(reference_catalog).len()
-            ));
-        }
-        let ref_paths: Vec<String> = catalog_paths(reference_catalog)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        if ref_paths
-            != catalog_paths(reference_en)
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect::<Vec<_>>()
-        {
-            failures.push(format!("Frozen reference key set differs for {lang}"));
-        }
         let paths: Vec<String> = catalog_paths(catalog)
             .into_iter()
             .map(|(path, _)| path)
@@ -1110,8 +990,7 @@ pub fn run() -> Result<String, Vec<String>> {
         return Err(failures);
     }
     Ok(format!(
-        "Locale parity OK: {} frozen reference catalogs x {EXPECTED_REFERENCE_KEYS} keys; {} Rust catalogs x {rust_key_count} keys; {} required keys present everywhere; {} high-visibility labels translated.",
-        LANGS.len(),
+        "Locale parity OK: {} Rust catalogs x {rust_key_count} keys; {} required keys present everywhere; {} high-visibility labels translated.",
         LANGS.len(),
         REQUIRED.len(),
         HIGH_VISIBILITY.len()
@@ -1140,11 +1019,15 @@ mod tests {
     }
 
     #[test]
-    fn schema_file_declares_flat_map_contract() {
+    fn schema_file_declares_nested_catalog_contract() {
         let raw = fs::read_to_string(repo_root().join("schemas/locale.schema.json")).unwrap();
         let schema: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(schema["type"], "object");
-        assert_eq!(schema["additionalProperties"]["type"], "string");
-        assert!(schema["minProperties"].as_u64().unwrap() >= 1045);
+        assert_eq!(schema["additionalProperties"]["type"], "object");
+        assert_eq!(
+            schema["additionalProperties"]["additionalProperties"]["type"],
+            "string"
+        );
+        assert_eq!(schema["minProperties"], 8);
     }
 }

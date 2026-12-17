@@ -4,13 +4,10 @@
 //! chain with subtly different proxy/timeout/User-Agent/body-limit settings.
 //! [`HttpCfg`] carries those differences as explicit parameters so behaviour
 //! stays exactly as before while the unsafe handle plumbing lives in one place.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::format_collect, clippy::semicolon_if_nothing_returned)]
 
 use std::io::{Read, Write};
@@ -26,7 +23,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
+    WinHttpSetOption, WinHttpSetTimeouts,
 };
 
 use super::win32_helpers::wide;
@@ -305,6 +302,9 @@ impl Drop for RequestHandles {
 /// Opens a session, connection and request for `method` on `host`/`path`
 /// with `cfg`'s proxy, timeouts and headers.
 fn open_request(cfg: &HttpCfg, host: &str, path: &str, method: &str) -> Option<RequestHandles> {
+    if super::connectivity::blocks(host) {
+        return None;
+    }
     let agent = wide(&cfg.agent);
     let host_w = wide(host);
     let path_w = wide(path);
@@ -384,65 +384,6 @@ fn open_request(cfg: &HttpCfg, host: &str, path: &str, method: &str) -> Option<R
         }
     }
     Some(handles)
-}
-
-/// Sends a request whose `total_len`-byte body is `chunk` repeated, writing
-/// while `keep_going()` holds. Returns the body bytes handed to WinHTTP and,
-/// when the whole body went out, the response status. `cfg.body` is ignored.
-pub fn send_streaming(
-    cfg: &HttpCfg,
-    host: &str,
-    path: &str,
-    method: &str,
-    total_len: u32,
-    chunk: &[u8],
-    mut keep_going: impl FnMut() -> bool,
-) -> (u64, Option<u32>) {
-    let Some(handles) = open_request(cfg, host, path, method) else {
-        return (0, None);
-    };
-    let request = handles.request;
-    let mut written = 0u64;
-    // SAFETY: `request` stays open until `handles` drops at the end of this
-    // function; `chunk` outlives every write that reads it.
-    unsafe {
-        if WinHttpSendRequest(
-            request,
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            0,
-            total_len,
-            0,
-        ) == 0
-        {
-            return (0, None);
-        }
-        while written < u64::from(total_len) && !chunk.is_empty() && keep_going() {
-            let len = (u64::from(total_len) - written).min(chunk.len() as u64) as u32;
-            let mut sent = 0u32;
-            if WinHttpWriteData(request, chunk.as_ptr().cast(), len, &mut sent) == 0 || sent == 0 {
-                return (written, None);
-            }
-            written += u64::from(sent);
-        }
-        if written < u64::from(total_len)
-            || WinHttpReceiveResponse(request, std::ptr::null_mut()) == 0
-        {
-            return (written, None);
-        }
-        let mut status = 0u32;
-        let mut status_size = size_of::<u32>() as u32;
-        let queried = WinHttpQueryHeaders(
-            request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            (&mut status as *mut u32).cast(),
-            &mut status_size,
-            std::ptr::null_mut(),
-        ) != 0;
-        (written, queried.then_some(status))
-    }
 }
 
 /// Convenience wrapper for callers that need the complete response body.

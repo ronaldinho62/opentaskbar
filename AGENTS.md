@@ -13,7 +13,7 @@ These rules apply to all automated contributors and all changes in this reposito
 - Fetch the latest upstream state before starting. Read relevant code, tests, repository instructions and overlapping PRs before editing.
 - Use a dedicated branch, worktree and isolated Cargo target directory for each independent task. Never modify another agent's worktree, stash, branch or build outputs.
 - Incremental compilation is disabled in `.cargo/config.toml` (`build.incremental = false`) so one-shot agent builds, tests, checks and clippy runs never grow per-worktree `incremental/` caches. Do not override it with `CARGO_INCREMENTAL=1`.
-- Before removing your worktree, run `cargo xtask target gc --yes` (or `cargo clean`) while no Cargo build is running. Do not delete another agent's target or incremental cache.
+- Before removing your worktree, run `cargo clean` while no Cargo build is running so stale `build/` and `deps/` outputs are reclaimed (note: `cargo xtask target gc --yes` only removes `incremental/` caches, which are already disabled). Do not delete another agent's target or incremental cache.
 - Never create temporary files in the repository root. Use ignored directories such as `tmp/`, `.tmp/`, `build/`, `dist/`, `.cache/` or `logs/` as appropriate; follow existing repository conventions.
 - Never discard unrelated changes, force-push shared branches, or use destructive cleanup commands. Remove only your own clean worktree after verifying its changes are integrated and cleanup is authorized.
 
@@ -93,7 +93,7 @@ These rules apply to all automated contributors and all changes in this reposito
 ## Internationalization (i18n/l10n)
 
 - All application-owned user-facing text, including English labels, tooltips, errors, accessibility names and empty states, must use the existing localization system. External provider content, technical identifiers and diagnostic logs are not translation keys.
-- Reuse existing keys when their semantics match. Add new keys to every supported locale (currently 14); preserve placeholder names, types and meaning.
+- Reuse existing keys when their semantics match. Add new keys to every supported locale (currently 15 catalogs: en-US source plus 14 translations); preserve placeholder names, types and meaning.
 - Keep stable identifiers, enum variants, configuration values and protocol tokens independent of translated display text. Never identify shell actions or windows by hardcoded lists of translated titles; prefer reliable OS identifiers and APIs.
 - Translate complete messages with named placeholders using existing formatting facilities. Avoid sentence fragments assembled by concatenation; account for pluralization and grammatical ordering.
 - Use locale-aware date, time, number, percentage and unit formatting where supported. Keep machine-readable formats stable and locale-independent.

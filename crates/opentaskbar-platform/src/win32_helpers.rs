@@ -1,7 +1,5 @@
 //! Small Win32 helpers shared by the platform modules.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 
 /// `CreateProcess` flag that suppresses the console window for child processes.
@@ -48,6 +46,57 @@ fn is_at_least_windows_10_build_22000() -> bool {
 
 /// Null-terminated UTF-16 buffer for Win32/WinHTTP APIs.
 pub use opentaskbar_core::wide;
+
+/// SID of the calling process's user, independent of environment variables.
+pub(crate) fn current_user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: every call below is paired with its documented ownership rule —
+    // the token is closed once, the SID string is LocalFree'd exactly once,
+    // and the token buffer outlives the SID read.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
+            return None;
+        }
+        let result = (|| {
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
+            if needed == 0 {
+                return None;
+            }
+            let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &raw mut needed,
+            ) == 0
+            {
+                return None;
+            }
+            let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+            let mut sid_string: windows_sys::core::PWSTR = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &raw mut sid_string) == 0 {
+                return None;
+            }
+            let mut len = 0usize;
+            while *sid_string.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len));
+            let _ = LocalFree(sid_string.cast());
+            Some(text)
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
 
 /// Half-open hit test (`[left, right) x [top, bottom)`) for Win32 `RECT`s.
 #[inline]
@@ -117,6 +166,23 @@ pub fn set_window_long_ptr(
     }
 }
 
+/// Turns one `WM_CHAR` code unit into a character.
+///
+/// Characters outside the BMP (most emoji) arrive as two messages: the high surrogate is kept
+/// in `pending` and joined with the low one. A half without its partner is dropped.
+pub fn decode_wm_char(pending: &mut Option<u16>, code_unit: u32) -> Option<char> {
+    let unit = u16::try_from(code_unit).ok()?;
+    let high = pending.take();
+    match unit {
+        0xD800..=0xDBFF => {
+            *pending = Some(unit);
+            None
+        }
+        0xDC00..=0xDFFF => char::decode_utf16([high?, unit]).next()?.ok(),
+        _ => char::from_u32(code_unit),
+    }
+}
+
 /// Requests a window's standard accessibility close action. Call from a worker
 /// thread, since an out-of-process UI Automation provider can take time to respond.
 pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {
@@ -175,6 +241,249 @@ pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {
             return false;
         };
         matches_window() && pattern.Close().is_ok()
+    }
+}
+
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+/// `DWMWINDOWCORNERPREFERENCE` value that disables Win11 corner rounding.
+const DWMWCP_DONOTROUND: u32 = 1;
+/// `DWMWA_COLOR_NONE` sentinel clearing the DWM border color.
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SystemParametersInfoW,
+};
+use windows_sys::core::BOOL;
+
+pub fn client_area_animations_enabled() -> bool {
+    let mut enabled: BOOL = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut BOOL).cast(),
+            0,
+        )
+    };
+    enabled != 0
+}
+
+/// Full caret-blink cycle from the Windows accessibility setting, or `None` when the
+/// user disabled caret blinking (`GetCaretBlinkTime` returns 0 / INFINITE).
+pub fn caret_blink_period() -> Option<std::time::Duration> {
+    // SAFETY: GetCaretBlinkTime has no arguments and only reads the current user profile.
+    let half_period_ms =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
+    if half_period_ms == 0 || half_period_ms == u32::MAX {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(
+            u64::from(half_period_ms) * 2,
+        ))
+    }
+}
+
+/// Whether the system Forced Colors (High Contrast) mode is active. Atmospheric chip
+/// styling, island skies and flyout washes step aside for the system palette while it
+/// is on. `SystemParametersInfoW` is a cheap in-process read, so no caching is needed.
+pub fn forced_colors_enabled() -> bool {
+    use windows_sys::Win32::UI::Accessibility::HIGHCONTRASTW;
+    let mut hc: HIGHCONTRASTW = unsafe { std::mem::zeroed() };
+    hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    // SAFETY: SPI_GETHIGHCONTRAST writes the supplied HIGHCONTRASTW struct.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            (&mut hc as *mut HIGHCONTRASTW).cast(),
+            0,
+        )
+    };
+    hc.dwFlags & 0x0000_0001 != 0
+}
+
+/// Opaque text/background pair selected by the current Windows contrast theme.
+/// RGB color tuple `(r, g, b)` (same representation as `opentaskbar_design::Rgb`).
+pub type Rgb = (u8, u8, u8);
+
+pub fn forced_window_colors() -> Option<(Rgb, Rgb)> {
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor};
+    if !forced_colors_enabled() {
+        return None;
+    }
+    let rgb = |index| {
+        // SAFETY: both callers supply valid system color indices, with no pointer arguments.
+        let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+        (r, g, b)
+    };
+    Some((rgb(COLOR_WINDOWTEXT), rgb(COLOR_WINDOW)))
+}
+
+pub fn extract_dropped_files(hdrop_val: usize) -> Vec<String> {
+    extract_dropped_files_bounded(hdrop_val, usize::MAX)
+}
+
+/// Extracts at most `max_files` paths from a `WM_DROPFILES` handle and releases it.
+pub fn extract_dropped_files_bounded(hdrop_val: usize, max_files: usize) -> Vec<String> {
+    let out = query_dropped_files(hdrop_val, max_files);
+    if hdrop_val != 0 {
+        // SAFETY: a `WM_DROPFILES` handle is owned by the receiver and released once here.
+        unsafe { DragFinish(hdrop_val as HDROP) };
+    }
+    out
+}
+
+/// Reads at most `max_files` paths from an `HDROP` without releasing it, for an OLE
+/// `STGMEDIUM` whose owner releases the handle.
+pub fn query_dropped_files(hdrop_val: usize, max_files: usize) -> Vec<String> {
+    let hdrop = hdrop_val as HDROP;
+    if hdrop.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // SAFETY: only queries a live `HDROP`; the caller owns its release.
+    unsafe {
+        let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+        let count_limit = max_files.min(u32::MAX as usize) as u32;
+        for i in 0..count.min(count_limit) {
+            let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+            if len > 0 && len as usize <= opentaskbar_core::local_widget_data::MAX_FILE_PATH_CHARS {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                if copied > 0 {
+                    out.push(String::from_utf16_lossy(&buf[..copied as usize]));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn dpi_scale(hwnd: usize) -> f32 {
+    if hwnd == 0 {
+        return 1.0;
+    }
+    // SAFETY: querying DPI for our own live window.
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as HWND) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+pub fn primary_screen_px() -> (i32, i32) {
+    // SAFETY: querying primary monitor physical dimensions.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+pub fn is_shift_down() -> bool {
+    unsafe { (GetKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000) != 0 }
+}
+
+pub fn is_ctrl_down() -> bool {
+    unsafe { (GetKeyState(i32::from(VK_CONTROL)) as u16 & 0x8000) != 0 }
+}
+
+pub fn configure_native_dock_hwnd(hwnd_val: usize) {
+    if hwnd_val == 0 {
+        return;
+    }
+    let hwnd = hwnd_val as HWND;
+    // SAFETY: `hwnd` is a live top-level window owned by the current thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as usize;
+        let next = (ex & !(WS_EX_APPWINDOW as usize)) | (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as usize;
+        set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize);
+
+        // Enable Windows 11 HostBackdropBrush sampling on transparent WS_EX_NOREDIRECTIONBITMAP
+        // dock/island windows without setting DWMWA_SYSTEMBACKDROP_TYPE (which causes a giant
+        // rectangular gray backdrop) and without DWMNCRP_DISABLED (which blocks HostBackdropBrush).
+        const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
+        let use_host_backdrop: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&use_host_backdrop as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let margins = windows_sys::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        // Like the Windows taskbar, the dock stays on screen during Aero Peek so
+        // the cursor can keep moving between thumbnails.
+        let excluded_from_peek: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK as u32,
+            (&excluded_from_peek as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&corner as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
+        let border_none = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border_none as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+pub fn reposition_dock_window(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
+    if hwnd == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    // SAFETY: moving/resizing our own dock window without changing Z-order or stealing focus.
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub fn trim_working_set() {
+    // SAFETY: pseudo handle for current process.
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
     }
 }
 

@@ -1,8 +1,45 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 use crate::dock::dcomp::*;
 
 impl DcompEngine {
+    pub(crate) fn create_group_overflow_badge_surface(
+        &self,
+        extra_count: usize,
+        is_dark: bool,
+        dpi: f32,
+    ) -> Result<IDCompositionSurface> {
+        let (width_dips, height_dips, label) = group_overflow_badge_layout(extra_count);
+        let width_px = (width_dips * dpi).ceil().max(1.0) as u32;
+        let height_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let pal = design::active_palette(is_dark);
+        let (red, green, blue) = pal.accent;
+        let background = color_rgba(red, green, blue, 1.0);
+        let (fr, fg, fb) = pal.canvas;
+        let foreground = color_rgba(fr, fg, fb, 1.0);
+        let text: windows::core::HSTRING = HSTRING::from(label);
+        self.draw_surface(width_px, height_px, |dc, w, h| unsafe {
+            let bg = dc.CreateSolidColorBrush(&background, None)?;
+            let fg = dc.CreateSolidColorBrush(&foreground, None)?;
+            let pill = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5);
+            dc.FillRoundedRectangle(&pill, &bg);
+            let format = self.cached_text_format(10.5 * dpi, true, 0)?;
+            dc.DrawText(
+                &text,
+                &format,
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w,
+                    bottom: h,
+                },
+                &fg,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+            Ok(())
+        })
+    }
+
     pub fn create_widget_text_surface(
         &self,
         primary: &str,
@@ -16,17 +53,21 @@ impl DcompEngine {
         let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
         let primary_w: Vec<u16> = primary.encode_utf16().collect();
         let secondary_w: Option<Vec<u16>> = secondary.map(|s| s.encode_utf16().collect());
-        let (fg_primary, fg_secondary) = if is_dark {
-            (
-                color_rgba(0xf1, 0xf5, 0xf9, 0.96),
-                color_rgba(0x94, 0xa3, 0xb8, 0.90),
-            )
-        } else {
-            (
-                color_rgba(0x0f, 0x17, 0x2a, 0.96),
-                color_rgba(0x47, 0x55, 0x69, 0.90),
-            )
-        };
+        let pal = design::active_palette(is_dark);
+        let (fg_primary, fg_secondary) = (
+            color_rgba(
+                pal.text_primary.0,
+                pal.text_primary.1,
+                pal.text_primary.2,
+                0.96,
+            ),
+            color_rgba(
+                pal.text_secondary.0,
+                pal.text_secondary.1,
+                pal.text_secondary.2,
+                0.90,
+            ),
+        );
         let sec_fmt = unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
                 &HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str()),
@@ -203,7 +244,7 @@ pub(crate) fn fluent_glyph_format(
     // SAFETY: the engine owns the live DirectWrite factory and text formats.
     unsafe {
         let key = font_size.to_bits();
-        let cached = engine.glyph_formats.borrow().get(&key).cloned();
+        let cached = engine.glyph_formats.borrow_mut().get_mut(&key).cloned();
         let fmt = if let Some(cached) = cached {
             cached
         } else {
@@ -218,11 +259,7 @@ pub(crate) fn fluent_glyph_format(
             )?;
             fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            let mut formats = engine.glyph_formats.borrow_mut();
-            if formats.len() >= 128 {
-                formats.clear();
-            }
-            formats.insert(key, fmt.clone());
+            engine.glyph_formats.borrow_mut().insert(key, fmt.clone());
             fmt
         };
         Ok(fmt)

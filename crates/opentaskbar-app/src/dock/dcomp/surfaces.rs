@@ -1,13 +1,92 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
+use opentaskbar_ui::motion::Curve;
 
 impl DcompEngine {
+    /// Read back a static chip only when a settings tile first becomes visible.
+    pub(crate) fn preview_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        paint: &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<image::RgbaImage> {
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ,
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_MAP_OPTIONS_READ,
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+        };
+        if !(1..=4096).contains(&width) || !(1..=1024).contains(&height) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        let size = D2D_SIZE_U { width, height };
+        let mut props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        // SAFETY: Both bitmaps belong to this context. EndDraw runs even on paint
+        // errors. The mapped BGRA rows are copied before Unmap releases the pointer.
+        unsafe {
+            let dc = self
+                ._d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let target = dc.CreateBitmap(size, None, 0, &raw const props)?;
+            dc.SetTarget(&target);
+            dc.SetDpi(96.0, 96.0);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.BeginDraw();
+            dc.Clear(None);
+            let result = paint(&dc);
+            let end = dc.EndDraw(None, None);
+            result?;
+            end?;
+            dc.SetTarget(None);
+            props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let staging = dc.CreateBitmap(size, None, 0, &raw const props)?;
+            staging.CopyFromBitmap(None, &target, None)?;
+            let mut pixels = image::RgbaImage::new(width, height);
+            let mapped = staging.Map(D2D1_MAP_OPTIONS_READ)?;
+            for (y, row) in pixels
+                .as_flat_samples_mut()
+                .samples
+                .chunks_exact_mut(width as usize * 4)
+                .enumerate()
+            {
+                let src = mapped.bits.add(y * mapped.pitch as usize);
+                row.copy_from_slice(std::slice::from_raw_parts(src, row.len()));
+            }
+            staging.Unmap()?;
+            // GPUI expects straight-alpha BGRA, while Direct2D premultiplies.
+            for pixel in pixels.pixels_mut() {
+                let alpha = u32::from(pixel[3]);
+                if alpha > 0 && alpha < 255 {
+                    for c in &mut pixel.0[..3] {
+                        *c = ((u32::from(*c) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
+            Ok(pixels)
+        }
+    }
+
     pub fn new(hwnd: usize) -> Result<Self> {
+        Self::build(Some(hwnd))
+    }
+
+    pub(crate) fn for_previews() -> Result<Self> {
+        Self::build(None)
+    }
+
+    fn build(hwnd: Option<usize>) -> Result<Self> {
         let d3d_device = design::spatial_glass::shared_d3d11_device()?;
         // Stroke styles and device contexts must use the shared device's factory or EndDraw can
         // fail with D2DERR_WRONG_FACTORY.
@@ -77,14 +156,21 @@ impl DcompEngine {
             unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)?.into() };
 
         let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(&d2d_device)? };
-        let target = unsafe {
-            dcomp_device.CreateTargetForHwnd(HWND(hwnd as *mut core::ffi::c_void), true)?
-        };
+        let target = hwnd
+            .map(|hwnd| {
+                // SAFETY: Only a live dock window supplies a handle. Previews have no HWND target.
+                unsafe {
+                    dcomp_device.CreateTargetForHwnd(HWND(hwnd as *mut core::ffi::c_void), true)
+                }
+            })
+            .transpose()?;
         let root = unsafe { dcomp_device.CreateVisual()? };
         unsafe {
             root.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             root.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
-            target.SetRoot(&root)?;
+            if let Some(target) = &target {
+                target.SetRoot(&root)?;
+            }
         }
 
         Ok(Self {
@@ -92,14 +178,15 @@ impl DcompEngine {
             root_alpha: Cell::new(None),
             root_x: Cell::new(None),
             root_y: Cell::new(None),
-            glyph_formats: RefCell::new(HashMap::new()),
+            glyph_formats: RefCell::default(),
             _d3d_device: d3d_device,
             d2d_factory,
             _d2d_device: d2d_device,
             dwrite_factory,
             tooltip_format,
             fallback_format,
-            text_formats: Mutex::new(HashMap::new()),
+            text_formats: RefCell::default(),
+            chip_text_widths: RefCell::default(),
             tnum_typo,
             round_stroke,
             dcomp_device,
@@ -373,6 +460,19 @@ impl DcompEngine {
         }
     }
 
+    /// Detaches the visual tree from its HWND target and commits, so DWM drops the
+    /// server-side surface and target references before a short-lived popup window
+    /// (and this engine) is torn down.
+    pub fn detach_target(&self) {
+        unsafe {
+            let _ = self.root.RemoveAllVisuals();
+            if let Some(target) = &self._target {
+                let _ = target.SetRoot(None);
+            }
+            let _ = self.dcomp_device.Commit();
+        }
+    }
+
     pub fn set_root_offset_y(&self, offset_y_px: f32) {
         unsafe {
             let v = offset_y_px;
@@ -387,10 +487,51 @@ impl DcompEngine {
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
         self.glyph_formats.borrow_mut().clear();
-        self.text_formats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.chip_text_widths.borrow_mut().clear();
+        self.text_formats.borrow_mut().clear();
+    }
+
+    /// Animate only the card root. Both properties start on the same commit.
+    pub(crate) fn animate_card(
+        &self,
+        from: f32,
+        to: f32,
+        (x, y): (f32, f32),
+        seconds: f32,
+    ) -> bool {
+        // SAFETY: all animations and the root belong to this device.
+        unsafe {
+            let curve = |a: f32, b: f32| {
+                let anim = self.dcomp_device.CreateAnimation().ok()?;
+                let v = (b - a) / seconds;
+                let (linear, quadratic, cubic) = if to == 0.0 {
+                    (0.0, v / seconds, 0.0)
+                } else {
+                    (3.0 * v, -3.0 * v / seconds, v / seconds / seconds)
+                };
+                anim.AddCubic(0.0, a, linear, quadratic, cubic).ok()?;
+                anim.End(f64::from(seconds), b).ok()?;
+                Some(anim)
+            };
+            let distance = if x != 0.0 { x } else { y };
+            let (Some(alpha), Some(offset), Ok(root)) = (
+                curve(from, to),
+                curve(distance * (1.0 - from), distance * (1.0 - to)),
+                self.root.cast::<IDCompositionVisual3>(),
+            ) else {
+                return false;
+            };
+            self.root_alpha.set(None);
+            self.root_x.set(None);
+            self.root_y.set(None);
+            self.dirty.set(true);
+            root.SetOpacity(&alpha).is_ok()
+                && if x != 0.0 {
+                    self.root.SetOffsetX(&offset).is_ok()
+                } else {
+                    self.root.SetOffsetY(&offset).is_ok()
+                }
+        }
     }
 
     /// Fades the whole DComp tree to `to`. A DirectComposition animation runs on the
@@ -418,6 +559,52 @@ impl DcompEngine {
             self.root_alpha.set(Some(to));
             self.dirty.set(true);
         }
+    }
+
+    /// Binds the auto-hide slide of the dock root to one compositor progress
+    /// flight: `offset_x/y` follow `a + b·progress` (the signed hide amplitude
+    /// plus the burn-in nudge) and the root opacity follows its own affine map
+    /// of the same progress. The compositor plays the curves; the UI thread
+    /// only commits once and arms one settle timer (zero per-frame work, no
+    /// D2D surface is re-rasterized). Returns `false` when an offset curve
+    /// could not be bound, so the caller steps the same spring on the CPU.
+    pub(crate) fn bind_hide_slide(
+        &self,
+        progress: &Curve,
+        (ax, bx): (f32, f32),
+        (ay, by): (f32, f32),
+        (ao, bo): (f32, f32),
+    ) -> bool {
+        let (Some(offset_x), Some(offset_y)) = (
+            self.curve_animation(progress, ax, bx),
+            self.curve_animation(progress, ay, by),
+        ) else {
+            return false;
+        };
+        // SAFETY: the root visual and the animation objects belong to this
+        // device on the UI thread.
+        unsafe {
+            if self.root.SetOffsetX(&offset_x).is_err() {
+                return false;
+            }
+            if self.root.SetOffsetY(&offset_y).is_err() {
+                return false;
+            }
+        }
+        self.root_x.set(None);
+        self.root_y.set(None);
+        self.dirty.set(true);
+        if let Ok(root3) = self.root.cast::<IDCompositionVisual3>()
+            && let Some(alpha) = self.curve_animation(progress, ao, bo)
+            // SAFETY: cast checked above; the animation belongs to this device.
+            && unsafe { root3.SetOpacity(&alpha) }.is_ok()
+        {
+            self.root_alpha.set(None);
+        }
+        // Offsets bound: the flight can run. The opacity simply holds its
+        // current value until the settle handler writes the final alpha when
+        // the visual could not take an opacity curve.
+        true
     }
 
     /// Pre-renders a small (`96x96` px) soft radial gradient blob used as one layer of the
@@ -620,21 +807,33 @@ impl DcompEngine {
         bold: bool,
         align: u8,
     ) -> Result<IDWriteTextFormat> {
-        let key = ((size * 2.0) as u16, bold, align);
-        if let Some(cached) = self
-            .text_formats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
+        self.cached_text_format_with_mono(size, bold, false, align)
+    }
+
+    /// Returns a cached monospace chip text format (Cascadia Mono SemiBold, leading aligned).
+    pub(crate) fn cached_mono_text_format(&self, size: f32) -> Result<IDWriteTextFormat> {
+        self.cached_text_format_with_mono(size, true, true, 1)
+    }
+
+    fn cached_text_format_with_mono(
+        &self,
+        size: f32,
+        bold: bool,
+        mono: bool,
+        align: u8,
+    ) -> Result<IDWriteTextFormat> {
+        let key = ((size * 2.0) as u16, bold, mono, align);
+        if let Some(cached) = self.text_formats.borrow_mut().get_mut(&key) {
             return Ok(cached.clone());
         }
+        let family = if mono {
+            "Cascadia Mono".to_owned()
+        } else {
+            design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
+        };
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(
-                    design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
-                        .as_str(),
-                ),
+                &HSTRING::from(family.as_str()),
                 None,
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -665,10 +864,7 @@ impl DcompEngine {
             if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
                 let _ = fmt.SetTrimming(&trim, &ellipsis);
             }
-            self.text_formats
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, fmt.clone());
+            self.text_formats.borrow_mut().insert(key, fmt.clone());
             Ok(fmt)
         }
     }
@@ -682,6 +878,34 @@ impl DcompEngine {
                 self.dirty.set(true);
             }
         }
+    }
+}
+
+/// Capsule border width snapped to whole pixels (at least one), `0` for no border.
+fn border_px(width_dips: f32, dpi: f32) -> f32 {
+    if width_dips > 0.0 {
+        (width_dips.min(8.0) * dpi).round().max(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Pixels the sky and ambient clips stay inside the capsule so its border remains on top;
+/// `0` when the chrome draws no border.
+pub(crate) fn capsule_clip_inset_px(
+    width_dips: f32,
+    dpi: f32,
+    background: SurfaceBackground,
+    glass_host_active: bool,
+) -> f32 {
+    let hidden = matches!(
+        background,
+        SurfaceBackground::None | SurfaceBackground::TrueBlack
+    ) || (glass_host_active && background == SurfaceBackground::Glass);
+    if hidden {
+        0.0
+    } else {
+        border_px(width_dips, dpi)
     }
 }
 
@@ -711,9 +935,10 @@ impl DcompEngine {
 
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
             let prev = set_dpi_transform(dc, dpi);
-            let w = r.width_dips;
-            let h = r.height_dips;
-            let stroke = r.border_width_dips.clamp(0.0, 8.0);
+            // Edges and border on whole pixels, so fractional scales keep all four sides even.
+            let w = w_px as f32 / dpi;
+            let h = h_px as f32 / dpi;
+            let stroke = border_px(r.border_width_dips, dpi) / dpi;
             let radius = r.radius_dips.clamp(0.0, (h * 0.5).min(w * 0.5));
             let fill_rgb = if r.background == SurfaceBackground::TrueBlack {
                 (0_u8, 0_u8, 0_u8)
@@ -734,12 +959,12 @@ impl DcompEngine {
             // Notch: extend the rounded rect above the surface so only the bottom
             // corners are rounded and the top edge stays razor-flat at y = 0.
             let capsule = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: inset,
-                    top: if r.top_flush { -radius } else { inset },
-                    right: w - inset,
-                    bottom: h - inset,
-                },
+                rect: opentaskbar_design::d2d::d2d_rect(
+                    inset,
+                    if r.top_flush { -radius } else { inset },
+                    w - inset,
+                    h - inset,
+                ),
                 radiusX: radius,
                 radiusY: radius,
             };
@@ -776,12 +1001,12 @@ impl DcompEngine {
                 for x in r.dividers_dips {
                     let (left, right) = hairline_bounds_dips(*x, dpi);
                     dc.FillRectangle(
-                        &D2D_RECT_F {
+                        &opentaskbar_design::d2d::d2d_rect(
                             left,
-                            top: r.layout.chip_top + 8.0,
+                            r.layout.chip_top + 8.0,
                             right,
-                            bottom: (header - 8.0).max(r.layout.chip_top + 9.0),
-                        },
+                            (header - 8.0).max(r.layout.chip_top + 9.0),
+                        ),
                         &div,
                     );
                 }
@@ -805,12 +1030,7 @@ impl DcompEngine {
                         let br = island_geo::BUTTON_RADIUS_DIPS.max(6.0);
                         dc.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: l,
-                                    top: t,
-                                    right: rr,
-                                    bottom: b,
-                                },
+                                rect: opentaskbar_design::d2d::d2d_rect(l, t, rr, b),
                                 radiusX: br,
                                 radiusY: br,
                             },
@@ -821,12 +1041,7 @@ impl DcompEngine {
                         self,
                         dc,
                         glyph,
-                        D2D_RECT_F {
-                            left: l,
-                            top: t,
-                            right: rr,
-                            bottom: b,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(l, t, rr, b),
                         12.0,
                         pal.text_primary,
                         if is_hovered || is_pressed { 0.98 } else { 0.78 },
@@ -882,12 +1097,7 @@ impl DcompEngine {
                 let dot_r = (b - t) * 0.5;
                 dc.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: *l,
-                            top: *t,
-                            right: *rr,
-                            bottom: *b,
-                        },
+                        rect: opentaskbar_design::d2d::d2d_rect(*l, *t, *rr, *b),
                         radiusX: dot_r,
                         radiusY: dot_r,
                     },
@@ -970,11 +1180,8 @@ impl DcompEngine {
                 M31: prev.M31,
                 M32: prev.M32,
             });
-            let rect = |rc: (f32, f32, f32, f32)| D2D_RECT_F {
-                left: rc.0,
-                top: rc.1,
-                right: rc.2,
-                bottom: rc.3,
+            let rect = |rc: (f32, f32, f32, f32)| {
+                opentaskbar_design::d2d::d2d_rect(rc.0, rc.1, rc.2, rc.3)
             };
             let rounded = |rc: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
                 rect: rc,
@@ -1081,10 +1288,12 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: bar.left + fill_w.max(radius * 2.0),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(
+                                            bar.left,
+                                            bar.top,
+                                            bar.left + fill_w.max(radius * 2.0),
+                                            bar.bottom,
+                                        ),
                                         radius,
                                     ),
                                     &fill,
@@ -1170,22 +1379,16 @@ impl DcompEngine {
             (0x00_u8, 0x00_u8, 0x00_u8)
         };
         let fmt_title = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
-        let fmt_headline = self.cached_text_format(design::fonts::scaled_size(20.0), true, 1)?;
         let fmt_sub = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_label = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
-        let fmt_button = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;
+        let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
 
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             // Island-local rect -> panel-local rect.
-            let local = |rect: (f32, f32, f32, f32)| D2D_RECT_F {
-                left: rect.0 - pl,
-                top: rect.1 - pt,
-                right: rect.2 - pl,
-                bottom: rect.3 - pt,
-            };
+            let local = |rect: (f32, f32, f32, f32)| opentaskbar_design::d2d::d2d_rect(rect.0 - pl, rect.1 - pt, rect.2 - pl, rect.3 - pt);
             let rounded = |rect: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
                 rect,
                 radiusX: radius,
@@ -1238,6 +1441,91 @@ impl DcompEngine {
                     }
                 };
 
+            // Recolored per shape instead of allocating a brush for each one.
+            let scratch = dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, 0.0), None)?;
+            let draw_action_button =
+                |idx: usize, rc: D2D_RECT_F, label: &str, primary: bool| -> Result<()> {
+                    let hovered = r.hovered_button == Some(idx);
+                    let pressed = r.pressed_button == Some(idx);
+                    let (fill, text_color) = if primary {
+                        let alpha = if pressed {
+                            0.78
+                        } else if hovered {
+                            1.0
+                        } else {
+                            0.90
+                        };
+                        let white = color_rgba(0xff, 0xff, 0xff, 0.98);
+                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(white))
+                    } else {
+                        let alpha = match (pressed, hovered, r.is_dark) {
+                            (true, _, true) => 0.20,
+                            (true, _, false) => 0.15,
+                            (false, true, true) => 0.14,
+                            (false, true, false) => 0.10,
+                            (false, false, true) => 0.08,
+                            (false, false, false) => 0.06,
+                        };
+                        (color_rgba(ink.0, ink.1, ink.2, alpha), None)
+                    };
+                    scratch.SetColor(&fill);
+                    dc.FillRoundedRectangle(&rounded(rc, 8.0), &scratch);
+                    let border = if primary {
+                        color_rgba(0xff, 0xff, 0xff, if hovered { 0.24 } else { 0.14 })
+                    } else {
+                        color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.12 })
+                    };
+                    let stroke_rc = opentaskbar_design::d2d::d2d_rect(rc.left + 0.5, rc.top + 0.5, rc.right - 0.5, rc.bottom - 0.5);
+                    scratch.SetColor(&border);
+                    dc.DrawRoundedRectangle(&rounded(stroke_rc, 7.5), &scratch, 1.0, None);
+                    let text_brush = match text_color {
+                        Some(color) => {
+                            scratch.SetColor(&color);
+                            &scratch
+                        }
+                        None => &p_brush,
+                    };
+                    let pad_x = 12.0_f32.min((rc.right - rc.left - 8.0).max(0.0) * 0.5);
+                    draw_text(
+                        label,
+                        &fmt_button,
+                        opentaskbar_design::d2d::d2d_rect(rc.left + pad_x, rc.top, rc.right - pad_x, rc.bottom),
+                        text_brush,
+                    );
+                    Ok(())
+                };
+
+            let compact_quotes = r
+                .quotes
+                .filter(|_| matches!(r.spec.widget_id.as_str(), "crypto" | "currency"));
+            if r.spec.empty.is_some() || compact_quotes.is_some() {
+                let paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                if let Some(empty) = &r.spec.empty {
+                    paint.empty_card(&r.spec.title, empty, layout)?;
+                } else if let Some(quotes) = compact_quotes {
+                    paint.compact_quote_card(r.spec, quotes, layout)?;
+                }
+                for (idx, rect) in layout.buttons.iter().enumerate() {
+                    match r.spec.actions.get(idx) {
+                        Some(action) if action.id == "unit" => {
+                            let label = format!("{} \u{25BE}", action.label);
+                            draw_action_button(idx, local(*rect), &label, false)?;
+                        }
+                        Some(action) => draw_action_button(
+                            idx,
+                            local(*rect),
+                            &action.label,
+                            action.primary,
+                        )?,
+                        None => {
+                            draw_action_button(idx, local(*rect), r.open_full_label, false)?;
+                        }
+                    }
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
+
             if let Some(detail) = r.spec.productivity.as_ref() {
                 self.draw_productivity_detail(
                     dc,
@@ -1248,6 +1536,632 @@ impl DcompEngine {
                     r.pressed_button,
                     r.is_dark,
                 )?;
+                // Buttons after the card's own targets are the spec's actions, such as the
+                // setup button of a paused Clipboard History.
+                let first = detail.targets().len();
+                for (idx, rect) in layout.buttons.iter().enumerate().skip(first) {
+                    if let Some(action) = r.spec.actions.get(idx - first) {
+                        draw_action_button(idx, local(*rect), &action.label, action.primary)?;
+                    }
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
+
+            if let (Some(pack7), Some(p7)) = (r.pack7, layout.pack7.as_ref()) {
+                use crate::dock::dcomp::IslandPack7Detail;
+
+                let fmt_hd = self.cached_text_format(design::fonts::scaled_size(12.5), true, 1)?;
+                let fmt_meta_r = self.cached_text_format(design::fonts::scaled_size(11.0), false, 2)?;
+                let fmt_row_b = self.cached_text_format(design::fonts::scaled_size(12.0), true, 1)?;
+                let fmt_row = self.cached_text_format(design::fonts::scaled_size(11.5), false, 1)?;
+                let fmt_small = self.cached_text_format(design::fonts::scaled_size(10.5), false, 1)?;
+                let fmt_small_c = self.cached_text_format(design::fonts::scaled_size(10.5), false, 0)?;
+                let fmt_badge_c = self.cached_text_format(design::fonts::scaled_size(10.0), true, 0)?;
+                let fmt_btn_c = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;
+                let fill_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.06 } else { 0.05 }),
+                    None,
+                )?;
+                let fill2_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.11 } else { 0.09 }),
+                    None,
+                )?;
+                let hair_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(ink.0, ink.1, ink.2, 0.08),
+                    None,
+                )?;
+                let muted_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(
+                        pal.text_secondary.0,
+                        pal.text_secondary.1,
+                        pal.text_secondary.2,
+                        0.72,
+                    ),
+                    None,
+                )?;
+                let accent_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(accent.0, accent.1, accent.2, 0.98),
+                    None,
+                )?;
+                let accent_soft = dc.CreateSolidColorBrush(
+                    &color_rgba(accent.0, accent.1, accent.2, 0.14),
+                    None,
+                )?;
+                let white_brush =
+                    dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
+                let hd = local(p7.header);
+
+                match pack7 {
+                    IslandPack7Detail::Email(email) => {
+                        let logo_x = hd.left + 9.0;
+                        let hd_cy = (hd.top + hd.bottom) * 0.5;
+                        let title_l = if !email.signed_out
+                            || email.provider != crate::widgets::telemetry::EmailProvider::Generic
+                        {
+                            let _ = crate::dock::dcomp::draw_email_provider_mark(
+                                dc,
+                                logo_x,
+                                hd_cy,
+                                16.0,
+                                email.provider,
+                                pal.text_secondary,
+                            );
+                            hd.left + 24.0
+                        } else {
+                            hd.left
+                        };
+                        let name_w = (email.provider_name.chars().count() as f32 * 7.2 + 8.0)
+                            .clamp(42.0, 96.0);
+                        draw_text(
+                            &email.provider_name,
+                            &fmt_hd,
+                            opentaskbar_design::d2d::d2d_rect(title_l, hd.top, (title_l + name_w).min(hd.right - 30.0), hd.bottom),
+                            &p_brush,
+                        );
+                        let badge_r = hd.right;
+                        let acct_r = if !email.signed_out {
+                            // An unknown count must not read as a confirmed empty inbox.
+                            let count = email.unread_count.unwrap_or(0);
+                            let txt = email
+                                .unread_count
+                                .map_or_else(|| "—".to_owned(), |count| count.to_string());
+                            let bw = (txt.chars().count() as f32 * 6.5 + 12.0).clamp(20.0, 36.0);
+                            let bl = (badge_r - bw).max(title_l + name_w + 4.0);
+                            let br = opentaskbar_design::d2d::d2d_rect(bl, hd_cy - 9.0, badge_r, hd_cy + 9.0);
+                            dc.FillRoundedRectangle(
+                                &rounded(br, 9.0),
+                                if count > 0 { &accent_brush } else { &fill2_brush },
+                            );
+                            draw_text(
+                                &txt,
+                                &fmt_badge_c,
+                                br,
+                                if count > 0 { &white_brush } else { &muted_brush },
+                            );
+                            bl - 8.0
+                        } else {
+                            hd.right
+                        };
+                        let acct_l = title_l + name_w + 4.0;
+                        if acct_r - acct_l > 24.0 {
+                            draw_text(
+                                &email.address,
+                                &fmt_small,
+                                opentaskbar_design::d2d::d2d_rect(acct_l, hd.top, acct_r, hd.bottom),
+                                &muted_brush,
+                            );
+                        }
+
+                        if email.signed_out {
+                            if let Some(&icon_r) = p7.extra.first() {
+                                let ir = local(icon_r);
+                                dc.FillRoundedRectangle(&rounded(ir, 10.0), &fill_brush);
+                                let _ = crate::dock::dcomp::draw_email_provider_mark(
+                                    dc,
+                                    (ir.left + ir.right) * 0.5,
+                                    (ir.top + ir.bottom) * 0.5,
+                                    18.0,
+                                    crate::widgets::telemetry::EmailProvider::Generic,
+                                    pal.text_secondary,
+                                );
+                                let text_l = ir.right + 12.0;
+                                draw_text(
+                                    &email.setup_title,
+                                    &fmt_row_b,
+                                    opentaskbar_design::d2d::d2d_rect(text_l, ir.top, hd.right, ir.top + 18.0),
+                                    &p_brush,
+                                );
+                                draw_text(
+                                    &email.setup_message,
+                                    &fmt_small,
+                                    opentaskbar_design::d2d::d2d_rect(text_l, ir.top + 18.0, hd.right, ir.top + 46.0),
+                                    &s_brush,
+                                );
+                            }
+                            if let Some(&btn_r) = layout.buttons.first() {
+                                let br = local(btn_r);
+                                let hovered = r.hovered_button == Some(0);
+                                let pressed = r.pressed_button == Some(0);
+                                let alpha = if pressed {
+                                    0.85
+                                } else if hovered {
+                                    1.0
+                                } else {
+                                    0.94
+                                };
+                                let b = dc.CreateSolidColorBrush(
+                                    &color_rgba(accent.0, accent.1, accent.2, alpha),
+                                    None,
+                                )?;
+                                dc.FillRoundedRectangle(&rounded(br, 8.0), &b);
+                                draw_text(&email.setup_button, &fmt_btn_c, br, &white_brush);
+                            }
+                        } else {
+                            for (i, (row_data, &row_rect)) in
+                                email.rows.iter().zip(&layout.rows).enumerate()
+                            {
+                                let rr = local(row_rect);
+                                if i > 0 {
+                                    dc.DrawLine(
+                                        Vector2 { X: rr.left + 4.0, Y: rr.top },
+                                        Vector2 { X: rr.right - 4.0, Y: rr.top },
+                                        &hair_brush,
+                                        1.0,
+                                        None,
+                                    );
+                                }
+                                let rcy = (rr.top + rr.bottom) * 0.5;
+                                let av_cx = rr.left + 14.0;
+                                let av_r = 13.0_f32;
+                                let (ar, ag, ab) = row_data.avatar_rgb;
+                                let av_bg = dc.CreateSolidColorBrush(
+                                    &color_rgba(ar, ag, ab, 0.18),
+                                    None,
+                                )?;
+                                let av_ring = dc.CreateSolidColorBrush(
+                                    &color_rgba(ar, ag, ab, 0.28),
+                                    None,
+                                )?;
+                                let av_txt = dc.CreateSolidColorBrush(
+                                    &color_rgba(ar, ag, ab, 0.96),
+                                    None,
+                                )?;
+                                let ell = D2D1_ELLIPSE {
+                                    point: Vector2 { X: av_cx, Y: rcy },
+                                    radiusX: av_r,
+                                    radiusY: av_r,
+                                };
+                                dc.FillEllipse(&ell, &av_bg);
+                                dc.DrawEllipse(&ell, &av_ring, 1.0, None);
+                                draw_text(
+                                    &row_data.initials,
+                                    &fmt_badge_c,
+                                    opentaskbar_design::d2d::d2d_rect(av_cx - av_r, rcy - av_r, av_cx + av_r, rcy + av_r),
+                                    &av_txt,
+                                );
+                                let text_l = rr.left + 36.0;
+                                let time_l = (rr.right - 74.0).max(text_l + 40.0);
+                                draw_text(
+                                    &row_data.sender,
+                                    if row_data.unread { &fmt_row_b } else { &fmt_row },
+                                    opentaskbar_design::d2d::d2d_rect(text_l, rr.top + 2.0, time_l - 6.0, rcy + 1.0),
+                                    if row_data.unread { &p_brush } else { &s_brush },
+                                );
+                                draw_text(
+                                    &row_data.subject,
+                                    &fmt_small,
+                                    opentaskbar_design::d2d::d2d_rect(text_l, rcy, time_l - 6.0, rr.bottom - 1.0),
+                                    if row_data.unread { &s_brush } else { &muted_brush },
+                                );
+                                draw_text(
+                                    &row_data.time_label,
+                                    &fmt_meta_r,
+                                    opentaskbar_design::d2d::d2d_rect(time_l, rr.top + 2.0, rr.right - 2.0, rcy + 2.0),
+                                    &muted_brush,
+                                );
+                                if row_data.unread {
+                                    dc.FillEllipse(
+                                        &D2D1_ELLIPSE {
+                                            point: Vector2 {
+                                                X: rr.right - 5.0,
+                                                Y: rcy + 7.0,
+                                            },
+                                            radiusX: 3.0,
+                                            radiusY: 3.0,
+                                        },
+                                        &accent_brush,
+                                    );
+                                }
+                            }
+                            if let Some(foot_r) = p7.footer {
+                                let fr = local(foot_r);
+                                dc.DrawLine(
+                                    Vector2 { X: fr.left, Y: fr.top },
+                                    Vector2 { X: fr.right, Y: fr.top },
+                                    &hair_brush,
+                                    1.0,
+                                    None,
+                                );
+                                draw_text(
+                                    &email.folder_label,
+                                    &fmt_small,
+                                    opentaskbar_design::d2d::d2d_rect(fr.left, fr.top, (fr.left + 120.0).min(fr.right), fr.bottom),
+                                    &muted_brush,
+                                );
+                                for (idx, (label, &br_raw)) in [
+                                    email.open_inbox_label.as_str(),
+                                    email.refresh_label.as_str(),
+                                ]
+                                .iter()
+                                .zip(&layout.buttons)
+                                .enumerate()
+                                {
+                                    let br = local(br_raw);
+                                    if r.hovered_button == Some(idx)
+                                        || r.pressed_button == Some(idx)
+                                    {
+                                        dc.FillRoundedRectangle(&rounded(br, 6.0), &fill_brush);
+                                    }
+                                    draw_text(label, &fmt_small_c, br, &s_brush);
+                                }
+                            }
+                        }
+                    }
+                    IslandPack7Detail::Todo(todo) => {
+                        draw_text(&todo.title, &fmt_hd, hd, &p_brush);
+                        draw_text(&todo.remaining_label, &fmt_meta_r, hd, &muted_brush);
+                        if todo.tasks.is_empty() {
+                            draw_text(
+                                &todo.empty_label,
+                                &fmt_small_c,
+                                local(p7.body),
+                                &muted_brush,
+                            );
+                        } else {
+                            for (i, (task, &rr_raw)) in
+                                todo.tasks.iter().zip(&layout.rows).enumerate()
+                            {
+                                let rr = local(rr_raw);
+                                let hovered = r.hovered_button == Some(i);
+                                if hovered {
+                                    dc.FillRoundedRectangle(&rounded(rr, 8.0), &fill_brush);
+                                } else if i > 0 {
+                                    dc.DrawLine(
+                                        Vector2 { X: rr.left + 4.0, Y: rr.top },
+                                        Vector2 { X: rr.right - 4.0, Y: rr.top },
+                                        &hair_brush,
+                                        1.0,
+                                        None,
+                                    );
+                                }
+                                let rcy = (rr.top + rr.bottom) * 0.5;
+                                let ck = opentaskbar_design::d2d::d2d_rect(rr.left + 4.0, rcy - 8.0, rr.left + 20.0, rcy + 8.0);
+                                if task.completed {
+                                    dc.FillRoundedRectangle(&rounded(ck, 4.5), &accent_brush);
+                                    dc.DrawLine(
+                                        Vector2 { X: ck.left + 4.0, Y: rcy + 0.5 },
+                                        Vector2 { X: ck.left + 7.0, Y: rcy + 3.5 },
+                                        &white_brush,
+                                        1.8,
+                                        None,
+                                    );
+                                    dc.DrawLine(
+                                        Vector2 { X: ck.left + 7.0, Y: rcy + 3.5 },
+                                        Vector2 { X: ck.right - 3.5, Y: rcy - 3.5 },
+                                        &white_brush,
+                                        1.8,
+                                        None,
+                                    );
+                                } else {
+                                    dc.DrawRoundedRectangle(
+                                        &rounded(ck, 4.5),
+                                        &muted_brush,
+                                        1.4,
+                                        None,
+                                    );
+                                }
+                                let txt_r = opentaskbar_design::d2d::d2d_rect(ck.right + 10.0, rr.top, rr.right - 6.0, rr.bottom);
+                                draw_text(
+                                    &task.title,
+                                    &fmt_row,
+                                    txt_r,
+                                    if task.completed { &muted_brush } else { &p_brush },
+                                );
+                                if task.completed {
+                                    let strike_w = (task.title.chars().count() as f32 * 6.2)
+                                        .min((txt_r.right - txt_r.left).max(0.0));
+                                    dc.DrawLine(
+                                        Vector2 { X: txt_r.left, Y: rcy },
+                                        Vector2 { X: txt_r.left + strike_w, Y: rcy },
+                                        &muted_brush,
+                                        1.0,
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(compose_raw) = p7.footer {
+                            let cr = local(compose_raw);
+                            let compose_idx = todo.tasks.len();
+                            let hovered = r.hovered_button == Some(compose_idx);
+                            dc.FillRoundedRectangle(
+                                &rounded(cr, 10.0),
+                                if hovered { &fill2_brush } else { &fill_brush },
+                            );
+                            let send_w = (todo.submit_label.chars().count() as f32 * 6.8 + 20.0)
+                                .clamp(58.0, 96.0);
+                            let send_r = opentaskbar_design::d2d::d2d_rect((cr.right - 4.0 - send_w).max(cr.left + 60.0), cr.top + 4.0, cr.right - 4.0, cr.bottom - 4.0);
+                            draw_text(
+                                &todo.placeholder,
+                                &fmt_row,
+                                opentaskbar_design::d2d::d2d_rect(cr.left + 10.0, cr.top, send_r.left - 8.0, cr.bottom),
+                                &muted_brush,
+                            );
+                            dc.FillRoundedRectangle(&rounded(send_r, 7.0), &accent_brush);
+                            draw_text(&todo.submit_label, &fmt_btn_c, send_r, &white_brush);
+                        }
+                    }
+                    IslandPack7Detail::FileDrop(fd) => {
+                        let title_w = (fd.title.chars().count() as f32 * 7.2 + 8.0).clamp(52.0, 110.0);
+                        draw_text(
+                            &fd.title,
+                            &fmt_hd,
+                            opentaskbar_design::d2d::d2d_rect(hd.left, hd.top, (hd.left + title_w).min(hd.right - 64.0), hd.bottom),
+                            &p_brush,
+                        );
+                        draw_text(
+                            &fd.count_label,
+                            &fmt_small,
+                            opentaskbar_design::d2d::d2d_rect(hd.left + title_w + 4.0, hd.top, (hd.right - 64.0).max(hd.left + title_w + 10.0), hd.bottom),
+                            &muted_brush,
+                        );
+                        if let Some(&clear_raw) = layout.buttons.first() {
+                            let cr = local(clear_raw);
+                            if !fd.files.is_empty() && r.hovered_button == Some(0) {
+                                dc.FillRoundedRectangle(&rounded(cr, 6.0), &fill_brush);
+                            }
+                            draw_text(
+                                &fd.clear_label,
+                                &fmt_meta_r,
+                                cr,
+                                if fd.files.is_empty() {
+                                    &muted_brush
+                                } else {
+                                    &s_brush
+                                },
+                            );
+                        }
+                        if let Some(&drop_raw) = p7.extra.first() {
+                            let dr = local(drop_raw);
+                            let over = r.hovered_button == Some(1);
+                            if over {
+                                dc.FillRoundedRectangle(&rounded(dr, 10.0), &accent_soft);
+                            }
+                            let stroke_b = if over { &accent_brush } else { &muted_brush };
+                            dc.DrawRoundedRectangle(&rounded(dr, 10.0), stroke_b, 1.0, None);
+                            draw_text(
+                                &fd.drop_hint,
+                                &fmt_small_c,
+                                dr,
+                                if over { &accent_brush } else { &muted_brush },
+                            );
+                        }
+                        if fd.files.is_empty() {
+                            let empty_t = p7.extra.first().map_or(p7.body.1, |r| r.3 + 8.0);
+                            draw_text(
+                                &fd.empty_label,
+                                &fmt_small_c,
+                                local((p7.body.0, empty_t, p7.body.2, p7.body.3)),
+                                &muted_brush,
+                            );
+                        } else {
+                            for (i, (tile, &tr_raw)) in
+                                fd.files.iter().zip(&layout.rows).enumerate()
+                            {
+                                let tr = local(tr_raw);
+                                let rm_idx = 2 + i * 2;
+                                let tile_idx = rm_idx + 1;
+                                let hovered_tile = r.hovered_button == Some(tile_idx)
+                                    || r.hovered_button == Some(rm_idx);
+                                dc.FillRoundedRectangle(
+                                    &rounded(tr, 10.0),
+                                    if hovered_tile {
+                                        &fill2_brush
+                                    } else {
+                                        &fill_brush
+                                    },
+                                );
+                                // Document icon with colored extension badge
+                                let tcx = (tr.left + tr.right) * 0.5;
+                                let doc_t = tr.top + 8.0;
+                                let doc_r = opentaskbar_design::d2d::d2d_rect(tcx - 11.0, doc_t, tcx + 11.0, doc_t + 26.0);
+                                let preview = opentaskbar_design::d2d::d2d_rect(tcx - 17.0, doc_t, tcx + 17.0, doc_r.bottom);
+                                if !tile.thumbnail.as_ref().is_some_and(|thumb| {
+                                    self.draw_live_thumbnail(dc, rounded(preview, 4.0), thumb.pixels()).unwrap_or(false)
+                                }) {
+                                    dc.FillRoundedRectangle(&rounded(doc_r, 3.0), &fill2_brush);
+                                    let (br, bg, bb) = tile.badge_rgb;
+                                    let badge_b = dc.CreateSolidColorBrush(
+                                        &color_rgba(br, bg, bb, 0.96),
+                                        None,
+                                    )?;
+                                    let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
+                                    dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
+                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &white_brush);
+                                }
+                                draw_text(
+                                    &tile.name,
+                                    &fmt_small_c,
+                                    opentaskbar_design::d2d::d2d_rect(tr.left + 5.0, doc_r.bottom + 4.0, tr.right - 5.0, (doc_r.bottom + 20.0).min(tr.bottom)),
+                                    &p_brush,
+                                );
+                                if hovered_tile
+                                    && let Some(&rm_raw) = layout.buttons.get(rm_idx)
+                                {
+                                    let xr = local(rm_raw);
+                                    if r.hovered_button == Some(rm_idx) {
+                                        dc.FillRoundedRectangle(&rounded(xr, 5.0), &fill2_brush);
+                                    }
+                                    draw_text("×", &fmt_small_c, xr, &s_brush);
+                                }
+                            }
+                        }
+                    }
+                    IslandPack7Detail::Keyboard(kb) => {
+                        // Zero badges/status clutter: clean header + vertical selectable rows.
+                        draw_text(&kb.title, &fmt_hd, hd, &p_brush);
+                        for (i, (row_data, &rr_raw)) in kb.rows.iter().zip(&layout.rows).enumerate()
+                        {
+                            let rr = local(rr_raw);
+                            let hovered = r.hovered_button == Some(i);
+                            if row_data.active {
+                                dc.FillRoundedRectangle(&rounded(rr, 9.0), &fill2_brush);
+                            } else if hovered {
+                                dc.FillRoundedRectangle(&rounded(rr, 9.0), &fill_brush);
+                            }
+                            let code_r = opentaskbar_design::d2d::d2d_rect(rr.left + 8.0, rr.top, (rr.left + 62.0).min(rr.right - 24.0), rr.bottom);
+                            draw_text(&row_data.code, &fmt_row_b, code_r, &p_brush);
+                            draw_text(
+                                &row_data.display_name,
+                                &fmt_row,
+                                opentaskbar_design::d2d::d2d_rect(code_r.right + 4.0, rr.top, (rr.right - 24.0).max(code_r.right + 8.0), rr.bottom),
+                                if row_data.active || hovered {
+                                    &p_brush
+                                } else {
+                                    &s_brush
+                                },
+                            );
+                            if row_data.active {
+                                let rcy = (rr.top + rr.bottom) * 0.5;
+                                let cx = rr.right - 14.0;
+                                dc.DrawLine(
+                                    Vector2 { X: cx - 4.0, Y: rcy + 0.5 },
+                                    Vector2 { X: cx - 1.0, Y: rcy + 3.5 },
+                                    &accent_brush,
+                                    1.9,
+                                    None,
+                                );
+                                dc.DrawLine(
+                                    Vector2 { X: cx - 1.0, Y: rcy + 3.5 },
+                                    Vector2 { X: cx + 4.5, Y: rcy - 3.5 },
+                                    &accent_brush,
+                                    1.9,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                    IslandPack7Detail::Screenshot(shot) => {
+                        // No delay row, no "SON ÇEKİM" label, no Win+Shift+S shortcut badge.
+                        draw_text(&shot.title, &fmt_hd, hd, &p_brush);
+                        let glyphs = ["\u{E7A8}", "\u{E737}", "\u{E7F4}"];
+                        for (i, glyph) in glyphs.iter().enumerate() {
+                            if let Some(&mr_raw) = layout.buttons.get(i) {
+                                let mr = local(mr_raw);
+                                let hovered = r.hovered_button == Some(i);
+                                let pressed = r.pressed_button == Some(i);
+                                dc.FillRoundedRectangle(
+                                    &rounded(mr, 11.0),
+                                    if pressed {
+                                        &accent_soft
+                                    } else if hovered {
+                                        &fill2_brush
+                                    } else {
+                                        &fill_brush
+                                    },
+                                );
+                                let mcy = (mr.top + mr.bottom) * 0.5;
+                                let icon_rc = opentaskbar_design::d2d::d2d_rect(mr.left, mr.top + 8.0, mr.right, mcy + 4.0);
+                                let _ = draw_fluent_str_d2d(
+                                    self,
+                                    dc,
+                                    glyph,
+                                    icon_rc,
+                                    18.0,
+                                    if pressed {
+                                        accent
+                                    } else if hovered {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                    0.95,
+                                );
+                                draw_text(
+                                    &shot.modes[i],
+                                    &fmt_small_c,
+                                    opentaskbar_design::d2d::d2d_rect(mr.left, mcy + 5.0, mr.right, mr.bottom - 6.0),
+                                    if pressed {
+                                        &accent_brush
+                                    } else if hovered {
+                                        &p_brush
+                                    } else {
+                                        &s_brush
+                                    },
+                                );
+                            }
+                        }
+                        if let Some(foot_raw) = p7.footer {
+                            let fr = local(foot_raw);
+                            dc.DrawLine(
+                                Vector2 { X: fr.left, Y: fr.top },
+                                Vector2 { X: fr.right, Y: fr.top },
+                                &hair_brush,
+                                1.0,
+                                None,
+                            );
+                            if let Some(&thumb_raw) = p7.extra.first() {
+                                let th = local(thumb_raw);
+                                dc.FillRoundedRectangle(&rounded(th, 5.0), &fill2_brush);
+                                dc.FillRoundedRectangle(
+                                    &rounded(
+                                        opentaskbar_design::d2d::d2d_rect(th.left + 5.0, th.top + 5.0, th.right - 5.0, th.bottom - 5.0),
+                                        2.5,
+                                    ),
+                                    &fill_brush,
+                                );
+                                dc.FillRoundedRectangle(
+                                    &rounded(
+                                        opentaskbar_design::d2d::d2d_rect(th.right - 16.0, th.top + 11.0, th.right - 8.0, th.bottom - 8.0),
+                                        2.0,
+                                    ),
+                                    &accent_soft,
+                                );
+                                let name_r_limit = layout
+                                    .buttons
+                                    .get(3)
+                                    .map_or(fr.right, |b| local(*b).left - 8.0);
+                                let filename = shot
+                                    .last_filename
+                                    .as_deref()
+                                    .unwrap_or("—");
+                                draw_text(
+                                    filename,
+                                    &fmt_small,
+                                    opentaskbar_design::d2d::d2d_rect(th.right + 10.0, fr.top + 2.0, name_r_limit.max(th.right + 20.0), fr.bottom),
+                                    &s_brush,
+                                );
+                            }
+                            for (offset, label) in
+                                [shot.copy_label.as_str(), shot.folder_label.as_str()]
+                                    .iter()
+                                    .enumerate()
+                            {
+                                let idx = 3 + offset;
+                                if let Some(&br_raw) = layout.buttons.get(idx) {
+                                    let br = local(br_raw);
+                                    if r.hovered_button == Some(idx)
+                                        || r.pressed_button == Some(idx)
+                                    {
+                                        dc.FillRoundedRectangle(&rounded(br, 6.0), &fill2_brush);
+                                    }
+                                    draw_text(label, &fmt_small_c, br, &s_brush);
+                                }
+                            }
+                        }
+                    }
+                }
                 dc.SetTransform(&prev);
                 return Ok(());
             }
@@ -1306,10 +2220,7 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: (bar.left + fill_width).min(bar.right),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_width).min(bar.right), bar.bottom),
                                         radius,
                                     ),
                                     &fill,
@@ -1359,10 +2270,7 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: (bar.left + fill_width).min(bar.right),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_width).min(bar.right), bar.bottom),
                                         radius,
                                     ),
                                     &fill,
@@ -1550,11 +2458,7 @@ impl DcompEngine {
                     }
                     // Optically center the play triangle inside its circular button.
                     let glyph_rc = if is_play && !media.playing {
-                        D2D_RECT_F {
-                            left: rc.left + 1.5,
-                            right: rc.right + 1.5,
-                            ..rc
-                        }
+                        opentaskbar_design::d2d::d2d_rect(rc.left + 1.5, rc.top, rc.right + 1.5, rc.bottom)
                     } else {
                         rc
                     };
@@ -1594,8 +2498,18 @@ impl DcompEngine {
                 let bar_r = ((bar.bottom - bar.top) * 0.5).max(1.5);
                 dc.FillRoundedRectangle(&rounded(bar, bar_r), &track);
                 if let Some(progress) = media.progress.filter(|p| p.is_finite()) {
+                    use crate::widgets::media_ext::{
+                        island_slider_thumb_radius, island_slider_thumb_x,
+                    };
                     let ratio = progress.clamp(0.0, 1.0);
-                    let fill_w = (bar.right - bar.left) * ratio;
+                    // The thumb travels the resting-radius range hit testing inverts; hover
+                    // only grows it. The fill ends under the thumb.
+                    let thumb_x = island_slider_thumb_x(
+                        ratio,
+                        bar.right - bar.left,
+                        island_slider_thumb_radius(0.0),
+                    );
+                    let fill_w = if ratio > 0.0 { thumb_x } else { 0.0 };
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
                             &color_rgba(accent.0, accent.1, accent.2, 0.95),
@@ -1603,26 +2517,14 @@ impl DcompEngine {
                         )?;
                         dc.FillRoundedRectangle(
                             &rounded(
-                                D2D_RECT_F {
-                                    right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                    ..bar
-                                },
+                                opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                                 bar_r,
                             ),
                             &fill,
                         );
                     }
-                    // Same thumb geometry as the flyout slider: follows the fractional fill,
-                    // inset by its radius at both ends, grown on hover (1 s tick repaints it).
-                    let width = bar.right - bar.left;
-                    let radius = crate::widgets::media_ext::island_slider_thumb_radius(
-                        if media.hovered { 1.0 } else { 0.0 },
-                    );
-                    let thumb_cx = if width <= radius * 2.0 {
-                        bar.left + width * 0.5
-                    } else {
-                        bar.left + (width * ratio).clamp(radius, width - radius)
-                    };
+                    let radius = island_slider_thumb_radius(if media.hovered { 1.0 } else { 0.0 });
+                    let thumb_cx = bar.left + thumb_x;
                     let thumb_cy = (bar.top + bar.bottom) * 0.5;
                     if media.can_seek || media.hovered {
                         if media.hovered {
@@ -1803,10 +2705,7 @@ impl DcompEngine {
                         );
                         dc.FillRoundedRectangle(
                             &rounded(
-                                D2D_RECT_F {
-                                    right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                    ..bar
-                                },
+                                opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                                 bar_r,
                             ),
                             &fill,
@@ -1995,10 +2894,7 @@ impl DcompEngine {
                     )?;
                     dc.FillRoundedRectangle(
                         &rounded(
-                            D2D_RECT_F {
-                                right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                ..bar
-                            },
+                            opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                             bar_r,
                         ),
                         &fill,
@@ -2058,31 +2954,18 @@ impl DcompEngine {
                     draw_text(
                         label,
                         &fmt_cal_dow,
-                        D2D_RECT_F {
-                            left: cl,
-                            top: dow_rc.top,
-                            right: cl + cell_w,
-                            bottom: dow_rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(cl, dow_rc.top, cl + cell_w, dow_rc.bottom),
                         &dow_brush,
                     );
                 }
 
                 let grid_rc = local(clock_layout.cal_grid);
-                let first_wd = crate::widgets::telemetry::weekday_of(clock.year, clock.month, 1);
-                let leading = crate::widgets::telemetry::calendar_leading_blanks(
+                let grid = crate::widgets::telemetry::CalendarGridInfo::new(
+                    clock.year,
+                    clock.month,
                     clock.first_day_of_week,
-                    first_wd,
-                ) as i32;
-                let cur_days =
-                    crate::widgets::telemetry::days_in_month(clock.year, clock.month) as i32;
-                let (prev_y, prev_m) = if clock.month == 1 {
-                    (clock.year - 1, 12)
-                } else {
-                    (clock.year, clock.month - 1)
-                };
-                let prev_days = crate::widgets::telemetry::days_in_month(prev_y, prev_m) as i32;
-                let week_rows = ((leading + cur_days + 6) / 7).clamp(5, 6);
+                );
+                let week_rows = grid.week_rows as i32;
                 let cell_h = ((grid_rc.bottom - grid_rc.top) / week_rows as f32).max(1.0);
 
                 let in_month_brush = dc.CreateSolidColorBrush(
@@ -2155,23 +3038,12 @@ impl DcompEngine {
                 for cell in 0..(week_rows * 7) {
                     let row = cell / 7;
                     let col = cell % 7;
-                    let d_idx = cell - leading + 1;
-                    let (day_num, in_month) = if d_idx < 1 {
-                        (prev_days + d_idx, false)
-                    } else if d_idx > cur_days {
-                        (d_idx - cur_days, false)
-                    } else {
-                        (d_idx, true)
-                    };
+                    let ((_, _, day_u32), in_month) =
+                        grid.cell_date(clock.year, clock.month, cell);
+                    let day_num = day_u32 as i32;
                     let cl = grid_rc.left + col as f32 * cell_w;
                     let ct = grid_rc.top + row as f32 * cell_h;
-                    let cell_rect = D2D_RECT_F {
-                        left: cl,
-                        top: ct,
-                        right: cl + cell_w,
-                        bottom: ct + cell_h,
-                    };
-                    let day_u32 = day_num.max(0) as u32;
+                    let cell_rect = opentaskbar_design::d2d::d2d_rect(cl, ct, cl + cell_w, ct + cell_h);
                     let is_today = in_month && day_u32 == clock.today_day;
                     let is_selected = in_month
                         && clock.selected_day == Some((clock.year, clock.month, day_u32));
@@ -2183,12 +3055,7 @@ impl DcompEngine {
                     let pill_sz = cell_w.min(cell_h).clamp(14.0, 20.0);
                     let cx = (cell_rect.left + cell_rect.right) * 0.5;
                     let cy = (cell_rect.top + cell_rect.bottom) * 0.5;
-                    let pill = D2D_RECT_F {
-                        left: cx - pill_sz * 0.5,
-                        top: cy - pill_sz * 0.5,
-                        right: cx + pill_sz * 0.5,
-                        bottom: cy + pill_sz * 0.5,
-                    };
+                    let pill = opentaskbar_design::d2d::d2d_rect(cx - pill_sz * 0.5, cy - pill_sz * 0.5, cx + pill_sz * 0.5, cy + pill_sz * 0.5);
                     if is_selected {
                         dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &selected_bg_brush);
                         if is_today {
@@ -2331,12 +3198,7 @@ impl DcompEngine {
                                     &note_dot_brush
                                 },
                             );
-                            let text_rc = D2D_RECT_F {
-                                left: crc.left + 14.0,
-                                top: crc.top,
-                                right: (drc.left - 2.0).max(crc.left + 18.0),
-                                bottom: crc.bottom,
-                            };
+                            let text_rc = opentaskbar_design::d2d::d2d_rect(crc.left + 14.0, crc.top, (drc.left - 2.0).max(crc.left + 18.0), crc.bottom);
                             draw_text(&entry.text, &fmt_drawer_chip, text_rc, &p_brush);
                             let del_hov = clock.hovered_delete_note == Some(idx);
                             if del_hov {
@@ -2380,12 +3242,7 @@ impl DcompEngine {
                         if clock.note_input_focused { 1.3 } else { 0.9 },
                         None,
                     );
-                    let in_text_rc = D2D_RECT_F {
-                        left: in_rc.left + 8.0,
-                        top: in_rc.top,
-                        right: (in_rc.right - 6.0).max(in_rc.left + 16.0),
-                        bottom: in_rc.bottom,
-                    };
+                    let in_text_rc = opentaskbar_design::d2d::d2d_rect(in_rc.left + 8.0, in_rc.top, (in_rc.right - 6.0).max(in_rc.left + 16.0), in_rc.bottom);
                     if clock.note_draft.is_empty() && !clock.note_input_focused {
                         draw_text(&clock.note_placeholder, &fmt_drawer_chip, in_text_rc, &s_brush);
                     } else {
@@ -2543,12 +3400,7 @@ impl DcompEngine {
                     if py + pill_h > pills_rc.bottom + 2.0 {
                         break;
                     }
-                    let prc = D2D_RECT_F {
-                        left: px,
-                        top: py,
-                        right: (px + pw).min(pills_rc.right),
-                        bottom: py + pill_h,
-                    };
+                    let prc = opentaskbar_design::d2d::d2d_rect(px, py, (px + pw).min(pills_rc.right), py + pill_h);
                     dc.FillRoundedRectangle(&rounded(prc, 6.0), &pill_bg);
                     draw_text(text, &fmt_pill, prc, &s_brush);
                     px += pw + pill_gap;
@@ -2667,12 +3519,7 @@ impl DcompEngine {
                     draw_text(
                         &row.day,
                         &fmt_day,
-                        D2D_RECT_F {
-                            left: rc.left,
-                            top: rc.top,
-                            right: day_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, day_r, rc.bottom),
                         &p_brush,
                     );
                     let (fglyph, fcol) = weather_visual(row.kind);
@@ -2680,12 +3527,7 @@ impl DcompEngine {
                         self,
                         dc,
                         fglyph,
-                        D2D_RECT_F {
-                            left: icon_l,
-                            top: rc.top,
-                            right: icon_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(icon_l, rc.top, icon_r, rc.bottom),
                         14.0,
                         fcol,
                         0.96,
@@ -2693,43 +3535,23 @@ impl DcompEngine {
                     draw_text(
                         &row.low_text,
                         &fmt_lo,
-                        D2D_RECT_F {
-                            left: lo_l,
-                            top: rc.top,
-                            right: lo_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(lo_l, rc.top, lo_r, rc.bottom),
                         &s_brush,
                     );
                     draw_text(
                         &row.high_text,
                         &fmt_hi,
-                        D2D_RECT_F {
-                            left: hi_l,
-                            top: rc.top,
-                            right: rc.right,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(hi_l, rc.top, rc.right, rc.bottom),
                         &p_brush,
                     );
 
-                    let track_rc = D2D_RECT_F {
-                        left: bar_l,
-                        top: bar_cy - 2.5,
-                        right: bar_r,
-                        bottom: bar_cy + 2.5,
-                    };
+                    let track_rc = opentaskbar_design::d2d::d2d_rect(bar_l, bar_cy - 2.5, bar_r, bar_cy + 2.5);
                     dc.FillRoundedRectangle(&rounded(track_rc, 2.5), &track_brush);
 
                     let span_w = (bar_r - bar_l).max(1.0);
                     let s0 = row.bar_start.clamp(0.0, 0.9);
                     let s1 = row.bar_end.clamp((s0 + 0.18).min(1.0), 1.0);
-                    let fill_rc = D2D_RECT_F {
-                        left: bar_l + span_w * s0,
-                        top: track_rc.top,
-                        right: bar_l + span_w * s1,
-                        bottom: track_rc.bottom,
-                    };
+                    let fill_rc = opentaskbar_design::d2d::d2d_rect(bar_l + span_w * s0, track_rc.top, bar_l + span_w * s1, track_rc.bottom);
                     let stops = [
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -2799,18 +3621,15 @@ impl DcompEngine {
                                 crypto_brand_path(&row.ticker),
                                 crypto_brand_color(&row.ticker),
                             ),
-                            "currency" => (None, None),
+                            // The Dock's Markets card lists BTC and ETH, the Island's stocks.
                             _ => (
-                                stock_brand_path(&row.ticker),
-                                stock_brand_color(&row.ticker),
+                                stock_brand_path(&row.ticker)
+                                    .or_else(|| crypto_brand_path(&row.ticker)),
+                                stock_brand_color(&row.ticker)
+                                    .or_else(|| crypto_brand_color(&row.ticker)),
                             ),
                         };
-                        let icon = D2D_RECT_F {
-                            right: rc.left + 24.0,
-                            top: rc.top + 12.0,
-                            bottom: rc.bottom - 12.0,
-                            ..rc
-                        };
+                        let icon = opentaskbar_design::d2d::d2d_rect(rc.left, rc.top + 12.0, rc.left + 24.0, rc.bottom - 12.0);
                         if let Some(path) = path {
                             let color = if row.ticker == "AAPL" {
                                 pal.text_primary
@@ -2819,37 +3638,22 @@ impl DcompEngine {
                             };
                             draw_path_data_logo(&self.d2d_factory, dc, path, icon, color, 1.0)?;
                         } else {
-                            let mark = match row.ticker.split('/').next() {
-                                Some("USD") => "$",
-                                Some("GBP") => "£",
-                                Some("EUR") => "€",
-                                _ => "⇄",
-                            };
+                            let mark = if row.ticker == "GOLD" { "Au" } else { "⇄" };
                             draw_text(mark, &ticker, icon, &s_brush);
                         }
                         let split = rc.left + (rc.right - rc.left) * 0.5;
-                        let label = D2D_RECT_F {
-                            left: rc.left + 36.0,
-                            right: split,
-                            ..rc
-                        };
+                        let label = opentaskbar_design::d2d::d2d_rect(rc.left + 36.0, rc.top, split, rc.bottom);
                         if let Some(name) = row.name() {
                             draw_text(
                                 name,
                                 &ticker,
-                                D2D_RECT_F {
-                                    bottom: rc.top + 28.0,
-                                    ..label
-                                },
+                                opentaskbar_design::d2d::d2d_rect(label.left, label.top, label.right, rc.top + 28.0),
                                 &p_brush,
                             );
                             draw_text(
                                 &row.ticker,
                                 &fmt_label,
-                                D2D_RECT_F {
-                                    top: rc.top + 24.0,
-                                    ..label
-                                },
+                                opentaskbar_design::d2d::d2d_rect(label.left, rc.top + 24.0, label.right, label.bottom),
                                 &s_brush,
                             );
                         } else {
@@ -2858,20 +3662,14 @@ impl DcompEngine {
                         draw_text(
                             &row.price,
                             &price,
-                            D2D_RECT_F {
-                                left: split,
-                                bottom: if row.change.is_some() {
-                                    rc.top + 28.0
-                                } else {
-                                    rc.bottom
-                                },
-                                ..rc
-                            },
+                            opentaskbar_design::d2d::d2d_rect(split, rc.top, rc.right, if row.change.is_some() { rc.top + 28.0 } else { rc.bottom }),
                             &p_brush,
                         );
                         if let Some(change) = &row.change {
                             let color = if change.starts_with('+') {
                                 pal.success
+                            } else if change == "0.0%" {
+                                pal.text_secondary
                             } else {
                                 pal.danger
                             };
@@ -2880,11 +3678,7 @@ impl DcompEngine {
                             draw_text(
                                 change,
                                 &fmt_value,
-                                D2D_RECT_F {
-                                    left: split,
-                                    top: rc.top + 24.0,
-                                    ..rc
-                                },
+                                opentaskbar_design::d2d::d2d_rect(split, rc.top + 24.0, rc.right, rc.bottom),
                                 &brush,
                             );
                         }
@@ -2900,12 +3694,6 @@ impl DcompEngine {
                     let bounds = local((viewport.2 + 4.0, top, viewport.2 + 7.0, top + thumb));
                     dc.FillRoundedRectangle(&rounded(bounds, 1.5), &s_brush);
                 }
-                if !r.spec.headline.is_empty()
-                    && let Some(unit) = layout.buttons.get(1)
-                {
-                    let result = (unit.2 + 8.0, unit.1, viewport.2, unit.3);
-                    draw_text(&r.spec.headline, &price, local(result), &p_brush);
-                }
 } else             if let Some(dev) = r.spec.dev.as_ref() {
                 use crate::widgets::{IslandDevBadgeTone, IslandDevBody, IslandDevIcon};
 
@@ -2913,9 +3701,17 @@ impl DcompEngine {
                 let inner_r = (panel_w - 16.0).max(inner_l + 40.0);
                 let inner_w = inner_r - inner_l;
                 let inner_t = 12.0_f32;
+                let link_count = dev.body.github_links().count();
+                for (idx, &rect) in layout.buttons.iter().take(link_count).enumerate() {
+                    let pressed = r.pressed_button == Some(idx);
+                    if pressed || r.hovered_button == Some(idx) {
+                        scratch.SetColor(&color_rgba(ink.0, ink.1, ink.2, if pressed { 0.16 } else { 0.09 }));
+                        dc.FillRoundedRectangle(&rounded(local(rect), 6.0), &scratch);
+                    }
+                }
                 let content_b = layout
                     .buttons
-                    .first()
+                    .get(link_count)
                     .map_or((panel_h - 12.0).max(inner_t + 32.0), |btn| {
                         (btn.1 - pt - 12.0).max(inner_t + 32.0)
                     });
@@ -2966,12 +3762,7 @@ impl DcompEngine {
                             &self.d2d_factory,
                             dc,
                             design::brand_paths::GITHUB_STAR_PATH,
-                            D2D_RECT_F {
-                                left: inner_l,
-                                top: hdr_cy - 8.0,
-                                right: inner_l + 16.0,
-                                bottom: hdr_cy + 8.0,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l, hdr_cy - 8.0, inner_l + 16.0, hdr_cy + 8.0),
                             star_rgb,
                             0.98,
                         );
@@ -2980,12 +3771,7 @@ impl DcompEngine {
                         draw_text(
                             total_stars,
                             &fmt_stars_total,
-                            D2D_RECT_F {
-                                left: count_l,
-                                top: inner_t,
-                                right: count_r,
-                                bottom: inner_t + hdr_h,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(count_l, inner_t, count_r, inner_t + hdr_h),
                             &p_brush,
                         );
                         if let Some(delta) = delta_text.as_deref().filter(|s| !s.is_empty()) {
@@ -2993,12 +3779,7 @@ impl DcompEngine {
                             draw_text(
                                 delta,
                                 &fmt_dev_title,
-                                D2D_RECT_F {
-                                    left: (count_r + 4.0).min(inner_r),
-                                    top: inner_t + 3.0,
-                                    right: (inner_r - 56.0).max(count_r + 4.0),
-                                    bottom: inner_t + hdr_h,
-                                },
+                                opentaskbar_design::d2d::d2d_rect((count_r + 4.0).min(inner_r), inner_t + 3.0, (inner_r - 56.0).max(count_r + 4.0), inner_t + hdr_h),
                                 delta_brush,
                             );
                         }
@@ -3006,12 +3787,7 @@ impl DcompEngine {
                             draw_text(
                                 &dev.meta,
                                 &fmt_dev_meta,
-                                D2D_RECT_F {
-                                    left: (inner_r - 80.0).max(count_l),
-                                    top: inner_t + 4.0,
-                                    right: inner_r,
-                                    bottom: inner_t + hdr_h,
-                                },
+                                opentaskbar_design::d2d::d2d_rect((inner_r - 80.0).max(count_l), inner_t + 4.0, inner_r, inner_t + hdr_h),
                                 &s_brush,
                             );
                         }
@@ -3122,6 +3898,166 @@ impl DcompEngine {
                                 }
                             }
                     }
+                } else if let IslandDevBody::GitHubColumns { columns } = &dev.body {
+                    let hdr_l = 14.0_f32;
+                    let hdr_r = (panel_w - 14.0).max(hdr_l + 40.0);
+                    let hdr_t = 10.0_f32;
+                    let hdr_h = 20.0_f32;
+                    let hdr_cy = hdr_t + hdr_h * 0.5;
+                    let fmt_gh_title =
+                        self.cached_text_format(design::fonts::scaled_size(13.5), true, 1)?;
+                    let fmt_gh_col =
+                        self.cached_text_format(design::fonts::scaled_size(10.5), true, 1)?;
+                    let fmt_gh_count =
+                        self.cached_text_format(design::fonts::scaled_size(10.0), true, 0)?;
+                    let fmt_gh_row =
+                        self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
+
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        crate::dock::dcomp::island_dev_icon_path(dev.icon),
+                        opentaskbar_design::d2d::d2d_rect(hdr_l, hdr_cy - 8.0, hdr_l + 16.0, hdr_cy + 8.0),
+                        pal.text_primary,
+                        0.96,
+                    );
+
+                    let badge_w = if dev.meta.is_empty() {
+                        0.0
+                    } else {
+                        (self.live_text_width(&dev.meta, &fmt_dev_badge, 128.0) + 16.0)
+                            .clamp(48.0, 140.0)
+                    };
+                    let title_r = if badge_w > 0.0 {
+                        (hdr_r - badge_w - 8.0).max(hdr_l + 60.0)
+                    } else {
+                        hdr_r
+                    };
+                    draw_text(
+                        &dev.title,
+                        &fmt_gh_title,
+                        opentaskbar_design::d2d::d2d_rect(hdr_l + 24.0, hdr_t, title_r, hdr_t + hdr_h),
+                        &p_brush,
+                    );
+                    if !dev.meta.is_empty() {
+                        let badge_rc = opentaskbar_design::d2d::d2d_rect((hdr_r - badge_w).max(hdr_l + 24.0), hdr_t + 1.0, hdr_r, hdr_t + hdr_h - 1.0);
+                        let (bg_rgb, fg_rgb) = if dev.meta_positive {
+                            (pal.success, pal.success)
+                        } else if dev.meta == opentaskbar_core::i18n::t("GitHubActivityWorkflowFailed")
+                        {
+                            (pal.danger, pal.danger)
+                        } else if dev.meta
+                            == opentaskbar_core::i18n::t("GitHubActivityWorkflowRunning")
+                        {
+                            (pal.warning, pal.warning)
+                        } else {
+                            (ink, pal.text_secondary)
+                        };
+                        let bg_alpha = if r.is_dark { 0.18 } else { 0.14 };
+                        scratch.SetColor(&color_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_alpha));
+                        dc.FillRoundedRectangle(&rounded(badge_rc, 9.0), &scratch);
+                        let badge_fg = dc.CreateSolidColorBrush(
+                            &color_rgba(fg_rgb.0, fg_rgb.1, fg_rgb.2, 0.96),
+                            None,
+                        )?;
+                        draw_text(&dev.meta, &fmt_dev_badge, badge_rc, &badge_fg);
+                    }
+
+                    let footer_top = layout
+                        .buttons
+                        .first()
+                        .map_or(layout.panel.3 - 10.0, |btn| btn.1);
+                    let geo = crate::dock::dynamic_island::island_github_columns_geometry(
+                        layout.panel,
+                        footer_top,
+                        columns,
+                    );
+                    let box_fill = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.055 } else { 0.04 },
+                    );
+                    let box_stroke = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.11 } else { 0.09 },
+                    );
+                    let count_bg = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.11 } else { 0.08 },
+                    );
+                    let empty_label = opentaskbar_core::i18n::t("GitHubActivityColumnEmpty");
+
+                    let mut btn_idx = 1usize;
+                    for (col, col_geo) in columns.iter().zip(&geo.columns) {
+                        let box_rc = local(col_geo.box_rect);
+                        scratch.SetColor(&box_fill);
+                        dc.FillRoundedRectangle(&rounded(box_rc, 10.0), &scratch);
+                        scratch.SetColor(&box_stroke);
+                        dc.DrawRoundedRectangle(&rounded(box_rc, 10.0), &scratch, 1.0, None);
+
+                        let hdr_rc = local(col_geo.header_rect);
+                        let count_text = col.count.to_string();
+                        let count_w = (self.live_text_width(&count_text, &fmt_gh_count, 36.0)
+                            + 10.0)
+                            .clamp(20.0, 40.0);
+                        let count_rc = opentaskbar_design::d2d::d2d_rect((hdr_rc.right - count_w).max(hdr_rc.left + 16.0), hdr_rc.top + 1.0, hdr_rc.right, hdr_rc.bottom - 1.0);
+                        draw_text(
+                            &col.label,
+                            &fmt_gh_col,
+                            opentaskbar_design::d2d::d2d_rect(hdr_rc.left, hdr_rc.top, (count_rc.left - 4.0).max(hdr_rc.left), hdr_rc.bottom),
+                            &s_brush,
+                        );
+                        scratch.SetColor(&count_bg);
+                        dc.FillRoundedRectangle(&rounded(count_rc, 7.0), &scratch);
+                        draw_text(&count_text, &fmt_gh_count, count_rc, &p_brush);
+
+                        if col.items.is_empty() {
+                            draw_text(&empty_label, &fmt_gh_row, local(col_geo.empty_rect), &s_brush);
+                        } else {
+                            for (item, &item_rect) in col.items.iter().zip(&col_geo.item_rects) {
+                                let row_rc = local(item_rect);
+                                let hovered = r.hovered_button == Some(btn_idx);
+                                let pressed = r.pressed_button == Some(btn_idx);
+                                if hovered || pressed {
+                                    let alpha = match (r.is_dark, pressed) {
+                                        (true, true) => 0.16,
+                                        (true, false) => 0.10,
+                                        (false, true) => 0.12,
+                                        (false, false) => 0.07,
+                                    };
+                                    scratch.SetColor(&color_rgba(ink.0, ink.1, ink.2, alpha));
+                                    dc.FillRoundedRectangle(&rounded(row_rc, 6.0), &scratch);
+                                }
+                                let row_text = format!("#{} {}", item.number, item.title);
+                                draw_text(
+                                    &row_text,
+                                    &fmt_gh_row,
+                                    opentaskbar_design::d2d::d2d_rect(row_rc.left + 4.0, row_rc.top, row_rc.right - 4.0, row_rc.bottom),
+                                    &p_brush,
+                                );
+                                btn_idx += 1;
+                            }
+                        }
+                    }
+
+                    if let Some(&refresh_rect) = layout.buttons.first() {
+                        let (label, primary) = r
+                            .spec
+                            .actions
+                            .first()
+                            .map_or((r.open_full_label, false), |a| (a.label.as_str(), a.primary));
+                        draw_action_button(0, local(refresh_rect), label, primary)?;
+                    }
+                    if let Some(&open_rect) = layout.buttons.get(btn_idx) {
+                        draw_action_button(btn_idx, local(open_rect), r.open_full_label, false)?;
+                    }
+                    dc.SetTransform(&prev);
+                    return Ok(());
                 } else {
                     // Standard 8/12/16px card header: 16px vector mark + 13pt title + right meta.
                         let hdr_h = 20.0_f32;
@@ -3139,12 +4075,7 @@ impl DcompEngine {
                             &self.d2d_factory,
                             dc,
                             crate::dock::dcomp::island_dev_icon_path(dev.icon),
-                            D2D_RECT_F {
-                                left: inner_l,
-                                top: hdr_cy - 8.0,
-                                right: inner_l + 16.0,
-                                bottom: hdr_cy + 8.0,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l, hdr_cy - 8.0, inner_l + 16.0, hdr_cy + 8.0),
                             icon_rgb,
                             0.94,
                         );
@@ -3152,12 +4083,7 @@ impl DcompEngine {
                         draw_text(
                             &dev.title,
                             &fmt_dev_title,
-                            D2D_RECT_F {
-                                left: inner_l + 24.0,
-                                top: inner_t,
-                                right: (inner_r - meta_w).max(inner_l + 60.0),
-                                bottom: inner_t + hdr_h,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l + 24.0, inner_t, (inner_r - meta_w).max(inner_l + 60.0), inner_t + hdr_h),
                             &p_brush,
                         );
                         if !dev.meta.is_empty() {
@@ -3166,17 +4092,53 @@ impl DcompEngine {
                             } else {
                                 (&fmt_dev_meta, &s_brush)
                             };
-                            draw_text(
-                                &dev.meta,
-                                m_fmt,
-                                D2D_RECT_F {
-                                    left: (inner_r - 160.0).max(inner_l + 24.0),
-                                    top: inner_t + 2.0,
-                                    right: inner_r,
-                                    bottom: inner_t + hdr_h,
-                                },
-                                m_brush,
-                            );
+                            let meta_top = inner_t + 2.0;
+                            let meta_bottom = inner_t + hdr_h;
+                            let meta_r = inner_r;
+                            let meta_l = (meta_r - 160.0).max(inner_l + 24.0);
+                            let streak_meta = matches!(dev.body, IslandDevBody::Heatmap { .. })
+                                .then(|| dev.meta.split_once(" · "))
+                                .flatten();
+                            if let Some((total, days)) = streak_meta {
+                                let days_w = self.live_text_width(days, m_fmt, 72.0);
+                                let total_w = self.live_text_width(&format!("{total} ·"), m_fmt, 72.0);
+                                let glyph_w = 13.0_f32;
+                                let gap = 3.0_f32;
+                                let days_l = (meta_r - days_w).max(meta_l);
+                                let glyph_r = (days_l - gap).max(meta_l);
+                                let glyph_l = (glyph_r - glyph_w).max(meta_l);
+                                let total_r = (glyph_l - gap).max(meta_l);
+                                let total_l = (total_r - total_w).max(meta_l);
+                                draw_text(
+                                    &format!("{total} ·"),
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(total_l, meta_top, total_r, meta_bottom),
+                                    m_brush,
+                                );
+                                // Same streak mark as the contributions flyout tile.
+                                let _ = draw_fluent_str_d2d(
+                                    self,
+                                    dc,
+                                    "\u{E945}",
+                                    opentaskbar_design::d2d::d2d_rect(glyph_l, meta_top, glyph_r, meta_bottom),
+                                    12.0,
+                                    pal.text_secondary,
+                                    0.92,
+                                );
+                                draw_text(
+                                    days,
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(days_l, meta_top, meta_r, meta_bottom),
+                                    m_brush,
+                                );
+                            } else {
+                                draw_text(
+                                    &dev.meta,
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(meta_l, meta_top, meta_r, meta_bottom),
+                                    m_brush,
+                                );
+                            }
                         }
                         let body_t = inner_t + hdr_h + 12.0;
                         let body_h = (content_b - body_t).max(20.0);
@@ -3185,24 +4147,18 @@ impl DcompEngine {
                             IslandDevBody::GitHubList {
                                 items,
                                 empty_message,
+                                ..
                             } => {
                                 if items.is_empty() {
                                     if let Some(msg) = empty_message {
                                         draw_text(
                                             msg,
                                             &fmt_dev_item,
-                                            D2D_RECT_F {
-                                                left: inner_l,
-                                                top: body_t + 8.0,
-                                                right: inner_r,
-                                                bottom: content_b,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l, body_t + 8.0, inner_r, content_b),
                                             &s_brush,
                                         );
                                     }
                                 } else {
-                                    let count = items.len().min(4);
-                                    let row_h = (body_h / count as f32).clamp(22.0, 30.0);
                                     let badge_bg = dc.CreateSolidColorBrush(
                                         &color_rgba(
                                             ink.0,
@@ -3212,9 +4168,9 @@ impl DcompEngine {
                                         ),
                                         None,
                                     )?;
-                                    for (i, item) in items.iter().take(count).enumerate() {
-                                        let rt = body_t + i as f32 * row_h;
-                                        let rb = (rt + row_h).min(content_b);
+                                    for (i, (item, &rect)) in items.iter().zip(&layout.rows).enumerate() {
+                                        let row = local(rect);
+                                        let (rt, rb) = (row.top, row.bottom);
                                         let rcy = (rt + rb) * 0.5;
                                         if i > 0 {
                                             dc.DrawLine(
@@ -3232,20 +4188,12 @@ impl DcompEngine {
                                         };
                                         let glyph_rgb = match item.tone {
                                             IslandDevBadgeTone::Open => pal.success,
-                                            IslandDevBadgeTone::Merged => (0xaf_u8, 0x52_u8, 0xde_u8),
-                                            IslandDevBadgeTone::Closed => pal.danger,
-                                            IslandDevBadgeTone::Neutral => pal.text_secondary,
-                                        };
+                                                                                                                                        };
                                         let _ = design::brand_paths::draw_path_data_logo(
                                             &self.d2d_factory,
                                             dc,
                                             glyph_path,
-                                            D2D_RECT_F {
-                                                left: inner_l,
-                                                top: rcy - 7.0,
-                                                right: inner_l + 14.0,
-                                                bottom: rcy + 7.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l, rcy - 7.0, inner_l + 14.0, rcy + 7.0),
                                             glyph_rgb,
                                             0.96,
                                         );
@@ -3256,32 +4204,17 @@ impl DcompEngine {
                                         draw_text(
                                             &item.title,
                                             &fmt_dev_item,
-                                            D2D_RECT_F {
-                                                left: inner_l + 22.0,
-                                                top: rt + 3.0,
-                                                right: title_r,
-                                                bottom: rb,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l + 22.0, rt + 3.0, title_r, rb),
                                             &p_brush,
                                         );
                                         draw_text(
                                             &item.number,
                                             &fmt_dev_meta,
-                                            D2D_RECT_F {
-                                                left: title_r + 4.0,
-                                                top: rt + 4.0,
-                                                right: (inner_r - badge_w - 6.0).max(title_r + 8.0),
-                                                bottom: rb,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(title_r + 4.0, rt + 4.0, (inner_r - badge_w - 6.0).max(title_r + 8.0), rb),
                                             &s_brush,
                                         );
                                         if !item.badge.is_empty() {
-                                            let brc = D2D_RECT_F {
-                                                left: inner_r - badge_w,
-                                                top: rcy - 8.5,
-                                                right: inner_r,
-                                                bottom: rcy + 8.5,
-                                            };
+                                            let brc = opentaskbar_design::d2d::d2d_rect(inner_r - badge_w, rcy - 8.5, inner_r, rcy + 8.5);
                                             dc.FillRoundedRectangle(&rounded(brc, 8.5), &badge_bg);
                                             draw_text(
                                                 &item.badge,
@@ -3295,17 +4228,32 @@ impl DcompEngine {
                             }
                             IslandDevBody::Heatmap {
                                 cells,
+                                first_day,
+                                summary,
                                 less_label,
                                 more_label,
                             } => {
+                                use crate::dock::dynamic_island::{
+                                    DEV_HEATMAP_GAP, DEV_HEATMAP_MONTHS_H,
+                                    dev_heatmap_month_labels, dev_heatmap_metrics,
+                                };
+                                use crate::widgets::telemetry;
                                 const ROWS: usize = 7;
-                                let cols = (cells.len() / ROWS).max(1);
-                                let gap = 2.0_f32;
-                                let legend_h = 16.0_f32;
-                                let avail_h = (body_h - legend_h - 8.0).max(28.0);
-                                let cell_sz = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
-                                    .min((avail_h - gap * (ROWS as f32 - 1.0)) / ROWS as f32)
-                                    .clamp(5.0, 11.0);
+                                let weeks = cells.len() / ROWS;
+                                let grid = dev_heatmap_metrics(inner_w, body_h, weeks);
+                                // Oldest weeks are trimmed first; the newest stays flush right.
+                                let skipped = cells.len().saturating_sub(grid.cols * ROWS);
+                                let grid_w = grid.cols as f32 * (grid.cell_w + grid.col_gap)
+                                    - grid.col_gap;
+                                let grid_l = inner_r - grid_w;
+                                let col_x = |col: usize| {
+                                    grid_l + col as f32 * (grid.cell_w + grid.col_gap)
+                                };
+                                let grid_t = if grid.months {
+                                    body_t + DEV_HEATMAP_MONTHS_H
+                                } else {
+                                    body_t
+                                };
                                 let palette = design::HeatmapPalette::GitHubGreen;
                                 let mut brushes = Vec::with_capacity(5);
                                 for level in 0..=4u8 {
@@ -3315,68 +4263,79 @@ impl DcompEngine {
                                         None,
                                     )?);
                                 }
-                                for col in 0..cols {
+                                if grid.months {
+                                    let first = first_day + skipped as i64;
+                                    for (col, month) in dev_heatmap_month_labels(first, grid.cols) {
+                                        let name = telemetry::short_name(telemetry::month_name(month));
+                                        draw_text(
+                                            &name,
+                                            &fmt_dev_key,
+                                            opentaskbar_design::d2d::d2d_rect(col_x(col), body_t, col_x(col) + 26.0, body_t + 11.0),
+                                            &s_brush,
+                                        );
+                                    }
+                                }
+                                for col in 0..grid.cols {
                                     for row in 0..ROWS {
-                                        let idx = col * ROWS + row;
+                                        let idx = skipped + col * ROWS + row;
                                         let level =
                                             usize::from(cells.get(idx).copied().unwrap_or(0).min(4));
-                                        let x = inner_l + col as f32 * (cell_sz + gap);
-                                        let y = body_t + row as f32 * (cell_sz + gap);
+                                        let x = col_x(col);
+                                        let y = grid_t + row as f32 * (grid.cell_h + DEV_HEATMAP_GAP);
                                         dc.FillRoundedRectangle(
                                             &rounded(
-                                                D2D_RECT_F {
-                                                    left: x,
-                                                    top: y,
-                                                    right: x + cell_sz,
-                                                    bottom: y + cell_sz,
-                                                },
+                                                opentaskbar_design::d2d::d2d_rect(x, y, x + grid.cell_w, y + grid.cell_h),
                                                 2.0,
                                             ),
                                             &brushes[level],
                                         );
                                     }
                                 }
-                                // Clean Az / 5 swatches / Çok legend directly below the heatmap.
-                                let grid_h = cell_sz * ROWS as f32 + gap * (ROWS as f32 - 1.0);
-                                let ly = (body_t + grid_h + 8.0).min(content_b - 12.0);
-                                draw_text(
-                                    less_label,
-                                    &fmt_dev_key,
-                                    D2D_RECT_F {
-                                        left: inner_l,
-                                        top: ly - 1.0,
-                                        right: inner_l + 28.0,
-                                        bottom: ly + 12.0,
-                                    },
-                                    &s_brush,
-                                );
-                                let sw_x = inner_l + 26.0;
+                                // One bottom row: range caption left, Less / swatches / More right.
+                                let grid_h = (grid.cell_h + DEV_HEATMAP_GAP) * ROWS as f32
+                                    - DEV_HEATMAP_GAP;
+                                let ly = (grid_t + grid_h + 6.0).min(content_b - 12.0);
+                                let text_w = |text: &str| -> Result<f32> {
+                                    let wide: Vec<u16> = text.encode_utf16().collect();
+                                    let layout = self.dwrite_factory.CreateTextLayout(
+                                        &wide,
+                                        &fmt_dev_key,
+                                        inner_w,
+                                        13.0,
+                                    )?;
+                                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                                    layout.GetMetrics(&mut metrics)?;
+                                    Ok(metrics.widthIncludingTrailingWhitespace.ceil())
+                                };
+                                let row = |left: f32, width: f32| opentaskbar_design::d2d::d2d_rect(left, ly - 1.0, left + width, ly + 12.0);
+                                let more_w = text_w(more_label)?;
+                                let more_l = inner_r - more_w;
+                                // Five 9 DIP swatches on an 11 DIP pitch.
+                                let sw_x = more_l - 4.0 - 53.0;
+                                let less_w = text_w(less_label)?;
+                                let less_l = sw_x - 4.0 - less_w;
+                                draw_text(less_label, &fmt_dev_key, row(less_l, less_w), &s_brush);
                                 for (lvl, brush) in brushes.iter().enumerate() {
                                     let sx = sw_x + lvl as f32 * 11.0;
                                     dc.FillRoundedRectangle(
                                         &rounded(
-                                            D2D_RECT_F {
-                                                left: sx,
-                                                top: ly + 1.0,
-                                                right: sx + 9.0,
-                                                bottom: ly + 10.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(sx, ly + 1.0, sx + 9.0, ly + 10.0),
                                             2.0,
                                         ),
                                         brush,
                                     );
                                 }
-                                draw_text(
-                                    more_label,
-                                    &fmt_dev_key,
-                                    D2D_RECT_F {
-                                        left: sw_x + 5.0 * 11.0 + 4.0,
-                                        top: ly - 1.0,
-                                        right: inner_r,
-                                        bottom: ly + 12.0,
-                                    },
-                                    &s_brush,
-                                );
+                                draw_text(more_label, &fmt_dev_key, row(more_l, more_w), &s_brush);
+                                // The caption names the whole range, so it needs every week.
+                                let summary_w = text_w(summary)?;
+                                if grid.cols == weeks && inner_l + summary_w + 8.0 <= less_l {
+                                    draw_text(
+                                        summary,
+                                        &fmt_dev_key,
+                                        row(inner_l, summary_w),
+                                        &s_brush,
+                                    );
+                                }
                             }
                             IslandDevBody::StatGrid {
                                 columns,
@@ -3401,12 +4360,7 @@ impl DcompEngine {
                                 )?;
                                 for (i, cell) in cells.iter().take(cols).enumerate() {
                                     let x = inner_l + i as f32 * (col_w + gap);
-                                    let cell_rc = D2D_RECT_F {
-                                        left: x,
-                                        top: body_t,
-                                        right: (x + col_w).min(inner_r),
-                                        bottom: (body_t + grid_h).min(content_b),
-                                    };
+                                    let cell_rc = opentaskbar_design::d2d::d2d_rect(x, body_t, (x + col_w).min(inner_r), (body_t + grid_h).min(content_b));
                                     let val_brush = if cell.accent_positive {
                                         &ok_brush
                                     } else {
@@ -3417,42 +4371,26 @@ impl DcompEngine {
                                         draw_text(
                                             &cell.value,
                                             &fmt_dev_val_c,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 6.0,
-                                                bottom: cell_rc.top + 26.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 6.0, cell_rc.right, cell_rc.top + 26.0),
                                             val_brush,
                                         );
                                         draw_text(
                                             &cell.label,
                                             &fmt_dev_key_c,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 27.0,
-                                                bottom: cell_rc.bottom - 4.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 27.0, cell_rc.right, cell_rc.bottom - 4.0),
                                             &s_brush,
                                         );
                                     } else {
                                         draw_text(
                                             &cell.value,
                                             &fmt_dev_val,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top,
-                                                bottom: cell_rc.top + 21.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top, cell_rc.right, cell_rc.top + 21.0),
                                             val_brush,
                                         );
                                         draw_text(
                                             &cell.label,
                                             &fmt_dev_key,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 22.0,
-                                                bottom: cell_rc.bottom,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 22.0, cell_rc.right, cell_rc.bottom),
                                             &s_brush,
                                         );
                                     }
@@ -3463,12 +4401,7 @@ impl DcompEngine {
                                 {
                                     let label_w = if label.is_empty() { 0.0 } else { 84.0 };
                                     let bar_r = (inner_r - label_w - 8.0).max(inner_l + 40.0);
-                                    let bar_rc = D2D_RECT_F {
-                                        left: inner_l,
-                                        top: sub_t + 4.0,
-                                        right: bar_r,
-                                        bottom: sub_t + 10.0,
-                                    };
+                                    let bar_rc = opentaskbar_design::d2d::d2d_rect(inner_l, sub_t + 4.0, bar_r, sub_t + 10.0);
                                     let track_b = dc.CreateSolidColorBrush(
                                         &color_rgba(
                                             ink.0,
@@ -3483,10 +4416,7 @@ impl DcompEngine {
                                     if fw > 1.0 {
                                         dc.FillRoundedRectangle(
                                             &rounded(
-                                                D2D_RECT_F {
-                                                    right: bar_rc.left + fw,
-                                                    ..bar_rc
-                                                },
+                                                opentaskbar_design::d2d::d2d_rect(bar_rc.left, bar_rc.top, bar_rc.left + fw, bar_rc.bottom),
                                                 3.0,
                                             ),
                                             &p_brush,
@@ -3496,12 +4426,7 @@ impl DcompEngine {
                                         draw_text(
                                             label,
                                             &fmt_dev_meta,
-                                            D2D_RECT_F {
-                                                left: bar_r + 8.0,
-                                                top: sub_t,
-                                                right: inner_r,
-                                                bottom: sub_t + 16.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(bar_r + 8.0, sub_t, inner_r, sub_t + 16.0),
                                             &s_brush,
                                         );
                                     }
@@ -3539,11 +4464,19 @@ impl DcompEngine {
                                     }
                                 }
                             }
-                            IslandDevBody::StarsChart { .. } => {}
+                            IslandDevBody::StarsChart { .. }
+                            | IslandDevBody::GitHubColumns { .. } => {}
                         }
                 }
             } else {
                 draw_text(&r.spec.title, &fmt_title, local(layout.title), &s_brush);
+                // Long status headlines step down in size before they are cut off.
+                let fmt_headline = self.fitted_text_format(
+                    &r.spec.headline,
+                    &[20.0, 17.0, 14.0, 12.0],
+                    1,
+                    layout.headline.2 - layout.headline.0,
+                )?;
                 draw_text(
                     &r.spec.headline,
                     &fmt_headline,
@@ -3552,10 +4485,7 @@ impl DcompEngine {
                 );
                 draw_text(&r.spec.subtitle, &fmt_sub, local(layout.subtitle), &s_brush);
 
-                let track = dc.CreateSolidColorBrush(
-                    &color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.10 }),
-                    None,
-                )?;
+                let track = color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.10 });
                 for (row, rect) in r.spec.rows.iter().zip(layout.rows.iter()) {
                     let rc = local(*rect);
                     let text_bottom = if row.progress.is_some() {
@@ -3563,35 +4493,30 @@ impl DcompEngine {
                     } else {
                         rc.bottom
                     };
+                    // The label takes what it needs up to 58 %, the value gets the rest, so
+                    // neither is cut off while the other leaves space unused.
+                    let label_w = self.live_text_width(
+                        &row.label,
+                        &fmt_label,
+                        (rc.right - rc.left) * 0.58,
+                    );
                     draw_text(
                         &row.label,
                         &fmt_label,
-                        D2D_RECT_F {
-                            right: rc.left + (rc.right - rc.left) * 0.58,
-                            bottom: text_bottom,
-                            ..rc
-                        },
+                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, rc.left + label_w, text_bottom),
                         &s_brush,
                     );
                     draw_text(
                         &row.value,
                         &fmt_value,
-                        D2D_RECT_F {
-                            left: rc.left + (rc.right - rc.left) * 0.42,
-                            bottom: text_bottom,
-                            ..rc
-                        },
+                        opentaskbar_design::d2d::d2d_rect((rc.left + label_w + 8.0).min(rc.right), rc.top, rc.right, text_bottom),
                         &p_brush,
                     );
                     if let Some(progress) = row.progress.filter(|p| p.is_finite()) {
                         let ratio = progress.clamp(0.0, 1.0);
-                        let bar = D2D_RECT_F {
-                            left: rc.left,
-                            top: rc.bottom - 5.0,
-                            right: rc.right,
-                            bottom: rc.bottom - 1.0,
-                        };
-                        dc.FillRoundedRectangle(&rounded(bar, 2.0), &track);
+                        let bar = opentaskbar_design::d2d::d2d_rect(rc.left, rc.bottom - 5.0, rc.right, rc.bottom - 1.0);
+                        scratch.SetColor(&track);
+                        dc.FillRoundedRectangle(&rounded(bar, 2.0), &scratch);
                         let fill_w = (bar.right - bar.left) * ratio;
                         if fill_w >= 1.0 {
                             let color = if ratio >= 0.9 {
@@ -3601,66 +4526,25 @@ impl DcompEngine {
                             } else {
                                 accent
                             };
-                            let fill = dc.CreateSolidColorBrush(
-                                &color_rgba(color.0, color.1, color.2, 0.95),
-                                None,
-                            )?;
+                            scratch.SetColor(&color_rgba(color.0, color.1, color.2, 0.95));
                             dc.FillRoundedRectangle(
                                 &rounded(
-                                    D2D_RECT_F {
-                                        right: bar.left + fill_w.max(4.0),
-                                        ..bar
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, bar.left + fill_w.max(4.0), bar.bottom),
                                     2.0,
                                 ),
-                                &fill,
+                                &scratch,
                             );
                         }
                     }
                 }
             }
-            for (idx, rect) in layout.buttons.iter().enumerate() {
-                let (label, primary) = match r.spec.actions.get(idx) {
+            let links = r.spec.dev.as_ref().map_or(0, |dev| dev.body.github_links().count());
+            for (idx, rect) in layout.buttons.iter().enumerate().skip(links) {
+                let (label, primary) = match r.spec.actions.get(idx - links) {
                     Some(action) => (action.label.as_str(), action.primary),
                     None => (r.open_full_label, false),
                 };
-                let hovered = r.hovered_button == Some(idx);
-                let pressed = r.pressed_button == Some(idx);
-                let rc = local(*rect);
-                let (fill, text_brush) = if primary {
-                    let alpha = if pressed {
-                        0.78
-                    } else if hovered {
-                        1.0
-                    } else {
-                        0.90
-                    };
-                    let white =
-                        dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
-                    (color_rgba(accent.0, accent.1, accent.2, alpha), white)
-                } else {
-                    let alpha = match (pressed, hovered, r.is_dark) {
-                        (true, _, true) => 0.20,
-                        (true, _, false) => 0.15,
-                        (false, true, true) => 0.14,
-                        (false, true, false) => 0.10,
-                        (false, false, true) => 0.08,
-                        (false, false, false) => 0.06,
-                    };
-                    (color_rgba(ink.0, ink.1, ink.2, alpha), p_brush.clone())
-                };
-                let fill_brush = dc.CreateSolidColorBrush(&fill, None)?;
-                dc.FillRoundedRectangle(&rounded(rc, 8.0), &fill_brush);
-                draw_text(
-                    label,
-                    &fmt_button,
-                    D2D_RECT_F {
-                        left: rc.left + 6.0,
-                        right: rc.right - 6.0,
-                        ..rc
-                    },
-                    &text_brush,
-                );
+                draw_action_button(idx, local(*rect), label, primary)?;
             }
             dc.SetTransform(&prev);
             Ok(())

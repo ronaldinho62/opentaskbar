@@ -18,9 +18,7 @@
 //! The flags come from the typed `DockSettings::hud_*_enabled` accessors through
 //! [`HudFlags::from_settings`]; callers that already have flags use
 //! [`HudMonitor::poll_with_flags`].
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::checked_conversions,
     clippy::duration_suboptimal_units,
@@ -640,16 +638,6 @@ fn is_due(last: Option<Instant>, interval: Duration, now: Instant) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
 }
 
-/// Localized string with an English fallback while the catalog lacks the key.
-fn localized(key: &str, fallback: &str) -> String {
-    let text = opentaskbar_core::i18n::t(key);
-    if text == key || text.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        text
-    }
-}
-
 fn truncate_chars(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {
@@ -668,7 +656,7 @@ fn volume_event(pct: u8, muted: bool) -> HudEvent {
     let (icon, title, progress) = if muted || pct == 0 {
         (
             ICON_VOLUME_MUTE,
-            localized("AudioMuted", "Muted"),
+            opentaskbar_core::i18n::t("AudioMuted"),
             Some(0.0),
         )
     } else {
@@ -677,13 +665,13 @@ fn volume_event(pct: u8, muted: bool) -> HudEvent {
             34..=66 => ICON_VOLUME_MID,
             _ => ICON_VOLUME_HIGH,
         };
-        (icon, localized("Volume", "Volume"), pct_progress(pct))
+        (icon, opentaskbar_core::i18n::t("Volume"), pct_progress(pct))
     };
     HudEvent {
         kind: HudKind::Volume,
         icon,
         title,
-        subtitle: format!("{pct}%"),
+        subtitle: opentaskbar_core::i18n::t_fmt("Percent", &[&pct.to_string()]),
         progress,
         accent_rgb: None,
         duration_ms: DEFAULT_DURATION_MS,
@@ -694,8 +682,8 @@ fn brightness_event(pct: u8) -> HudEvent {
     HudEvent {
         kind: HudKind::Brightness,
         icon: ICON_BRIGHTNESS,
-        title: localized("QuickBrightness", "Brightness"),
-        subtitle: format!("{pct}%"),
+        title: opentaskbar_core::i18n::t("QuickBrightness"),
+        subtitle: opentaskbar_core::i18n::t_fmt("Percent", &[&pct.to_string()]),
         progress: pct_progress(pct),
         accent_rgb: None,
         duration_ms: DEFAULT_DURATION_MS,
@@ -704,10 +692,10 @@ fn brightness_event(pct: u8) -> HudEvent {
 
 fn lock_event(caps: bool, on: bool) -> HudEvent {
     let title = match (caps, on) {
-        (true, true) => localized("HudCapsLockOn", "Caps Lock ON"),
-        (true, false) => localized("HudCapsLockOff", "Caps Lock OFF"),
-        (false, true) => localized("HudNumLockOn", "Num Lock ON"),
-        (false, false) => localized("HudNumLockOff", "Num Lock OFF"),
+        (true, true) => opentaskbar_core::i18n::t("HudCapsLockOn"),
+        (true, false) => opentaskbar_core::i18n::t("HudCapsLockOff"),
+        (false, true) => opentaskbar_core::i18n::t("HudNumLockOn"),
+        (false, false) => opentaskbar_core::i18n::t("HudNumLockOff"),
     };
     HudEvent {
         kind: HudKind::CapsLock,
@@ -727,7 +715,7 @@ fn keyboard_event(hkl: isize) -> HudEvent {
         kind: HudKind::KeyboardLayout,
         icon: ICON_LANGUAGE,
         title: if tag.is_empty() {
-            localized("WidgetKeyboardLayout", "Keyboard layout")
+            opentaskbar_core::i18n::t("WidgetKeyboardLayout")
         } else {
             tag
         },
@@ -754,18 +742,18 @@ fn short_layout_tag(locale: &str) -> String {
 fn power_event(power: PowerSample) -> HudEvent {
     let pct_text = power
         .battery_pct
-        .map(|pct| format!("{pct}%"))
+        .map(|pct| opentaskbar_core::i18n::t_fmt("Percent", &[&pct.to_string()]))
         .unwrap_or_default();
     let (icon, title, accent) = if power.ac_online {
         (
             ICON_BATTERY_CHARGING,
-            localized("Charging", "Charging"),
+            opentaskbar_core::i18n::t("Charging"),
             ACCENT_GREEN,
         )
     } else {
         (
             ICON_BATTERY,
-            localized("WidgetDetailOnBattery", "On battery"),
+            opentaskbar_core::i18n::t("WidgetDetailOnBattery"),
             ACCENT_AMBER,
         )
     };
@@ -784,13 +772,13 @@ fn network_event(connected: bool, wireless: bool, name: &str) -> HudEvent {
     let (icon, title, accent) = if connected {
         (
             if wireless { ICON_WIFI } else { ICON_ETHERNET },
-            localized("BluetoothConnected", "Connected"),
+            opentaskbar_core::i18n::t("BluetoothConnected"),
             ACCENT_GREEN,
         )
     } else {
         (
             ICON_NETWORK_OFF,
-            localized("BluetoothDisconnected", "Disconnected"),
+            opentaskbar_core::i18n::t("BluetoothDisconnected"),
             ACCENT_RED,
         )
     };
@@ -806,14 +794,17 @@ fn network_event(connected: bool, wireless: bool, name: &str) -> HudEvent {
 }
 
 fn bluetooth_event(name: &str, battery: u8) -> HudEvent {
-    let connected = localized("BluetoothConnected", "Connected");
+    let connected = opentaskbar_core::i18n::t("BluetoothConnected");
     let known_battery = (1..=100).contains(&battery);
     HudEvent {
         kind: HudKind::Bluetooth,
         icon: ICON_BLUETOOTH,
         title: truncate_chars(name, MAX_LABEL_CHARS),
         subtitle: if known_battery {
-            format!("{connected} \u{00B7} {battery}%")
+            format!(
+                "{connected} \u{00B7} {}",
+                opentaskbar_core::i18n::t_fmt("Percent", &[&battery.to_string()])
+            )
         } else {
             connected
         },

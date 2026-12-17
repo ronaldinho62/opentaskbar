@@ -1,14 +1,28 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::bool_to_int_with_if,
     clippy::redundant_closure_for_method_calls
 )]
 use crate::dock::*;
 use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
+
+const DOCK_SCROLL_WIDGET_WHEEL_GUARD: Duration = Duration::from_millis(450);
+
+fn wheel_widget_for_tick(
+    widget: Option<&'static str>,
+    last: Option<Instant>,
+    now: Instant,
+    scrollable: bool,
+) -> Option<&'static str> {
+    if scrollable && last.is_some_and(|at| now.duration_since(at) < DOCK_SCROLL_WIDGET_WHEEL_GUARD)
+    {
+        None
+    } else {
+        widget
+    }
+}
 
 /// App slot chosen for a click point: geometry must actually be over the app
 /// area, and the index must come from `(mx, my)` - never from `hovered_idx`,
@@ -29,36 +43,66 @@ fn middle_press_matches(
     pressed.is_some() && pressed == released
 }
 
-/// Target insertion slot (`0..spans.len()`) when dragging a variable-width widget or
-/// fixed-width folder stack across horizontal `(left, width)` spans with hysteresis.
+/// Target insertion slot (`0..spans.len()`) of the item measured at
+/// `spans[from]` among the resting `(start, width)` spans of the strip, with
+/// `center` its dragged main-axis center and `current` its present target.
+///
+/// The item swaps with a neighbour once its center passes that neighbour's
+/// center by `max(DRAG_THRESHOLD_PX, ratio × neighbour width)`, and swaps back
+/// only once it returns as far past the other side. A wide neighbour therefore
+/// moves late and predictably instead of jumping its full width as soon as the
+/// gap is crossed, and a jitter at the threshold never flips the order.
 #[must_use]
-pub(crate) fn drag_reorder_target(
+pub(crate) fn drag_reorder_target_centers(
     spans: &[(f32, f32)],
-    pointer_x: f32,
-    current_to: usize,
-    hysteresis: f32,
+    center: f32,
+    from: usize,
+    current: usize,
+    ratio: f32,
 ) -> usize {
     if spans.len() <= 1 {
         return 0;
     }
-    let mut idx = current_to.min(spans.len() - 1);
-    while idx + 1 < spans.len() {
-        let boundary = (spans[idx].0 + spans[idx].1 + spans[idx + 1].0) * 0.5;
-        if pointer_x > boundary + hysteresis {
-            idx += 1;
+    let last = spans.len() - 1;
+    let from = from.min(last);
+    let dragged_width = spans[from].1;
+    // The neighbour that changes sides between targets `t` and `t + 1`. Items
+    // past the dragged one keep their measured place until it passes them.
+    // Narrow utility items (such as the 24 DIP tray chevron) otherwise sit
+    // completely buried under a wide chip before the chip's center crosses them,
+    // so shift their crossing boundary symmetrically by half the width excess.
+    let crossing = |t: usize| {
+        let (start, width) = spans[if t >= from { t + 1 } else { t }];
+        let excess = if width <= 36.0 && dragged_width > width {
+            (dragged_width - width) * 0.5
+        } else {
+            0.0
+        };
+        let boundary = if t < from {
+            start + width * 0.5 + excess
+        } else {
+            start + width * 0.5 - excess
+        };
+        (boundary, (width * ratio).max(DRAG_THRESHOLD_PX))
+    };
+    let mut target = current.min(last);
+    while target < last {
+        let (neighbour, hysteresis) = crossing(target);
+        if center > neighbour + hysteresis {
+            target += 1;
         } else {
             break;
         }
     }
-    while idx > 0 {
-        let boundary = (spans[idx - 1].0 + spans[idx - 1].1 + spans[idx].0) * 0.5;
-        if pointer_x < boundary - hysteresis {
-            idx -= 1;
+    while target > 0 {
+        let (neighbour, hysteresis) = crossing(target - 1);
+        if center < neighbour - hysteresis {
+            target -= 1;
         } else {
             break;
         }
     }
-    idx
+    target
 }
 
 impl DockState {
@@ -69,9 +113,10 @@ impl DockState {
         self.note_preview_aim_sample();
         self.pointer_over_content = self.hit_test_dips(mx, my);
         if cleared_keyboard_nav {
-            self.update_visuals();
+            self.update_visuals(); // Also synchronizes the input region.
+        } else {
+            self.sync_input_region();
         }
-        self.sync_input_region();
         if !self.tracking_mouse {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -125,7 +170,12 @@ impl DockState {
                     self.monitor.height() as f32 / self.dpi - 24.0,
                 )
             } else {
-                content_min_pill_width(&self.settings, self.slots.len(), self.mon_w_dips())
+                content_min_with_widgets(
+                    &self.settings,
+                    self.slots.len(),
+                    self.mon_w_dips(),
+                    self.effective.active_widgets.as_deref().unwrap_or_default(),
+                )
             };
             let min_w = if vertical {
                 layout::MIN_CELL_SIZE_DIPS * 2.0
@@ -147,12 +197,14 @@ impl DockState {
             return;
         }
 
+        // Item drags only record the pointer here; the next VSync tick applies
+        // it once (reorder target, follow spring, visuals), however fast the
+        // mouse reports.
         if self.drag.is_some() {
             self.hide_preview_now();
-            self.update_drag(main);
+            self.track_drag_pointer(main);
             self.cancel_widget_hover();
-            self.update_visuals();
-            self.ensure_animation();
+            self.request_drag_frame();
             return;
         }
 
@@ -180,12 +232,9 @@ impl DockState {
                 self.hover_capture_id = None;
                 let _ = self.widget_runtime.hover.end_slider_capture(Instant::now());
             }
+            self.widget_drag = Some(wdrag);
             if wdrag.active {
-                self.widget_drag = Some(wdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.widget_drag = Some(wdrag);
+                self.request_drag_frame();
             }
             return;
         }
@@ -207,10 +256,8 @@ impl DockState {
                 if self.pressed_tray_pin.is_some() {
                     let tray = self.right_widget_rects_dips().0;
                     self.hovered_tray_pin = self.hit_tray_pin(tray, mx, my);
-                } else {
-                    self.update_content_order_drag(main);
                 }
-                self.update_visuals();
+                self.request_drag_frame();
             }
             return;
         }
@@ -228,16 +275,17 @@ impl DockState {
                 self.cancel_widget_hover();
                 self.ensure_animation();
             }
+            self.stack_drag = Some(sdrag);
             if sdrag.active {
-                self.stack_drag = Some(sdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.stack_drag = Some(sdrag);
+                self.request_drag_frame();
             }
             return;
         }
 
+        if self.edit.active() {
+            self.edit_move(mx, my);
+            return;
+        }
         let resize_edge = self.hit_resize_edge(mx, my);
         if resize_edge != self.hovered_resize {
             self.hovered_resize = resize_edge;
@@ -263,7 +311,7 @@ impl DockState {
 
         let over_scroll = self.hit_scroll_button(mx, my);
         if over_scroll != self.hovered_scroll {
-            let had_widget = self.hovered_widget.is_some();
+            let previous_widget = self.hovered_widget;
             self.hovered_scroll = over_scroll;
             if over_scroll.is_some() {
                 self.hovered_shell = None;
@@ -277,8 +325,8 @@ impl DockState {
                 self.hover_mouse_x = None;
                 self.hovered_idx = None;
                 self.sync_preview_hover();
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    self.repaint_widget_interaction(previous_widget, self.pressed_widget);
                 }
             }
             self.ensure_animation();
@@ -356,14 +404,14 @@ impl DockState {
                 || self.hovered_bin
                 || self.hovered_widget.is_some()
             {
-                let had_widget = self.hovered_widget.is_some();
+                let previous_widget = self.hovered_widget;
                 self.hovered_tray = false;
                 self.hovered_tray_pin = None;
                 self.hovered_bin = false;
                 self.hovered_widget = None;
                 self.hovered_widget_sub = None;
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    self.repaint_widget_interaction(previous_widget, self.pressed_widget);
                     // Lets a chip that was open close again.
                     self.ensure_animation();
                 }
@@ -404,9 +452,6 @@ impl DockState {
                     "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
                         rel_x, w,
                     )),
-                    "focus" | "stopwatch" | "countdown" => {
-                        Some(if rel_x >= w - 36.0 { 1 } else { 0 })
-                    }
                     "bluetoothbattery" => crate::widgets::bluetooth_tile_at(
                         rel_x,
                         w,
@@ -423,6 +468,7 @@ impl DockState {
             || over_widget != self.hovered_widget
             || over_widget_sub != self.hovered_widget_sub
         {
+            let previous_widget = self.hovered_widget;
             let widget_changed =
                 over_widget != self.hovered_widget || over_widget_sub != self.hovered_widget_sub;
             self.hovered_tray = over_tray;
@@ -437,7 +483,7 @@ impl DockState {
                 self.sync_preview_hover();
             }
             if widget_changed {
-                self.refresh_widgets();
+                self.repaint_widget_interaction(previous_widget, self.pressed_widget);
             }
             self.ensure_animation();
             self.update_visuals();
@@ -585,6 +631,7 @@ impl DockState {
     }
 
     pub(crate) fn handle_mouse_leave(&mut self) {
+        self.last_dock_scroll_at = None;
         self.tracking_mouse = false;
         self.pointer_over_content = false;
         // A later re-entry must not read a direction from this hover's samples.
@@ -593,12 +640,14 @@ impl DockState {
         self.last_mouse_move = None;
         // A slider capture keeps the panel open; `on_leave` is a no-op while captured.
         self.cancel_widget_hover();
+        self.edit_mouse_leave();
         if self.interaction_locked() {
             return;
         }
         self.hover_mouse_x = None;
         self.hovered_idx = None;
-        let had_widget = self.hovered_widget.is_some() || self.pressed_widget.is_some();
+        let previous_widget = self.hovered_widget;
+        let previous_press = self.pressed_widget;
         self.hovered_shell = None;
         self.hovered_tray = false;
         self.hovered_tray_pin = None;
@@ -620,8 +669,8 @@ impl DockState {
         self.pressed_scroll = None;
         self.scroll_pan = None;
         self.pressed_idx = None;
-        if had_widget {
-            self.refresh_widgets();
+        if previous_widget.is_some() || previous_press.is_some() {
+            self.repaint_widget_interaction(previous_widget, previous_press);
         }
         self.schedule_preview_hide();
         self.evaluate_auto_hide();
@@ -643,7 +692,7 @@ impl DockState {
     }
 
     /// Pointer-down snapshot for a shell button. The Start decision also folds
-    /// in WS-3's `was_open_at_press(now)`, which attributes a cloak that landed
+    /// in The `was_open_at_press(now)`, which attributes a cloak that landed
     /// immediately before the click to the same gesture.
     pub(crate) fn press_shell_button(&mut self, shell: ShellButton) {
         use crate::platform::start_menu_state;
@@ -707,6 +756,9 @@ impl DockState {
             restore_target_for_press(foreground, 0, self.hwnd).max(self.start_restore_hwnd);
         self.note_external_foreground();
         acquire_capture(self.hwnd as HWND, CAP_LEFT);
+        if self.edit_down(mx, my) {
+            return;
+        }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let main = axis.main_coordinate(mx, my);
         if let Some(edge) = self.hit_resize_edge(mx, my) {
@@ -900,7 +952,7 @@ impl DockState {
             return;
         }
         self.start_toggle_last = Some(now);
-        // WS-3's was_open_at_press folds a cloak that landed immediately before
+        // The was_open_at_press folds a cloak that landed immediately before
         // the click into the down snapshot; a live re-query here would turn a
         // dismiss into a reopen after the cloak.
         let was_open =
@@ -962,6 +1014,9 @@ impl DockState {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, mx: f32, my: f32) {
+        if self.edit_up(mx, my) {
+            return;
+        }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
         if let Some(scrub) = self.media_scrub.take() {
             release_capture(CAP_LEFT);
@@ -1047,7 +1102,7 @@ impl DockState {
         if let Some(sdrag) = sdrag
             && sdrag.active
         {
-            self.finish_content_order_drag(main - sdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -1079,7 +1134,7 @@ impl DockState {
                         self.set_background_pin(&path, false);
                     }
                 } else {
-                    self.finish_content_order_drag(main - tdrag.grab_offset_x);
+                    self.finish_content_order_drag();
                 }
                 self.update_visuals();
                 return;
@@ -1150,7 +1205,7 @@ impl DockState {
                 wv.set_chip_opacity(1.0);
                 wv.bg.hide();
             }
-            self.finish_content_order_drag(main - wdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -1195,14 +1250,24 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
-                let rel_x = layout::widget_direct_click_x(
-                    wid,
-                    rel_x,
-                    layout::is_vertical(effective_edge(&self.settings)),
-                );
-                let outcome =
+                let vertical = layout::is_vertical(effective_edge(&self.settings));
+                let outcome = if wid == "awake" {
+                    if vertical {
+                        widgets::DirectClickOutcome::OpenFlyout
+                    } else {
+                        self.widget_runtime.handle_awake_click(
+                            rel_x,
+                            (my - rc.1) / fit,
+                            width,
+                            (rc.3 - rc.1) / fit,
+                            &self.settings,
+                        )
+                    }
+                } else {
+                    let rel_x = layout::widget_direct_click_x(wid, rel_x, vertical);
                     self.widget_runtime
-                        .handle_direct_click(wid, rel_x, width, &mut self.settings);
+                        .handle_direct_click(wid, rel_x, width, &mut self.settings)
+                };
                 match outcome {
                     widgets::DirectClickOutcome::SettingsChanged => {
                         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -1213,13 +1278,11 @@ impl DockState {
                         self.reload_settings_live();
                     }
                     widgets::DirectClickOutcome::Handled => {
-                        // A Quick Settings toggle (mute, night light…) repaints at once;
-                        // the throttle would keep the old state until the next refresh.
+                        let _ = self.refresh_widgets();
+                        // A Quick Settings toggle (mute, night light…) also drops the
+                        // cached tooltip so it shows the new state at once.
                         if wid == "quicksettings" {
-                            let _ = self.refresh_widgets();
                             self.tooltip_cache = None;
-                        } else {
-                            self.refresh_widgets_throttled();
                         }
                         self.update_visuals();
                     }
@@ -1252,7 +1315,7 @@ impl DockState {
                             }
                             self.reload_settings_live();
                         } else {
-                            self.refresh_widgets_throttled();
+                            let _ = self.refresh_widgets();
                             self.update_visuals();
                         }
                     }
@@ -1567,6 +1630,7 @@ impl DockState {
     /// Cancels an active or armed widget/folder-stack drag (`WM_CAPTURECHANGED` / `Esc`),
     /// restoring the dragged visual opacity and landing highlight without modifying order.
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
+        self.cancel_edit_press();
         let mut cancelled = false;
         if self.media_scrub.take().is_some() {
             self.widget_runtime.cancel_media_drag();
@@ -1609,7 +1673,8 @@ impl DockState {
 
     /// True when any dock item gesture is active or merely armed by a press.
     pub(crate) fn any_drag_active(&self) -> bool {
-        self.drag.is_some()
+        self.edit.control_pressed()
+            || self.drag.is_some()
             || self.widget_drag.is_some()
             || self.stack_drag.is_some()
             || self.tray_drag.is_some()
@@ -1621,7 +1686,7 @@ impl DockState {
     /// True when a pointer gesture (drag, scrub or scroll-pan) is in progress;
     /// the dock must stay visible and interactive while it runs.
     pub(crate) fn interaction_locked(&self) -> bool {
-        self.any_drag_active() || self.scroll_pan.is_some()
+        self.edit.active() || self.any_drag_active() || self.scroll_pan.is_some()
     }
 
     /// Marks the follow-up release of an Escape-cancelled gesture to be swallowed.
@@ -1766,8 +1831,19 @@ impl DockState {
         if delta == 0 {
             return;
         }
-        let hit_widget = self.wheel_widget_at(mx, my);
+        let now = Instant::now();
+        let sm = self.live_scroll_metrics();
+        let scrollable = sm.max_scroll > 0.5;
+        if !scrollable {
+            self.last_dock_scroll_at = None;
+        }
         if !horizontal {
+            let hit_widget = wheel_widget_for_tick(
+                self.wheel_widget_at(mx, my),
+                self.last_dock_scroll_at,
+                now,
+                scrollable,
+            );
             match hit_widget.map(registry::canonical_widget_id) {
                 // Only the Audio chip owns the volume wheel; Media does not adjust system volume
                 // on scroll. The user can turn the Audio wheel off.
@@ -1809,8 +1885,8 @@ impl DockState {
                 _ => {}
             }
         }
-        let sm = self.live_scroll_metrics();
-        if sm.max_scroll > 0.5 && delta != 0 {
+        if scrollable {
+            self.last_dock_scroll_at = Some(now);
             let step = wheel_scroll_step(self.size_profile().cell, slot_gap(&self.settings));
             let signed =
                 wheel_to_axis_delta(delta, horizontal, effective_edge(&self.settings), step);
@@ -1834,8 +1910,9 @@ impl DockState {
             && let Some(slot) = self.slots.get(idx)
             && !slot.windows.is_empty()
         {
-            let hwnds = slot.hwnds();
-            tracker::cycle_windows(&hwnds, delta < 0);
+            let identities: Vec<(usize, u32)> =
+                slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
+            let _ = self.cycle_dock_windows_with_genie(idx, &identities, delta < 0);
         }
     }
 
@@ -1890,7 +1967,12 @@ impl DockState {
                     self.finish_widget_pointer_capture();
                     self.reconcile_pointer_after_interaction();
                 }
-                // Long-press and two-finger tap are both the right-click path.
+                Some(TouchGesture::LongPress { x, y }) if self.content_order_drag.is_some() => {
+                    self.handle_lbutton_up(x, y);
+                    self.finish_widget_pointer_capture();
+                    self.reconcile_pointer_after_interaction();
+                }
+                // Other long presses and two-finger taps use the right-click path.
                 // The single-finger press armed at Down must not survive as
                 // a ghost drag or a leaked left capture behind the menu.
                 Some(TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y }) => {
@@ -2072,20 +2154,59 @@ mod tests;
 
 #[cfg(test)]
 mod drag_reorder_tests {
-    use super::drag_reorder_target;
+    use super::{REORDER_HYSTERESIS_RATIO, drag_reorder_target_centers};
+
+    fn target(spans: &[(f32, f32)], center: f32, from: usize, current: usize) -> usize {
+        drag_reorder_target_centers(spans, center, from, current, REORDER_HYSTERESIS_RATIO)
+    }
 
     #[test]
     fn drag_reorder_target_respects_hysteresis_on_variable_width_widgets() {
-        // Clock (0..148), Audio (154..222), Weather (228..328).
-        // Boundaries: 151.0 (0<->1) and 225.0 (1<->2).
+        // Clock (0..148) dragged over Audio (154..222) and Weather (228..328).
+        // Audio swaps past its center 188 + 12.24 (18% of 68 DIPs), Weather
+        // past 278 + 18; going back needs the same distance on the other side.
         let spans = [(0.0, 148.0), (154.0, 68.0), (228.0, 100.0)];
-        assert_eq!(drag_reorder_target(&spans, 155.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 158.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 232.0, 1, 6.0), 2);
-        // Moving back across the boundary requires crossing `boundary - hysteresis`.
-        assert_eq!(drag_reorder_target(&spans, 222.0, 2, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 218.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 144.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 199.0, 0, 0), 0);
+        assert_eq!(target(&spans, 201.0, 0, 0), 1);
+        assert_eq!(target(&spans, 297.0, 0, 0), 2);
+        assert_eq!(target(&spans, 261.0, 0, 2), 2);
+        assert_eq!(target(&spans, 259.0, 0, 2), 1);
+        assert_eq!(target(&spans, 176.0, 0, 1), 1);
+        assert_eq!(target(&spans, 175.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn a_wide_neighbour_swaps_late_instead_of_at_the_gap() {
+        // A 96 DIP widget dragged toward a 192 DIP one. The gap midpoint is 99,
+        // where the old rule already swapped; now the dragged center must pass
+        // the wide neighbour's center 198 by 34.56 DIPs (18% of its width).
+        let spans = [(0.0, 96.0), (102.0, 192.0), (300.0, 96.0)];
+        assert_eq!(target(&spans, 106.0, 0, 0), 0);
+        assert_eq!(target(&spans, 200.0, 0, 0), 0);
+        assert_eq!(target(&spans, 233.0, 0, 0), 1);
+        // Released jitter around the swap point never flips the order back.
+        assert_eq!(target(&spans, 170.0, 0, 1), 1);
+        assert_eq!(target(&spans, 163.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn wide_widget_crosses_narrow_tray_without_overshooting_neighbor() {
+        // [worldclock 70] [gap 6] [tray 24] [gap 6] [gitstatus 110]
+        let spans = [(100.0, 70.0), (176.0, 24.0), (206.0, 110.0)];
+        // Dragging gitstatus left so its left edge crosses tray (center 261 -> 224, left edge 169).
+        assert_eq!(target(&spans, 224.0, 2, 2), 1);
+        // Moving back right slightly within hysteresis stays at 1 (no ping-pong).
+        assert_eq!(target(&spans, 232.0, 2, 1), 1);
+        // Moving back right past the symmetric boundary restores 2.
+        assert_eq!(target(&spans, 240.0, 2, 1), 2);
+    }
+
+    #[test]
+    fn reorder_target_handles_degenerate_strips() {
+        assert_eq!(target(&[], 50.0, 0, 3), 0);
+        assert_eq!(target(&[(0.0, 40.0)], 500.0, 0, 0), 0);
+        // An out-of-range current target is clamped to the strip.
+        assert_eq!(target(&[(0.0, 40.0), (46.0, 40.0)], 0.0, 9, 9), 0);
     }
 
     #[test]
@@ -2110,14 +2231,20 @@ mod drag_reorder_tests {
 
     #[test]
     fn stack_drag_reorder_target_moves_across_uniform_resting_spans() {
-        // Three 52-DIP folder stacks separated by 6 DIPs:
-        // [0..52], [58..110], [116..168] -> boundaries at 55.0 and 113.0.
+        // Three 52-DIP folder stacks separated by 6 DIPs: [0..52], [58..110],
+        // [116..168]. Centers 26, 84 and 142; hysteresis max(6, 9.36).
         let spans = [(0.0, 52.0), (58.0, 52.0), (116.0, 52.0)];
-        assert_eq!(drag_reorder_target(&spans, 59.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 62.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 120.0, 1, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 106.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 48.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 93.0, 0, 0), 0);
+        assert_eq!(target(&spans, 94.0, 0, 0), 1);
+        assert_eq!(target(&spans, 152.0, 0, 1), 2);
+        assert_eq!(target(&spans, 133.0, 0, 2), 2);
+        assert_eq!(target(&spans, 132.0, 0, 2), 1);
+        assert_eq!(target(&spans, 74.0, 0, 1), 0);
+        // Grabbed from the middle: each side swaps past its own neighbour.
+        assert_eq!(target(&spans, 17.0, 1, 1), 1);
+        assert_eq!(target(&spans, 16.0, 1, 1), 0);
+        assert_eq!(target(&spans, 151.0, 1, 1), 1);
+        assert_eq!(target(&spans, 152.0, 1, 1), 2);
     }
 
     #[test]
@@ -2220,5 +2347,21 @@ mod drag_reorder_tests {
         ] {
             assert!(body.contains(field), "any_drag_active must cover `{field}`");
         }
+    }
+}
+
+#[test]
+fn dock_wheel_burst_expires_after_the_last_tick() {
+    let start = Instant::now();
+    let tick = |ms| start + Duration::from_millis(ms);
+    for id in ["audio", "brightness", "keyboard"] {
+        let widget = Some(id);
+        let route =
+            |last, ms, scrollable| wheel_widget_for_tick(widget, last, tick(ms), scrollable);
+        assert_eq!(route(Some(start), 449, true), None);
+        assert_eq!(route(Some(start), 450, true), widget);
+        assert_eq!(route(Some(tick(449)), 898, true), None);
+        assert_eq!(route(Some(start), 1, false), widget);
+        assert_eq!(route(None, 1, true), widget); // Mouse leave clears the timestamp.
     }
 }

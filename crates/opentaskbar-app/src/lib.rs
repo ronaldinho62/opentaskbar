@@ -14,11 +14,8 @@
 //! All data locations go through the `opentaskbar_core::paths` contract; the
 //! settings/cfg workstream's shared `%LOCALAPPDATA%\OpenTaskbar` layout is now
 //! compiled into this crate.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duplicated_attributes)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::bool_to_int_with_if)]
 // Best-effort flyout reposition and theme-pack installation: a failed attempt
 // must never abort startup.
@@ -26,8 +23,6 @@
 // Two `syn` majors come from third-party build/proc-macro dependencies; the
 // workspace dependency versions are outside this crate's control.
 #![allow(clippy::multiple_crate_versions)]
-// App library hosts pure policy/parser helpers exercised by unit tests and `verification_suite`.
-#![allow(dead_code)]
 // Tests exercise failure paths by design: `unwrap`/`expect`/`panic!` keep assertions
 // terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -49,23 +44,23 @@ macro_rules! resource {
 pub(crate) use resource;
 
 #[cfg(windows)]
-mod design;
+use opentaskbar_design as design;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod preview_renderer;
+#[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
-mod touch;
+use opentaskbar_ui::touch;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod uninstall_cleanup;
 #[cfg(windows)]
-mod widgets;
-#[cfg(windows)]
-mod window_picker;
+use opentaskbar_widgets_ui as widgets;
 
 /// Narrow integration-test surface used by `crates/opentaskbar-app/tests/`.
 ///
@@ -86,9 +81,46 @@ pub mod testing {
         group_content_width, island_detail_layout, island_header_layout, island_side_cluster_dips,
         island_width_for_content, pack_strip_pages, strip_max_width_dips,
     };
+    pub use crate::dock::{DockSlot, build_slots_for};
     pub use crate::dock::{
         compute_target_fps, effective_dock_background, target_fps_for_hz, widget_shrink_factors,
     };
+
+    /// Structural change verdict between two slot reconciliations, mirroring
+    /// the dock's own `sync_slots` detection (without the animation-only
+    /// indicator part). Unchanged app groups must report `false`.
+    pub fn dock_slots_report_change(next: &[DockSlot], prev: &[DockSlot]) -> bool {
+        next.len() != prev.len()
+            || next
+                .iter()
+                .zip(prev.iter())
+                .any(|(a, b)| crate::dock::slot_identity_changed(a, b))
+    }
+
+    /// (icon_source, rep_hwnd, icon_candidates) of one group member — the
+    /// fields the dock's change detection compares across ticks.
+    pub type GroupMemberIdentity = (String, Option<isize>, Vec<String>);
+
+    /// Identity summary of the first four group members of every group slot.
+    pub fn dock_group_member_identities(slots: &[DockSlot]) -> Vec<Vec<GroupMemberIdentity>> {
+        slots
+            .iter()
+            .filter(|slot| slot.group_index.is_some())
+            .map(|slot| {
+                slot.group_members
+                    .iter()
+                    .take(4)
+                    .map(|member| {
+                        (
+                            member.icon_source.clone(),
+                            member.rep_hwnd,
+                            member.icon_candidates.clone(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+    }
     pub use crate::platform::hud_monitor::HudMonitor;
     pub use crate::platform::icon_cache::WORKER_ARG as ICON_CACHE_WORKER_ARG;
     pub use crate::platform::notification_listener::{
@@ -135,6 +167,8 @@ pub mod testing {
             Self(crate::ui::settings_search::catalog(
                 &opentaskbar_core::settings::DockSettings::default(),
                 true,
+                &crate::ui::search_widget_refs(),
+                crate::platform::uri_protocol::is_supported(),
             ))
         }
 
@@ -192,10 +226,6 @@ pub mod testing {
 
     pub fn widget_lazy_subsystems_allocated(runtime: &WidgetRuntime) -> usize {
         runtime.lazy_subsystems_allocated()
-    }
-
-    pub fn finance_setting_target_ids() -> Vec<&'static str> {
-        crate::ui::settings::finance_setting_target_ids()
     }
 }
 
@@ -448,6 +478,30 @@ pub fn run() {
             return;
         }
         enable_dpi_awareness();
+        if args
+            .iter()
+            .any(|a| a == opentaskbar_core::settings::APP_GROUP_EDITOR_ARG)
+        {
+            opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+            std::panic::set_hook(Box::new(|info| {
+                let bt = std::backtrace::Backtrace::force_capture();
+                opentaskbar_core::log::error(format!("APP GROUP EDITOR PANIC: {info}\n{bt}"));
+            }));
+            let settings =
+                opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
+            opentaskbar_core::i18n::init(Some(&settings.language));
+            design::fonts::apply_settings(&settings);
+            let editor_args =
+                opentaskbar_core::settings::AppGroupEditorArgs::parse(args.iter().cloned())
+                    .unwrap_or_else(|| {
+                        opentaskbar_core::log::warn(
+                            "App group editor: malformed arguments; opening in create mode",
+                        );
+                        opentaskbar_core::settings::AppGroupEditorArgs::default()
+                    });
+            ui::settings::run_app_group_editor(editor_args);
+            return;
+        }
         if args.iter().any(|a| {
             a == ui::settings::SETTINGS_ARG
                 || a == "--settings-widget"
@@ -464,6 +518,12 @@ pub fn run() {
             opentaskbar_core::i18n::init(Some(&settings.language));
             design::fonts::apply_settings(&settings);
             apply_startup_context(&settings);
+            preview_renderer::install();
+            opentaskbar_settings::install_preview_host_callbacks(
+                std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+                std::sync::Arc::new(crate::dock::post_genie_window_action),
+                std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+            );
             ui::settings::run_settings_window();
             return;
         }
@@ -485,15 +545,12 @@ pub fn run() {
         // A logon-task launch can precede Explorer's taskbar. Wait before taking
         // the process mutex so a user-started instance is not silently rejected
         // while this background launch waits for Explorer.
-        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG);
+        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
+            || args.as_slice() == [platform::startup_registration::PROMPT_ARG];
         let _lock = match acquire_after_logon_readiness(
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,
-            || {
-                opentaskbar_core::single_instance::SingleInstance::acquire(
-                    opentaskbar_core::single_instance::MUTEX_NAME,
-                )
-            },
+            || platform::startup_registration::acquire_dock(is_logon_launch, &args),
         ) {
             Ok(lock) => lock,
             Err(StartupAcquireError::LogonReadinessUnavailable) => return,
@@ -552,7 +609,7 @@ pub fn run() {
             let _ = opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(anchor);
             opentaskbar_shell::flyout_reposition::reposition_start(anchor, hwnd)
         });
-        // Wake hidden docks the instant Start opens/closes (WS-D): registered
+        // Wake hidden docks the instant Start opens/closes: registered
         // before installing the WinEvent hooks so no initial transition is lost,
         // and covers elevated fullscreen apps whose UIPI block stops the LL hook.
         platform::start_menu_state::on_state_changed(dock::notify_start_menu_state_changed);

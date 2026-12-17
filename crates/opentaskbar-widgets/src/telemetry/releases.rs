@@ -645,6 +645,13 @@ pub fn release_age_parts(published: i64, now: i64) -> (&'static str, i64) {
     }
 }
 
+/// Formats a Unix timestamp as `YYYY-MM-DD` (UTC).
+#[must_use]
+pub fn format_unix_date_utc(unix_secs: i64) -> String {
+    let (y, m, d) = opentaskbar_core::civil_from_days(unix_secs.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/releases_tests.rs"]
 mod tests;

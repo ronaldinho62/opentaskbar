@@ -1322,52 +1322,65 @@ fn every_search_entry_maps_to_real_target_row() {
     // Settings is split into a module tree; scan the facade plus every module file so the
     // rendered-target catalogue still sees identical combined source text.
     let settings_src = concat!(
-        include_str!("../src/ui/settings.rs"),
-        include_str!("../src/ui/settings/backup.rs"),
-        include_str!("../src/ui/settings/fork_compat.rs"),
-        include_str!("../src/ui/settings/model.rs"),
-        include_str!("../src/ui/settings/model/actions.rs"),
-        include_str!("../src/ui/settings/model/fields.rs"),
-        include_str!("../src/ui/settings/model/helpers.rs"),
-        include_str!("../src/ui/settings/model/state.rs"),
-        include_str!("../src/ui/settings/render.rs"),
-        include_str!("../src/ui/settings/theme_editor.rs"),
-        include_str!("../src/ui/settings/widget_cards.rs"),
-        include_str!("../src/ui/settings/widget_cards/ai_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/analytics_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/calendar_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/card.rs"),
-        include_str!("../src/ui/settings/widget_cards/developer_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/finance_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/helpers.rs"),
-        include_str!("../src/ui/settings/widget_cards/preview.rs"),
-        include_str!("../src/ui/settings/widget_cards/git_status.rs"),
-        include_str!("../src/ui/settings/widget_cards/github_activity.rs"),
-        include_str!("../src/ui/settings/widget_cards/email.rs"),
-        include_str!("../src/ui/settings/widget_cards/stock_market.rs"),
-        include_str!("../src/ui/settings/widget_cards/yt_studio_drawer.rs"),
-        include_str!("../src/ui/settings/window_chrome.rs"),
-        include_str!("../src/ui/settings/pages/mod.rs"),
-        include_str!("../src/ui/settings/pages/about.rs"),
-        include_str!("../src/ui/settings/pages/ai_auth.rs"),
-        include_str!("../src/ui/settings/pages/animations.rs"),
-        include_str!("../src/ui/settings/pages/backup_ui.rs"),
-        include_str!("../src/ui/settings/pages/displays.rs"),
-        include_str!("../src/ui/settings/pages/dock.rs"),
-        include_str!("../src/ui/settings/pages/island.rs"),
-        include_str!("../src/ui/settings/pages/prayer.rs"),
-        include_str!("../src/ui/settings/pages/preferences.rs"),
-        include_str!("../src/ui/settings/pages/search.rs"),
-        include_str!("../src/ui/settings/pages/themes.rs"),
-        include_str!("../src/ui/settings/pages/themes/accent.rs"),
-        include_str!("../src/ui/settings/pages/themes/brush_picker.rs"),
-        include_str!("../src/ui/settings/pages/themes/cards.rs"),
-        include_str!("../src/ui/settings/pages/themes/page.rs"),
-        include_str!("../src/ui/settings/pages/themes/presets.rs"),
-        include_str!("../src/ui/settings/pages/themes/studio.rs"),
-        include_str!("../src/ui/settings/pages/weather.rs"),
-        include_str!("../src/ui/settings/pages/widgets.rs"),
+        include_str!("../../opentaskbar-settings/src/lib.rs"),
+        include_str!("../../opentaskbar-settings/src/backup.rs"),
+        include_str!("../../opentaskbar-settings/src/model.rs"),
+        include_str!("../../opentaskbar-settings/src/model/actions.rs"),
+        include_str!("../../opentaskbar-settings/src/model/fields.rs"),
+        include_str!("../../opentaskbar-settings/src/model/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/model/state.rs"),
+        include_str!("../../opentaskbar-settings/src/plainui_theme.rs"),
+        include_str!("../../opentaskbar-settings/src/render.rs"),
+        include_str!("../../opentaskbar-settings/src/search_motion.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/catalog.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/layout.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/mod.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/model.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/persist.rs"),
+        include_str!("../../opentaskbar-settings/src/group_editor/view.rs"),
+        include_str!("../../opentaskbar-settings/src/theme_editor.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/ai_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/analytics_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/card.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/preview.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/git_status.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/github_activity.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/email.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/stock_market.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/yt_studio_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/fork_compat.rs"),
+        include_str!("../../opentaskbar-settings/src/window_chrome.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/mod.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/about.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/ai_auth.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/animations.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/backup_ui.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/displays.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/dock.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/island.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/prayer.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/preferences.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/search.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/accent.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/brush_picker.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/cards.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/page.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/studio.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/weather.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/widgets.rs"),
+        include_str!("../../opentaskbar-settings/src/components.rs"),
+        include_str!("../../opentaskbar-settings/src/components/buttons.rs"),
+        include_str!("../../opentaskbar-settings/src/components/cards.rs"),
+        include_str!("../../opentaskbar-settings/src/components/dropdown.rs"),
+        include_str!("../../opentaskbar-settings/src/components/focus.rs"),
+        include_str!("../../opentaskbar-settings/src/components/layout.rs"),
+        include_str!("../../opentaskbar-settings/src/components/search.rs"),
+        include_str!("../../opentaskbar-settings/src/components/text.rs"),
     );
     let mut rendered_targets: HashSet<String> = HashSet::new();
 
@@ -1438,10 +1451,25 @@ fn every_search_entry_maps_to_real_target_row() {
             }
         }
     }
+    // `list_editor_rows` delegates its header row to `setting_row`; the header
+    // id is its third argument (`Some("RowId")` or `None`).
+    for (offset, _) in settings_src.match_indices("self.list_editor_rows(") {
+        let after = &settings_src[offset + "self.list_editor_rows(".len()..];
+        if let Some(arg) = after.split(',').nth(2)
+            && let Some(id) = arg
+                .trim()
+                .strip_prefix("Some(")
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix('"'))
+                .and_then(|s| s.split('"').next())
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
     // Animation rows bind through `animation_slider(("RowId", "slider-id"), ...)`
     // tuples and the `EVENT_CARDS` table, so their ids never appear as a
     // literal first argument of `setting_row`.
-    let animations_src = include_str!("../src/ui/settings/pages/animations.rs");
+    let animations_src = include_str!("../../opentaskbar-settings/src/pages/themes/animations.rs");
     assert!(
         animations_src.contains("effect_row: \""),
         "animations.rs must keep the EVENT_CARDS row-id table"
@@ -1488,23 +1516,14 @@ fn every_search_entry_maps_to_real_target_row() {
         rendered_targets.insert(format!("widget-{}", w.id));
     }
     // Developer widget drawers bind their secret and account rows dynamically with `setting_row(Some(key), ..)`.
-    let developer_drawer_src = include_str!("../src/ui/settings/widget_cards/developer_drawer.rs");
+    let developer_drawer_src =
+        include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs");
     assert!(
         developer_drawer_src.contains("self.setting_row(")
             && developer_drawer_src.contains("Some(key),"),
         "developer_drawer.rs must continue marking dynamic setting rows"
     );
     for id in testing::developer_setting_target_ids() {
-        rendered_targets.insert(id.to_owned());
-    }
-    // Finance widget drawers bind their secret and config rows dynamically with `setting_row(Some(key), ..)`.
-    let finance_drawer_src = include_str!("../src/ui/settings/widget_cards/finance_drawer.rs");
-    assert!(
-        finance_drawer_src.contains("self.setting_row(")
-            && finance_drawer_src.contains("Some(key),"),
-        "finance_drawer.rs must continue marking dynamic setting rows"
-    );
-    for id in testing::finance_setting_target_ids() {
         rendered_targets.insert(id.to_owned());
     }
 
@@ -1772,4 +1791,163 @@ fn disabled_features_stay_lazy_and_memory_bounded() {
         .is_none(),
         "HudMonitor::poll must stay None on subsequent changes when disabled"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 7. App-group slot rebuild guard: no filesystem/COM work after warm-up.
+// ---------------------------------------------------------------------------
+
+/// Writes a real `.lnk` shortcut through the shell link COM object.
+fn write_test_shortcut(path: &Path, target: &Path) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    let _com = opentaskbar_platform::com::ComApartment::sta();
+    // SAFETY: COM STA initialized above; all interfaces are released on scope exit.
+    unsafe {
+        let link = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .expect("shell link object");
+        link.SetPath(&HSTRING::from(target.as_os_str()))
+            .expect("shortcut target");
+        let persist = link.cast::<IPersistFile>().expect("IPersistFile");
+        persist
+            .Save(&HSTRING::from(path.as_os_str()), true)
+            .expect("shortcut save");
+    }
+}
+
+/// Regression guard for the "dock lags after creating an app group" bug:
+/// `collapse_app_groups` used to fall back to `pin_specs_match` ->
+/// `pin_from_path` (COM `.lnk` resolution, packaged-app shell lookups,
+/// manifest reads) for every (member x slot) and (member x window) pair on
+/// every slot rebuild, costing hundreds of milliseconds per rebuild on the
+/// UI thread. The identity memo in `opentaskbar_platform::pins` makes a
+/// steady-state rebuild pure in-memory work, which is asserted two ways:
+/// deterministically (the resolution counter must not move at all) and with a
+/// generous wall-clock budget for slow CI.
+#[test]
+fn app_group_rebuild_performs_no_filesystem_or_com_resolutions() {
+    use opentaskbar_app::testing::{
+        build_slots_for, dock_group_member_identities, dock_slots_report_change,
+    };
+    use opentaskbar_core::settings::DockAppGroup;
+    use opentaskbar_platform::pins::{
+        PinnedApp, identity_resolution_count, reset_identity_resolution_count,
+    };
+    use opentaskbar_shell::tracker::RunningWindow;
+
+    // Realistic strip: 7 pins (exe, real `.lnk`, packaged AppsFolder) and 6
+    // running windows, collapsed by one 3-member group (.lnk + exe +
+    // `shell:AppsFolder\<AUMID>`).
+    let dir = std::env::temp_dir().join(format!("otb-group-perf-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let touch = |name: &str| -> String {
+        let path = dir.join(name);
+        fs::write(&path, b"").unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let alpha = touch("Alpha.exe");
+    let beta = touch("Beta.exe");
+    let gamma = touch("Gamma.exe");
+    let delta = touch("Delta.exe");
+    let eta = touch("Eta.exe");
+    let epsilon = touch("Epsilon.exe");
+    let zeta = touch("Zeta.exe");
+    let theta = touch("Theta.exe");
+    let iota = touch("Iota.exe");
+    let kappa = touch("Kappa.exe");
+    let alpha_lnk_path = dir.join("Alpha.lnk");
+    let gamma_lnk_path = dir.join("Gamma.lnk");
+    write_test_shortcut(&alpha_lnk_path, Path::new(&alpha));
+    write_test_shortcut(&gamma_lnk_path, Path::new(&gamma));
+    let alpha_lnk = alpha_lnk_path.to_string_lossy().into_owned();
+    let gamma_lnk = gamma_lnk_path.to_string_lossy().into_owned();
+    let calc = r"shell:AppsFolder\Example.Calculator_0a1b2c3d4e5f6!App".to_owned();
+    let notepad = r"shell:AppsFolder\Example.TextEditor_0a1b2c3d4e5f6!App".to_owned();
+
+    let pin = |name: &str, launch: &str| PinnedApp {
+        name: name.to_owned(),
+        launch_path: launch.to_owned(),
+        target_exe: None,
+        aumid: None,
+        icon_source: launch.to_owned(),
+    };
+    let pins = vec![
+        pin("Alpha", &alpha),
+        pin("Beta", &beta),
+        pin("Gamma", &gamma_lnk),
+        pin("Calculator", &calc),
+        pin("Delta", &delta),
+        pin("Eta", &eta),
+        pin("Notepad", &notepad),
+    ];
+    let win = |hwnd: usize, exe: &str| RunningWindow {
+        hwnd,
+        pid: 4000 + hwnd as u32,
+        title: format!("Window {hwnd}"),
+        exe_path: exe.to_owned(),
+        aumid: String::new(),
+        is_foreground: false,
+    };
+    let running = vec![
+        win(101, &alpha),
+        win(102, &zeta),
+        win(103, &epsilon),
+        win(104, &theta),
+        win(105, &iota),
+        win(106, &kappa),
+    ];
+    let settings = opentaskbar_core::settings::DockSettings {
+        app_groups: vec![DockAppGroup {
+            id: "perf".to_owned(),
+            name: "Perf".to_owned(),
+            executable_paths: vec![alpha_lnk, epsilon, calc],
+        }],
+        ..opentaskbar_core::settings::DockSettings::default()
+    };
+
+    // Warm up: one build fills the identity memo, a second settles the slot
+    // list order after the group first appears.
+    let prev = build_slots_for(&pins, &running, &[], &settings);
+    let prev = build_slots_for(&pins, &running, &prev, &settings);
+    let groups = dock_group_member_identities(&prev);
+    assert_eq!(groups.len(), 1, "the group must collapse into one slot");
+    assert_eq!(groups[0].len(), 3, "all three members must resolve");
+
+    const ITERS: u32 = 50;
+    reset_identity_resolution_count();
+    let t0 = Instant::now();
+    let mut changed_ticks = 0u32;
+    let mut prev = prev;
+    for _ in 0..ITERS {
+        let next = build_slots_for(&pins, &running, &prev, &settings);
+        if dock_slots_report_change(&next, &prev) {
+            changed_ticks += 1;
+        }
+        prev = next;
+    }
+    let resolutions = identity_resolution_count();
+    let avg_us = t0.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(ITERS);
+    eprintln!(
+        "[PERF GROUP REBUILD GUARD ({ITERS} iters)] avg={avg_us:.1}us/rebuild | identity resolutions={resolutions} | changed ticks={changed_ticks}"
+    );
+
+    assert_eq!(
+        resolutions, 0,
+        "steady-state group rebuild must not resolve any identity from disk/COM"
+    );
+    assert_eq!(
+        changed_ticks, 0,
+        "unchanged groups must not report structural changes across ticks"
+    );
+    assert_eq!(
+        dock_group_member_identities(&prev),
+        groups,
+        "group member identity must stay identical across rebuilds"
+    );
+    assert!(
+        avg_us < 20_000.0,
+        "group rebuild regressed: {avg_us:.1} us/iter (budget 20,000)"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

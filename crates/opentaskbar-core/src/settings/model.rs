@@ -15,6 +15,19 @@ pub enum DockPosition {
     Unknown,
 }
 
+impl DockPosition {
+    /// Normalized horizontal anchor along a bottom edge (`0.0` = left,
+    /// `0.5` = center, `1.0` = right).
+    #[must_use]
+    pub fn horizontal_ratio(self) -> f32 {
+        match self {
+            Self::Left => 0.0,
+            Self::Center | Self::Unknown => 0.5,
+            Self::Right => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockEdge {
     #[default]
@@ -240,6 +253,47 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
+/// Dock chip and Dynamic Island display mode for Period Progress widgets (`dayprogress`,
+/// `weekprogress`, `monthprogress`, `yearprogress`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeriodProgressChipMode {
+    /// Localized percentage + 10-segment bar (112 DIP).
+    #[default]
+    Both,
+    /// 10-segment bar only (76 DIP).
+    Bar,
+    /// Localized percentage only (52 DIP).
+    Percent,
+}
+
+impl PeriodProgressChipMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Bar => "bar",
+            Self::Percent => "percent",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "both" => Some(Self::Both),
+            "bar" => Some(Self::Bar),
+            "percent" => Some(Self::Percent),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_sanitized(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_default()
+    }
+}
+
+pub fn default_period_progress_chip_mode() -> String {
+    PeriodProgressChipMode::Both.as_str().to_owned()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MiddleClickAction {
     #[default]
@@ -391,14 +445,51 @@ pub enum AiUsageRing {
     Unknown,
 }
 
+/// Visual layout and animation style of the opt-in Alt+Tab window switcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AltTabStyle {
+    ReflectiveDeck,
+    OverviewGrid,
+    IconStrip,
+    RadialWheel,
+    /// The default, and what any unrecognised or retired value loads as.
+    /// `serde(other)` requires it to stay the last variant.
+    #[default]
+    #[serde(other)]
+    CoverFlow,
+}
+
+impl AltTabStyle {
+    /// Picker order.
+    pub const ALL: [Self; 5] = [
+        Self::CoverFlow,
+        Self::ReflectiveDeck,
+        Self::OverviewGrid,
+        Self::IconStrip,
+        Self::RadialWheel,
+    ];
+
+    #[must_use]
+    pub const fn locale_key(self) -> &'static str {
+        match self {
+            Self::CoverFlow => "AltTabStyleCoverFlow",
+            Self::ReflectiveDeck => "AltTabStyleReflectiveDeck",
+            Self::OverviewGrid => "AltTabStyleOverviewGrid",
+            Self::IconStrip => "AltTabStyleIconStrip",
+            Self::RadialWheel => "AltTabStyleRadialWheel",
+        }
+    }
+
+    #[must_use]
+    pub const fn uses_live_capture(self) -> bool {
+        !matches!(self, Self::IconStrip | Self::RadialWheel)
+    }
+}
+
 /// `DockMetrics`: the single source of truth for dock geometry (all values DIPs).
 pub mod dock_metrics {
     use super::{DockGapUnit, DockHeightMode, DockSize};
 
-    pub const HEADROOM: f32 = 24.0;
-    pub const BOTTOM_GAP: f32 = 6.0;
-    pub const SIDE_INSET: f32 = 12.0;
-    pub const FULL_WIDTH_SIDE_INSET: f32 = 6.0;
     pub const MAX_ICON_PADDING: f32 = 12.0;
     /// User range of `DockScale`, applied on top of the size preset.
     pub const MIN_DOCK_SCALE: f64 = 0.5;
@@ -416,7 +507,6 @@ pub mod dock_metrics {
     pub const DEFAULT_MONITOR_EXTENT: f32 = 1920.0;
     /// `DockMetrics.WidgetDesignHeight`.
     pub const WIDGET_DESIGN_HEIGHT: f32 = 46.0;
-    pub const WIDGET_MIN_CARD_HEIGHT: f32 = 34.0;
 
     /// `DockSizeProfile`.
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,7 +518,6 @@ pub mod dock_metrics {
         pub icon: f32,
         pub radius: f32,
         pub cell_height: f32,
-        pub icon_padding: f32,
     }
 
     impl SizeProfile {
@@ -470,7 +559,6 @@ pub mod dock_metrics {
                 icon: 19.0,
                 radius: 11.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Small => SizeProfile {
                 shelf: 40.0,
@@ -480,7 +568,6 @@ pub mod dock_metrics {
                 icon: 23.0,
                 radius: 13.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Compact | DockSize::Unknown => SizeProfile {
                 shelf: 48.0,
@@ -490,7 +577,6 @@ pub mod dock_metrics {
                 icon: 28.0,
                 radius: 16.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Medium => SizeProfile {
                 shelf: 58.0,
@@ -500,7 +586,6 @@ pub mod dock_metrics {
                 icon: 34.0,
                 radius: 19.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Large => SizeProfile {
                 shelf: 66.0,
@@ -510,7 +595,6 @@ pub mod dock_metrics {
                 icon: 38.0,
                 radius: 22.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::ExtraLarge => SizeProfile {
                 shelf: 76.0,
@@ -520,13 +604,11 @@ pub mod dock_metrics {
                 icon: 44.0,
                 radius: 25.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
         };
         if (scale - 1.0).abs() < 0.001 {
             return SizeProfile {
                 cell: base.cell + pad,
-                icon_padding: pad,
                 ..base
             };
         }
@@ -547,7 +629,6 @@ pub mod dock_metrics {
             icon,
             radius,
             cell_height,
-            icon_padding: pad,
         }
     }
 
@@ -660,12 +741,15 @@ pub fn is_retired_ai_provider_widget(id: &str) -> bool {
 }
 
 /// All `DockWidgetService` IDs, including the hidden legacy aliases `Date` and `ShowDesktop`.
-pub const SUPPORTED_WIDGET_IDS: [&str; 76] = [
+pub const SUPPORTED_WIDGET_IDS: [&str; 66] = [
     "Clock",
     "WorldClock",
     "Prayer",
     "Weather",
     "DayProgress",
+    "WeekProgress",
+    "MonthProgress",
+    "YearProgress",
     "Stopwatch",
     "Countdown",
     "SystemStats",
@@ -682,18 +766,9 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 76] = [
     "AiUsageKimi",
     "AiUsageOpenRouter",
     "AiUsageCursor",
-    "FinTotalRevenue",
-    "FinStripe",
-    "FinPolar",
-    "FinLemonSqueezy",
-    "FinPaddle",
-    "FinGumroad",
-    "FinDodo",
-    "FinShopify",
     "Media",
     "Audio",
     "Brightness",
-    "Privacy",
     "QuickSettings",
     "KeyboardLayout",
     "Focus",
@@ -708,14 +783,10 @@ pub const SUPPORTED_WIDGET_IDS: [&str; 76] = [
     "Currency",
     "Crypto",
     "StockMarket",
-    "Markets",
     "GitStatus",
     "GitHubActivity",
     "Email",
-    "Calendar",
     "Kick",
-    "Uptime",
-    "ColorPicker",
     "DevResend",
     "DevLinear",
     "DevSupabase",
@@ -751,7 +822,7 @@ pub const MAX_ISLAND_PLACEMENTS: usize = 128;
 pub const MAX_ISLAND_ORDER_IDS: usize = 128;
 pub const MAX_ISLAND_MONITOR_ORDERS: usize = 32;
 
-pub const RETIRED_WIDGET_IDS: [&str; 9] = [
+pub const RETIRED_WIDGET_IDS: [&str; 22] = [
     "Memory",
     "Search",
     "Desktops",
@@ -761,6 +832,19 @@ pub const RETIRED_WIDGET_IDS: [&str; 9] = [
     "Shelf",
     "Tasks",
     "AiAgents",
+    "FinTotalRevenue",
+    "FinStripe",
+    "FinPolar",
+    "FinLemonSqueezy",
+    "FinPaddle",
+    "FinGumroad",
+    "FinDodo",
+    "FinShopify",
+    "Uptime",
+    "Privacy",
+    "ColorPicker",
+    "Markets",
+    "Calendar",
 ];
 pub const MAX_PINNED_TRAY_ICONS: usize = 64;
 pub const MAX_PINNED_TRAY_KEY_LEN: usize = 512;
@@ -873,21 +957,40 @@ pub fn canonical_builtin_widget_id(id: &str) -> Option<&'static str> {
     None
 }
 
-pub fn canonical_widget_setting_id(id: &str) -> String {
+/// Borrow the comparison key. Case-insensitive comparisons already ignore
+/// the case of a custom prefix, so only persistence needs to rewrite it.
+pub(crate) fn widget_comparison_id(id: &str) -> &str {
     let id = id.trim();
     if let Some(canonical) = canonical_builtin_widget_id(id) {
-        return canonical.to_owned();
+        return canonical;
     }
     // Dynamic Island instances such as `worldclock@tokyo` belong to their widget.
     if let Some((base, _)) = id.split_once('@')
         && let Some(canonical) = canonical_builtin_widget_id(base)
     {
-        return canonical.to_owned();
+        return canonical;
     }
+    id
+}
+
+pub fn canonical_widget_setting_id(id: &str) -> String {
+    let id = widget_comparison_id(id);
     if let Some(slug) = custom_widget_slug(id) {
         return format!("custom:{slug}");
     }
     id.to_owned()
+}
+
+/// Canonical ID for a dock-order entry. Instance suffixes distinguish separate
+/// dock chips such as individual World Clock city clocks.
+pub fn canonical_widget_order_id(id: &str) -> String {
+    let id = id.trim();
+    if let Some((base, instance)) = id.split_once('@')
+        && let Some(canonical) = canonical_builtin_widget_id(base)
+    {
+        return format!("{canonical}@{}", instance.trim());
+    }
+    canonical_widget_setting_id(id)
 }
 
 /// Canonicalizes a free-form dock-order item. Only `widget:` tokens carry a widget
@@ -900,7 +1003,7 @@ pub fn canonicalize_widget_token(item: &str) -> String {
     if !prefix.eq_ignore_ascii_case("widget") {
         return trimmed.to_owned();
     }
-    format!("widget:{}", canonical_widget_setting_id(id))
+    format!("widget:{}", canonical_widget_order_id(id))
 }
 
 /// A precise weather location inside `DockSettings::weather_city`, such as a
@@ -1029,6 +1132,12 @@ pub struct DockSettings {
     /// Palette or launcher window is foreground.
     #[serde(default = "default_true")]
     pub command_palette_compat_enabled: bool,
+    /// Opt in to replacing the system Alt+Tab switcher.
+    #[serde(default)]
+    pub enable_3d_alt_tab: bool,
+    /// Visual layout style of the Alt+Tab window switcher (default `CoverFlow`).
+    #[serde(default)]
+    pub alt_tab_style: AltTabStyle,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1098,6 +1207,7 @@ pub struct DockSettings {
     pub dynamic_island_visibility: DynamicIslandVisibilityMode,
     #[serde(default = "default_true")]
     pub dynamic_island_hide_in_fullscreen: bool,
+    pub dynamic_island_click_through: bool,
     /// reference writes `DynamicIslandEnabled`; the port's historic spelling is `DynamicIslandEnable`.
     #[serde(alias = "DynamicIslandEnabled", default = "default_true")]
     pub dynamic_island_enable: bool,
@@ -1134,13 +1244,6 @@ pub struct DockSettings {
     pub supabase_project_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub leetcode_username: String,
-    // ---- Calendar & Next Meeting widget (HTTPS URL stored via DPAPI; local `.ics` path here) ----
-    /// Optional local `.ics` calendar file path (empty when using a DPAPI-stored HTTPS URL or unset).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub calendar_ics_path: String,
-    /// Whether all-day events appear in the Calendar flyout timeline (default `true`).
-    #[serde(default = "default_true")]
-    pub calendar_show_all_day: bool,
     // ---- Prayer Times widget (opt-in; empty location until the user picks one) ----
     /// ISO 3166-1 alpha-2 country code of the prayer location.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1192,16 +1295,23 @@ pub struct DockSettings {
     /// Primary pinned ticker for the Markets widget (`"BTC"`, `"ETH"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`).
     #[serde(default = "default_markets_primary_symbol")]
     pub markets_primary_symbol: String,
+    /// Crypto ticker pinned to the primary `crypto` dock chip without reordering `CryptoWatchlist`.
+    #[serde(rename = "CryptoPinnedSymbol", default)]
+    pub crypto_pinned_symbol: String,
+    /// Dock chip display mode for Day Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub day_progress_chip_mode: String,
+    /// Dock chip display mode for Week Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub week_progress_chip_mode: String,
+    /// Dock chip display mode for Month Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub month_progress_chip_mode: String,
+    /// Dock chip display mode for Year Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub year_progress_chip_mode: String,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub stack_folders: Vec<String>,
-    /// Site Uptime Monitor endpoints (`http://`/`https://` URLs, at most 8).
-    /// Zero network traffic happens until the widget is enabled and this is non-empty.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_null_default",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub uptime_urls: Vec<String>,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub app_groups: Vec<DockAppGroup>,
     #[serde(deserialize_with = "deserialize_null_default")]
@@ -1350,14 +1460,6 @@ pub struct DockSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_shell_preset: Option<String>,
 
-    // ---- Finance / Revenue widgets (opt-in; API keys live only in Windows DPAPI) ----
-    /// Monthly revenue goal in USD used by `fin_total_revenue` (`1.0..=100_000_000.0`, default `15000.0`).
-    #[serde(default = "default_finance_monthly_goal_usd")]
-    pub finance_monthly_goal_usd: f64,
-    /// Non-secret Shopify store hostname (`<shop>.myshopify.com`, HTTPS-only).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub shopify_store_domain: String,
-
     /// Unknown keys from other OpenTaskbar builds preserved on round-trip save.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1398,6 +1500,8 @@ impl Default for DockSettings {
             taskbar_replacement_consented: false,
             replace_windows_taskbar: true,
             command_palette_compat_enabled: true,
+            enable_3d_alt_tab: false,
+            alt_tab_style: AltTabStyle::CoverFlow,
 
             language: default_language(),
             ui_font_family: String::new(),
@@ -1433,6 +1537,7 @@ impl Default for DockSettings {
             dynamic_island_placements: HashMap::new(),
             dynamic_island_visibility: DynamicIslandVisibilityMode::Always,
             dynamic_island_hide_in_fullscreen: true,
+            dynamic_island_click_through: false,
             dynamic_island_enable: true,
             dynamic_island_auto_hide: false,
             dynamic_island_background: SurfaceBackground::Glass,
@@ -1448,8 +1553,6 @@ impl Default for DockSettings {
             weather_place: None,
             supabase_project_ref: String::new(),
             leetcode_username: String::new(),
-            calendar_ics_path: String::new(),
-            calendar_show_all_day: true,
             prayer_country: String::new(),
             prayer_city: String::new(),
             prayer_method: None,
@@ -1463,8 +1566,12 @@ impl Default for DockSettings {
             social_instagram_handle: String::new(),
             social_x_handle: String::new(),
             markets_primary_symbol: default_markets_primary_symbol(),
+            crypto_pinned_symbol: String::new(),
+            day_progress_chip_mode: default_period_progress_chip_mode(),
+            week_progress_chip_mode: default_period_progress_chip_mode(),
+            month_progress_chip_mode: default_period_progress_chip_mode(),
+            year_progress_chip_mode: default_period_progress_chip_mode(),
             stack_folders: Vec::new(),
-            uptime_urls: Vec::new(),
             app_groups: Vec::new(),
             profiles: Vec::new(),
             active_profile: None,
@@ -1544,9 +1651,6 @@ impl Default for DockSettings {
             glass_noise: 0.0,
             glass_readability: default_glass_readability(),
             active_shell_preset: None,
-
-            finance_monthly_goal_usd: default_finance_monthly_goal_usd(),
-            shopify_store_domain: String::new(),
 
             extra: Map::new(),
         }

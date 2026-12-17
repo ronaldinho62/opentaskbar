@@ -1,0 +1,1399 @@
+//! GitHub release lookup and in-place updates (`UpdateChecker.cs` parity).
+//!
+//! Release metadata and the binary itself are fetched with WinHTTP. Installation is
+//! gated on a GitHub `sha256:` asset digest, file size, and the PE `MZ` magic before a
+//! self-deleting native updater replaces the running executable.
+#![allow(clippy::borrow_as_ptr, clippy::large_stack_arrays)]
+// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+#![allow(clippy::duration_suboptimal_units, clippy::map_unwrap_or)]
+
+#[cfg(not(feature = "store"))]
+use std::ffi::OsString;
+#[cfg(not(feature = "store"))]
+use std::fs;
+#[cfg(not(feature = "store"))]
+use std::path::Path;
+use std::path::PathBuf;
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[cfg(not(feature = "store"))]
+use crate::http::{self, Proxy};
+
+pub const REPOSITORY: &str = "alztrk/opentaskbar";
+pub const RELEASES_PAGE: &str = "https://github.com/alztrk/opentaskbar/releases/latest";
+/// Single source of truth for the shipped version (e.g. `0.3.5-dev` or `0.3.5-stable`).
+pub const CURRENT_VERSION: &str = env!("OT_RELEASE_VERSION");
+/// User-facing version label shown in Settings → About and update status text.
+pub const DISPLAY_VERSION: &str = env!("OT_DISPLAY_VERSION");
+#[cfg(not(feature = "store"))]
+const MAX_METADATA_BYTES: usize = 512 * 1024;
+#[cfg(not(feature = "store"))]
+const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub tag: String,
+    pub url: String,
+    pub download_url: Option<String>,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+}
+
+fn format_display_version(tag: &str) -> String {
+    let trimmed = tag.trim();
+    let stripped = trimmed.trim_start_matches(['v', 'V']);
+    if stripped.is_empty() {
+        trimmed.to_owned()
+    } else {
+        format!("v{stripped}")
+    }
+}
+
+#[cfg(test)]
+fn is_newer_for(candidate: &str, current: Version) -> bool {
+    Version::parse(candidate).is_some_and(|version| version.is_update_for(current))
+}
+
+/// Streams a GET response into `sink` and returns the HTTP status code.
+///
+/// Release binaries are ~10+ MB, so send/receive keep the full five-minute
+/// budget while resolve/connect stay short. The shared core owns the WinHTTP
+/// handles; only the caller-specific policy is configured here.
+#[cfg(not(feature = "store"))]
+fn http_get<F: FnMut(&[u8])>(
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    sink: F,
+) -> Option<u32> {
+    let mut cfg = http::HttpCfg::new(format!("OpenTaskbar/{CURRENT_VERSION}"));
+    cfg.timeouts = [5_000, 5_000, 300_000, 300_000];
+    cfg.headers = headers
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    http::request(&cfg, host, path, "GET", sink)
+}
+
+fn select_asset<'a>(assets: &'a [Value], architecture: &str) -> Option<&'a Value> {
+    let suffix = format!("-{architecture}.exe");
+    let marker = format!("-win-{architecture}.");
+    let mut first_exe = None;
+    let mut legacy = None;
+    let mut matching = None;
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("OpenTaskbar.exe") && legacy.is_none() {
+            legacy = Some(asset);
+        }
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            continue;
+        }
+        if first_exe.is_none() {
+            first_exe = Some(asset);
+        }
+        if matching.is_none()
+            && (name.to_ascii_lowercase().ends_with(&suffix)
+                || name.to_ascii_lowercase().contains(&marker))
+        {
+            matching = Some(asset);
+        }
+    }
+    matching.or(legacy).or(first_exe)
+}
+
+fn parse_release_candidate(root: &Value) -> Option<(Version, Release)> {
+    if root.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let tag = root
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let parsed = Version::parse(&tag)?;
+    let url = root
+        .get("html_url")
+        .and_then(Value::as_str)
+        .unwrap_or(RELEASES_PAGE)
+        .to_owned();
+    let architecture = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        "x86"
+    };
+    let asset = root
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| select_asset(assets, architecture));
+    Some((
+        parsed,
+        Release {
+            version: format_display_version(&tag),
+            tag,
+            url,
+            download_url: asset
+                .and_then(|a| a.get("browser_download_url"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            size: asset.and_then(|a| a.get("size")).and_then(Value::as_u64),
+            sha256: asset
+                .and_then(|a| a.get("digest"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
+    ))
+}
+
+fn is_prerelease(root: &Value) -> bool {
+    root.get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn published_at(root: &Value) -> Option<&str> {
+    let date = root.get("published_at")?.as_str()?;
+    // GitHub timestamps are UTC RFC3339, with second precision.
+    (date.len() == 20 && date.ends_with('Z') && date.is_ascii()).then_some(date)
+}
+
+fn same_base_commits(candidate: Version, current: Version) -> bool {
+    candidate.padded() == current.padded()
+        && matches!(candidate.channel, ReleaseChannel::Commit(_))
+        && matches!(current.channel, ReleaseChannel::Commit(_))
+}
+
+fn installed_publication(items: &[Value], current: Version) -> Option<&str> {
+    items.iter().find_map(|item| {
+        let (version, _) = parse_release_candidate(item)?;
+        (version == current).then(|| published_at(item)).flatten()
+    })
+}
+
+/// Parses a single GitHub release JSON document for a specific installed version.
+pub fn parse_release_for(json: &str, current: Version) -> Option<Release> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    let (version, release) = parse_release_candidate(&root)?;
+    if current.channel == ReleaseChannel::Stable && is_prerelease(&root) {
+        return None;
+    }
+    version.is_update_for(current).then_some(release)
+}
+
+/// Parses a GitHub release list, comparing same-base commit builds by publication
+/// time, never by the numerical or lexical order of the SHA.
+pub fn parse_releases_list(json: &str, current: Version) -> Option<Release> {
+    parse_releases_list_with_date(json, current, None)
+}
+
+fn parse_releases_list_with_date(
+    json: &str,
+    current: Version,
+    installed_date: Option<&str>,
+) -> Option<Release> {
+    let items = serde_json::from_str::<Value>(json).ok()?;
+    let array = items.as_array()?;
+    let installed_date = installed_publication(array, current).or(installed_date);
+    array
+        .iter()
+        .filter_map(|item| {
+            let (version, release) = parse_release_candidate(item)?;
+            if current.channel == ReleaseChannel::Stable && is_prerelease(item) {
+                return None;
+            }
+            let date = published_at(item);
+            let eligible = if same_base_commits(version, current) {
+                version != current && installed_date.zip(date).is_some_and(|(old, new)| new > old)
+            } else {
+                version.is_update_for(current)
+            };
+            if !eligible {
+                return None;
+            }
+            let mut rank = version;
+            if matches!(rank.channel, ReleaseChannel::Commit(_)) {
+                rank.channel = ReleaseChannel::Commit(0);
+            }
+            Some((rank.cmp_key(), date, release))
+        })
+        .max_by(|(left, left_date, _), (right, right_date, _)| {
+            left.cmp(right).then_with(|| left_date.cmp(right_date))
+        })
+        .map(|(_, _, release)| release)
+}
+
+#[cfg(test)]
+/// Parses a GitHub release JSON document and returns it only when it is newer.
+pub fn parse_release(json: &str) -> Option<Release> {
+    parse_release_for(json, Version::current())
+}
+
+/// `Ok(None)` means up to date; `Err(())` means GitHub could not be reached.
+///
+/// Packaged/MSIX builds are intentionally short-circuited: their updates are
+/// delivered by the Store, and `GetCurrentPackageFullName` reports success with
+/// `ERROR_INSUFFICIENT_BUFFER (122)` on the length query.
+#[allow(clippy::result_unit_err)] // `Err(())` is the documented unreachable sentinel.
+pub fn find_newer() -> Result<Option<Release>, ()> {
+    find_newer_packaged_guard()
+}
+
+/// Packaged-build guard used by `find_newer()`.
+#[allow(clippy::result_unit_err)]
+pub fn find_newer_packaged_guard() -> Result<Option<Release>, ()> {
+    find_newer_with_packaged(!supports_in_app_updates())
+}
+
+/// Testable core of the packaged guard: a Store build always reports "no
+/// update" without touching the network.
+#[cfg(feature = "store")]
+fn find_newer_with_packaged(_packaged: bool) -> Result<Option<Release>, ()> {
+    Ok(None)
+}
+
+/// Testable core of the packaged guard: a Store build always reports "no
+/// update" without touching the network.
+#[cfg(not(feature = "store"))]
+fn find_newer_with_packaged(packaged: bool) -> Result<Option<Release>, ()> {
+    if packaged {
+        return Ok(None);
+    }
+    find_newer_github()
+}
+
+#[cfg(not(feature = "store"))]
+fn find_newer_github() -> Result<Option<Release>, ()> {
+    let current = Version::current();
+    // Stable installs follow `/releases/latest` (prereleases excluded by GitHub).
+    // Dev installs inspect recent releases so they receive both newer `-dev`
+    // prereleases and graduation to `-stable`.
+    let endpoint = if current.channel == ReleaseChannel::Stable {
+        format!("/repos/{REPOSITORY}/releases/latest")
+    } else {
+        format!("/repos/{REPOSITORY}/releases?per_page=20")
+    };
+    let json = fetch_release_json(&endpoint)?;
+    if current.channel == ReleaseChannel::Stable {
+        return Ok(parse_release_for(&json, current));
+    }
+    // Older installed builds may have fallen outside the recent-release window.
+    // Retrieve the exact installed tag before comparing same-base commit builds.
+    let items: Value = serde_json::from_str(&json).map_err(|_| ())?;
+    if matches!(current.channel, ReleaseChannel::Commit(_))
+        && items
+            .as_array()
+            .and_then(|items| installed_publication(items, current))
+            .is_none()
+    {
+        let endpoint = format!("/repos/{REPOSITORY}/releases/tags/v{current}");
+        if let Ok(old) = fetch_release_json(&endpoint)
+            && let Ok(value) = serde_json::from_str::<Value>(&old)
+            && parse_release_candidate(&value).is_some_and(|(version, _)| version == current)
+        {
+            return Ok(parse_releases_list_with_date(
+                &json,
+                current,
+                published_at(&value),
+            ));
+        }
+    }
+    Ok(parse_releases_list(&json, current))
+}
+
+#[cfg(not(feature = "store"))]
+fn fetch_release_json(endpoint: &str) -> Result<String, ()> {
+    let mut body = Vec::new();
+    let status = http_get(
+        "api.github.com",
+        endpoint,
+        &[
+            ("User-Agent", &format!("OpenTaskbar/{CURRENT_VERSION}")),
+            ("Accept", "application/vnd.github+json"),
+        ],
+        |chunk| {
+            if body.len() < MAX_METADATA_BYTES {
+                let remaining = MAX_METADATA_BYTES - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+        },
+    )
+    .ok_or(())?;
+    if !(200..300).contains(&status) {
+        return Err(());
+    }
+    String::from_utf8(body).map_err(|_| ())
+}
+
+/// Constant-time digest comparison: the number of compared bytes never depends
+/// on where the first mismatch occurs.
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+#[cfg(test)]
+mod tests;
+
+// ---- reference update-checker parity ----
+
+pub const USER_AGENT: &str = "OpenTaskbar";
+
+/// GitHub releases page (helper; `RELEASES_PAGE` is the canonical constant).
+pub fn releases_page() -> String {
+    format!("https://github.com/{REPOSITORY}/releases/latest")
+}
+
+/// Release channel derived from the tag suffix (`-dev`, `-dev.N`, `-stable`, or legacy unsuffixed).
+///
+/// Legacy channels precede commit builds; stable supersedes all development builds.
+/// SHA ordering is never used to decide upgrades between commit builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReleaseChannel {
+    /// Development channel (`-dev` or `-dev.N`).
+    Dev(u32),
+    /// Legacy prerelease suffixes such as `-beta.1` or `-rc.1`.
+    Prerelease(u32),
+    /// Eight hexadecimal characters identifying a development build.
+    Commit(u32),
+    /// Stable channel (`-stable` or legacy unsuffixed tags such as `v0.3.4`).
+    #[default]
+    Stable,
+}
+
+impl ReleaseChannel {
+    fn parse(suffix: Option<&str>) -> Option<Self> {
+        let Some(raw) = suffix else {
+            return Some(Self::Stable);
+        };
+        let clean = raw.split('+').next().unwrap_or(raw).trim();
+        if clean.is_empty() {
+            return None;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if lower == "stable" {
+            return Some(Self::Stable);
+        }
+        if lower == "dev" {
+            return Some(Self::Dev(0));
+        }
+        if let Some(rest) = lower.strip_prefix("dev.") {
+            let seq = rest.parse::<u32>().ok()?;
+            return Some(Self::Dev(seq));
+        }
+        if lower.len() == 8 && lower.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return u32::from_str_radix(&lower, 16).ok().map(Self::Commit);
+        }
+        let seq = lower
+            .rsplit('.')
+            .next()
+            .and_then(|part| part.parse::<u32>().ok())
+            .unwrap_or(0);
+        Some(Self::Prerelease(seq))
+    }
+}
+
+/// Semver-like version with channel awareness and legacy unsuffixed compatibility.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub build: u32,
+    pub revision: u32,
+    pub channel: ReleaseChannel,
+}
+
+impl Version {
+    pub fn parse(tag: &str) -> Option<Self> {
+        let trimmed = tag.trim().trim_start_matches(['v', 'V']);
+        let without_meta = trimmed.split('+').next().unwrap_or(trimmed);
+        let (numeric, suffix) = match without_meta.split_once('-') {
+            Some((num, pre)) => (num, Some(pre)),
+            None => (without_meta, None),
+        };
+        let channel = ReleaseChannel::parse(suffix)?;
+        let parts: Vec<u32> = numeric
+            .split('.')
+            .map(|part| part.parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if parts.is_empty() || parts.len() > 4 {
+            return None;
+        }
+        Some(Self {
+            major: parts[0],
+            minor: *parts.get(1).unwrap_or(&0),
+            build: *parts.get(2).unwrap_or(&0),
+            revision: *parts.get(3).unwrap_or(&0),
+            channel,
+        })
+    }
+
+    pub fn current() -> Self {
+        Self::parse(CURRENT_VERSION).unwrap_or_default()
+    }
+
+    pub fn padded(self) -> (u32, u32, u32, u32) {
+        (self.major, self.minor, self.build, self.revision)
+    }
+
+    pub fn cmp_key(self) -> (u32, u32, u32, u32, ReleaseChannel) {
+        (
+            self.major,
+            self.minor,
+            self.build,
+            self.revision,
+            self.channel,
+        )
+    }
+
+    /// Returns `true` when `self` is a valid upgrade over `current`.
+    /// Stable installs only accept stable releases; dev installs accept both newer dev and stable.
+    pub fn is_update_for(self, current: Self) -> bool {
+        if current.channel == ReleaseChannel::Stable && self.channel != ReleaseChannel::Stable {
+            return false;
+        }
+        if same_base_commits(self, current) {
+            return false;
+        }
+        self.cmp_key() > current.cmp_key()
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.revision == 0 {
+            write!(f, "{}.{}.{}", self.major, self.minor, self.build)?;
+        } else {
+            write!(
+                f,
+                "{}.{}.{}.{}",
+                self.major, self.minor, self.build, self.revision
+            )?;
+        }
+        match self.channel {
+            ReleaseChannel::Dev(0) => f.write_str("-dev"),
+            ReleaseChannel::Dev(n) => write!(f, "-dev.{n}"),
+            ReleaseChannel::Prerelease(0) => f.write_str("-pre"),
+            ReleaseChannel::Prerelease(n) => write!(f, "-pre.{n}"),
+            ReleaseChannel::Commit(sha) => write!(f, "-{sha:08x}"),
+            ReleaseChannel::Stable => f.write_str("-stable"),
+        }
+    }
+}
+
+/// `Release` view: the same release with a parsed [`Version`] and an `i64` size.
+///
+/// The canonical [`Release`] keeps the String version consumed by the settings UI; use
+/// `Release::from(detailed)` (or [`DetailedRelease`]) for the typed shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailedRelease {
+    pub version: Version,
+    pub tag: String,
+    pub url: String,
+    pub download_url: Option<String>,
+    pub size: Option<i64>,
+    pub sha256: Option<String>,
+}
+
+/// Builds the typed release shape from the canonical release used by the UI.
+impl From<&Release> for DetailedRelease {
+    fn from(release: &Release) -> Self {
+        Self {
+            version: Version::parse(&release.version).unwrap_or_default(),
+            tag: release.tag.clone(),
+            url: release.url.clone(),
+            download_url: release.download_url.clone(),
+            size: release.size.map(|value| value as i64),
+            sha256: release.sha256.clone(),
+        }
+    }
+}
+
+impl Release {
+    /// Typed view of the canonical String version.
+    pub fn version_struct(&self) -> Option<Version> {
+        Version::parse(&self.version)
+    }
+
+    /// comparison against a parsed current version.
+    pub fn is_newer_than(&self, current: Version) -> bool {
+        self.version_struct()
+            .is_some_and(|version| version.is_update_for(current))
+    }
+}
+
+impl DetailedRelease {
+    pub fn is_newer_than(&self, current: Version) -> bool {
+        self.version.is_update_for(current)
+    }
+}
+
+impl From<DetailedRelease> for Release {
+    fn from(value: DetailedRelease) -> Self {
+        Self {
+            version: format_display_version(&value.tag),
+            tag: value.tag,
+            url: value.url,
+            download_url: value.download_url,
+            size: value.size.map(|size| size.max(0) as u64),
+            sha256: value.sha256,
+        }
+    }
+}
+
+/// `GetCurrentPackageFullName` status codes used by the packaged guard.
+pub const ERROR_SUCCESS_I32: i32 = 0;
+/// Returned with a null buffer when the caller *is* packaged: the buffer is too
+/// small, but the length query itself succeeded. Treating this as "unpackaged"
+/// was the original bug that let Store builds run the GitHub updater.
+pub const ERROR_INSUFFICIENT_BUFFER_I32: i32 = 122;
+/// `APPMODEL_ERROR_NO_PACKAGE`: the caller is a portable build.
+pub const APPMODEL_ERROR_NO_PACKAGE_I32: i32 = 15700;
+
+/// Pure classifier for the `GetCurrentPackageFullName` status code.
+pub fn status_means_packaged(status: i32) -> bool {
+    status == ERROR_SUCCESS_I32 || status == ERROR_INSUFFICIENT_BUFFER_I32
+}
+
+/// Detects an MSIX/Store install via `GetCurrentPackageFullName` (kernel32, dynamically loaded).
+pub fn is_packaged() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let kernel = "kernel32.dll\0".encode_utf16().collect::<Vec<_>>();
+        let function = b"GetCurrentPackageFullName\0";
+        // SAFETY: kernel32 is loaded for the lifetime of the process; the
+        // function pointer signature matches GetCurrentPackageFullName(UINT32*, PWSTR).
+        unsafe {
+            let module = GetModuleHandleW(kernel.as_ptr());
+            if module.is_null() {
+                return false;
+            }
+            let Some(address) = GetProcAddress(module, function.as_ptr().cast()) else {
+                return false;
+            };
+            let get: unsafe extern "system" fn(*mut u32, *mut u16) -> i32 =
+                std::mem::transmute(address);
+            let mut length: u32 = 0;
+            // With a null buffer a packaged process gets 122 (ERROR_INSUFFICIENT_BUFFER),
+            // while a portable process gets 15700 (APPMODEL_ERROR_NO_PACKAGE).
+            status_means_packaged(get(&mut length, std::ptr::null_mut()))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Store-managed installs have no in-app updater.
+#[cfg(feature = "store")]
+pub fn supports_in_app_updates() -> bool {
+    false
+}
+
+/// Store-managed installs have no in-app updater.
+#[cfg(not(feature = "store"))]
+pub fn supports_in_app_updates() -> bool {
+    !is_packaged()
+}
+
+fn architecture() -> &'static str {
+    if cfg!(target_pointer_width = "64") {
+        "x64"
+    } else {
+        "x86"
+    }
+}
+
+/// Parses a GitHub `releases/latest` response; returns `None` when not newer.
+pub fn parse_release_detailed(
+    json: &str,
+    current: Version,
+    arch: Option<&str>,
+) -> Option<DetailedRelease> {
+    let root: Value = serde_json::from_str(json).ok()?;
+    let tag = root
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let version = Version::parse(&tag)?;
+    if root.get("draft").and_then(Value::as_bool).unwrap_or(false)
+        || (current.channel == ReleaseChannel::Stable && is_prerelease(&root))
+    {
+        return None;
+    }
+    let url = root
+        .get("html_url")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(releases_page);
+    let (download_url, size, sha256) = root
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| select_asset(assets, arch.unwrap_or(architecture())))
+        .map(|asset| {
+            (
+                asset
+                    .get("browser_download_url")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                asset.get("size").and_then(Value::as_i64),
+                asset
+                    .get("digest")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        })
+        .unwrap_or((None, None, None));
+    let release = DetailedRelease {
+        version,
+        tag,
+        url,
+        download_url,
+        size,
+        sha256,
+    };
+    release.is_newer_than(current).then_some(release)
+}
+
+/// Running executable path, with a fallback to the current process module path.
+pub fn get_executable_path() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+                let mut buffer = [0u16; 32768];
+                // SAFETY: the buffer is large enough for any Windows path; null handle means self.
+                let len = unsafe {
+                    GetModuleFileNameW(
+                        std::ptr::null_mut(),
+                        buffer.as_mut_ptr(),
+                        buffer.len() as u32,
+                    )
+                } as usize;
+                if len > 0 && len < buffer.len() {
+                    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+                    path.is_file().then_some(path)
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        })
+}
+
+/// True when `lower` ends with `marker` followed by a numeric pid suffix
+/// (the native updater's `<exe>.new.<pid>` / `<exe>.bak.<pid>` siblings).
+fn has_numeric_pid_suffix(lower: &str, marker: &str) -> bool {
+    lower.rsplit_once(marker).is_some_and(|(_, suffix)| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// True for a zero-byte leftover beside the running executable: a previous
+/// release asset file (`OpenTaskbar-<tag>-win-<arch>.exe`), one of the
+/// native updater's sibling artifacts (`<exe>.new.<pid>`, `<exe>.bak.<pid>`,
+/// `<exe>.update-lock`), or the updater's writability probe file
+/// (`.opentaskbar-update-<nonce>.tmp`). The updater-sibling patterns match
+/// any `opentaskbar*` stem, not just the current exe name: a still-running
+/// instance launched under the previous (renamed-away) name resolves its
+/// update target to that original path and leaves its siblings beside the
+/// renamed executable (issue #405). Never matches the running executable.
+#[must_use]
+pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_name: &str) -> bool {
+    if len != 0 || file_name.eq_ignore_ascii_case(current_exe_name) {
+        return false;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    let current_lower = current_exe_name.to_ascii_lowercase();
+    let release_asset = lower.starts_with("opentaskbar-")
+        && std::path::Path::new(&lower)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let updater_sibling = lower.starts_with("opentaskbar")
+        && (lower.ends_with(".update-lock")
+            || has_numeric_pid_suffix(&lower, ".new.")
+            || has_numeric_pid_suffix(&lower, ".bak."));
+    let writability_probe = lower.starts_with(".opentaskbar-update-")
+        && std::path::Path::new(&lower)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"));
+    release_asset
+        || updater_sibling
+        || writability_probe
+        || has_numeric_pid_suffix(&lower, &format!("{current_lower}.new."))
+        || has_numeric_pid_suffix(&lower, &format!("{current_lower}.bak."))
+        || lower == format!("{current_lower}.update-lock")
+}
+
+/// Removes stray zero-byte release/updater artifacts beside the running
+/// executable (issue #405). Best-effort: failures are ignored.
+pub fn cleanup_stray_empty_release_artifacts() {
+    let Some(exe) = get_executable_path() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let current_name = exe
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if is_stray_empty_release_artifact(&name, metadata.len(), &current_name)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            opentaskbar_core::log::info(format!(
+                "Removed stray empty release artifact: {}",
+                entry.path().display()
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod stray_artifact_tests {
+    use super::is_stray_empty_release_artifact;
+
+    #[test]
+    fn matches_empty_release_assets_and_updater_leftovers_only() {
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.EXE",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.new.1234",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.update-lock",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        // Siblings left by a still-running instance under the previous name
+        // (renamed away): matched by stem, not by the current exe name.
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.new.4321",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.bak.4321",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.update-lock",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(is_stray_empty_release_artifact(
+            ".opentaskbar-update-1f2e3d.tmp",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar.exe.new.backup",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "something.new.1234",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe.new.4321",
+            7_342_080,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar-v0.3.5-a85bc7fb-win-x64.exe",
+            7_342_080,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "OpenTaskbar.exe",
+            0,
+            "OpenTaskbar.exe"
+        ));
+        assert!(!is_stray_empty_release_artifact(
+            "notes.txt",
+            0,
+            "OpenTaskbar.exe"
+        ));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateOutcome {
+    pub success: bool,
+    pub error_key: Option<&'static str>,
+    pub http_status: Option<i32>,
+}
+
+impl UpdateOutcome {
+    fn failure(error_key: &'static str, http_status: Option<i32>) -> Self {
+        Self {
+            success: false,
+            error_key: Some(error_key),
+            http_status,
+        }
+    }
+}
+
+/// Downloads, verifies, and applies an update using the embedded native `OpenTaskbarUpdater.exe`.
+///
+/// Elevates via UAC only when the target folder is not writable by the current user.
+pub fn apply_in_place(release: &DetailedRelease) -> UpdateOutcome {
+    apply_update(release, false, false)
+}
+
+/// Downloads and applies an update, forcing elevation via `ShellExecuteW("runas")`.
+pub fn apply_with_elevation(release: &DetailedRelease) -> UpdateOutcome {
+    apply_update(release, true, false)
+}
+
+/// Store builds receive updates through Microsoft Store; the background updater is compiled out.
+#[cfg(feature = "store")]
+pub fn start_background_watcher() {}
+
+/// Starts the lightweight background update watcher thread (0% idle CPU).
+///
+/// Checks shortly after startup and every 4 hours thereafter while `CheckUpdates` is enabled.
+/// When a newer release is found:
+/// - if `AutoUpdate` is enabled: downloads, verifies SHA-256 + PE header, and hands off to
+///   `OpenTaskbarUpdater.exe` which gracefully closes the app, swaps the binary with `.bak`
+///   rollback protection, and launches the new version;
+/// - otherwise: displays a single deduplicated Action Center toast notification.
+#[cfg(not(feature = "store"))]
+pub fn start_background_watcher() {
+    if !supports_in_app_updates() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("opentaskbar-updater".into())
+        .spawn(|| {
+            use std::time::Duration;
+            // Let the dock settle on startup before hitting the network.
+            std::thread::sleep(Duration::from_secs(15));
+            let mut last_notified_tag: Option<String> = None;
+            loop {
+                let settings = opentaskbar_core::settings::try_load_from(
+                    &opentaskbar_core::paths::settings_path(),
+                )
+                .ok();
+                let check_updates = settings.as_ref().is_none_or(|s| s.check_updates);
+                if check_updates && let Ok(Some(release)) = find_newer() {
+                    if settings.is_some_and(|settings| settings.auto_update) {
+                        opentaskbar_core::log::info(format!(
+                            "Auto-update found {}, downloading and verifying...",
+                            release.version
+                        ));
+                        let outcome = apply_update(&DetailedRelease::from(&release), false, true);
+                        if outcome.success {
+                            opentaskbar_core::log::info(format!(
+                                "Native updater launched for {}; waiting for clean shutdown.",
+                                release.version
+                            ));
+                            std::thread::sleep(Duration::from_secs(4 * 60 * 60));
+                            continue;
+                        }
+                        opentaskbar_core::log::warn(format!(
+                            "Auto-update for {} failed ({:?}); will notify user.",
+                            release.version, outcome.error_key
+                        ));
+                    }
+                    if last_notified_tag.as_deref() != Some(release.tag.as_str()) {
+                        let title = opentaskbar_core::i18n::t("UpdateAvailableTitle");
+                        let body =
+                            opentaskbar_core::i18n::t_fmt("UpdateToastBody", &[&release.version]);
+                        let action =
+                            opentaskbar_core::i18n::t_fmt("UpdateDownload", &[&release.version]);
+                        crate::toast::show_update_toast(&title, &body, &action, &release.url);
+                        last_notified_tag = Some(release.tag);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(4 * 60 * 60));
+            }
+        });
+}
+
+#[cfg(feature = "store")]
+fn apply_update(
+    _release: &DetailedRelease,
+    _force_elevation: bool,
+    _automatic: bool,
+) -> UpdateOutcome {
+    UpdateOutcome::failure("UpdateFailed", None)
+}
+
+#[cfg(not(feature = "store"))]
+fn apply_update(
+    release: &DetailedRelease,
+    force_elevation: bool,
+    automatic: bool,
+) -> UpdateOutcome {
+    if !supports_in_app_updates() {
+        return UpdateOutcome::failure("UpdateFailed", None);
+    }
+    let Some(target) = get_executable_path() else {
+        return UpdateOutcome::failure("ErrorUpdatePath", None);
+    };
+    let Some(url) = release.download_url.as_deref() else {
+        #[cfg(windows)]
+        if !automatic {
+            let page = super::win32_helpers::wide(RELEASES_PAGE);
+            // SAFETY: the URL is a NUL-terminated HTTPS constant. The shell opens it as a URL.
+            unsafe {
+                windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    page.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    1, // SW_SHOWNORMAL
+                );
+            }
+        }
+        return UpdateOutcome::failure("ErrorUpdateBinaryMissing", None);
+    };
+    if !is_valid_sha256_digest(release.sha256.as_deref()) {
+        return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
+    }
+
+    let (status, bytes) = match http_get_detailed(url, release.size) {
+        Ok(result) => result,
+        Err(_) => return UpdateOutcome::failure("ErrorUpdateFailed", None),
+    };
+    if !(200..300).contains(&status) {
+        return UpdateOutcome::failure("ErrorUpdateHttp", Some(i32::from(status)));
+    }
+    if bytes.len() < 1_000_000 {
+        return UpdateOutcome::failure("ErrorUpdateSizeInvalid", None);
+    }
+    if release
+        .size
+        .is_some_and(|expected| expected > 0 && bytes.len() as i64 != expected)
+    {
+        return UpdateOutcome::failure("ErrorUpdateSizeMismatch", None);
+    }
+    if bytes.len() < 2 || bytes[0] != b'M' || bytes[1] != b'Z' {
+        return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
+    }
+    let Some(expected) = release.sha256.as_deref().and_then(|value| value.get(7..)) else {
+        return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
+    };
+    let expected_bytes = (0..expected.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&expected[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>();
+    if expected_bytes
+        .map(|expected| !constant_time_eq(&sha256(&bytes), &expected))
+        .unwrap_or(true)
+    {
+        return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
+    }
+
+    // Opting out while the download was in progress must also cancel the install.
+    if automatic
+        && !opentaskbar_core::settings::try_load_from(&opentaskbar_core::paths::settings_path())
+            .is_ok_and(|settings| settings.check_updates && settings.auto_update)
+    {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    }
+    if !stage_and_launch_updater(&bytes, expected, &target, force_elevation) {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    }
+    UpdateOutcome {
+        success: true,
+        error_key: None,
+        http_status: None,
+    }
+}
+
+pub fn is_valid_sha256_digest(digest: Option<&str>) -> bool {
+    match digest {
+        Some(value) => {
+            value.len() == 71
+                && value
+                    .get(..7)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sha256:"))
+                && value
+                    .get(7..)
+                    .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+        None => false,
+    }
+}
+
+/// Rejects control characters, quotes and newlines in batch paths (`EscapeBatchValue`).
+#[cfg(not(feature = "store"))]
+#[cfg(test)]
+fn version_parts(text: &str) -> Option<[u64; 4]> {
+    let clean = text.trim().trim_start_matches(['v', 'V']);
+    let clean = clean.split(['-', '+']).next().unwrap_or(clean);
+    // Match `Version::parse`: more than four components is not a valid release.
+    if clean.split('.').count() > 4 {
+        return None;
+    }
+    let mut parts = [0u64; 4];
+    for (index, part) in clean.split('.').take(4).enumerate() {
+        parts[index] = part.parse().ok()?;
+    }
+    Some(parts)
+}
+
+#[cfg(test)]
+fn valid_digest(digest: Option<&str>) -> bool {
+    is_valid_sha256_digest(digest)
+}
+
+#[cfg(not(feature = "store"))]
+#[allow(dead_code)]
+fn escape_batch(value: &str) -> Result<String, &'static str> {
+    escape_batch_value(value).map_err(|_| "ErrorUpdatePath")
+}
+
+pub fn escape_batch_value(value: &str) -> Result<String, &'static str> {
+    if value.trim().is_empty() {
+        return Err("Updater path must not be empty.");
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\r' | '\n' | '"' | '\0'))
+    {
+        return Err("Updater path contains unsupported control or quote characters.");
+    }
+    Ok(value.replace('%', "%%"))
+}
+
+/// `GenerateUpdaterScript`: no BOM (a BOM corrupts `@echo off` on line 1).
+#[cfg(not(feature = "store"))]
+pub fn generate_updater_script(temp_exe: &Path, target_exe: &Path) -> Result<String, &'static str> {
+    let src = escape_batch_value(temp_exe.to_string_lossy().as_ref())?;
+    let dst = escape_batch_value(target_exe.to_string_lossy().as_ref())?;
+    Ok([
+        "@echo off",
+        "chcp 65001 >nul",
+        &format!("set \"SRC={src}\""),
+        &format!("set \"DST={dst}\""),
+        "set ATTEMPTS=0",
+        ":wait_loop",
+        "timeout /t 1 /nobreak >nul",
+        "copy /y \"%SRC%\" \"%DST%\" >nul 2>&1",
+        "if not errorlevel 1 if exist \"%DST%\" goto launch",
+        "set /a ATTEMPTS+=1",
+        "if %ATTEMPTS% lss 30 goto wait_loop",
+        "goto cleanup",
+        "",
+        ":launch",
+        "del /f /q \"%SRC%\" >nul 2>&1",
+        "start \"\" \"%DST%\"",
+        "",
+        ":cleanup",
+        "del /f /q \"%~f0\" >nul 2>&1",
+        "",
+    ]
+    .join("\r\n"))
+}
+
+/// Writes the batch script as plain UTF-8 bytes (no BOM: a BOM breaks `@echo off` on line 1).
+#[cfg(not(feature = "store"))]
+pub fn write_updater_script(
+    path: &Path,
+    temp_exe: &Path,
+    target_exe: &Path,
+) -> Result<(), &'static str> {
+    let script = generate_updater_script(temp_exe, target_exe)?;
+    fs::write(path, script).map_err(|_| "ErrorUpdateFailed")
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(dir.join(format!(".opentaskbar-update-{nonce}.tmp")))
+        .is_ok()
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+const UPDATER_BYTES: &[u8] = include_bytes!(env!("OT_UPDATER_EXE"));
+
+#[cfg(all(windows, not(feature = "store")))]
+fn create_update_dir() -> std::io::Result<PathBuf> {
+    // SAFETY: CoCreateGuid has no preconditions and does not require a COM apartment.
+    let nonce =
+        unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(std::io::Error::other)?;
+    let dir = std::env::temp_dir().join(format!("OpenTaskbar-update-{nonce:?}"));
+    fs::create_dir(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn stage_and_launch_updater(
+    bytes: &[u8],
+    digest: &str,
+    target: &Path,
+    force_elevation: bool,
+) -> bool {
+    let Ok(dir) = create_update_dir() else {
+        return false;
+    };
+    let updater_exe = dir.join("OpenTaskbarUpdater.exe");
+    let payload = dir.join("payload.exe");
+    let spawned = write_new_file(&payload, bytes).is_ok()
+        && write_new_file(&updater_exe, UPDATER_BYTES).is_ok()
+        && launch_updater(&updater_exe, &payload, target, digest, force_elevation);
+    if !spawned {
+        let _ = fs::remove_file(updater_exe);
+        let _ = fs::remove_file(payload);
+        let _ = fs::remove_dir(dir);
+    }
+    spawned
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn stage_and_launch_updater(_: &[u8], _: &str, _: &Path, _: bool) -> bool {
+    false
+}
+
+/// Discovers the running dock process PID (via its `OpenTaskBarDock` top-level window) so an
+/// update triggered from `--settings` still closes the dock cleanly before replacing the binary.
+#[cfg(all(windows, not(feature = "store")))]
+fn find_dock_pid() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let class: Vec<u16> = "OpenTaskBarDock\0".encode_utf16().collect();
+    // SAFETY: null-terminated UTF-16 class name; null window title matches any title.
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return std::process::id();
+    }
+    let mut pid: u32 = 0;
+    // SAFETY: valid HWND returned by FindWindowW.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid != 0 { pid } else { std::process::id() }
+}
+
+/// Builds the command-line arguments consumed by `tools/updater/updater.c`.
+#[cfg(not(feature = "store"))]
+pub fn build_updater_args(
+    dock_pid: u32,
+    settings_pid: Option<u32>,
+    temp_exe: &Path,
+    target_exe: &Path,
+    digest: &str,
+) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(5);
+    args.push(format!("--pid={dock_pid}").into());
+    if let Some(spid) = settings_pid
+        && spid != 0
+        && spid != dock_pid
+    {
+        args.push(format!("--settings-pid={spid}").into());
+    }
+    let mut src = OsString::from("--src=");
+    src.push(temp_exe);
+    args.push(src);
+    let mut dst = OsString::from("--dst=");
+    dst.push(target_exe);
+    args.push(dst);
+    args.push(format!("--sha256={digest}").into());
+    args
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn updater_parameters(args: &[OsString]) -> Option<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut params = Vec::new();
+    for arg in args {
+        // Every argument ends in a PID, digest digit or executable filename.
+        // Reject invalid path characters before quoting for CommandLineToArgvW.
+        if arg.encode_wide().any(|unit| matches!(unit, 0 | 34))
+            || arg.encode_wide().last() == Some(u16::from(b'\\'))
+        {
+            return None;
+        }
+        params.push(u16::from(b'"'));
+        params.extend(arg.encode_wide());
+        params.extend([u16::from(b'"'), u16::from(b' ')]);
+    }
+    params.pop();
+    params.push(0);
+    Some(params)
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn launch_updater(
+    updater_exe: &Path,
+    temp_exe: &Path,
+    target: &Path,
+    digest: &str,
+    force_elevation: bool,
+) -> bool {
+    use std::io::Read;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let Some(parent) = target.parent() else {
+        return false;
+    };
+    let Some(nonce) = temp_exe
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    // Keep the verified helper open without write or delete sharing until the process is created.
+    let Ok(helper) = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(updater_exe)
+    else {
+        return false;
+    };
+    let mut embedded = Vec::with_capacity(UPDATER_BYTES.len());
+    if (&helper)
+        .take(UPDATER_BYTES.len() as u64 + 1)
+        .read_to_end(&mut embedded)
+        .is_err()
+        || embedded != UPDATER_BYTES
+    {
+        return false;
+    }
+
+    let self_pid = std::process::id();
+    let dock_pid = find_dock_pid();
+    let settings_pid = (self_pid != dock_pid).then_some(self_pid);
+    let args = build_updater_args(dock_pid, settings_pid, temp_exe, target, digest);
+    if force_elevation || !is_directory_writable(parent, nonce) {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        let verb = super::win32_helpers::wide("runas");
+        let file: Vec<u16> = updater_exe
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let Some(params) = updater_parameters(&args) else {
+            return false;
+        };
+        // SAFETY: all UTF-16 buffers are null-terminated and live for the duration of the call.
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                0, // SW_HIDE
+            ) as isize
+                > 32
+        }
+    } else {
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        std::process::Command::new(updater_exe)
+            .args(&args)
+            .creation_flags(DETACHED_PROCESS)
+            .spawn()
+            .is_ok()
+    }
+}
+
+/// Minimal synchronous HTTPS GET via the shared WinHTTP core (status + body).
+#[cfg(not(feature = "store"))]
+fn http_get_detailed(
+    url: &str,
+    expected_size: Option<i64>,
+) -> Result<(u16, Vec<u8>), &'static str> {
+    let (host, port, true, path) = http::parse_url(url).ok_or("Invalid update URL")? else {
+        return Err("Update URL requires HTTPS");
+    };
+    let limit = expected_size
+        .filter(|&size| size > 0)
+        .map_or(MAX_PAYLOAD_BYTES, |size| {
+            size.min(MAX_PAYLOAD_BYTES as i64) as usize
+        });
+    let mut cfg = http::HttpCfg::new(format!("{USER_AGENT}/{}", Version::current()));
+    cfg.proxy = Proxy::Default;
+    cfg.port = port;
+    let mut body = Vec::new();
+    let mut exceeded = false;
+    let (status, _) = http::request_with_meta(&cfg, &host, &path, "GET", false, |chunk| {
+        exceeded = chunk.len() > limit - body.len() || body.try_reserve(chunk.len()).is_err();
+        if !exceeded {
+            body.extend_from_slice(chunk);
+        }
+        !exceeded
+    })
+    .ok_or("WinHTTP request failed")?;
+    if exceeded && (200..300).contains(&status) {
+        return Err("Update response exceeded the download limit");
+    }
+    Ok((status as u16, body))
+}
+
+/// SHA-256 of release bytes, used to verify GitHub asset digests.
+pub fn sha256(data: &[u8]) -> Vec<u8> {
+    Sha256::digest(data).to_vec()
+}
+
+#[cfg(test)]
+mod parity_tests;

@@ -1464,18 +1464,6 @@ impl MockBrightnessBackend {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.enumerate_count
     }
-
-    /// Configures an error to return from subsequent `set_brightness` calls (`None` restores success).
-    pub fn set_write_error(&self, error: Option<BrightnessError>) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.write_error = error;
-    }
-
-    /// Configures an optional artificial delay inside `set_brightness` for concurrency tests.
-    pub fn set_write_delay(&self, delay: Duration) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.write_delay = delay;
-    }
 }
 
 impl BrightnessBackend for MockBrightnessBackend {
@@ -1604,7 +1592,6 @@ impl BrightnessController {
     }
 
     /// Internal constructor allowing unit tests to override secondary timing windows.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn with_timings(
         backend: Arc<dyn BrightnessBackend>,
         write_debounce: Duration,
@@ -1752,12 +1739,35 @@ impl BrightnessController {
         delta_pct: i16,
         unison: bool,
     ) -> Option<u8> {
+        self.step_if(preferred_device, delta_pct, unison, |_| true)
+    }
+
+    /// [`Self::step_brightness`] for one monitor id: does nothing when that monitor is gone
+    /// or unsupported instead of falling back to another display.
+    pub fn step_monitor_brightness(&self, id: &str, delta_pct: i16, unison: bool) -> Option<u8> {
+        self.step_if(Some(id), delta_pct, unison, |monitors| {
+            monitors
+                .iter()
+                .any(|m| m.id.eq_ignore_ascii_case(id) && m.is_supported())
+        })
+    }
+
+    fn step_if(
+        &self,
+        preferred_device: Option<&str>,
+        delta_pct: i16,
+        unison: bool,
+        allowed: impl FnOnce(&[MonitorBrightness]) -> bool,
+    ) -> Option<u8> {
         let (display_pct, queued_any) = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            if !allowed(&state.snapshot.monitors) {
+                return None;
+            }
             let (changed, display_pct) = apply_step(
                 &mut state.snapshot.monitors,
                 preferred_device,
@@ -1908,12 +1918,28 @@ fn worker_loop(shared: &ControllerShared, my_gen: u64) {
                     if is_worker_cancelled(shared, my_gen) {
                         return;
                     }
-                    let _ = shared.backend.set_brightness(&id, level);
+                    let write_result = shared.backend.set_brightness(&id, level);
                     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.worker_gen != my_gen {
                         return;
                     }
-                    state.last_write_at.insert(id, Instant::now());
+                    match write_result {
+                        Ok(()) => {
+                            state.last_write_at.insert(id, Instant::now());
+                        }
+                        Err(err) => {
+                            // The optimistic level in the snapshot was not
+                            // applied by the hardware; do not echo-suppress
+                            // the correction and force a re-read so the UI
+                            // converges back to the real level.
+                            log::warn(format!(
+                                "brightness write failed for {id} at level {level}: {err:?}"
+                            ));
+                            state.last_write_at.remove(&id);
+                            state.refresh_requested = true;
+                            state.refresh_force = true;
+                        }
+                    }
                 }
             }
             WorkerAction::Refresh { force, callbacks } => {

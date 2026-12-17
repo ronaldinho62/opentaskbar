@@ -47,7 +47,7 @@ fn read(root: &Path, relative: &str) -> Result<String, Vec<String>> {
 /// Every ISO code in the catalogue must have a bundled flag file and an embedded asset entry.
 fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>> {
     let catalogue = read(root, "crates/opentaskbar-platform/src/country_city.rs")?;
-    let assets = read(root, "crates/opentaskbar-app/src/design/fonts.rs")?;
+    let assets = read(root, "crates/opentaskbar-design/src/fonts.rs")?;
     let mut count = 0usize;
     for line in catalogue.lines() {
         let line = line.trim();
@@ -199,8 +199,8 @@ fn check_store_tray_isolation(root: &Path, errors: &mut Vec<String>) -> Result<(
 /// never *whether* it exists.
 const PARITY_LIFECYCLE_GATED_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-shell/build.rs",
@@ -224,8 +224,8 @@ const PARITY_PENDING_APPROVAL_FILES: &[&str] = &[
 /// update UI that mirrors the channel.
 const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/lib.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/ui/settings/model/actions.rs",
     "crates/opentaskbar-app/src/ui/settings/model/state.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
@@ -242,8 +242,8 @@ const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
 /// the same lifecycle/pending sets above; everything else fails closed.
 const PARITY_CFG_FEATURE_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-shell/build.rs",
@@ -289,8 +289,8 @@ fn relative_slash(root: &Path, path: &Path) -> String {
 /// the baseline deliberately in the same change).
 const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/build.rs", 3),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
-    ("crates/opentaskbar-app/src/platform/update.rs", 23),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
+    ("crates/opentaskbar-platform/src/update.rs", 23),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
         1,
@@ -308,8 +308,8 @@ const PARITY_BASELINE_PENDING: &[(&str, usize)] = &[
 ];
 const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/lib.rs", 1),
-    ("crates/opentaskbar-app/src/platform/update.rs", 2),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
+    ("crates/opentaskbar-platform/src/update.rs", 2),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     ("crates/opentaskbar-app/src/ui/settings/model/actions.rs", 1),
     // URI registration sync on save: the HKCU Url *mechanism* is unpackaged-only,
     // while the preference itself applies in both channels (packaged installs
@@ -437,16 +437,15 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/dock/layout/geometry.rs",
     "crates/opentaskbar-app/src/dock/run.rs",
     "crates/opentaskbar-app/src/dock/tray.rs",
-    "crates/opentaskbar-app/src/platform/launcher_compat.rs",
     "crates/opentaskbar-app/src/platform/win32.rs",
     "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
     "crates/opentaskbar-platform/src/live_tray.rs",
     "crates/opentaskbar-platform/src/live_tray/spy.rs",
+    "crates/opentaskbar-platform/src/monitors.rs",
     "crates/opentaskbar-platform/src/taskbar_overlay.rs",
     "crates/opentaskbar-platform/src/tray_host.rs",
-    "crates/opentaskbar-platform/src/tray_icon_host.rs",
     "crates/opentaskbar-platform/src/win32_ex.rs",
     "crates/opentaskbar-platform/src/win32_helpers.rs",
     "crates/opentaskbar-shell/src/appbar.rs",
@@ -454,6 +453,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-shell/src/native_tray.rs",
     "crates/opentaskbar-shell/src/session.rs",
     "crates/opentaskbar-shell/src/taskbar.rs",
+    "crates/opentaskbar-ui/src/launcher_compat.rs",
 ];
 
 const UNDOCUMENTED_MARKERS: &[&str] = &[
@@ -613,7 +613,7 @@ fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
                     "crates/opentaskbar-widgets/src/telemetry/git_status.rs",
                     "git"
                 ) | (
-                    "crates/opentaskbar-app/src/widgets/shutdown_timer.rs",
+                    "crates/opentaskbar-widgets-ui/src/shutdown_timer.rs",
                     "shutdown.exe"
                 ) | (
                     "crates/opentaskbar-app/src/widgets/releases_widget.rs"

@@ -1,0 +1,296 @@
+// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+#![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
+use crate::*;
+use plainui::components::{ButtonSize as PlainButtonSize, ButtonStyleOverride, IconButton};
+use plainui::style::{Style, StyleColor};
+
+use crate::pages::themes::ThemeCardSpec;
+
+/// Theme-card tool button: PlainUI `IconButton` with its small control height
+/// set to the card's 26 px, so the toolbar keeps its size.
+pub(crate) fn theme_tool_button(
+    t: &UiTheme,
+    id: String,
+    glyph: &'static str,
+    glyph_color: u32,
+    name: String,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let hsla = crate::plainui_theme::rgba_u32_to_hsla;
+    // Every colour is overridden below, so the theme polarity is irrelevant.
+    let mut theme = crate::plainui_theme::from_ui_theme(t, false);
+    theme.tokens.control_sm = 26.0;
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        0
+    };
+    IconButton::new(SharedString::from(id), icon_glyph(glyph, 12.0, glyph_color))
+        .size(PlainButtonSize::Sm)
+        .theme(theme)
+        .label(name)
+        .style_override(ButtonStyleOverride {
+            background: Some(hsla(0)),
+            border_color: Some(hsla(0)),
+            hover_background: Some(hsla(t.surface_hover)),
+            active_background: Some(hsla(t.surface_hover)),
+            ..ButtonStyleOverride::default()
+        })
+        .style(Style::new().px(0.0).rounded(6.0))
+        .focus_style(
+            Style::new()
+                .border_width(1.0)
+                .border_color(StyleColor::from(hsla(ring))),
+        )
+        .on_click(on_click)
+        .into_any_element()
+}
+
+impl SettingsView {
+    pub(crate) fn snapshot_theme_for_undo(&mut self) {
+        if self.theme_prev_snapshot.is_none() {
+            self.theme_prev_snapshot = Some(self.settings.clone());
+        }
+    }
+
+    pub(crate) fn render_theme_card(
+        &self,
+        t: &UiTheme,
+        spec: ThemeCardSpec,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ThemeCardSpec {
+            id,
+            title,
+            is_built_in,
+            swatches,
+        } = spec;
+        let active = match &id {
+            None => self.settings.theme_pack.trim().is_empty(),
+            Some(pack_id) => self.settings.theme_pack.eq_ignore_ascii_case(pack_id),
+        };
+        let card_id = id.as_deref().unwrap_or("windows-default").to_owned();
+        let active_border = if active { t.accent } else { t.border };
+
+        let apply_id = id.clone();
+        let apply_title = title.clone();
+        let mini_dock = div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(9.0))
+            .bg(rgba(swatches.surface.to_gpui()))
+            .border_1()
+            .border_color(rgba(swatches.border.to_gpui()))
+            .child(
+                div()
+                    .size(px(13.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(swatches.accent.to_gpui())),
+            )
+            .child(
+                div()
+                    .size(px(13.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(swatches.card.to_gpui())),
+            )
+            .child(
+                div()
+                    .size(px(13.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(swatches.card.to_gpui())),
+            )
+            .child(
+                div()
+                    .w(px(30.0))
+                    .h(px(13.0))
+                    .rounded(px(5.0))
+                    .bg(rgba(swatches.card.to_gpui()))
+                    .border_1()
+                    .border_color(rgba(swatches.border.to_gpui())),
+            );
+
+        let stage = apply_focus_ring(
+            div()
+                .id(SharedString::from(format!("theme-apply-{card_id}")))
+                .tab_index(0)
+                .w_full()
+                .h(px(76.0))
+                .bg(rgba(t.surface_muted))
+                .border_b_1()
+                .border_color(rgba(t.border))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer(),
+            t,
+            FocusPolicy::FocusVisible,
+        )
+        .on_click(cx.listener(move |this, _, win, cx| {
+            this.open_dropdown = None;
+            this.snapshot_theme_for_undo();
+            this.settings.theme_pack = apply_id.clone().unwrap_or_default();
+            if let Some(ref pid) = apply_id
+                && !theme_packs::is_built_in(pid)
+            {
+                this.custom_theme_name = apply_title.clone();
+                let len = this.custom_theme_name.encode_utf16().count();
+                this.custom_theme_name_selection = len..len;
+            } else {
+                this.custom_theme_name.clear();
+                this.custom_theme_name_selection = 0..0;
+            }
+            persist_theme_tokens(&mut this.settings, Map::new());
+            this.apply_theme_change(Some(win), cx);
+        }))
+        .child(mini_dock);
+
+        let mut tools = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+        if let Some(pack_id) = id {
+            let dup_id = pack_id.clone();
+            let dup_title = title.clone();
+            tools = tools.child(theme_tool_button(
+                t,
+                format!("theme-dup-{pack_id}"),
+                "\u{E8C8}",
+                t.text_secondary,
+                loc::t("ThemePackDuplicate"),
+                cx.listener(move |this, _, win, cx| {
+                    this.open_dropdown = None;
+                    let clone_name = loc::t_fmt("ThemeNewEditableName", &[&dup_title]);
+                    match theme_packs::create_theme_named(&clone_name, None, Some(&dup_id)) {
+                        Ok(cloned) => {
+                            this.theme_packs_cache = None;
+                            this.snapshot_theme_for_undo();
+                            this.settings.theme_pack = cloned.id.clone();
+                            this.custom_theme_name = cloned.display_name().to_owned();
+                            let len = this.custom_theme_name.encode_utf16().count();
+                            this.custom_theme_name_selection = len..len;
+                            this.theme_status = loc::t("ThemePackDuplicated");
+                            this.apply_theme_change(Some(win), cx);
+                            this.open_theme_studio(false, win, cx);
+                        }
+                        Err(err) => {
+                            this.theme_status =
+                                loc::t_fmt("ThemeCreationFailed", &[&localize_theme_error(&err)]);
+                            cx.notify();
+                        }
+                    }
+                }),
+            ));
+
+            if !is_built_in {
+                let exp_id = pack_id.clone();
+                let edit_id = pack_id.clone();
+                let edit_title = title.clone();
+                let del_id = pack_id.clone();
+                let del_title = title.clone();
+
+                tools = tools
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-exp-{pack_id}"),
+                        "\u{EDE1}",
+                        t.text_secondary,
+                        loc::t("ThemePackExport"),
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_dropdown = None;
+                            this.export_theme(&exp_id, cx);
+                        }),
+                    ))
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-edit-{pack_id}"),
+                        "\u{E70F}",
+                        t.text_secondary,
+                        loc::t("Edit"),
+                        cx.listener(move |this, _, win, cx| {
+                            this.open_dropdown = None;
+                            this.settings.theme_pack = edit_id.clone();
+                            this.custom_theme_name = edit_title.clone();
+                            let len = this.custom_theme_name.encode_utf16().count();
+                            this.custom_theme_name_selection = len..len;
+                            this.apply_theme_change(Some(win), cx);
+                            this.open_theme_studio(false, win, cx);
+                        }),
+                    ))
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-del-{pack_id}"),
+                        "\u{E74D}",
+                        t.destructive,
+                        loc::t("ThemePackDelete"),
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_dropdown = None;
+                            let title_text = loc::t("ThemePackDeleteConfirmTitle");
+                            let message =
+                                loc::t_fmt("ThemePackDeleteConfirmMessage", &[&del_title]);
+                            let pid = del_id.clone();
+                            run_modal_then(
+                                cx,
+                                move || prompt::confirm_replace(&title_text, &message),
+                                move |this, confirmed, cx| {
+                                    if confirmed {
+                                        this.delete_theme(&pid, None, cx);
+                                    }
+                                },
+                            );
+                            cx.notify();
+                        }),
+                    ));
+            }
+        }
+
+        div()
+            .id(SharedString::from(format!("theme-card-{card_id}")))
+            .flex_1()
+            .min_w_0()
+            .child(
+                plainui::components::Card::new()
+                    .padding_steps(0.0)
+                    .background(crate::plainui_theme::rgba_u32_to_hsla(t.surface))
+                    .style(
+                        plainui::style::Style::new()
+                            .rounded(12.0)
+                            .border_width(1.0)
+                            .border_color(
+                                crate::plainui_theme::rgba_u32_to_hsla(active_border).into(),
+                            )
+                            .gap(0.0),
+                    )
+                    .child(stage)
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(42.0))
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(fonts::scaled_size(12.5)))
+                                    .font_weight(if active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgba(t.text_primary))
+                                    .child(title),
+                            )
+                            .child(tools),
+                    ),
+            )
+            .into_any_element()
+    }
+}

@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::dock::*;
 
@@ -176,7 +175,7 @@ pub fn pin_specs_match(a: &str, b: &str) -> bool {
     if a.trim().is_empty() || b.trim().is_empty() {
         return false;
     }
-    if a.eq_ignore_ascii_case(b) {
+    if pins::eq_ignore_unicode_case(a, b) {
         return true;
     }
     let pin_a = pins::pin_from_path(a);
@@ -229,17 +228,21 @@ pub fn merge_user_pins(
 }
 
 pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
+    // Settings or the pin set just changed: identities (shortcut targets,
+    // packaged apps) may have changed with them, so the memoized identity
+    // resolutions must not outlive the change.
+    pins::invalidate_identity_memos();
     let mut items = pins::load_pins();
     merge_user_pins(&mut items, settings, pins::pin_from_path);
     if let Some(ref order) = settings.pin_order {
         items.sort_by_key(|p| {
             order
                 .iter()
-                .position(|saved| saved.eq_ignore_ascii_case(&p.launch_path))
+                .position(|saved| pins::eq_ignore_unicode_case(saved, &p.launch_path))
                 .unwrap_or(usize::MAX)
         });
     }
-    // WS-8 live placement: resolve the saved item order through the same
+    // live placement: resolve the saved item order through the same
     // pinned-group policy the settings UI previews. `End` / `InWidgets` move the
     // Start token into the trailing group instead of leaving the setting inert.
     let mut tokens: Vec<String> = settings.dock_item_order.clone();
@@ -287,7 +290,12 @@ pub fn is_frame_host_exe(path: &str) -> bool {
 }
 
 pub fn normalized_exe_path(path: &str) -> String {
-    let path = path.trim().to_ascii_lowercase();
+    let trimmed = path.trim();
+    let path = if trimmed.is_ascii() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_lowercase()
+    };
     let extended_unc = path
         .strip_prefix(r"\\?\unc\")
         .or_else(|| path.strip_prefix(r"\??\unc\"));
@@ -774,18 +782,18 @@ pub struct MosaicCell {
 /// 2 = side-by-side pair, 3 = one over two, 4+ = 2x2 grid of the first
 /// four members. Never returns more than four cells.
 #[must_use]
-pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
+pub fn group_mosaic_cells(count: usize) -> &'static [MosaicCell] {
     const CELL: f32 = 0.44;
     const LO: f32 = 0.26;
     const HI: f32 = 0.74;
     match count {
-        0 => Vec::new(),
-        1 => vec![MosaicCell {
+        0 => &[],
+        1 => &[MosaicCell {
             center_x: 0.5,
             center_y: 0.5,
             size: 1.0,
         }],
-        2 => vec![
+        2 => &[
             MosaicCell {
                 center_x: LO,
                 center_y: 0.5,
@@ -797,7 +805,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        3 => vec![
+        3 => &[
             MosaicCell {
                 center_x: 0.5,
                 center_y: LO,
@@ -814,7 +822,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        _ => vec![
+        _ => &[
             MosaicCell {
                 center_x: LO,
                 center_y: LO,
@@ -839,20 +847,20 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
     }
 }
 
-/// Desired column count for the group flyout grid at `member_count` tiles:
-/// pairs/triples stay in one row, four forms a balanced 2x2, larger groups
-/// use up to four columns and scroll vertically inside the flyout.
-#[must_use]
-pub fn group_flyout_columns(member_count: usize) -> usize {
+/// Chooses a compact, balanced grid for a group's app tiles.
+pub(crate) fn group_flyout_columns(member_count: usize) -> usize {
     match member_count {
         0 | 1 => 1,
-        2 => 2,
         3 => 3,
-        4 => 2,
-        _ => 4,
+        count => {
+            let mut columns = 2;
+            while columns * columns < count {
+                columns += 1;
+            }
+            columns.clamp(2, 5)
+        }
     }
 }
-
 /// Chrome's live window icon already contains a profile avatar in the right
 /// half of its artwork (top on Windows 11, bottom on Windows 10). Place a
 /// native taskbar overlay over that same area, including for Chrome web apps
@@ -1167,6 +1175,37 @@ pub fn build_slots_for(
     prev: &[DockSlot],
     settings: &DockSettings,
 ) -> Vec<DockSlot> {
+    build_slot_list(pins, running, Some(prev), settings)
+}
+
+/// Preview-card order must not reshuffle when a window is activated: native
+/// taskbar previews keep their positions, while EnumWindows z-order (our
+/// enumeration source) promotes the foreground window to the front. Windows
+/// already present in the previous slot snapshot keep that relative order;
+/// genuinely new windows append at the end in enumeration order.
+fn stable_preview_order<'w>(list: &[&'w RunningWindow], old: &DockSlot) -> Vec<&'w RunningWindow> {
+    let mut ordered: Vec<&RunningWindow> = list.to_vec();
+    if ordered.len() < 2 || old.windows.len() < 2 {
+        return ordered;
+    }
+    let previous_pos: HashMap<usize, usize> = old
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(pos, item)| (item.hwnd, pos))
+        .collect();
+    // Stable sort: equal keys (new windows) keep enumeration order.
+    ordered.sort_by_key(|win| previous_pos.get(&win.hwnd).copied().unwrap_or(usize::MAX));
+    ordered
+}
+
+pub(super) fn build_slot_list(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    previous: Option<&[DockSlot]>,
+    settings: &DockSettings,
+) -> Vec<DockSlot> {
+    let prev = previous.unwrap_or_default();
     let aggregate = layout::aggregate_by_executable_path(settings);
     // Deterministic ordering preserving exact window enumeration order (never HashMap iteration).
     let mut groups: Vec<(String, Vec<&RunningWindow>)> = Vec::new();
@@ -1309,7 +1348,6 @@ pub fn build_slots_for(
         let Some(stem) = Path::new(pin.launch_path.trim())
             .file_stem()
             .and_then(|s| s.to_str())
-            .map(str::to_lowercase)
         else {
             continue;
         };
@@ -1323,7 +1361,7 @@ pub fn build_slots_for(
                 && Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&stem)))
+                    .is_some_and(|s| pins::eq_ignore_unicode_case(s, stem)))
             .then_some(idx)
         });
         if let Some(idx) = matched_idx {
@@ -1332,10 +1370,11 @@ pub fn build_slots_for(
         }
     }
 
+    let pin_keys: Vec<String> = pins.iter().map(|p| p.launch_path.to_lowercase()).collect();
     let mut next: Vec<DockSlot> = Vec::with_capacity(pins.len() + groups.len());
-    let mut emitted_keys: HashSet<String> = HashSet::new();
+    let mut emitted_keys: HashSet<&str> = HashSet::new();
     let now = Instant::now();
-    let animate_new = !prev.is_empty()
+    let animate_new = previous.is_some()
         && effective_animations_enabled(settings.animations_enabled, settings.focus_mode);
 
     for old in prev {
@@ -1343,9 +1382,9 @@ pub fn build_slots_for(
             if let Some((pin_idx, pin)) = pins
                 .iter()
                 .enumerate()
-                .find(|(_, p)| p.launch_path.eq_ignore_ascii_case(&old.key))
+                .find(|(idx, _)| pin_keys[*idx].eq_ignore_ascii_case(&old.key))
             {
-                let key = pin.launch_path.to_lowercase();
+                let key = &pin_keys[pin_idx];
                 let list = pin_matches[pin_idx].as_slice();
                 let (aumid, icon_source, icon_candidates, rep_hwnd) =
                     pinned_slot_identity(pin, list);
@@ -1371,9 +1410,10 @@ pub fn build_slots_for(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
-                emitted_keys.insert(key.clone());
+                emitted_keys.insert(key.as_str());
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
-                    key,
+                    key: key.clone(),
                     pinned: true,
                     label: pin.name.clone(),
                     launch_path: pin.launch_path.clone(),
@@ -1381,7 +1421,7 @@ pub fn build_slots_for(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,
@@ -1422,9 +1462,6 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
-                    secondary_label: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1435,11 +1472,13 @@ pub fn build_slots_for(
             let matched_group_idx = group_index
                 .get(&old.key)
                 .copied()
-                .filter(|&idx| !claimed_group[idx] && !emitted_keys.contains(&groups[idx].0))
+                .filter(|&idx| {
+                    !claimed_group[idx] && !emitted_keys.contains(groups[idx].0.as_str())
+                })
                 .or_else(|| {
                     groups.iter().enumerate().find_map(|(idx, (key, list))| {
                         (!claimed_group[idx]
-                            && !emitted_keys.contains(key)
+                            && !emitted_keys.contains(key.as_str())
                             && list
                                 .iter()
                                 .any(|w| old.windows.iter().any(|prev_w| prev_w.hwnd == w.hwnd)))
@@ -1448,7 +1487,7 @@ pub fn build_slots_for(
                 });
             if let Some(group_idx) = matched_group_idx {
                 let (group_key, list) = &groups[group_idx];
-                emitted_keys.insert(group_key.clone());
+                emitted_keys.insert(group_key.as_str());
                 let (new_aumid, new_label, new_launch, new_icon_source, new_candidates, rep_hwnd) =
                     running_slot_identity(list);
                 let identity_upgraded = group_key != &old.key
@@ -1502,6 +1541,7 @@ pub fn build_slots_for(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
                     key: group_key.clone(),
                     pinned: false,
@@ -1511,7 +1551,7 @@ pub fn build_slots_for(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,
@@ -1552,9 +1592,6 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
-                    secondary_label: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1562,8 +1599,8 @@ pub fn build_slots_for(
     }
 
     for (pin_idx, pin) in pins.iter().enumerate() {
-        let key = pin.launch_path.to_lowercase();
-        if emitted_keys.contains(&key) {
+        let key = &pin_keys[pin_idx];
+        if emitted_keys.contains(key.as_str()) {
             continue;
         }
         let list = pin_matches[pin_idx].as_slice();
@@ -1575,9 +1612,9 @@ pub fn build_slots_for(
         } else {
             0
         };
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         next.push(DockSlot {
-            key,
+            key: key.clone(),
             pinned: true,
             label: pin.name.clone(),
             launch_path: pin.launch_path.clone(),
@@ -1618,18 +1655,15 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
-            secondary_label: None,
             group_members: Vec::new(),
         });
     }
 
     for (idx, (key, list)) in groups.iter().enumerate() {
-        if claimed_group[idx] || emitted_keys.contains(key) {
+        if claimed_group[idx] || emitted_keys.contains(key.as_str()) {
             continue;
         }
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         let (aumid, label, launch_path, icon_source, icon_candidates, rep_hwnd) =
             running_slot_identity(list);
         let is_foreground = list.iter().any(|w| w.is_foreground);
@@ -1691,9 +1725,6 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
-            secondary_label: None,
             group_members: Vec::new(),
         });
     }
@@ -1702,7 +1733,7 @@ pub fn build_slots_for(
     next
 }
 
-/// Collapses multi-app groups (`settings.app_groups` with >= 2 members) into
+/// Collapses app groups (`settings.app_groups` with >= 1 member) into
 /// single slots in the app strip: an adaptive mosaic of the first four
 /// members in group order (see `group_mosaic_cells`), combined running
 /// windows/badges.
@@ -1714,7 +1745,7 @@ pub fn collapse_app_groups(
     prev: &[DockSlot],
 ) {
     for (gidx, group) in settings.app_groups.iter().enumerate() {
-        if group.executable_paths.len() < 2 {
+        if group.executable_paths.is_empty() {
             continue;
         }
         let mut member_indices: Vec<usize> = Vec::new();
@@ -1753,9 +1784,14 @@ pub fn collapse_app_groups(
                     s.label.clone(),
                 );
             }
+            // Lowest HWND (earliest-created window) among the member's running
+            // windows, never the first one in enumeration (Z) order: an
+            // activation must not flip which window represents the member, or
+            // every tick would report a structural group-slot change.
             if let Some(win) = running
                 .iter()
-                .find(|w| group_member_matches_window(path, w))
+                .filter(|w| group_member_matches_window(path, w))
+                .min_by_key(|w| w.hwnd)
             {
                 let exe = if !win.exe_path.trim().is_empty() {
                     win.exe_path.clone()
@@ -1822,7 +1858,8 @@ pub fn collapse_app_groups(
             primary_hwnd,
             _,
         ) = resolved[0].clone();
-        let (_, _, sec_icon_source, sec_candidates, sec_hwnd, sec_label) = resolved[1].clone();
+        let (_, _, sec_icon_source, _, _, _sec_label) =
+            resolved.get(1).cloned().unwrap_or_default();
 
         let mut combined_windows = Vec::new();
         let mut is_foreground = false;
@@ -1888,9 +1925,6 @@ pub fn collapse_app_groups(
             group_index: Some(gidx),
             group_id: group.id.clone(),
             secondary_icon_source: (!sec_icon_source.trim().is_empty()).then_some(sec_icon_source),
-            secondary_icon_candidates: sec_candidates,
-            secondary_rep_hwnd: sec_hwnd,
-            secondary_label: Some(sec_label),
             group_members,
         };
 
@@ -1905,34 +1939,26 @@ pub fn collapse_app_groups(
     }
 }
 
-/// Test/back-compatibility wrapper using default settings (executable grouping).
-pub fn build_slots(
-    pins: &[PinnedApp],
-    running: &[RunningWindow],
-    prev: &[DockSlot],
-) -> Vec<DockSlot> {
-    build_slots_for(pins, running, prev, &DockSettings::default())
+/// Normalized time `0..=1` of a close animation.
+fn close_time(started: Instant, duration: Duration, now: Instant) -> f32 {
+    (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32().max(0.001))
+        .min(1.0)
 }
 
+/// Shrink and fade of a closing icon: the shared `Gentle` spring played over
+/// the configured close duration, exactly `1.0` at its end.
 pub fn close_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
     started.map_or(0.0, |started| {
-        let time = (now.saturating_duration_since(started).as_secs_f32()
-            / duration.as_secs_f32().max(0.001))
-        .min(1.0);
-        // Smooth cubic ease-out so app-close shrink/fade decelerates naturally.
-        1.0 - (1.0 - time).powi(3)
+        close_shrink_progress(close_time(started, duration, now))
     })
 }
 
-/// A close animation still needs VSYNC frames while in progress, or once more
-/// after a `remove_on_next_frame` request so the slot can be dropped cleanly.
-pub fn close_needs_tick(
-    started: Option<Instant>,
-    duration: Duration,
-    now: Instant,
-    remove_on_next_frame: bool,
-) -> bool {
-    started.is_some() && (remove_on_next_frame || close_progress(started, duration, now) < 1.0)
+/// Collapse of a closing icon's cell: the shared `Fluid` spring, starting on
+/// the same frame as [`close_progress`] so the neighbours flow into the gap.
+pub fn close_layout_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
+    started.map_or(0.0, |started| {
+        close_reflow_progress(close_time(started, duration, now))
+    })
 }
 
 pub fn last_window_closed(slot: &DockSlot, is_visible: impl Fn(usize) -> bool) -> bool {
@@ -1942,6 +1968,137 @@ pub fn last_window_closed(slot: &DockSlot, is_visible: impl Fn(usize) -> bool) -
 pub fn tracked_window_is_visible(hwnd: usize) -> bool {
     // SAFETY: Windows checks the handle. Minimizing leaves WS_VISIBLE set.
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+/// PID half of the liveness check: false once the HWND is destroyed or recycled.
+pub fn tracked_window_is_alive(hwnd: usize, pid: u32) -> bool {
+    let mut owner = 0;
+    // SAFETY: a stale handle only makes the query fail and leaves `owner` zero.
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &raw mut owner) };
+    owner == pid
+}
+
+/// Prune policy of a tracked window: destroyed or recycled handles leave at once,
+/// a hidden but living one only after it stayed hidden for the whole grace
+/// window, so visibility flicker cannot oscillate the dock.
+pub fn hidden_window_should_leave(
+    alive: bool,
+    visible: bool,
+    hidden_since: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !alive {
+        return true;
+    }
+    !visible
+        && hidden_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= WINDOW_HIDDEN_GRACE)
+}
+
+/// Applies [`hidden_window_should_leave`] to the tracked windows, keeping
+/// `hidden_since` current. Returns whether any window left.
+pub fn prune_hidden_windows(
+    windows: &mut Vec<RunningWindow>,
+    hidden_since: &mut HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> bool {
+    let before = windows.len();
+    windows.retain(|window| {
+        let alive = is_alive(window);
+        let visible = is_visible(window.hwnd);
+        let leave = hidden_window_should_leave(
+            alive,
+            visible,
+            hidden_since.get(&window.hwnd).copied(),
+            now,
+        );
+        if alive && !visible && !leave {
+            hidden_since.entry(window.hwnd).or_insert(now);
+        } else {
+            hidden_since.remove(&window.hwnd);
+        }
+        !leave
+    });
+    windows.len() != before
+}
+
+/// Enumeration omits hidden windows, so a snapshot taken during a flicker must
+/// not drop one that is still inside its grace window.
+pub fn keep_graced_windows(
+    previous: &[RunningWindow],
+    mut stable: Vec<RunningWindow>,
+    hidden_since: &HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> Vec<RunningWindow> {
+    for (index, old) in previous.iter().enumerate() {
+        if stable
+            .iter()
+            .any(|window| window.hwnd == old.hwnd && window.pid == old.pid)
+            || !is_alive(old)
+        {
+            continue;
+        }
+        let graced = match hidden_since.get(&old.hwnd) {
+            Some(since) => now.saturating_duration_since(*since) < WINDOW_HIDDEN_GRACE,
+            None => !is_visible(old.hwnd),
+        };
+        if graced {
+            stable.insert(index.min(stable.len()), old.clone());
+        }
+    }
+    stable
+}
+
+/// Remembers the group keys of windows that were pruned while still alive.
+pub fn record_recently_closed(
+    recent: &mut Vec<(String, Instant)>,
+    pruned_keys: impl IntoIterator<Item = String>,
+    now: Instant,
+) {
+    recent.retain(|(_, expires)| *expires > now);
+    for key in pruned_keys {
+        recent.retain(|(cached, _)| *cached != key);
+        recent.push((key, now + RECENTLY_CLOSED_TTL));
+    }
+    let excess = recent.len().saturating_sub(RECENTLY_CLOSED_CAPACITY);
+    recent.drain(..excess);
+}
+
+/// A window that returns shortly after its prune takes its place back instead of
+/// replaying the launch motion.
+pub fn restore_recently_closed(
+    previous: &[DockSlot],
+    next: &mut [DockSlot],
+    recent: &[(String, Instant)],
+    now: Instant,
+) {
+    for slot in next {
+        if slot.open_started.is_none()
+            || previous.iter().any(|old| old.key == slot.key)
+            || !recent
+                .iter()
+                .any(|(key, expires)| *key == slot.key && *expires > now)
+        {
+            continue;
+        }
+        slot.open_started = None;
+        slot.indicator_presence = 1.0;
+        slot.indicator_active = if slot.is_foreground { 1.0 } else { 0.0 };
+    }
+}
+
+/// Where an exiting slot goes: before the first slot that followed it and still
+/// exists, so it keeps the cell it occupied when the strip shrinks.
+pub fn exiting_insert_index(previous: &[DockSlot], next: &[DockSlot], old_index: usize) -> usize {
+    previous
+        .iter()
+        .skip(old_index + 1)
+        .find_map(|follower| next.iter().position(|slot| slot.key == follower.key))
+        .unwrap_or(next.len())
 }
 
 pub fn keep_closing_slots(
@@ -1978,7 +2135,7 @@ pub fn keep_closing_slots(
             exiting.alert_badge = 0;
             exiting.badge = 0;
             exiting.close_started = Some(started);
-            next.insert(index.min(next.len()), exiting);
+            next.insert(exiting_insert_index(previous, next, index), exiting);
         }
     }
 }
@@ -1988,23 +2145,53 @@ pub fn pill_height_dips(settings: &DockSettings) -> f32 {
     layout::size_profile(settings).shelf
 }
 
+#[cfg(test)]
 pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
+    content_min_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+    )
+}
+
+pub(crate) fn content_min_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
     let icons_w = app_strip_width(settings, slot_count);
     pill_width_for_content(layout::content_strip_width_with_edge_pad(
         shell_section_width(settings),
         icons_w,
-        widgets_section_width(settings, slot_count, mon_w_dips),
+        widgets_section_width(settings, slot_count, mon_w_dips, active),
         0.0,
         layout::content_edge_pad(settings),
     ))
 }
 
+#[cfg(test)]
 pub fn resting_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
+    resting_width_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+    )
+}
+
+fn resting_width_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
     let max_w = (mon_w_dips - 16.0).max(200.0);
     if full_width_active(settings) {
         return max_w;
     }
-    let natural_w = content_min_pill_width(settings, slot_count, mon_w_dips);
+    let natural_w = content_min_with_widgets(settings, slot_count, mon_w_dips, active);
     let floor_w = scroll_min_pill_width(settings).min(natural_w);
     let target = settings
         .dock_custom_width_dips
@@ -2036,8 +2223,16 @@ pub(crate) fn compute_window_dips_with_animations(
 ) -> (f32, f32) {
     let profile = effective.size_profile(settings);
     let base = profile.cell;
-    let mut resting_w = resting_pill_width(settings, slot_count, mon_w_dips);
-    // WS-1 `effective_width` overrides Auto/Pixels/Percent width modes.
+    // Startup probes may use default metrics before the monitor is resolved.
+    let fallback;
+    let active = if let Some(active) = effective.active_widgets.as_deref() {
+        active
+    } else {
+        fallback = widgets::active_widgets(settings);
+        &fallback
+    };
+    let mut resting_w = resting_width_with_widgets(settings, slot_count, mon_w_dips, active);
+    // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));
     } else if !full_width_active(settings)
@@ -2047,6 +2242,10 @@ pub(crate) fn compute_window_dips_with_animations(
         // Live widget widths can exceed the static descriptors: never size the
         // window below the real resting content.
         resting_w = resting_w.max(live).min((mon_w_dips - 16.0).max(200.0));
+    }
+    if !full_width_active(settings) {
+        // Edit mode appends Done to the pill in every width mode.
+        resting_w = (resting_w + effective.edit_reserve_dips).min((mon_w_dips - 16.0).max(200.0));
     }
     let peak = profile_peak_with_animations(settings, animations);
     let expands = magnification_expands_dock(settings);
@@ -2079,11 +2278,6 @@ pub(crate) fn compute_window_dips_with_animations(
     (width_dips, height_dips)
 }
 
-/// Fisheye extra-scale ceiling above 1.0: never above `DockMetrics.HoverScale - 1.0 = 0.5`.
-pub fn profile_peak(settings: &DockSettings) -> f32 {
-    profile_peak_with_animations(settings, &settings.icon_animations.sanitized())
-}
-
 pub(crate) fn profile_peak_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
@@ -2098,11 +2292,6 @@ pub(crate) fn profile_peak_with_animations(
     }
 }
 
-/// Absolute fisheye peak scale factor (`1.0..=MAX_FISHEYE_SCALE`, e.g. 1.20 / 1.42 / 1.50).
-pub fn profile_max_scale(settings: &DockSettings) -> f32 {
-    (1.0 + profile_peak(settings)).clamp(1.0, MAX_FISHEYE_SCALE)
-}
-
 pub(crate) fn profile_max_scale_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
@@ -2110,16 +2299,7 @@ pub(crate) fn profile_max_scale_with_animations(
     (1.0 + profile_peak_with_animations(settings, animations)).clamp(1.0, MAX_FISHEYE_SCALE)
 }
 
-/// Computes exact signed physical coordinates for a monitor (supports negative X on left monitors).
-pub fn compute_window_rect(
-    settings: &DockSettings,
-    slot_count: usize,
-    monitor: MonitorInfo,
-) -> (i32, i32, i32, i32) {
-    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
-}
-
-/// Same as `compute_window_rect` with the runtime-resolved WS-1 width/height/gaps.
+/// Same as `compute_window_rect` with the runtime-resolved width/height/gaps.
 pub fn compute_window_rect_with(
     settings: &DockSettings,
     slot_count: usize,
@@ -2153,9 +2333,8 @@ pub fn compute_window_rect_with(
             )
         });
         let available_side_h = (monitor.height() as f32 / dpi - 24.0).max(1.0);
-        let side_h = settings
-            .dock_custom_width_dips
-            .unwrap_or(natural_side_h)
+        let side_h = (settings.dock_custom_width_dips.unwrap_or(natural_side_h)
+            + effective.edit_reserve_dips)
             .clamp(
                 (layout::MIN_CELL_SIZE_DIPS * 2.0).min(available_side_h),
                 available_side_h,
@@ -2195,10 +2374,12 @@ pub fn compute_window_rect_with(
         let y = available_top + (available_height - height) / 2;
         return (x, y, w, height);
     }
-    let rect = layout::window_rect_for_edge(
+    let horizontal_ratio = settings.display_dock_horizontal_ratio(monitor.settings_id());
+    let rect = layout::window_rect_for_edge_with_ratio(
         edge,
         monitor,
         settings.position,
+        horizontal_ratio,
         width_dips,
         height_dips,
         margin_px,
@@ -2209,54 +2390,6 @@ pub fn compute_window_rect_with(
     } else {
         rect
     }
-}
-
-/// Persisted `settings.extra` toggle (`1` = on, `0` = off). The default keeps
-/// the WS-10 picker available.
-pub fn extra_flag(settings: &DockSettings, key: &str, default: bool) -> bool {
-    settings
-        .extra
-        .get(key)
-        .and_then(|value| value.as_i64())
-        .map(|value| value != 0)
-        .unwrap_or(default)
-}
-
-/// Native commands use small ids (`1`, `2`, ...) that collide with dock rows;
-/// remap them before adding them to our context menu and keep the original id
-/// for `menu::invoke_native_app_command`.
-pub fn remap_native_app_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)>, Vec<MenuEntry>) {
-    let mut commands = Vec::new();
-    let mut items = Vec::new();
-    for (offset, entry) in entries.into_iter().enumerate() {
-        let remapped = NATIVE_APP_MENU_ID_BASE + offset as u32;
-        match entry {
-            MenuEntry::Item {
-                id,
-                icon,
-                image,
-                label,
-                shortcut,
-                destructive,
-                checked,
-                flush,
-            } => {
-                commands.push((remapped, id));
-                items.push(MenuEntry::Item {
-                    id: remapped,
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                    checked,
-                    flush,
-                });
-            }
-            other => items.push(other),
-        }
-    }
-    (commands, items)
 }
 
 #[cfg(test)]

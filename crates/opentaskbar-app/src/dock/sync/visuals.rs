@@ -1,17 +1,19 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 use crate::dock::*;
 
 impl DockState {
-    pub(crate) fn step_animations(&mut self, now: Instant) -> bool {
+    pub(crate) fn step_animations(&mut self, now: Instant) -> (bool, Option<sync::FrameGeometry>) {
+        let edit_moving = self.step_edit_mode(now);
         let animations = self.icon_animations;
         let press_scale = press_scale_for(animations.press_depth);
         // With animations disabled there must be no spring/fisheye/bounce math on
         // the VSync path, and no exiting slots waiting for a close animation that
         // will never be ticked. Snap EVERY animated channel to target in one pass.
         if !self.animations_effective() {
+            // Applies the last pointer move; every drag channel jumps.
+            self.step_drag_physics(0.0, now);
             let previous_count = self.slots.len();
             if self.content_order_drag.is_none() {
                 self.slots.retain(|slot| !slot.is_exiting());
@@ -28,7 +30,9 @@ impl DockState {
             for (idx, slot) in self.slots.iter_mut().enumerate() {
                 let running = !slot.windows.is_empty();
                 slot.open_started = None;
-                slot.close_started = None;
+                if !slot.is_exiting() {
+                    slot.close_started = None;
+                }
                 slot.scale = if merge_target == Some(idx) {
                     MERGE_TARGET_SCALE
                 } else {
@@ -55,10 +59,24 @@ impl DockState {
                 };
                 slot.indicator_active_vel = 0.0;
             }
-            for widget in &mut self.widget_visuals {
+            let mut awake_snapped = Vec::new();
+            for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
                 widget.slide_x = 0.0;
                 widget.slide_vel_x = 0.0;
+                if let Some(anim) = widget.awake_anim.take() {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_snapped.push(idx);
+                }
             }
+            if !awake_snapped.is_empty() {
+                for idx in awake_snapped {
+                    self.paint_dock_widget_chip(idx);
+                }
+                self.sync_window_bounds();
+            }
+            self.edit.tray_slide = 0.0;
+            self.edit.tray_velocity = 0.0;
             self.hover_effects.clear();
             self.shell_scales = [1.0; 3];
             self.shell_velocities = [0.0; 3];
@@ -106,22 +124,26 @@ impl DockState {
                 pin.press_scale = if pressed { 0.86 } else { 1.0 };
                 pin.press_vel = 0.0;
             }
-            self.hide_progress = if self.target_hidden { 1.0 } else { 0.0 };
-            self.hide_vel = 0.0;
+            // Motion off (reduced motion): the slide jumps to its target and
+            // any native flight plus its settle timer are dropped.
+            self.snap_hide_slide();
+            self.glass_light.snap();
+            // Reflow and indicator slide end on the computed layout.
+            self.snap_reflow();
             self.sync_window_input_and_visibility();
             self.scroll_offset = self
                 .scroll_target
                 .clamp(0.0, self.live_scroll_metrics().max_scroll);
+            self.dock_frame_due = false;
             self.last_frame = None;
-            return false;
+            return (false, None);
         }
         if self.drag.is_none() && self.stack_drag.is_none() && self.widget_drag.is_none() {
             let previous_count = self.slots.len();
-            self.slots.retain(|slot| {
-                !slot.is_exiting()
-                    || close_progress(slot.close_started, slot.close_duration, now) < 1.0
-            });
+            self.slots.retain(|slot| !slot.exit_finished(now));
             if self.slots.len() != previous_count {
+                // App indices shift: a landing ghost could hide the wrong slot.
+                self.landing = None;
                 self.rebuild_visual_tree();
                 self.sync_window_bounds();
                 self.update_hovered_index_from_mouse();
@@ -138,10 +160,16 @@ impl DockState {
         // Continuous inertial scrolling matching reference DockScrollViewer (`tau = 0.045s`).
         let scroll_k = 1.0 - (-dt / 0.045).exp();
         // Stationary drag must NOT keep `moving = true` when no transition is running.
-        let mut moving = false;
+        // The pointer of an item drag is applied here, once per frame, before
+        // the slide springs its reorder retargets step.
+        let (drag_moving, mut prepared) = self.step_drag_physics(dt, now);
+        let mut moving = drag_moving || edit_moving;
 
-        let scroll_metrics = self.live_scroll_metrics();
-        let max_scroll = scroll_metrics.max_scroll;
+        let scroll_before = self.scroll_offset;
+        let max_scroll = prepared
+            .get_or_insert_with(|| self.prepare_frame(now, None))
+            .scroll
+            .max_scroll;
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
         if self.scroll_pan.is_none() {
             let sdiff = self.scroll_target - self.scroll_offset;
@@ -155,43 +183,42 @@ impl DockState {
             self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
         }
 
-        // Asymmetric critically damped auto-hide (brisk reveal, gentle tuck).
-        let hide_target = if self.target_hidden { 1.0 } else { 0.0 };
-        let hide_params = if self.target_hidden {
-            SPRING_HIDE_TUCK
-        } else {
-            SPRING_HIDE_REVEAL
-        };
-        if step_scalar_spring(
-            &mut self.hide_progress,
-            &mut self.hide_vel,
-            hide_target,
-            dt,
-            hide_params,
-        ) {
+        // Asymmetric auto-hide (brisk Fluid reveal, soft Gentle tuck). A
+        // native flight plays on the compositor and must never be stepped
+        // here; the stepped fallback (glass host active) advances once per
+        // frame.
+        if !self.hide_native && self.hide_motion.step(dt) {
             moving = true;
         }
+        // The glass hover light follows the pointer with its own stepped
+        // springs; it only moves while the light is enabled and unsettled.
+        if self.glass_light_available() && self.glass_light.step(dt) {
+            moving = true;
+        }
+        let ordering = self.content_order_drag.is_some();
         self.sync_window_input_and_visibility();
+
+        // Hiding the native window can cancel the active drag and its preview.
+        if ordering && self.content_order_drag.is_none() {
+            prepared = None;
+        }
+
+        let mut growth = prepared.and_then(|frame| frame.growth);
+        // Hit testing precedes the springs. Reuse the exact cells for drawing
+        // unless this tick subsequently changes their geometry.
+        if self.scroll_offset != scroll_before || self.reflow_in_motion() {
+            prepared = None;
+        }
+        moving |= self.step_reflow(now, dt);
 
         // Fisheye targets come from the *resting* layout (frozen per hover
         // session) and the budget is computed once per frame: O(N), and the
         // arch cannot feed back into its own targets.
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let rest_sm = self.rest_scroll_metrics();
-        let budget = self.fisheye_budget_at(now);
-        let resting_centers = self.slot_centers(&rest_sm, true);
-        let scale_targets: Vec<f32> = resting_centers
-            .iter()
-            .enumerate()
-            .map(|(idx, &center)| {
-                if merge_target == Some(idx) {
-                    MERGE_TARGET_SCALE
-                } else {
-                    self.target_scale_with(center, &budget)
-                }
-            })
-            .collect();
+        let mut hover = std::mem::take(&mut self.frame_scratch.hover);
+        self.fisheye_targets(now, &mut hover, &mut growth);
+        let (scale_targets, stack_targets) = (&hover.apps, &hover.stacks);
         // Crisp critically damped tracking while hovering, softer decay on exit.
         let (stiffness, damping) =
             layout::fisheye_spring_params(self.hover_mouse_x.is_some() || merge_target.is_some());
@@ -203,6 +230,9 @@ impl DockState {
             .min(self.session_max_scale)
             .max(MERGE_TARGET_SCALE);
         for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.exit_finished(now) {
+                continue;
+            }
             if let Some(started) = slot.open_started {
                 if open_progress(Some(started), slot.open_duration, now) < 1.0 {
                     moving = true;
@@ -211,9 +241,7 @@ impl DockState {
                 }
             }
             if slot.close_started.is_some() {
-                if slot.is_exiting()
-                    || close_progress(slot.close_started, slot.close_duration, now) < 1.0
-                {
+                if close_progress(slot.close_started, slot.close_duration, now) < 1.0 {
                     moving = true;
                 } else {
                     slot.close_started = None;
@@ -255,7 +283,11 @@ impl DockState {
                 continue;
             }
 
-            let target = scale_targets[idx];
+            let target = if merge_target == Some(idx) {
+                MERGE_TARGET_SCALE
+            } else {
+                scale_targets.get(idx).copied().unwrap_or(1.0)
+            };
             let (scale, velocity, settled) = layout::step_spring_with(
                 slot.scale,
                 target,
@@ -265,6 +297,9 @@ impl DockState {
                 icon_stiffness,
                 icon_damping,
             );
+            if slot.scale != scale && growth != Some(0.0) {
+                prepared = None;
+            }
             slot.scale = scale;
             slot.scale_velocity = velocity;
             if !settled {
@@ -371,7 +406,6 @@ impl DockState {
         // Folder stacks share the exact same fisheye magnification wave, peak budget,
         // and critically damped spring as app icons, plus a tactile press spring.
         if !self.stack_visuals.is_empty() {
-            let centers = self.rest_stack_centers(&rest_sm, now);
             let hover_x = if active_drag.is_some()
                 || self.stack_drag.is_some_and(|d| d.active)
                 || self.widget_drag.is_some_and(|d| d.active)
@@ -381,15 +415,8 @@ impl DockState {
                 self.stack_hover_x.or(self.hover_mouse_x)
             };
             let (stack_k, stack_c) = layout::fisheye_spring_params(hover_x.is_some());
-            for (idx, (sv, center)) in self.stack_visuals.iter_mut().zip(centers).enumerate() {
-                let target = layout::fisheye_target_scale_with_animations(
-                    &self.settings,
-                    &self.icon_animations,
-                    hover_x,
-                    center,
-                    budget.effective_max_scale,
-                    0.0,
-                );
+            for (idx, sv) in self.stack_visuals.iter_mut().enumerate() {
+                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
                 let (scale, velocity, settled) = layout::step_spring_with(
                     sv.scale,
                     target,
@@ -399,6 +426,9 @@ impl DockState {
                     stack_k * speed * speed,
                     stack_c * speed,
                 );
+                if sv.scale != scale && growth != Some(0.0) {
+                    prepared = None;
+                }
                 sv.scale = scale;
                 sv.scale_velocity = velocity;
                 moving |= !settled;
@@ -529,16 +559,64 @@ impl DockState {
                 SPRING_SLIDE,
             );
         }
-        for widget in &mut self.widget_visuals {
+        let awake_motion = self.awake_motion_enabled();
+        let mut awake_repaint = Vec::new();
+        let mut awake_settled = false;
+        for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
+            if widget.slide_x != 0.0 || widget.slide_vel_x != 0.0 {
+                moving |= step_scalar_spring(
+                    &mut widget.slide_x,
+                    &mut widget.slide_vel_x,
+                    0.0,
+                    dt,
+                    SPRING_SLIDE,
+                );
+            }
+            if let Some(mut anim) = widget.awake_anim.take() {
+                if !awake_motion {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                } else if anim.step(&mut widget.width_dips, dt) {
+                    widget.awake_anim = Some(anim);
+                    awake_repaint.push(idx);
+                    moving = true;
+                } else {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                }
+            }
+        }
+        for idx in awake_repaint {
+            self.paint_dock_widget_chip(idx);
+        }
+        if awake_settled {
+            self.sync_window_bounds();
+        }
+        if self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             moving |= step_scalar_spring(
-                &mut widget.slide_x,
-                &mut widget.slide_vel_x,
+                &mut self.edit.tray_slide,
+                &mut self.edit.tray_velocity,
                 0.0,
                 dt,
                 SPRING_SLIDE,
             );
         }
         moving |= self.has_pending_hover_effect(now);
+        if dcomp::flip_clock_anim_active(now) {
+            for index in 0..self.widget_visuals.len() {
+                if crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id)
+                    == "worldclock"
+                {
+                    self.widget_visuals[index].last_key.clear();
+                    self.paint_dock_widget_chip(index);
+                    moving = true;
+                }
+            }
+        }
 
         // Keep resting geometry until both apps and folders have settled.
         let arch_active = self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)
@@ -554,7 +632,13 @@ impl DockState {
         if !moving {
             self.last_frame = None;
         }
-        moving
+        self.frame_scratch.hover = hover;
+        // Scale and scroll can change the live cells, but the growth limit
+        // depends only on the resting strip measured at this tick's timestamp.
+        if prepared.is_none() && growth.is_some() {
+            prepared = Some(self.prepare_frame(now, growth));
+        }
+        (moving, prepared)
     }
 
     pub(crate) fn begin_content_order_drag(&mut self, source: layout::ContentItem, pointer_x: f32) {
@@ -565,6 +649,10 @@ impl DockState {
             .content_cells(&sm, top, height, now, true)
             .into_iter()
             .filter(|cell| cell.item != layout::ContentItem::Start)
+            // The tray is a separate, explicitly draggable group. Moving a
+            // widget across it must not reorder or animate the background-apps
+            // button as a side effect.
+            .filter(|cell| layout::can_reorder_content_item(source, cell.item))
             .filter(|cell| !matches!(cell.item, layout::ContentItem::App(index) if self.slots[index].is_exiting()))
             .collect();
         let Some(from) = cells.iter().position(|cell| cell.item == source) else {
@@ -579,6 +667,10 @@ impl DockState {
             })
             .collect();
         self.scroll_target = self.scroll_offset;
+        self.arm_edit_hold(source);
+        // A new grab ends any landing at once; the item starts where it shows.
+        self.landing = None;
+        let shown_center = cells[from].center() + self.content_item_slide_x(source);
         self.content_order_drag = Some(ContentOrderDrag {
             source,
             pointer_x,
@@ -589,6 +681,8 @@ impl DockState {
             from,
             target: from,
             preview: None,
+            physics: DragPhysics::new(shown_center),
+            centers: Vec::new(),
         });
     }
 
@@ -624,11 +718,15 @@ impl DockState {
                 .widget_visuals
                 .get(index)
                 .map_or(0.0, |widget| widget.slide_x),
-            layout::ContentItem::Start | layout::ContentItem::Tray => 0.0,
+            layout::ContentItem::Tray => self.edit.tray_slide,
+            layout::ContentItem::Start => 0.0,
         }
     }
 
-    fn content_slide_mut(&mut self, item: layout::ContentItem) -> Option<(&mut f32, &mut f32)> {
+    pub(crate) fn content_slide_mut(
+        &mut self,
+        item: layout::ContentItem,
+    ) -> Option<(&mut f32, &mut f32)> {
         match item {
             layout::ContentItem::App(index) => self
                 .slots
@@ -642,7 +740,10 @@ impl DockState {
                 .widget_visuals
                 .get_mut(index)
                 .map(|widget| (&mut widget.slide_x, &mut widget.slide_vel_x)),
-            layout::ContentItem::Start | layout::ContentItem::Tray => None,
+            layout::ContentItem::Tray => {
+                Some((&mut self.edit.tray_slide, &mut self.edit.tray_velocity))
+            }
+            layout::ContentItem::Start => None,
         }
     }
 
@@ -653,44 +754,90 @@ impl DockState {
     }
 
     pub(crate) fn update_content_order_drag(&mut self, pointer_x: f32) {
+        self.apply_drag_target(Instant::now(), Some(pointer_x));
+    }
+
+    fn reorder_in_frame(
+        &mut self,
+        pointer_x: f32,
+        frame: &sync::FrameGeometry,
+        scratch: &mut FrameScratch,
+    ) {
+        self.disarm_edit_hold();
         let Some(drag) = self.content_order_drag.as_ref() else {
             return;
         };
         let center = drag.cells[drag.from].center()
             + (pointer_x - drag.pointer_x)
             + (self.scroll_offset - drag.scroll_offset);
-        let target = drag_reorder_target(&drag.spans, center, drag.target, DRAG_THRESHOLD_PX);
+        let target = drag_reorder_target_centers(
+            &drag.spans,
+            center,
+            drag.from,
+            drag.target,
+            REORDER_HYSTERESIS_RATIO,
+        );
         if target == drag.target {
             return;
         }
         let source = drag.source;
         let insertion = target + usize::from(target > drag.from);
         let moved = &drag.visible[drag.from];
-        let preview = layout::move_content_token(
-            &self.settings.dock_item_order,
-            &drag.visible,
-            moved,
-            insertion,
-        );
-        let before = self.live_content_cells();
+        let preview = if source == layout::ContentItem::Tray {
+            layout::move_content_token(
+                &self.settings.dock_item_order,
+                &drag.visible,
+                moved,
+                insertion,
+            )
+        } else {
+            layout::move_content_token_before_trailing_tray(
+                &self.settings.dock_item_order,
+                &drag.visible,
+                moved,
+                insertion,
+            )
+        };
+        let animate = self.animations_effective();
+        let mut centers = self
+            .content_order_drag
+            .as_mut()
+            .map(|drag| std::mem::take(&mut drag.centers))
+            .unwrap_or_default();
+        if animate {
+            centers.clear();
+            centers.extend(
+                scratch
+                    .placed_cells
+                    .iter()
+                    .map(|cell| (cell.item, cell.center())),
+            );
+        }
         if let Some(drag) = self.content_order_drag.as_mut() {
             drag.target = target;
             drag.preview = Some(preview);
         }
-        if self.animations_effective() {
-            for next in self.live_content_cells() {
+        if animate {
+            // FLIP: each neighbour keeps its displayed place and velocity, and
+            // the slide spring carries it on to its new cell.
+            // Only the permutation changed. Keep the same widths, timestamp and viewport.
+            self.place_frame_cells(frame, &scratch.widths, &mut scratch.placed_cells);
+            for next in &scratch.placed_cells {
                 if next.item != source
-                    && let Some(previous) =
-                        before.iter().find(|previous| previous.item == next.item)
+                    && let Some(&(_, previous)) =
+                        centers.iter().find(|(item, _)| *item == next.item)
                 {
-                    self.slide_content_item(next.item, previous.center() - next.center());
+                    self.slide_content_item(next.item, previous - next.center());
                 }
             }
+        }
+        if let Some(drag) = self.content_order_drag.as_mut() {
+            drag.centers = centers;
         }
         self.ensure_animation();
     }
 
-    pub(crate) fn finish_content_order_drag(&mut self, center: f32) {
+    pub(crate) fn finish_content_order_drag(&mut self) {
         let Some(drag) = self.content_order_drag.take() else {
             return;
         };
@@ -700,29 +847,47 @@ impl DockState {
             {
                 self.reorder_group_members(from, to);
             }
+            if self.edit.active() {
+                edit_mode::save_widget_order(&mut self.settings, &order);
+            }
             self.settings.dock_item_order = order;
             self.persist_pin_order();
         }
         self.hover_rest_sm = None;
-        // The ghost already owns the displayed position. Replace, rather
-        // than accumulate, any residual offset from a previous gesture.
-        if self.animations_effective()
-            && let Some(cell) = self
-                .live_content_cells()
-                .into_iter()
-                .find(|cell| cell.item == drag.source)
-            && let Some((offset, velocity)) = self.content_slide_mut(drag.source)
-        {
-            *offset = (center - cell.center()).clamp(-600.0, 600.0);
-            *velocity = 0.0;
-        }
+        // The dragged item already owns the displayed position: it lands from
+        // there into its new cell.
+        self.land_content_item(drag.source, drag.physics);
+        self.sync_edit_reserve();
         self.ensure_animation();
     }
 
     pub(crate) fn cancel_content_order_drag(&mut self) {
+        // With motion on, every item glides from its previewed place back to
+        // its original cell instead of snapping there.
+        let flip = self.animations_effective()
+            && self
+                .content_order_drag
+                .as_ref()
+                .is_some_and(|drag| drag.preview.is_some());
+        let before = if flip {
+            self.live_content_cells()
+        } else {
+            Vec::new()
+        };
         if let Some(drag) = self.content_order_drag.take() {
             self.hover_rest_sm = None;
-            if drag.preview.is_some() {
+            if flip {
+                for next in self.live_content_cells() {
+                    if next.item != drag.source
+                        && let Some(previous) =
+                            before.iter().find(|previous| previous.item == next.item)
+                    {
+                        self.slide_content_item(next.item, previous.center() - next.center());
+                    }
+                }
+            } else if drag.preview.is_some() {
+                self.edit.tray_slide = 0.0;
+                self.edit.tray_velocity = 0.0;
                 for slot in &mut self.slots {
                     slot.slide_x = 0.0;
                     slot.slide_vel_x = 0.0;
@@ -736,10 +901,26 @@ impl DockState {
                     widget.slide_vel_x = 0.0;
                 }
             }
+            if drag.physics.raised() {
+                self.land_content_item(drag.source, drag.physics);
+            }
+            if flip || self.landing.is_some() {
+                self.ensure_animation();
+            }
         }
+        self.sync_edit_reserve();
     }
 
     pub(crate) fn update_drag(&mut self, mx: f32) {
+        self.track_drag_pointer(mx);
+        if self.drag.is_some_and(|drag| drag.active) {
+            self.apply_drag_target(Instant::now(), None);
+        }
+    }
+
+    /// Records the pointer of an app drag and activates it past the threshold.
+    /// Its reorder and merge targets follow on the next frame.
+    pub(crate) fn track_drag_pointer(&mut self, mx: f32) {
         let Some(mut drag) = self.drag else {
             return;
         };
@@ -758,10 +939,35 @@ impl DockState {
             // mid-reorder. (H2)
         }
         self.drag = Some(drag);
+    }
+
+    /// A direct reorder supplies a pointer. An app drag first checks the merge zone.
+    pub(crate) fn apply_drag_target(
+        &mut self,
+        now: Instant,
+        reorder: Option<f32>,
+    ) -> sync::FrameGeometry {
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        let frame = self.frame_geometry(now, &mut scratch);
+        if let Some(pointer) = reorder {
+            self.reorder_in_frame(pointer, &frame, &mut scratch);
+        } else {
+            self.sync_app_drag_target(&frame, &mut scratch);
+        }
+        self.frame_scratch = scratch;
+        frame
+    }
+
+    fn sync_app_drag_target(&mut self, frame: &sync::FrameGeometry, scratch: &mut FrameScratch) {
+        let Some(mut drag) = self.drag else {
+            return;
+        };
         if drag.active && !self.slots.is_empty() {
+            let mx = drag.current_x;
             let center_x = mx - drag.grab_offset_x;
-            let mut spans = vec![(0.0, 0.0); self.slots.len()];
-            for cell in self.live_content_cells() {
+            let spans = &mut scratch.merge_spans;
+            spans.resize(self.slots.len(), (0.0, 0.0));
+            for cell in &scratch.placed_cells {
                 if let layout::ContentItem::App(index) = cell.item {
                     let (main_start, main_end) = cell.axis.main_span(cell.rect);
                     spans[index] = (
@@ -772,7 +978,7 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x) {
+            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
                     drag.merge_target = None;
@@ -793,7 +999,7 @@ impl DockState {
                         let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
                     }
                 }
-                self.update_content_order_drag(mx);
+                self.reorder_in_frame(mx, frame, scratch);
             }
         }
         self.drag = Some(drag);
@@ -806,22 +1012,22 @@ impl DockState {
         &mut self,
         dragged_idx: usize,
         target_idx: usize,
-    ) -> bool {
+    ) -> Option<String> {
         if dragged_idx == target_idx {
-            return false;
+            return None;
         }
         let (Some(dragged), Some(target)) = (
             self.slots.get(dragged_idx).cloned(),
             self.slots.get(target_idx).cloned(),
         ) else {
-            return false;
+            return None;
         };
         if dragged.launch_path.trim().is_empty()
             || target.launch_path.trim().is_empty()
             || dragged.is_exiting()
             || target.is_exiting()
         {
-            return false;
+            return None;
         }
         let dragged_path = dragged.launch_path.clone();
         let target_path = target.launch_path.clone();
@@ -860,26 +1066,7 @@ impl DockState {
                 ("", b) => b.to_owned(),
                 (a, b) => format!("{a} + {b}"),
             };
-            let base_id = name
-                .to_lowercase()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect::<String>();
-            let mut id = if base_id.trim_matches('-').is_empty() {
-                format!("group-{}", self.settings.app_groups.len() + 1)
-            } else {
-                base_id
-            };
-            let mut suffix = 2usize;
-            while self
-                .settings
-                .app_groups
-                .iter()
-                .any(|g| g.id.eq_ignore_ascii_case(&id))
-            {
-                id = format!("group-{suffix}");
-                suffix += 1;
-            }
+            let id = opentaskbar_core::settings::unique_group_id(&self.settings, &name);
             self.settings
                 .app_groups
                 .push(opentaskbar_core::settings::DockAppGroup {
@@ -888,8 +1075,27 @@ impl DockState {
                     executable_paths: vec![target_path, dragged_path],
                 });
         }
-        self.save_and_reload_settings();
-        true
+        let group_id = self
+            .settings
+            .app_groups
+            .iter()
+            .find(|group| {
+                group.executable_paths.iter().any(|path| {
+                    group_member_matches_slot(path, &dragged, &self.pins, &self.running_windows)
+                }) && group.executable_paths.iter().any(|path| {
+                    group_member_matches_slot(path, &target, &self.pins, &self.running_windows)
+                })
+            })
+            .map(|group| group.id.clone())?;
+        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+            opentaskbar_core::log::error(format!("Could not save app group: {error}"));
+            return None;
+        }
+        self.reload_settings_live();
+        if self.reload_msg != 0 {
+            unsafe { PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0) };
+        }
+        Some(group_id)
     }
 
     /// Keeps a group's persisted member order in sync when a drag reorders two
@@ -980,20 +1186,14 @@ impl DockState {
             if let Some(target_idx) = drag.merge_target {
                 self.drag = None;
                 self.cancel_content_order_drag();
-                self.merge_slots_into_app_group(drag.idx, target_idx);
+                let _ = self.merge_slots_into_app_group(drag.idx, target_idx);
                 return true;
             }
             // A short pass through a merge zone is still an ordinary reorder.
             self.update_content_order_drag(drag.current_x);
-            let ghost_center_x = drag.current_x - drag.grab_offset_x;
             self.drag = None;
-            if self.animations_effective()
-                && let Some(slot) = self.slots.get_mut(drag.idx)
-            {
-                slot.scale = 1.14;
-                slot.scale_velocity = 0.0;
-            }
-            self.finish_content_order_drag(ghost_center_x);
+            // The ghost stays up and lowers onto the slot (see `Landing`).
+            self.finish_content_order_drag();
             return true;
         }
         self.drag = None;

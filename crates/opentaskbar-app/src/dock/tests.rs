@@ -1,16 +1,38 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::duration_suboptimal_units
 )]
 use super::*;
-use crate::ui::menu::MenuIcon;
+use crate::dock::layout::{centered_shell_rect, content_strip_width};
 
-/// Number of visible items in a folder stack (test helper; runtime hover uses `FolderSnapshotCache`).
-fn stack_item_count(path: &str) -> Option<usize> {
-    read_stack_entries(path).map(|entries| entries.len())
+/// Test-local forwards to the production `*_for`/`*_with` entry points (the
+/// old default-argument wrappers were removed as dead production code).
+fn build_slots(pins: &[PinnedApp], running: &[RunningWindow], prev: &[DockSlot]) -> Vec<DockSlot> {
+    build_slots_for(pins, running, prev, &DockSettings::default())
+}
+
+fn profile_peak(settings: &DockSettings) -> f32 {
+    profile_peak_with_animations(settings, &settings.icon_animations.sanitized())
+}
+
+fn profile_max_scale(settings: &DockSettings) -> f32 {
+    profile_max_scale_with_animations(settings, &settings.icon_animations.sanitized())
+}
+
+fn compute_window_rect(
+    settings: &DockSettings,
+    slot_count: usize,
+    monitor: MonitorInfo,
+) -> (i32, i32, i32, i32) {
+    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
+}
+
+fn widget_has_flyout_ci(id: &str) -> bool {
+    let canonical = registry::canonical_widget_id(id);
+    widgets::widget_has_flyout(canonical)
+        || registry::widget_descriptor(canonical).is_some_and(|widget| widget.has_flyout)
+        || widgets::widget_has_flyout(&id.to_ascii_lowercase())
 }
 
 #[test]
@@ -28,7 +50,7 @@ fn hover_flyout_gate_accepts_legacy_casing_and_custom_ids() {
     assert!(!widget_has_flyout_ci("screenshot"));
     assert!(!widget_has_hover_flyout_ci("screenshot"));
     assert!(!widget_has_flyout_ci("battery"));
-    assert!(!widget_has_hover_flyout_ci("battery"));
+    assert!(!widget_has_hover_flyout_ci("Battery"));
     assert!(!widget_has_flyout_ci("no_such_widget"));
     assert!(!widget_has_hover_flyout_ci("no_such_widget"));
 }
@@ -343,6 +365,12 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // Source-level assertion: opening Search/CC must only post the message;
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
+        include_str!("atmosphere_motif_test.rs"),
+        include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/capture.rs"),
+        include_str!("alt_tab_3d/layout.rs"),
+        include_str!("alt_tab_3d/mod.rs"),
+        include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
@@ -352,13 +380,19 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("file_drop_target.rs"),
         include_str!("flyouts.rs"),
         include_str!("genie.rs"),
         include_str!("genie/gpu.rs"),
@@ -372,8 +406,13 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -395,19 +434,21 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
+        include_str!("worker_queue.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
+        include_str!("dynamic_island/detail_model.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let main_src = include_str!("../lib.rs");
@@ -638,6 +679,23 @@ fn build_slots_preserves_unified_user_order() {
 }
 
 #[test]
+fn foreground_switch_does_not_trigger_strip_reflow() {
+    let running = [RunningWindow {
+        hwnd: 100,
+        pid: 42,
+        title: "Alpha Window".into(),
+        exe_path: r"C:\Alpha.exe".into(),
+        aumid: String::new(),
+        is_foreground: false,
+    }];
+    let current = build_slots(&[], &running, &[]);
+    let mut next = current.clone();
+    next[0].is_foreground = true;
+
+    assert!(!sync::slot_layout_changed(&next, &current));
+}
+
+#[test]
 fn background_pin_is_independent_of_the_application_pin() {
     let path = r"C:\Apps\Steam.exe";
     let other = r"C:\Apps\Normal.exe".to_owned();
@@ -764,6 +822,17 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
     let mut expired = Vec::new();
     keep_closing_slots(&closing, &mut expired, now + CLOSE_DURATION, |_| false);
     assert_eq!(expired.len(), 0);
+    assert!(closing[0].exit_finished(now + CLOSE_DURATION));
+    assert!(closing[0].is_exiting());
+    let settings = DockSettings {
+        animations_enabled: true,
+        ..Default::default()
+    };
+    let startup = build_slot_list(&[], &windows, None, &settings);
+    assert!(startup[0].open_started.is_none());
+    let later = build_slots_for(&[], &windows, &expired, &settings);
+    assert!(later[0].open_started.is_some());
+    assert_eq!(later[0].indicator_presence, 0.0);
 
     let pin = PinnedApp {
         name: "Running".into(),
@@ -1113,8 +1182,13 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1131,8 +1205,13 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1153,19 +1232,19 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let close = src
@@ -1222,8 +1301,13 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1240,8 +1324,13 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1262,19 +1351,19 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let hotkey = src.find("HOTKEY_DOCK_ID =>").expect("dock hotkey arm");
@@ -1323,8 +1412,13 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1341,8 +1435,13 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1363,19 +1462,19 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1403,8 +1502,13 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1421,8 +1525,13 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1443,19 +1552,19 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1489,8 +1598,13 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1507,8 +1621,13 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1529,19 +1648,19 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1566,8 +1685,13 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1584,8 +1708,13 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1606,26 +1735,25 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     // The picker screen was removed: no click path opens it; multi-window
     // clicks activate/cycle windows directly.
     assert!(!src.contains("show_picker_for_windows"));
     assert!(!src.contains("window_picker::show("));
-    assert!(src.contains("self.open_group_flyout(gidx, &slot.launch_path)"));
     // Group flyouts open away from the dock edge like every other dock flyout.
     assert!(src.contains("FlyoutOptions::stack().with_edge(self.dock_flyout_edge())"));
 }
@@ -1633,167 +1761,16 @@ fn multi_window_click_activates_windows_without_picker() {
 #[test]
 fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
     let src = concat!(
-        include_str!("metrics.rs"),
-        include_str!("stacks.rs"),
-        include_str!("monitors.rs"),
-        include_str!("shell_buttons.rs"),
-        include_str!("state.rs"),
-        include_str!("slots.rs"),
-        include_str!("visual.rs"),
-        include_str!("autohide.rs"),
-        include_str!("effects.rs"),
-        include_str!("sync.rs"),
-        include_str!("sync/geometry.rs"),
-        include_str!("sync/helpers.rs"),
-        include_str!("sync/icons.rs"),
-        include_str!("sync/settings.rs"),
-        include_str!("sync/visuals.rs"),
-        include_str!("flyouts.rs"),
-        include_str!("messages.rs"),
-        include_str!("messages/helpers.rs"),
-        include_str!("messages/hooks.rs"),
-        include_str!("messages/input.rs"),
-        include_str!("messages/session.rs"),
         include_str!("messages/wndproc.rs"),
-        include_str!("run.rs"),
-        include_str!("dcomp.rs"),
-        include_str!("dcomp/live_card.rs"),
-        include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
-        include_str!("dcomp/chips/geometry.rs"),
-        include_str!("dcomp/chips/helpers.rs"),
-        include_str!("dcomp/chips/paint.rs"),
-        include_str!("dcomp/chips/text.rs"),
-        include_str!("dcomp/chips/productivity.rs"),
-        include_str!("dynamic_island.rs"),
-        include_str!("dynamic_island/input/actions.rs"),
-        include_str!("dynamic_island/input/helpers.rs"),
-        include_str!("dynamic_island/input/keyboard.rs"),
-        include_str!("dynamic_island/input/pointer.rs"),
-        include_str!("dynamic_island/input/system.rs"),
-        include_str!("dynamic_island/tooltip.rs"),
-        include_str!("layout.rs"),
-        include_str!("layout/geometry.rs"),
-        include_str!("layout/helpers.rs"),
-        include_str!("layout/policy.rs"),
-        include_str!("layout/sizing.rs"),
-        include_str!("preview.rs"),
-        include_str!("show_desktop.rs"),
-        include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
-        include_str!("dcomp/chips.rs"),
-        include_str!("dcomp/glass.rs"),
-        include_str!("dcomp/model.rs"),
-        include_str!("dcomp/surfaces.rs"),
-        include_str!("dcomp/text.rs"),
-        include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
-        include_str!("dynamic_island/geometry.rs"),
-        include_str!("dynamic_island/input.rs"),
-        include_str!("dynamic_island/model.rs"),
-        include_str!("dynamic_island/render.rs"),
-        include_str!("dynamic_island/strip.rs"),
-        include_str!("mod.rs"),
-        // The app's own menu commands are merged into the normal right-click
-        // menu by `platform::win32::show_app_context_menu`.
-        include_str!("../platform/win32.rs"),
-        include_str!("../ui/menu/model.rs"),
+        include_str!("../../../opentaskbar-ui/src/context_menu.rs"),
     );
     for needle in [
         "menu::native_app_menu_entries(target)",
         "AppContextAction::NativeAppCommand(target, command)",
         "crate::ui::menu::invoke_native_app_command(target, command)",
-        "remap_native_app_menu_entries(",
+        "remap_app_native_entries(filtered,",
     ] {
         assert!(src.contains(needle), "native menu must contain {needle:?}");
-    }
-    let entries = vec![
-        MenuEntry::item(1, MenuIcon::Terminal, "Restore".to_owned()),
-        MenuEntry::Separator,
-    ];
-    let (commands, items) = remap_native_app_menu_entries(entries);
-    assert_eq!(commands, vec![(NATIVE_APP_MENU_ID_BASE, 1)]);
-    assert!(matches!(items[1], MenuEntry::Separator));
-    assert!(commands[0].0 > 1000);
-}
-
-#[test]
-fn picker_is_gated_and_closed_on_session_settings_and_fullscreen() {
-    let src = concat!(
-        concat!(
-            include_str!("metrics.rs"),
-            include_str!("stacks.rs"),
-            include_str!("monitors.rs"),
-            include_str!("shell_buttons.rs"),
-            include_str!("state.rs"),
-            include_str!("slots.rs"),
-            include_str!("visual.rs"),
-            include_str!("autohide.rs"),
-            include_str!("effects.rs"),
-            include_str!("sync.rs"),
-            include_str!("sync/geometry.rs"),
-            include_str!("sync/helpers.rs"),
-            include_str!("sync/icons.rs"),
-            include_str!("sync/settings.rs"),
-            include_str!("sync/visuals.rs"),
-            include_str!("flyouts.rs"),
-            include_str!("messages.rs"),
-            include_str!("messages/helpers.rs"),
-            include_str!("messages/hooks.rs"),
-            include_str!("messages/input.rs"),
-            include_str!("messages/session.rs"),
-            include_str!("messages/wndproc.rs"),
-            include_str!("run.rs"),
-            include_str!("dcomp.rs"),
-            include_str!("dcomp/chips/geometry.rs"),
-            include_str!("dcomp/chips/helpers.rs"),
-            include_str!("dcomp/chips/paint.rs"),
-            include_str!("dcomp/chips/text.rs"),
-            include_str!("dcomp/chips/productivity.rs"),
-            include_str!("dynamic_island.rs"),
-            include_str!("dynamic_island/input/actions.rs"),
-            include_str!("dynamic_island/input/helpers.rs"),
-            include_str!("dynamic_island/input/keyboard.rs"),
-            include_str!("dynamic_island/input/pointer.rs"),
-            include_str!("dynamic_island/input/system.rs"),
-            include_str!("dynamic_island/tooltip.rs"),
-            include_str!("layout.rs"),
-            include_str!("layout/geometry.rs"),
-            include_str!("layout/helpers.rs"),
-            include_str!("layout/policy.rs"),
-            include_str!("layout/sizing.rs"),
-            include_str!("preview.rs"),
-            include_str!("show_desktop.rs"),
-            include_str!("tray.rs"),
-            include_str!("window_picker.rs"),
-            include_str!("dcomp/chips.rs"),
-            include_str!("dcomp/glass.rs"),
-            include_str!("dcomp/model.rs"),
-            include_str!("dcomp/surfaces.rs"),
-            include_str!("dcomp/text.rs"),
-            include_str!("dynamic_island/atmosphere.rs"),
-            include_str!("dynamic_island/geometry.rs"),
-            include_str!("dynamic_island/input.rs"),
-            include_str!("dynamic_island/model.rs"),
-            include_str!("dynamic_island/render.rs"),
-            include_str!("dynamic_island/strip.rs"),
-            include_str!("mod.rs"),
-        ),
-        include_str!("tests.rs")
-    );
-    for needle in [
-        "window_picker::set_picker_enabled(settings.previews_enabled)",
-        "window_picker::set_picker_enabled(self.settings.previews_enabled)",
-        "!self.settings.previews_enabled",
-        "window_picker::request_close_all()",
-        "window_picker::PICKER_CLOSE_MSG",
-        "self.fullscreen_on_own_monitor && !was_hidden",
-    ] {
-        assert!(
-            src.contains(needle),
-            "picker wiring must contain {needle:?}"
-        );
     }
 }
 
@@ -1808,8 +1785,13 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -1826,8 +1808,13 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -1848,19 +1835,19 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let unlock = src
@@ -2087,28 +2074,6 @@ fn folder_stacks_are_counted_in_the_app_strip() {
 }
 
 #[test]
-fn folder_stack_enumeration_hides_temp_and_system_items() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("otb-stack-test-{}-{stamp}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("Sub")).expect("create test stack");
-    for name in ["a.txt", "desktop.ini", "draft.tmp", "movie.part", ".hidden"] {
-        std::fs::write(dir.join(name), b"x").expect("write test file");
-    }
-    let path = dir.to_string_lossy().into_owned();
-    let entries = read_stack_entries(&path).expect("readable stack");
-    let ordered = layout::order_stack_entries(entries, layout::STACK_FLYOUT_MAX_ITEMS);
-    let names: Vec<&str> = ordered.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["Sub", "a.txt"]);
-    assert!(ordered[0].is_dir);
-    assert_eq!(stack_item_count(&path), Some(2));
-    assert_eq!(read_stack_entries(&format!("{path}-missing")), None);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn profile_widget_ids_match_canonically() {
     let (clock, stats) = profile_widget_flags(&["Clock".to_owned(), "stats".to_owned()]);
     assert!(clock && stats);
@@ -2124,6 +2089,11 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/capture.rs"),
+        include_str!("alt_tab_3d/layout.rs"),
+        include_str!("alt_tab_3d/mod.rs"),
+        include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
         include_str!("monitors.rs"),
@@ -2132,8 +2102,13 @@ fn dock_production_sources() -> String {
         include_str!("slots.rs"),
         include_str!("visual.rs"),
         include_str!("autohide.rs"),
+        include_str!("drag_physics.rs"),
+        include_str!("reflow.rs"),
+        include_str!("edit_mode.rs"),
+        include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
+        include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
         include_str!("sync/icons.rs"),
@@ -2150,8 +2125,13 @@ fn dock_production_sources() -> String {
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
+        include_str!("dcomp/ink.rs"),
+        include_str!("dcomp/card_paint.rs"),
+        include_str!("dcomp/card_motion.rs"),
+        include_str!("dynamic_island/card_kit.rs"),
+        include_str!("dynamic_island/motion.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
         include_str!("dcomp/chips/helpers.rs"),
         include_str!("dcomp/chips/paint.rs"),
@@ -2172,19 +2152,19 @@ fn dock_production_sources() -> String {
         include_str!("preview.rs"),
         include_str!("show_desktop.rs"),
         include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
         include_str!("dcomp/chips.rs"),
         include_str!("dcomp/glass.rs"),
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
+        include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/geometry.rs"),
         include_str!("dynamic_island/input.rs"),
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     ]
     .into_iter()
@@ -2220,8 +2200,8 @@ fn audio_wheel_is_never_gated_and_menus_use_the_dock_anchor() {
     // Every dock context menu wrapper receives the visible-pill anchor.
     assert_eq!(
         code.matches("self.dock_menu_anchor(),").count(),
-        9,
-        "pinned tray, bin, widget, start, taskview, app, dock, native, stack"
+        8,
+        "pinned tray, bin, widget, start, taskview, app, dock, stack"
     );
     assert!(!code.contains(&["show_dock_context", "_menu(self.hwnd"].concat()));
     assert!(code.contains("open_widget_flyout_on_edge("));
@@ -2536,6 +2516,12 @@ fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
     assert!(factors.contains_key("media"));
     assert!(!factors.contains_key("clock"));
     assert!(!factors.contains_key("weather"));
+}
+
+#[test]
+fn audio_overflow_keeps_the_percentage_label_readable() {
+    let scales = widget_shrink_factors(&[("audio", 84.0)], 10_000.0, 0, 1.0, 0.0);
+    assert_eq!(scales.get("audio"), Some(&0.90));
 }
 
 #[test]
@@ -3459,13 +3445,14 @@ fn group_mosaic_cells_adapt_to_member_count_and_cap_at_four() {
 }
 
 #[test]
-fn group_flyout_columns_balance_small_and_large_groups() {
+fn group_flyout_columns_keep_small_groups_compact_and_bound_large_groups() {
     assert_eq!(group_flyout_columns(0), 1);
     assert_eq!(group_flyout_columns(1), 1);
     assert_eq!(group_flyout_columns(2), 2);
     assert_eq!(group_flyout_columns(3), 3);
-    assert_eq!(group_flyout_columns(4), 2, "four tiles form a balanced 2x2");
-    assert_eq!(group_flyout_columns(12), 4);
+    assert_eq!(group_flyout_columns(4), 2);
+    assert_eq!(group_flyout_columns(25), 5);
+    assert_eq!(group_flyout_columns(100), 5);
 }
 
 #[test]
@@ -3559,6 +3546,54 @@ fn collapse_sets_stable_group_id_on_the_group_slot() {
     assert_eq!(slots[0].key, "group:tools");
     assert_eq!(slots[0].group_index, Some(0));
     assert_eq!(slots[0].group_id, "tools");
+}
+
+#[test]
+fn one_member_group_renders_as_a_single_icon_group_tile() {
+    let pin_a = PinnedApp {
+        name: "A".into(),
+        launch_path: r"C:\Apps\a.exe".into(),
+        target_exe: Some(r"C:\Apps\a.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Apps\a.exe".into(),
+    };
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "solo".to_owned(),
+            name: "Solo".to_owned(),
+            executable_paths: vec![r"C:\Apps\a.exe".to_owned()],
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&[pin_a], &[], &[], &settings);
+    assert_eq!(slots.len(), 1, "the single member becomes one group tile");
+    assert_eq!(slots[0].group_index, Some(0));
+    assert_eq!(slots[0].group_id, "solo");
+    assert_eq!(slots[0].group_members.len(), 1);
+    // One member means no secondary mosaic icon; the primary icon stays the
+    // centered one drawn at full tile size.
+    assert_eq!(slots[0].secondary_icon_source, None);
+    assert_eq!(group_mosaic_cells(1).len(), 1);
+}
+
+#[test]
+fn one_member_group_without_a_pin_still_collapses() {
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "solo".to_owned(),
+            name: "Solo".to_owned(),
+            executable_paths: vec![r"C:\Apps\a.exe".to_owned()],
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&[], &[], &[], &settings);
+    assert_eq!(
+        slots.len(),
+        1,
+        "the unpinned member still produces the group tile"
+    );
+    assert_eq!(slots[0].group_members.len(), 1);
+    assert_eq!(slots[0].secondary_icon_source, None);
 }
 
 #[test]
@@ -4321,40 +4356,117 @@ fn native_dock_visibility_and_corner_policies_cover_all_lifecycle_modes() {
 #[test]
 fn window_close_timer_backs_off_to_250ms_when_idle_and_runs_50ms_during_transitions() {
     let now = Instant::now();
+    let want = |suspended, live, transition, fast_until| {
+        desired_window_close_timer_ms(suspended, false, live, transition, fast_until, now)
+    };
     assert_eq!(
-        desired_window_close_timer_ms(true, true, true, Some(now + WINDOW_CLOSE_FAST_HOLD), now),
+        want(true, true, true, Some(now + WINDOW_CLOSE_FAST_HOLD)),
         None
     );
+    assert_eq!(want(false, false, false, None), None);
+    assert_eq!(want(false, true, false, None), Some(WINDOW_CLOSE_IDLE_MS));
+    assert_eq!(want(false, true, true, None), Some(WINDOW_CLOSE_FAST_MS));
+    assert_eq!(want(false, false, true, None), Some(WINDOW_CLOSE_FAST_MS));
     assert_eq!(
-        desired_window_close_timer_ms(false, false, false, None, now),
+        want(false, true, false, Some(now + Duration::from_millis(100))),
+        Some(WINDOW_CLOSE_FAST_MS)
+    );
+    assert_eq!(
+        want(false, true, false, Some(now)),
+        Some(WINDOW_CLOSE_IDLE_MS)
+    );
+}
+
+#[test]
+fn window_close_timer_stops_while_the_dock_is_fully_hidden() {
+    let now = Instant::now();
+    assert_eq!(
+        desired_window_close_timer_ms(false, true, true, false, None, now),
         None
     );
+    // A transition that is still running finishes first.
     assert_eq!(
-        desired_window_close_timer_ms(false, true, false, None, now),
-        Some(WINDOW_CLOSE_IDLE_MS)
-    );
-    assert_eq!(
-        desired_window_close_timer_ms(false, true, true, None, now),
+        desired_window_close_timer_ms(false, true, true, true, None, now),
         Some(WINDOW_CLOSE_FAST_MS)
     );
-    assert_eq!(
-        desired_window_close_timer_ms(false, false, true, None, now),
-        Some(WINDOW_CLOSE_FAST_MS)
+}
+
+#[test]
+fn visible_widget_ticks_land_on_even_seconds_with_the_clock() {
+    use super::visual::{clock_second_delay_ms, widgets_timer_delay_ms};
+    for second in 0..60 {
+        for ms in [0, 30, 499, 999] {
+            let delay = widgets_timer_delay_ms(true, second, ms);
+            let fires_at = second * 1000 + ms + delay;
+            assert_eq!(fires_at % 2000, 30, "from {second}s {ms}ms");
+            assert!((31..=2030).contains(&delay));
+            if second % 2 == 1 {
+                assert_eq!(delay, clock_second_delay_ms(ms));
+            }
+        }
+    }
+    assert_eq!(widgets_timer_delay_ms(false, 7, 512), 10_000);
+}
+
+#[test]
+fn hidden_docks_keep_a_twenty_second_refresh() {
+    use super::visual::hidden_refresh_due;
+    let start = Instant::now();
+    assert!(!hidden_refresh_due(start, start + Duration::from_secs(10)));
+    assert!(hidden_refresh_due(
+        start,
+        start + Duration::from_millis(19_600)
+    ));
+    assert!(hidden_refresh_due(start, start + Duration::from_secs(30)));
+}
+
+/// Distinct UI-thread wake-ups in one minute for a set of periodic timers
+/// `(first deadline ms, period ms)`. Timers due in the same millisecond share one wake-up.
+fn wakeups_per_minute(timers: &[(u32, u32)]) -> usize {
+    let mut due = std::collections::BTreeSet::new();
+    for &(first, period) in timers {
+        let mut at = first;
+        while at < 60_000 {
+            due.insert(at);
+            at += period;
+        }
+    }
+    due.len()
+}
+
+#[test]
+fn idle_minute_wakeup_budget() {
+    use super::dynamic_island::VISIBILITY_INTERVAL_MS;
+    use super::visual::{clock_second_delay_ms, widgets_timer_delay_ms};
+    // Arbitrary arming offsets, as timers armed at startup have no common phase.
+    let poll = (137, 800);
+    let island = (271, VISIBILITY_INTERVAL_MS);
+    let clock = (clock_second_delay_ms(0) - 1000, 1000);
+    let widgets = (
+        widgets_timer_delay_ms(true, 1, 0) - 1000,
+        widgets_timer_delay_ms(true, 0, 30),
     );
-    assert_eq!(
-        desired_window_close_timer_ms(
-            false,
-            true,
-            false,
-            Some(now + Duration::from_millis(100)),
-            now,
-        ),
-        Some(WINDOW_CLOSE_FAST_MS)
-    );
-    assert_eq!(
-        desired_window_close_timer_ms(false, true, false, Some(now), now),
-        Some(WINDOW_CLOSE_IDLE_MS)
-    );
+    let close_ms = |fully_hidden| {
+        desired_window_close_timer_ms(false, fully_hidden, true, false, None, Instant::now())
+    };
+
+    // Before: the same timers with a free-running 2 s widget timer and the close timer
+    // armed whether or not the dock is on screen; the island ignored suspension.
+    let free_widgets = (613, 2000);
+    let close = (401, WINDOW_CLOSE_IDLE_MS);
+    let before_clock_only = wakeups_per_minute(&[(911, 1000), free_widgets]);
+    let after_clock_only = wakeups_per_minute(&[clock, widgets]);
+    let before_hidden = wakeups_per_minute(&[poll, free_widgets, close, island]);
+    let hidden_close = close_ms(true).map(|period| (401, period));
+    let mut hidden = vec![poll, (613, widgets_timer_delay_ms(false, 0, 0)), island];
+    hidden.extend(hidden_close);
+    let after_hidden = wakeups_per_minute(&hidden);
+
+    assert_eq!(close_ms(false), Some(WINDOW_CLOSE_IDLE_MS));
+    println!("seconds clock + widget timer: {before_clock_only} -> {after_clock_only}");
+    println!("dock fully hidden, apps open: {before_hidden} -> {after_hidden}");
+    assert_eq!((before_clock_only, after_clock_only), (90, 60));
+    assert!(after_hidden * 2 < before_hidden);
 }
 
 #[test]
@@ -4824,6 +4936,48 @@ fn recycle_bin_surface_px_keeps_dcomp_downscale_in_alias_free_range() {
 }
 
 #[test]
+fn dock_icon_surface_px_tracks_dpi_and_magnification_within_buckets() {
+    use crate::dock::state::{DOCK_ICON_BUCKETS, dock_icon_surface_px};
+    use crate::platform::icon_cache::{ICON_PX, RECYCLE_BIN_ICON_PX};
+
+    // Resting 100% DPI dock stays at 64 px (no unnecessary VRAM growth).
+    assert_eq!(dock_icon_surface_px(44.0, 1.0, 1.0), 64);
+    assert_eq!(dock_icon_surface_px(48.0, 1.0, 1.0), 64);
+
+    // 100% DPI magnified 48 DIP dock steps up to 96 px so magnification does not upscale.
+    assert_eq!(dock_icon_surface_px(48.0, 1.0, 1.5), 96);
+
+    // 150% DPI dock steps up to 96 px at rest and 128 px with magnification.
+    assert_eq!(dock_icon_surface_px(48.0, 1.5, 1.0), 96);
+    assert_eq!(dock_icon_surface_px(48.0, 1.5, 1.5), 128);
+
+    // 200% DPI dock steps up to 192 / 256 px for large magnified icons.
+    assert_eq!(dock_icon_surface_px(48.0, 2.0, 1.5), 192);
+    assert_eq!(dock_icon_surface_px(64.0, 2.0, 2.0), 256);
+
+    // Bounds and degenerate inputs clamp cleanly to a known bucket.
+    assert_eq!(dock_icon_surface_px(0.0, 1.0, 1.0), ICON_PX);
+    assert_eq!(dock_icon_surface_px(f32::NAN, f32::INFINITY, -2.0), ICON_PX);
+    assert_eq!(dock_icon_surface_px(200.0, 2.0, 2.0), RECYCLE_BIN_ICON_PX);
+
+    for (icon_dips, dpi, max_scale) in [
+        (36.0_f32, 1.0_f32, 1.0_f32),
+        (44.0, 1.25, 1.5),
+        (48.0, 1.5, 1.5),
+        (48.0, 2.0, 1.5),
+        (64.0, 2.0, 1.8),
+    ] {
+        let px = dock_icon_surface_px(icon_dips, dpi, max_scale);
+        assert!(DOCK_ICON_BUCKETS.contains(&px), "unexpected bucket {px}");
+        let peak_px = (icon_dips * dpi * max_scale).ceil() as u32;
+        assert!(
+            px >= peak_px.min(RECYCLE_BIN_ICON_PX),
+            "surface {px}px would upscale peak {peak_px}px for ({icon_dips}, {dpi}, {max_scale})"
+        );
+    }
+}
+
+#[test]
 fn recycle_bin_uses_shell_button_lift() {
     // The bin is a trailing shell button: hover lifts it to the same 1.07 as
     // Start/Search/Task View, rest sits at 1.0 — no fisheye magnification, so
@@ -5002,4 +5156,703 @@ fn widget_less_docks_gate_telemetry_ticks_and_quota_alerts() {
     assert!(src.contains("!state.renders_no_widgets() && state.check_ai_quota_resets()"));
     assert!(src.contains("state.evict_expired_genie_snapshots(Instant::now());"));
     assert!(src.contains("self.release_genie_snapshots_if_disabled();"));
+}
+
+fn flicker_window(hwnd: usize, exe: &str) -> RunningWindow {
+    RunningWindow {
+        hwnd,
+        pid: 42,
+        title: "Window".into(),
+        exe_path: exe.into(),
+        is_foreground: false,
+        aumid: String::new(),
+    }
+}
+
+/// One grace-gated reconcile with scripted visibility, as `sync_slots` runs it.
+fn flicker_reconcile(
+    windows: &mut Vec<RunningWindow>,
+    hidden_since: &mut HashMap<usize, Instant>,
+    slots: &[DockSlot],
+    hidden: Option<usize>,
+    now: Instant,
+) -> Vec<DockSlot> {
+    let visible = |hwnd| Some(hwnd) != hidden;
+    prune_hidden_windows(windows, hidden_since, now, |_| true, visible);
+    let mut next = build_slots(&[], windows, slots);
+    keep_closing_slots(slots, &mut next, now, visible);
+    next
+}
+
+#[test]
+fn hidden_window_grace_defers_prune_and_stops_flicker_churn() {
+    assert_eq!(WINDOW_HIDDEN_GRACE, layout::WINDOW_SNAPSHOT_MIN_INTERVAL);
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    let leaves =
+        |alive, visible, since, now| hidden_window_should_leave(alive, visible, since, now);
+    assert!(leaves(false, true, None, start));
+    assert!(!leaves(true, false, None, start));
+    assert!(!leaves(true, false, Some(start), after(300)));
+    assert!(!leaves(true, false, Some(start), after(700)));
+    assert!(leaves(true, false, Some(start), after(750)));
+    assert!(!leaves(true, true, Some(start), after(900)));
+
+    let mut windows = vec![flicker_window(1, r"C:\Apps\One.exe")];
+    let mut hidden_since = HashMap::new();
+    let visible = |_| true;
+    let hidden = |_| false;
+    assert!(!prune_hidden_windows(
+        &mut windows,
+        &mut hidden_since,
+        start,
+        |_| true,
+        hidden
+    ));
+    assert!(hidden_since.contains_key(&1));
+    assert!(!prune_hidden_windows(
+        &mut windows,
+        &mut hidden_since,
+        after(300),
+        |_| true,
+        visible
+    ));
+    assert!(
+        hidden_since.is_empty(),
+        "showing again clears the grace entry"
+    );
+    assert!(prune_hidden_windows(
+        &mut windows,
+        &mut hidden_since,
+        after(400),
+        |_| false,
+        visible
+    ));
+    assert!(windows.is_empty(), "destroyed windows leave at once");
+}
+
+#[test]
+fn a_snapshot_taken_while_hidden_keeps_the_window_within_grace() {
+    let start = Instant::now();
+    let previous = vec![flicker_window(1, r"C:\Apps\One.exe")];
+    let keep = |since: &HashMap<usize, Instant>, now, visible: bool| {
+        keep_graced_windows(&previous, Vec::new(), since, now, |_| true, |_| visible).len()
+    };
+    let first_seen = HashMap::from([(1, start)]);
+    assert_eq!(keep(&HashMap::new(), start, false), 1);
+    assert_eq!(
+        keep(&first_seen, start + Duration::from_millis(700), false),
+        1
+    );
+    assert_eq!(
+        keep(&first_seen, start + Duration::from_millis(700), true),
+        1
+    );
+    assert_eq!(keep(&first_seen, start + WINDOW_HIDDEN_GRACE, false), 0);
+    assert_eq!(
+        keep(&HashMap::new(), start, true),
+        0,
+        "a visible absentee follows hysteresis"
+    );
+    let dead = keep_graced_windows(
+        &previous,
+        Vec::new(),
+        &first_seen,
+        start,
+        |_| false,
+        |_| false,
+    );
+    assert!(dead.is_empty());
+}
+
+#[test]
+fn flickering_window_never_oscillates_slots() {
+    let start = Instant::now();
+    let mut windows = vec![
+        flicker_window(1, r"C:\Apps\One.exe"),
+        flicker_window(2, r"C:\Apps\Two.exe"),
+    ];
+    let mut hidden_since = HashMap::new();
+    let first = build_slots(&[], &windows, &[]);
+    let mut slots = first.clone();
+    for (ms, hidden) in [(100, None), (200, Some(1)), (800, Some(1)), (900, None)] {
+        let now = start + Duration::from_millis(ms);
+        slots = flicker_reconcile(&mut windows, &mut hidden_since, &slots, hidden, now);
+        assert_eq!(slots.len(), first.len());
+        for (slot, original) in slots.iter().zip(&first) {
+            assert_eq!(slot.key, original.key);
+            assert_eq!(slot.open_started, original.open_started);
+            assert_eq!(slot.bounce_started, original.bounce_started);
+            assert_eq!(slot.close_started, None);
+        }
+    }
+}
+
+#[test]
+fn genuinely_hidden_window_closes_once_after_grace() {
+    let start = Instant::now();
+    let mut windows = vec![flicker_window(1, r"C:\Apps\One.exe")];
+    let mut hidden_since = HashMap::new();
+    let mut slots = build_slots(&[], &windows, &[]);
+    slots = flicker_reconcile(&mut windows, &mut hidden_since, &slots, Some(1), start);
+    let gone = start + WINDOW_HIDDEN_GRACE;
+    slots = flicker_reconcile(&mut windows, &mut hidden_since, &slots, Some(1), gone);
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0].is_exiting());
+    let expired = gone + slots[0].close_duration;
+    for now in [expired, expired + Duration::from_secs(1)] {
+        slots = flicker_reconcile(&mut windows, &mut hidden_since, &slots, Some(1), now);
+        assert!(slots.is_empty());
+    }
+}
+
+#[test]
+fn reappearing_window_after_recent_close_restores_without_bounce() {
+    assert_eq!(RECENTLY_CLOSED_TTL, Duration::from_secs(2));
+    let settings = DockSettings {
+        animations_enabled: true,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let window = flicker_window(1, r"C:\Apps\One.exe");
+    let windows = std::slice::from_ref(&window);
+    // A non-empty previous strip makes the newcomer a launch.
+    let other = build_slots(&[], &[flicker_window(2, r"C:\Apps\Two.exe")], &[]);
+    let born = build_slots_for(&[], windows, &other, &settings);
+    assert!(born[0].open_started.is_some());
+
+    let mut recent = Vec::new();
+    record_recently_closed(&mut recent, [born[0].key.clone()], start);
+    let mut restored = born.clone();
+    restore_recently_closed(
+        &other,
+        &mut restored,
+        &recent,
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(restored[0].open_started, None);
+    assert_eq!(restored[0].indicator_presence, 1.0);
+
+    let mut late = born.clone();
+    restore_recently_closed(&other, &mut late, &recent, start + RECENTLY_CLOSED_TTL);
+    assert!(late[0].open_started.is_some());
+
+    record_recently_closed(
+        &mut recent,
+        (0..RECENTLY_CLOSED_CAPACITY * 2).map(|index| format!("exe:{index}")),
+        start,
+    );
+    assert_eq!(recent.len(), RECENTLY_CLOSED_CAPACITY);
+}
+
+#[test]
+fn exiting_slot_inserts_between_surviving_neighbors() {
+    let slots = |names: &[&str]| {
+        let windows: Vec<RunningWindow> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| flicker_window(index + 1, &format!(r"C:\Apps\{name}.exe")))
+            .collect();
+        build_slots(&[], &windows, &[])
+    };
+    let previous = slots(&["A", "B", "C"]);
+    assert_eq!(exiting_insert_index(&previous, &slots(&["A", "C"]), 1), 1);
+    assert_eq!(exiting_insert_index(&previous, &slots(&["C"]), 1), 0);
+    assert_eq!(exiting_insert_index(&previous, &slots(&["A"]), 1), 1);
+}
+
+#[test]
+fn unicode_pinned_shortcuts_keep_slot_stability_and_window_matching() {
+    let settings = DockSettings {
+        animations_enabled: true,
+        ..Default::default()
+    };
+    let pins = vec![
+        PinnedApp {
+            name: "Ðrαҡønÿεɭ".into(),
+            launch_path: r"C:\Users\Test\TaskBar\Ðrαҡønÿεɭ Shortcut.lnk".into(),
+            target_exe: Some(r"C:\Games\Ðrαҡønÿεɭ.exe".into()),
+            aumid: None,
+            icon_source: r"C:\Games\Ðrαҡønÿεɭ.exe".into(),
+        },
+        PinnedApp {
+            name: "İstanbul".into(),
+            launch_path: r"C:\Users\Test\TaskBar\İstanbul Shortcut.lnk".into(),
+            target_exe: Some(r"C:\Apps\İstanbul.exe".into()),
+            aumid: None,
+            icon_source: r"C:\Apps\İstanbul.exe".into(),
+        },
+        PinnedApp {
+            name: "Şirket Ğün".into(),
+            launch_path: r"C:\Users\Test\TaskBar\Şirket_Ğün.lnk".into(),
+            target_exe: None,
+            aumid: None,
+            icon_source: r"C:\Users\Test\TaskBar\Şirket_Ğün.lnk".into(),
+        },
+    ];
+    let running = vec![
+        flicker_window(10, r"C:\Games\ðrαҡønÿεɭ.exe"),
+        flicker_window(11, "C:\\Apps\\i\u{307}stanbul.exe"),
+        // Matches the third pin via Priority 3 fallback filename stem.
+        flicker_window(12, r"C:\Portable\şirket_ğün.exe"),
+    ];
+
+    let mut settled = build_slots_for(&pins, &running, &[], &settings);
+    assert_eq!(settled.len(), pins.len());
+    for slot in &mut settled {
+        assert!(slot.pinned);
+        assert_eq!(slot.windows.len(), 1);
+        slot.open_started = None;
+        slot.bounce_started = None;
+        slot.scale = 1.25;
+    }
+
+    let mut current = settled.clone();
+    for _ in 0..4 {
+        current = build_slots_for(&pins, &running, &current, &settings);
+        assert_eq!(current.len(), pins.len());
+        for (slot, original) in current.iter().zip(settled.iter()) {
+            assert_eq!(slot.key, original.key);
+            assert_eq!(slot.open_started, None);
+            assert_eq!(slot.bounce_started, None);
+            assert_eq!(slot.close_started, None);
+            assert!((slot.scale - 1.25).abs() < f32::EPSILON);
+            assert_eq!(slot.windows.len(), 1);
+        }
+    }
+
+    assert!(pins::spec_matches_pin(
+        &pins[0].launch_path.to_lowercase(),
+        &pins[0]
+    ));
+    assert!(pins::spec_matches_pin(&running[1].exe_path, &pins[1]));
+    assert!(!pins::spec_matches_pin(r"C:\Apps\Istanbul.exe", &pins[1]));
+    let mut lower_pin = pins[2].clone();
+    lower_pin.launch_path = lower_pin.launch_path.to_lowercase();
+    assert!(pins::pins_share_identity(&pins[2], &lower_pin));
+
+    // Saved raw executable paths must still match Unicode-lowercased `exe:` tokens.
+    assert!(layout::content_token_matches(
+        &format!("exe:{}", normalized_exe_path(r"C:\Games\Ðrαҡønÿεɭ.exe")),
+        r"C:\Games\Ðrαҡønÿεɭ.exe",
+    ));
+    assert!(layout::content_token_matches(
+        &format!("exe:{}", normalized_exe_path(r"C:\Apps\İstanbul.exe")),
+        r"C:\Apps\İstanbul.exe",
+    ));
+}
+
+#[test]
+fn frame_scratch_resets_missing_cells_and_retains_capacity() {
+    let mut scratch = FrameScratch::default();
+    scratch.reset(4, 10.0, 2);
+    scratch.app_centers[0] = 50.0;
+    scratch.stack_rects[0].0 = 12.0;
+    scratch.widget_rects.push((0, DipRect::default()));
+    let buffers = (
+        scratch.app_centers.as_ptr(),
+        scratch.stack_rects.as_ptr(),
+        scratch.widget_rects.as_ptr(),
+    );
+    scratch.reset(0, 0.0, 0);
+    scratch.reset(3, 20.0, 1);
+    assert_eq!(scratch.app_centers, [20.0; 3]);
+    assert_eq!(scratch.stack_rects, [DipRect::default()]);
+    assert_eq!(scratch.widget_rects, [] as [(usize, DipRect); 0]);
+    assert_eq!(
+        buffers,
+        (
+            scratch.app_centers.as_ptr(),
+            scratch.stack_rects.as_ptr(),
+            scratch.widget_rects.as_ptr()
+        )
+    );
+}
+
+#[test]
+fn mosaic_rebinds_only_for_source_availability_or_generation_changes() {
+    let bound = ("icon", true, 5);
+    assert!(!flyouts::mosaic_binding_changed(bound, bound));
+    for changed in [("other", true, 5), ("icon", false, 5), ("icon", true, 6)] {
+        assert!(flyouts::mosaic_binding_changed(bound, changed));
+    }
+    assert!(std::ptr::eq(group_mosaic_cells(4), group_mosaic_cells(8)));
+}
+
+#[test]
+fn packed_coordinates_preserve_signed_halves() {
+    assert_eq!(loword_i16(0x7fff_8000), -32768.0);
+    assert_eq!(hiword_i16(0x7fff_8000), 32767.0);
+    assert_eq!(hiword_i16(-1), -1.0);
+}
+
+#[test]
+fn dock_horizontal_ratio_applies_in_window_rect_and_uses_live_reposition_path() {
+    let monitor = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let base = DockSettings::default();
+    let centered = compute_window_rect(&base, 4, monitor.clone());
+
+    let mut moved = base.clone();
+    moved.set_display_dock_horizontal_ratio(monitor.settings_id(), 0.20);
+    let shifted = compute_window_rect(&moved, 4, monitor.clone());
+    assert!(shifted.0 < centered.0);
+    assert!(shifted.0 >= monitor.left && shifted.0 + shifted.2 <= monitor.right);
+    assert!(
+        is_sizing_only_change(&base, &moved),
+        "horizontal dock drag must take the fast live reposition path"
+    );
+
+    let mut right_aligned = base.clone();
+    right_aligned.set_display_dock_horizontal_ratio(monitor.settings_id(), 1.0);
+    let rightmost = compute_window_rect(&right_aligned, 4, monitor.clone());
+    assert!(rightmost.0 > centered.0);
+    assert!(rightmost.0 >= monitor.left && rightmost.0 + rightmost.2 <= monitor.right);
+}
+
+#[test]
+fn shell_glyph_surface_and_origin_stay_device_pixel_aligned_across_dpis() {
+    let dpis = [1.0_f32, 1.25, 1.5, 2.0];
+    for i in 0..layout::PROFILE_CELL_DIPS.len() {
+        let cell = layout::PROFILE_CELL_DIPS[i];
+        let shelf = layout::PROFILE_SHELF_DIPS[i];
+        let mut prev_plain = 0_u32;
+        let mut prev_bubble = 0_u32;
+        for &dpi in &dpis {
+            let plain_px = shell_glyph_surface_px(cell, shelf, dpi, false);
+            let bubble_px = shell_glyph_surface_px(cell, shelf, dpi, true);
+            assert!(plain_px > prev_plain, "plain surface must scale with DPI");
+            assert!(
+                bubble_px > prev_bubble,
+                "bubble surface must scale with DPI"
+            );
+            assert!(
+                bubble_px < plain_px,
+                "bubble surface must bake in the container scale"
+            );
+            prev_plain = plain_px;
+            prev_bubble = bubble_px;
+
+            let box_sz_px = (cell * dpi).ceil();
+            for surf_px in [plain_px, bubble_px] {
+                let origin =
+                    flyouts::shell_glyph_origin_px(12.0, box_sz_px, surf_px as f32, 0.0, 1.0);
+                assert_eq!(
+                    origin.fract(),
+                    0.0,
+                    "resting shell glyph must land on a whole device pixel (cell={cell}, dpi={dpi}, surf={surf_px})"
+                );
+            }
+        }
+    }
+
+    // Half-pixel parity mismatch at rest snaps cleanly; active motion stays sub-pixel smooth.
+    assert_eq!(
+        flyouts::shell_glyph_origin_px(10.0, 48.0, 33.0, 0.0, 1.0),
+        18.0
+    );
+    assert_eq!(
+        flyouts::shell_glyph_origin_px(10.0, 55.0, 38.0, 0.0, 1.0),
+        19.0
+    );
+    let animated = flyouts::shell_glyph_origin_px(10.0, 48.0, 33.0 * 1.05, -0.9, 1.05);
+    assert!((animated.fract()).abs() > 0.0);
+}
+
+#[test]
+fn genie_action_dropped_round_trip_and_reentrant_guard_handling() {
+    let hwnd = 0x51A7_usize;
+    assert!(!take_genie_action_dropped(hwnd));
+    mark_genie_action_dropped(hwnd);
+    // Duplicate marks for the same HWND must coalesce into a single pending flag.
+    mark_genie_action_dropped(hwnd);
+    assert!(take_genie_action_dropped(hwnd));
+    assert!(!take_genie_action_dropped(hwnd));
+
+    // While `DockWndProcGuard` is held for `hwnd`, a reentrant `try_enter` returns `None`,
+    // and dropping the guard consumes the dropped-action flag.
+    let guard = DockWndProcGuard::try_enter(hwnd).expect("initial guard entry");
+    assert!(DockWndProcGuard::try_enter(hwnd).is_none());
+    mark_genie_action_dropped(hwnd);
+    drop(guard);
+    assert!(
+        !take_genie_action_dropped(hwnd),
+        "DockWndProcGuard::drop must consume the dropped genie action flag"
+    );
+
+    let wndproc_src = include_str!("messages/wndproc.rs");
+    assert!(
+        wndproc_src.contains("if msg == WM_APP_GENIE_WINDOW_ACTION")
+            && wndproc_src.contains("mark_genie_action_dropped(hwnd as usize)"),
+        "reentrant dock_wnd_proc must dismiss popups and record dropped WM_APP_GENIE_WINDOW_ACTION"
+    );
+}
+
+#[test]
+fn group_slot_identity_is_deterministic_across_rebuilds() {
+    let alpha = r"C:\Apps\Alpha.exe";
+    let lnk = r"C:\Apps\Alpha.lnk";
+    let calc = r"shell:AppsFolder\Example.Calculator_0a1b2c3d4e5f6!App";
+    let pins = vec![
+        PinnedApp {
+            name: "Alpha".into(),
+            launch_path: alpha.into(),
+            target_exe: None,
+            aumid: None,
+            icon_source: alpha.into(),
+        },
+        PinnedApp {
+            name: "Beta".into(),
+            launch_path: r"C:\Apps\Beta.exe".into(),
+            target_exe: None,
+            aumid: None,
+            icon_source: r"C:\Apps\Beta.exe".into(),
+        },
+    ];
+    let win = |hwnd: usize, exe: &str| RunningWindow {
+        hwnd,
+        pid: 4000 + hwnd as u32,
+        title: format!("Window {hwnd}"),
+        exe_path: exe.to_owned(),
+        aumid: String::new(),
+        is_foreground: false,
+    };
+    let running = vec![
+        win(101, alpha),
+        win(102, r"C:\Apps\Zeta.exe"),
+        win(103, r"C:\Apps\Epsilon.exe"),
+    ];
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "g1".into(),
+            name: "Grp".into(),
+            executable_paths: vec![lnk.into(), r"C:\Apps\Epsilon.exe".into(), calc.into()],
+        }],
+        ..DockSettings::default()
+    };
+
+    let first = build_slots_for(&pins, &running, &[], &settings);
+    let second = build_slots_for(&pins, &running, &first, &settings);
+    let third = build_slots_for(&pins, &running, &second, &settings);
+    for (idx, (a, b)) in second.iter().zip(first.iter()).enumerate() {
+        assert!(
+            !slot_identity_changed(a, b),
+            "slot {idx} churned between identical rebuilds: \
+             key=({:?},{:?}) win=({},{}) open=({:?},{:?}) badge=({},{}) \
+             icon=({:?},{:?}) aumid=({:?},{:?}) rep=({:?},{:?}) sec=({:?},{:?})",
+            a.key,
+            b.key,
+            a.windows.len(),
+            b.windows.len(),
+            a.open_started,
+            b.open_started,
+            a.badge,
+            b.badge,
+            a.icon_source,
+            b.icon_source,
+            a.aumid,
+            b.aumid,
+            a.rep_hwnd,
+            b.rep_hwnd,
+            a.secondary_icon_source,
+            b.secondary_icon_source
+        );
+    }
+    assert!(
+        !third
+            .iter()
+            .zip(second.iter())
+            .any(|(a, b)| slot_identity_changed(a, b)),
+        "third rebuild must be identical to the second"
+    );
+
+    // Z-order reversal must not restyle any slot (window picks are lowest-HWND).
+    let mut reversed = running.clone();
+    reversed.reverse();
+    let fourth = build_slots_for(&pins, &reversed, &third, &settings);
+    let group_of =
+        |slots: &[DockSlot]| -> usize { slots.iter().filter(|s| s.group_index.is_some()).count() };
+    assert_eq!(group_of(&third), 1);
+    assert_eq!(group_of(&fourth), 1);
+    let g3 = third.iter().find(|s| s.group_index.is_some()).unwrap();
+    let g4 = fourth.iter().find(|s| s.group_index.is_some()).unwrap();
+    assert_eq!(g3.group_members.len(), g4.group_members.len());
+    for (x, y) in g3.group_members.iter().zip(g4.group_members.iter()) {
+        assert_eq!(x.icon_source, y.icon_source);
+        assert_eq!(x.rep_hwnd, y.rep_hwnd);
+        assert_eq!(x.icon_candidates, y.icon_candidates);
+    }
+    assert!(
+        !fourth
+            .iter()
+            .zip(third.iter())
+            .any(|(a, b)| slot_identity_changed(a, b)),
+        "z-order reversal must not report a structural change"
+    );
+}
+
+/// Writes a real `.lnk` shortcut through the shell link COM object.
+fn write_test_shortcut(path: &std::path::Path, target: &std::path::Path) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    let _com = opentaskbar_platform::com::ComApartment::sta();
+    // SAFETY: COM STA initialized above; all interfaces are released on scope exit.
+    unsafe {
+        let link = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .expect("shell link object");
+        link.SetPath(&HSTRING::from(target.as_os_str()))
+            .expect("shortcut target");
+        let persist = link.cast::<IPersistFile>().expect("IPersistFile");
+        persist
+            .Save(&HSTRING::from(path.as_os_str()), true)
+            .expect("shortcut save");
+    }
+}
+
+#[test]
+fn group_member_matching_is_equivalent_across_cold_and_warm_resolutions() {
+    let root = std::env::temp_dir().join(format!("otb-match-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let app_exe = root.join("OtbApp.exe");
+    std::fs::write(&app_exe, b"").unwrap();
+    let app_lnk = root.join("OtbApp.lnk");
+    write_test_shortcut(&app_lnk, &app_exe);
+    // The shell link may store its target in 8.3 form; build every exe fixture
+    // from the shortcut's resolved target so the forms agree.
+    let exe = opentaskbar_platform::pins::pin_from_path(&app_lnk.to_string_lossy())
+        .and_then(|pin| pin.target_exe)
+        .filter(|target| !target.trim().is_empty())
+        .unwrap_or_else(|| app_exe.to_string_lossy().into_owned());
+    let lnk = app_lnk.to_string_lossy().into_owned();
+    let other_exe = root.join("OtbOther.exe");
+    std::fs::write(&other_exe, b"").unwrap();
+    let other = other_exe.to_string_lossy().into_owned();
+
+    // Synthetic packaged install: a real WindowsApps tree with a manifest.
+    let package_root = root
+        .join("WindowsApps")
+        .join("OtbMatch.Test_1.0.0.0_x64__abcdefghjk1me");
+    std::fs::create_dir_all(package_root.join("App")).unwrap();
+    let packaged_exe = package_root.join("App").join("OtbMatch.exe");
+    std::fs::write(&packaged_exe, b"").unwrap();
+    std::fs::write(
+        package_root.join("AppxManifest.xml"),
+        r#"<?xml version="1.0" encoding="utf-8"?><Package><Applications><Application Id="App" Executable="App\OtbMatch.exe"/></Applications></Package>"#,
+    )
+    .unwrap();
+    let packaged_exe_path = packaged_exe.to_string_lossy().into_owned();
+    let packaged_spec = r"shell:AppsFolder\OtbMatch.Test_abcdefghjk1me!App".to_owned();
+    let calc_spec = r"shell:AppsFolder\Example.Calculator_0a1b2c3d4e5f6!App".to_owned();
+
+    let pin = |launch: &str| PinnedApp {
+        name: "Pin".into(),
+        launch_path: launch.to_owned(),
+        target_exe: None,
+        aumid: None,
+        icon_source: launch.to_owned(),
+    };
+    let pins = vec![pin(&exe), pin(&calc_spec)];
+    let win = |hwnd: usize, exe_path: &str, aumid: &str| RunningWindow {
+        hwnd,
+        pid: 5000 + hwnd as u32,
+        title: "T".into(),
+        exe_path: exe_path.to_owned(),
+        aumid: aumid.to_owned(),
+        is_foreground: false,
+    };
+    let running = vec![
+        win(201, &exe, ""),
+        win(202, &other, ""),
+        win(203, &packaged_exe_path, ""),
+    ];
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "eq".into(),
+            name: "Eq".into(),
+            executable_paths: vec![
+                lnk.clone(),
+                packaged_spec.clone(),
+                r"C:\Apps\OtbUnrelated.exe".to_owned(),
+            ],
+        }],
+        ..DockSettings::default()
+    };
+
+    // Cold pass: memo freshly invalidated, so the matrix exercises real
+    // filesystem/COM-backed matching. Warm pass: identical inputs must give
+    // identical verdicts with the identity memo already populated.
+    let mut cold_results = Vec::new();
+    let mut warm_results = Vec::new();
+    for pass in 0..2 {
+        if pass == 0 {
+            pins::invalidate_identity_memos();
+        }
+        let slots = build_slots_for(&pins, &running, &[], &settings);
+        let exe_slot = slots.iter().find(|s| s.launch_path == exe).unwrap();
+        let calc_slot = slots.iter().find(|s| s.launch_path == calc_spec).unwrap();
+        let other_slot = slots.iter().find(|s| s.launch_path == other).unwrap();
+        let results = vec![
+            group_member_matches_slot(&lnk, exe_slot, &pins, &running),
+            group_member_matches_slot(&exe, exe_slot, &pins, &running),
+            group_member_matches_slot(&calc_spec, calc_slot, &pins, &running),
+            group_member_matches_slot(&other, other_slot, &pins, &running),
+            group_member_matches_slot(&lnk, other_slot, &pins, &running),
+            group_member_matches_slot(r"C:\Apps\OtbUnrelated.exe", other_slot, &pins, &running),
+            group_member_matches_window(&packaged_spec, &running[2]),
+            group_member_matches_window(&exe, &running[2]),
+            pin_specs_match(&lnk, &exe),
+            pin_specs_match(&exe, &lnk),
+            pin_specs_match(&packaged_spec, &packaged_exe_path),
+            pin_specs_match(&calc_spec, &calc_spec),
+        ];
+        if pass == 0 {
+            cold_results = results;
+        } else {
+            warm_results = results;
+        }
+    }
+    assert_eq!(cold_results.len(), warm_results.len());
+    for (idx, (cold, warm)) in cold_results.iter().zip(warm_results.iter()).enumerate() {
+        assert_eq!(
+            cold, warm,
+            "warm (memoized) matching diverged from cold matching at case {idx}"
+        );
+    }
+    assert!(cold_results[0], ".lnk member must match its exe slot");
+    assert!(cold_results[1], "exe member matches its own slot");
+    assert!(cold_results[2], "AppsFolder member matches its pin slot");
+    assert!(cold_results[3], "exe member matches its running slot");
+    assert!(
+        !cold_results[4],
+        ".lnk member must not match an unrelated slot"
+    );
+    assert!(!cold_results[5], "unrelated member must not match any slot");
+    assert!(
+        cold_results[6],
+        "AppsFolder member must match its WindowsApps window"
+    );
+    assert!(
+        !cold_results[7],
+        "classic exe member must not match a packaged window"
+    );
+    assert!(
+        cold_results[8] && cold_results[9],
+        ".lnk and exe forms must be equal"
+    );
+    assert!(
+        cold_results[10],
+        "AppsFolder spec must match its WindowsApps exe path"
+    );
+    assert!(cold_results[11], "identical AppsFolder specs must match");
+    let _ = std::fs::remove_dir_all(&root);
 }

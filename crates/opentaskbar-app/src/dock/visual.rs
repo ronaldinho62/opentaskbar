@@ -1,9 +1,8 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::autohide::hide_slide_needs_frames;
 use crate::dock::*;
 use opentaskbar_core::settings::{
     ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
@@ -20,13 +19,19 @@ impl DockState {
     }
 
     /// Whether any widget currently wants `TIMER_WIDGET_ANIM`: the battery
-    /// charging wave (motion allowed) or an active media progress bar.
+    /// charging wave, media progress or a visible live pill. The compositor
+    /// drives the mesh between ticks without invalidating the text surface.
     pub(crate) fn widget_anim_wanted(&self) -> bool {
         (effective_animations_enabled(self.settings.animations_enabled, self.settings.focus_mode)
             && self.widget_runtime.needs_animation_tick(&self.settings))
             || self
                 .widget_runtime
                 .has_active_media_progress(&self.settings)
+            || self.widget_visuals.iter().any(|wv| {
+                wv.live_ambient
+                    .as_ref()
+                    .is_some_and(|layer| layer.mesh.bound_mode.is_animated())
+            })
     }
 
     /// Delay until the next `TIMER_WIDGET_ANIM` tick. The battery charging wave only
@@ -52,7 +57,7 @@ impl DockState {
         widget_anim_gate_open(
             self.is_suspended(),
             self.target_hidden,
-            self.hide_progress,
+            self.hide_motion.value,
             self.fullscreen_on_own_monitor,
         )
     }
@@ -63,6 +68,16 @@ impl DockState {
     pub(crate) fn sync_widget_anim_timer(&mut self) {
         let hwnd = self.hwnd as HWND;
         let gate_open = self.widget_anim_gate_open();
+        if !gate_open && !self.widget_anim_parked {
+            for widget in &mut self.widget_visuals {
+                if let Some(layer) = &mut widget.live_ambient
+                    && layer.mesh.bound_mode.is_active()
+                {
+                    layer.mesh.hide_and_pause();
+                }
+            }
+            self.dcomp.commit_if_dirty();
+        }
         self.widget_anim_parked = !gate_open;
         if gate_open && self.widget_anim_wanted() {
             let delay = self.widget_anim_delay_ms();
@@ -78,6 +93,10 @@ impl DockState {
     /// its monitor): the first visible frame gets fresh widget content and the
     /// animation timer resumes, instead of waiting for the 2 s widget tick.
     pub(crate) fn resume_widgets_if_unparked(&mut self) {
+        if self.widgets_timer_slow && self.widget_anim_gate_open() {
+            self.arm_widgets_timer();
+            self.sync_clock_second_timer();
+        }
         if !self.widget_anim_parked
             || !self.widget_anim_gate_open()
             || self.any_drag_active()
@@ -88,6 +107,23 @@ impl DockState {
         self.widget_anim_parked = false;
         let _ = self.refresh_widgets();
         self.sync_widget_anim_timer();
+    }
+
+    /// (Re-)arms `TIMER_WIDGETS` for the current visibility. Visible deadlines are absolute,
+    /// so re-arming on a posted data-ready tick does not move them.
+    pub(crate) fn arm_widgets_timer(&mut self) {
+        let on_screen = self.widget_anim_gate_open();
+        let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
+        let delay = widgets_timer_delay_ms(
+            on_screen,
+            u32::from(now.wSecond),
+            u32::from(now.wMilliseconds),
+        );
+        // SAFETY: re-arming (replacing) a timer of this window.
+        unsafe { SetTimer(self.hwnd as HWND, TIMER_WIDGETS, delay, None) };
+        self.widgets_timer_slow = !on_screen;
     }
 
     pub(crate) fn spawn_vsync_thread(&self) {
@@ -215,6 +251,7 @@ impl DockState {
             .any(|slot| slot.close_started.is_some() || slot.open_started.is_some());
         let want = desired_window_close_timer_ms(
             self.is_suspended(),
+            self.target_hidden && self.hide_motion.value >= 0.98,
             has_live_windows,
             has_active_transition,
             self.window_close_fast_until,
@@ -252,10 +289,14 @@ impl DockState {
     }
 
     pub(crate) fn pause_for_suspension(&mut self) {
+        self.cancel_edit_press();
         self.cancel_genie(false);
-        // Cached snapshots live in GPU memory and may not survive a display loss.
-        self.genie_cache.clear();
+        // Cached snapshots and pooled overlays live in GPU memory and may not
+        // survive a display loss.
+        super::genie::clear_shared_cache();
+        self.genie_overlay = None;
         self.set_animating(false);
+        self.dock_frame_due = false;
         self.last_frame = None;
         self.last_animation_request = None;
         self.hide_preview_now();
@@ -263,6 +304,9 @@ impl DockState {
         for wv in &mut self.widget_visuals {
             if let Some(ambient) = wv.media_ambient.as_deref_mut() {
                 ambient.hide_and_pause();
+            }
+            if let Some(live) = &mut wv.live_ambient {
+                live.mesh.hide_and_pause();
             }
         }
         self.dcomp.commit();
@@ -281,6 +325,9 @@ impl DockState {
         self.window_close_timer_ms = None;
         self.window_close_fast_until = None;
         self.stop_window_creation_follow_up();
+        if let Some(island) = &mut self.dynamic_island {
+            island.set_suspended(true);
+        }
     }
 
     pub(crate) fn resume_from_suspension(&mut self) {
@@ -288,9 +335,11 @@ impl DockState {
         // rebuild the Genie renderer so it does not stay half-dead.
         super::genie::reset_renderer(&self.settings);
         unsafe {
-            let hwnd = self.hwnd as HWND;
-            SetTimer(hwnd, TIMER_POLL, 800, None);
-            SetTimer(hwnd, TIMER_WIDGETS, 2000, None);
+            SetTimer(self.hwnd as HWND, TIMER_POLL, 800, None);
+        }
+        self.arm_widgets_timer();
+        if let Some(island) = &mut self.dynamic_island {
+            island.set_suspended(false);
         }
         self.overlap_dirty = true;
         self.invalidate_native_visibility();
@@ -371,7 +420,14 @@ impl DockState {
     }
 
     pub(crate) fn has_pending_motion(&self, now: Instant) -> bool {
-        if self.genie.is_some() {
+        self.genie.is_some() || self.has_dock_motion(now)
+    }
+
+    fn has_dock_motion(&self, now: Instant) -> bool {
+        if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
+            return true;
+        }
+        if self.drag_physics_in_motion() || self.reflow_in_motion() {
             return true;
         }
         if self.has_pending_hover_effect(now) {
@@ -383,29 +439,37 @@ impl DockState {
         }) || self.widget_visuals.iter().any(|widget| {
             widget.slide_x.abs() > SPRING_SLIDE.pos_eps
                 || widget.slide_vel_x.abs() > SPRING_SLIDE.vel_eps
+                || widget.awake_anim.is_some()
         }) {
             return true;
         }
         if self.scroll_pan.is_none() && (self.scroll_target - self.scroll_offset).abs() > 0.3 {
             return true;
         }
-        let hide_target = if self.target_hidden { 1.0 } else { 0.0 };
-        if (self.hide_progress - hide_target).abs() > SPRING_HIDE_REVEAL.pos_eps
-            || self.hide_vel.abs() > SPRING_HIDE_REVEAL.vel_eps
-        {
+        // The auto-hide slide only needs frames on the stepped fallback: a
+        // native flight plays on the compositor clock and a settled channel
+        // is idle, so neither may keep the producer awake.
+        if hide_slide_needs_frames(self.hide_native, self.hide_motion.active) {
+            return true;
+        }
+        // The glass hover light glides and fades on stepped channels while it
+        // is enabled; a dark parked light requests nothing.
+        if self.glass_light_available() && self.glass_light.in_motion() {
             return true;
         }
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let fisheye_on = fisheye_enabled(&self.settings)
-            && active_drag.is_none()
-            && !self.stack_drag.is_some_and(|drag| drag.active)
-            && !self.widget_drag.is_some_and(|drag| drag.active);
-        let rest_sm = self.rest_scroll_metrics();
-        let budget = self.fisheye_budget_at(now);
-        let resting_centers = self.slot_centers(&rest_sm, true);
+        let mut hover = HoverScratch::default();
+        self.fisheye_targets(now, &mut hover, &mut None);
+        let (scale_targets, stack_targets) = (hover.apps, hover.stacks);
 
         for (idx, slot) in self.slots.iter().enumerate() {
+            if slot.exit_finished(now) {
+                if self.drag.is_none() && self.stack_drag.is_none() && self.widget_drag.is_none() {
+                    return true;
+                }
+                continue;
+            }
             if slot.open_started.is_some()
                 || slot.close_started.is_some()
                 || slot.bounce_started.is_some()
@@ -451,12 +515,8 @@ impl DockState {
             }
             let scale_target = if merge_target == Some(idx) {
                 MERGE_TARGET_SCALE
-            } else if fisheye_on {
-                resting_centers
-                    .get(idx)
-                    .map_or(1.0, |&c| self.target_scale_with(c, &budget))
             } else {
-                1.0
+                scale_targets.get(idx).copied().unwrap_or(1.0)
             };
             if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
                 return true;
@@ -489,28 +549,8 @@ impl DockState {
             }
         }
         if !self.stack_visuals.is_empty() {
-            let hover_x = if active_drag.is_some() {
-                None
-            } else {
-                self.stack_hover_x.or(self.hover_mouse_x)
-            };
-            let rest_sm = self.rest_scroll_metrics();
-            let centers = self.rest_stack_centers(&rest_sm, now);
             for (idx, sv) in self.stack_visuals.iter().enumerate() {
-                let target = if fisheye_on && hover_x.is_some() {
-                    centers.get(idx).map_or(1.0, |&center| {
-                        layout::fisheye_target_scale_with_animations(
-                            &self.settings,
-                            &self.icon_animations,
-                            hover_x,
-                            center,
-                            budget.effective_max_scale,
-                            0.0,
-                        )
-                    })
-                } else {
-                    1.0
-                };
+                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
                 if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
                     return true;
                 }
@@ -579,6 +619,7 @@ impl DockState {
     pub(crate) fn ensure_animation(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             return;
@@ -588,6 +629,7 @@ impl DockState {
         // animated channel must snap instantly in one pass.
         if !self.animations_effective() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             let _ = self.step_animations(Instant::now());
@@ -596,7 +638,8 @@ impl DockState {
         }
 
         let now = Instant::now();
-        if !self.has_pending_motion(now) {
+        self.dock_frame_due |= self.has_dock_motion(now);
+        if !self.dock_frame_due && self.genie.is_none() {
             return;
         }
         // Rate-limit repeated wake-ups only while the VSync loop is already running;
@@ -621,6 +664,7 @@ impl DockState {
     pub(crate) fn wake_visuals(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             return;
@@ -629,6 +673,7 @@ impl DockState {
             self.ensure_animation();
             return;
         }
+        self.dock_frame_due = true;
         if self.last_frame.is_none() {
             self.last_frame = Some(Instant::now());
         }
@@ -645,6 +690,7 @@ impl DockState {
                 self.dcomp.add_child(&self.dcomp.root, node);
             }
         }
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_under);
         self.pill_scroll_container.remove_all_children();
         self.dcomp
             .add_child(&self.dcomp.root, &self.pill_scroll_container);
@@ -668,6 +714,7 @@ impl DockState {
                 Ok(icon_backdrop),
                 Ok(dot),
                 Ok(badge),
+                Ok(group_overflow_badge),
                 Ok(mc0_icon),
                 Ok(mc0_glyph),
                 Ok(mc0_backdrop),
@@ -675,6 +722,7 @@ impl DockState {
                 Ok(mc1_glyph),
                 Ok(mc1_backdrop),
             ) = (
+                self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
                 self.dcomp.create_node(),
@@ -722,6 +770,7 @@ impl DockState {
                 icon.add_child(&icon_glyph);
                 dot.hide();
                 badge.hide();
+                group_overflow_badge.hide();
                 self.slot_visuals.push(SlotVisuals {
                     bg: None,
                     active_tile: None,
@@ -737,6 +786,8 @@ impl DockState {
                     dot_clip,
                     badge: Some(badge),
                     badge_count: 0,
+                    group_overflow_badge: Some(group_overflow_badge),
+                    group_overflow_badge_count: 0,
                     badge_overlay: None,
                     bound_source: String::new(),
                     bound_has_icon: false,
@@ -786,10 +837,20 @@ impl DockState {
                 self.scroll_container.add_child(badge);
             }
         }
+        // Reattach after rebuilding the child collection and keep the count above
+        // every mosaic icon in DirectComposition's z-order.
+        for sv in &self.slot_visuals {
+            if let Some(badge) = &sv.group_overflow_badge {
+                self.scroll_container.add_child(badge);
+            }
+        }
         for wv in &self.widget_visuals {
             self.pill_scroll_container.add_child(&wv.bg);
             if let Some(ambient) = &wv.media_ambient {
                 self.pill_scroll_container.add_child(&ambient.clip_node);
+            }
+            if let Some(live) = &wv.live_ambient {
+                self.pill_scroll_container.add_child(&live.anchor);
             }
             self.pill_scroll_container.add_child(&wv.node);
         }
@@ -855,8 +916,10 @@ impl DockState {
             .add_child(&self.dcomp.root, &self.scroll_prev_node);
         self.dcomp
             .add_child(&self.dcomp.root, &self.scroll_next_node);
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_shadow);
         self.dcomp.add_child(&self.dcomp.root, &self.drag_ghost);
         self.dcomp.add_child(&self.dcomp.root, &self.tooltip_node);
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_root);
         // Any structural rebuild invalidates the frozen resting layout.
         self.hover_rest_sm = None;
     }
@@ -903,6 +966,7 @@ impl DockState {
             icon.add_child(&backdrop);
             icon.add_child(&glyph);
             self.stack_visuals.push(StackVisual {
+                order_token: format!("stack:{path}"),
                 slide_x: 0.0,
                 slide_vel_x: 0.0,
                 label: layout::stack_label(&path),
@@ -933,39 +997,45 @@ impl DockState {
     /// Visible dock widgets in `settings.widget_order` (canonical, case-insensitive),
     /// unlisted widgets keeping their catalog order.
     pub(crate) fn ordered_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
-        let active: Vec<&'static widgets::WidgetDescriptor> =
-            widgets::active_widgets(&self.settings)
-                .into_iter()
-                .filter(|wd| {
-                    // A secondary light strip reserves shelf space but carries no
-                    // widget cards; `secondary_widgets = false` suppresses them on
-                    // any secondary dock. Island-only placement can also suppress them.
-                    // `active_widgets` already applies the Settings toggles (Media
-                    // included), so there is no second `show_media` gate here.
-                    !self.light_strip
-                        && (!self.is_secondary || self.settings.secondary_widgets)
-                        && (wd.id != "media"
-                            || !widgets::media_hide_when_idle(&self.settings)
-                            || self.widget_runtime.media_recently_present())
-                        && dynamic_island::is_widget_visible_on_dock(
-                            &self.settings,
-                            wd.id,
-                            &self.all_monitors,
-                            &self.monitor.device_name,
-                        )
-                })
-                .collect();
+        let active: Vec<&'static widgets::WidgetDescriptor> = self
+            .effective
+            .active_widgets
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|wd| {
+                // A secondary light strip reserves shelf space but carries no
+                // widget cards; `secondary_widgets = false` suppresses them on
+                // any secondary dock. Island-only placement can also suppress them.
+                // `active_widgets` already applies the Settings toggles (Media
+                // included), so there is no second `show_media` gate here.
+                !self.light_strip
+                    && (!self.is_secondary || self.settings.secondary_widgets)
+                    && (wd.id != "media"
+                        || !widgets::media_hide_when_idle(&self.settings)
+                        || self.widget_runtime.media_recently_present())
+                    && dynamic_island::is_widget_visible_on_dock(
+                        &self.settings,
+                        wd.id,
+                        &self.all_monitors,
+                        &self.monitor.device_name,
+                    )
+            })
+            .collect();
         let ids: Vec<&'static str> = active.iter().map(|wd| wd.id).collect();
-        layout::apply_widget_order(&ids, &self.settings.widget_order)
+        let ordered = layout::apply_widget_order(&ids, &self.settings.widget_order)
             .into_iter()
             .filter_map(|id| active.iter().find(|wd| wd.id == id).copied())
-            .collect()
-    }
-
-    /// Live chip width: settings-driven dynamic width times the density override,
-    /// narrowed while a collapsible chip is closed.
-    pub(crate) fn widget_width_for(&self, id: &str) -> f32 {
-        self.widget_open_width_for(id)
+            .collect();
+        // One chip per configured instance (currency pair, World Clock city, …),
+        // right after the primary chip.
+        let expanded = widgets::registry::expand_widget_instances(ordered, &self.settings);
+        // One chip per connected email account when more than one is connected.
+        widgets::registry::expand_email_dock_instances(
+            expanded,
+            widgets::email_display_account_count(&self.widget_runtime.email_activity),
+        )
     }
 
     /// Chip width when fully expanded.
@@ -974,6 +1044,24 @@ impl DockState {
             return 60.0;
         }
         self.widget_full_width_for(id) * self.widget_shrink.get(id).copied().unwrap_or(1.0)
+    }
+
+    /// Pointer changes do not invalidate measurements or the runtime snapshot.
+    /// A pressed chip also reads the hovered sub-control.
+    pub(crate) fn repaint_widget_interaction(
+        &mut self,
+        previous: Option<&str>,
+        pressed: Option<&str>,
+    ) {
+        if dynamic_island::is_modal_flyout_active() {
+            return;
+        }
+        for index in 0..self.widget_visuals.len() {
+            let id = Some(self.widget_visuals[index].id);
+            if id == previous || id == self.hovered_widget || id == pressed {
+                self.paint_dock_widget_chip(index);
+            }
+        }
     }
 
     /// Draws widget `index` if its content, size or interaction changed since
@@ -997,74 +1085,59 @@ impl DockState {
         let spec = self
             .widget_runtime
             .chip_spec(id, &self.settings, self.is_dark);
-        if vertical {
-            let width = widget_h;
-            let height = 60.0;
-            let border_rgb = self
-                .settings
-                .widget_border_color
-                .as_deref()
-                .and_then(design::parse_hex_rgb);
-            let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
-            let mut key = String::with_capacity(256);
-            spec.write_dock_surface_key(
-                &mut key,
-                (width, height),
-                self.is_dark,
-                (border_rgb, border_width),
-                interaction,
-                chrome,
-            );
-            let _ = write!(key, "|vertical={width:.1}:{height:.1}");
-            if key == self.widget_visuals[index].last_key {
-                return false;
-            }
-            let Ok(surface) = self.dcomp.create_vertical_widget_chip_surface(
-                id,
-                &spec,
+        let mut mesh_changed = false;
+        let width_dips = wv.width_dips;
+        let visible = self.widget_anim_gate_open();
+        if let Some(live) = &mut self.widget_visuals[index].live_ambient {
+            let source = spec.live_ambient();
+            let palette = source.map(|s| s.palette);
+            let mode = dynamic_island::live_ambient_mode(
+                source,
                 &self.settings,
-                width,
-                height,
-                self.dpi,
-                self.is_dark,
-                interaction,
-                border_rgb,
-                border_width,
-                chrome,
-            ) else {
-                return false;
+                visible && !win32::forced_colors_enabled(),
+                win32::client_area_animations_enabled(),
+            );
+            let (w, h) = if vertical {
+                (widget_h, width_dips)
+            } else {
+                (width_dips, widget_h)
             };
-            self.widget_visuals[index].node.set_content(Some(&surface));
-            let Ok(surface) = self.dcomp.create_widget_chip_surface(
-                &spec,
-                width / fit,
-                widget_h / fit,
-                self.dpi * fit,
-                self.is_dark,
-                interaction,
-                border_rgb,
-                border_width,
-                chrome,
-            ) else {
-                return false;
-            };
-            self.widget_visuals[index].node.set_content(Some(&surface));
-            self.widget_visuals[index].last_key = key;
-            return true;
+            let mesh = &mut live.mesh;
+            mesh_changed =
+                mesh.bound_mode != mode || (mode.is_active() && mesh.bound_palette != palette);
+            if mode.is_active() {
+                let radius = dcomp::live_chip_radius(chrome, vertical, h / fit) * fit;
+                mesh.sync_and_position(
+                    &self.dcomp,
+                    palette,
+                    mode,
+                    0.0,
+                    0.0,
+                    (w * self.dpi).round(),
+                    (h * self.dpi).round(),
+                    radius * self.dpi,
+                );
+            } else if mesh_changed {
+                mesh.hide_and_pause();
+            }
         }
-        // Horizontal chips paint through the same `ChipPaint::repaint` the
-        // flyout/immediate paths use, which creates the surface and stores
-        // its key. (The collapsible-chip cleanup dropped this surface
-        // creation, leaving every horizontal dock chip with an empty node.)
-        let paint = self.chip_paint();
-        let mut key = String::with_capacity(256);
-        paint.repaint(
+        let paint = self.chip_paint(&self.settings);
+        let redrawn = paint.repaint(
             &self.dcomp,
             &mut self.widget_visuals[index],
             &spec,
             interaction,
-            &mut key,
-        )
+            &mut self.widget_key_scratch,
+        );
+        if redrawn
+            && self.animations_effective()
+            && crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id)
+                == "worldclock"
+            && dcomp::flip_clock_anim_active(Instant::now())
+        {
+            self.ensure_animation();
+        }
+        redrawn || mesh_changed
     }
 
     /// Live chip width before any ShrinkPriority overflow compaction.
@@ -1074,8 +1147,46 @@ impl DockState {
             &self.settings,
             self.effective.widget_density(id),
         );
-        let width = if id == "clock" {
-            width.max(self.clock_min_width_dips().unwrap_or(0.0))
+        let width = if widgets::LivePlatform::from_widget_id(id).is_some() {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp
+                .live_pill_width(&spec)
+                .map(|measured| (measured * self.effective.widget_density(id)).max(160.0))
+                .or_else(|| self.dcomp.dock_count_chip_width(&spec))
+                .unwrap_or(width)
+        } else if id == "clock" {
+            self.clock_min_width_dips().unwrap_or(width)
+        } else if id == "weather" {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_weather_width(&spec, width)
+        } else if matches!(
+            widgets::registry::canonical_widget_id(id),
+            "currency" | "crypto" | "stockmarket"
+        ) {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_finance_width(&spec, width)
+        } else if widgets::registry::canonical_widget_id(id) == "awake" {
+            // Size the chip to its measured label so the switch trails the
+            // text at the standard gap instead of the descriptor width,
+            // which reserved room for the longest translation.
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp
+                .dock_awake_width(&spec, width, self.size_profile().cell)
+        } else if opentaskbar_ui::chip_spec::is_content_sized_count_widget(
+            widgets::registry::canonical_widget_id(id),
+        ) {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_count_chip_width(&spec).unwrap_or(width)
         } else {
             width
         };
@@ -1109,9 +1220,25 @@ impl DockState {
 
     /// Recomputes ShrinkPriority compaction from the resting overflow. Widgets that do
     /// not fit the available pill width compact lowest-priority first (`ShrinkPriority`
-    /// bias), before the dock falls back to scroll chevrons. Returns `true` on change.
-    pub(crate) fn update_widget_shrink(&mut self) -> bool {
-        let next = if layout::is_vertical(effective_edge(&self.settings))
+    /// bias), before the dock falls back to scroll chevrons. Reuse the same
+    /// text measurements to size the surfaces and detect reflow.
+    pub(crate) fn measured_widget_widths(&mut self) -> Vec<(&'static str, f32)> {
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let mut full: Vec<_> = self
+            .widget_visuals
+            .iter()
+            .map(|wv| {
+                (
+                    wv.id,
+                    if vertical {
+                        60.0
+                    } else {
+                        self.widget_full_width_for(wv.id)
+                    },
+                )
+            })
+            .collect();
+        let next = if vertical
             || self.widget_visuals.is_empty()
             || layout::themed_full_width_active(&self.settings)
             || layout::split_island_capsule(&self.settings)
@@ -1120,11 +1247,6 @@ impl DockState {
             // padded strip exceeds the viewport, scroll the strip instead.
             HashMap::new()
         } else {
-            let full: Vec<(&'static str, f32)> = self
-                .widget_visuals
-                .iter()
-                .map(|wv| (wv.id, self.widget_full_width_for(wv.id)))
-                .collect();
             let full_sum: f32 = full.iter().map(|(_, w)| *w).sum();
             let current_sum: f32 = self.widget_visuals.iter().map(|wv| wv.width_dips).sum();
             let fit = self.widget_fit_scale();
@@ -1135,6 +1257,11 @@ impl DockState {
                 .width_dips
                 .map_or(mon_w - 16.0, |w| w.min(mon_w - 16.0))
                 .max(200.0);
+            let overflow = natural - available;
+            if !widget_needs_shrink(overflow) {
+                self.widget_shrink.clear();
+                return full;
+            }
             let shrinkable = widget_shrink_candidates(&self.settings, &full);
             let clock_min_width = if shrinkable.iter().any(|(id, _)| *id == "clock") {
                 self.clock_min_width_dips().unwrap_or(0.0)
@@ -1143,17 +1270,17 @@ impl DockState {
             };
             widget_shrink_factors(
                 &shrinkable,
-                natural - available,
+                overflow,
                 self.settings.shrink_priority_bias(),
                 fit,
                 clock_min_width,
             )
         };
-        if next == self.widget_shrink {
-            return false;
-        }
         self.widget_shrink = next;
-        true
+        for (id, width) in &mut full {
+            *width *= self.widget_shrink.get(*id).copied().unwrap_or(1.0);
+        }
+        full
     }
 
     /// Reconciles `widget_visuals` with the enabled widgets. Returns `true` when
@@ -1170,6 +1297,8 @@ impl DockState {
             return false;
         }
         self.widget_visuals.clear();
+        *self.tray_order_cache.get_mut() = None;
+        self.effective.window.set(None);
         for wd in active {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();
@@ -1180,13 +1309,26 @@ impl DockState {
                 } else {
                     None
                 };
+                let awake_state = if widgets::registry::canonical_widget_id(wd.id) == "awake" {
+                    let spec = self
+                        .widget_runtime
+                        .chip_spec(wd.id, &self.settings, self.is_dark);
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec)
+                } else {
+                    None
+                };
                 self.widget_visuals.push(WidgetVisual {
+                    order_token: format!("widget:{}", settings::canonical_widget_order_id(wd.id)),
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
                     id: wd.id,
                     width_dips,
+                    awake_state,
+                    awake_anim: None,
                     bg,
                     media_ambient,
+                    live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
+                        .and_then(|_| DockLiveAmbient::new(&self.dcomp, &node)),
                     node,
                     last_key: String::new(),
                     glass_hover: None,
@@ -1411,6 +1553,85 @@ impl DockState {
         )
     }
 
+    /// Whether the Keep Awake chip may animate its width and content.
+    /// Respects in-app animation toggle, Focus Mode, and OS reduced-motion settings.
+    pub(crate) fn awake_motion_enabled(&self) -> bool {
+        !layout::is_vertical(effective_edge(&self.settings))
+            && layout::resolve_motion_policy(
+                self.settings.animations_enabled,
+                self.settings.focus_mode,
+                win32::client_area_animations_enabled(),
+            ) == layout::MotionPolicy::Full
+    }
+
+    /// Extra HWND width reserved while an animating widget chip is growing toward
+    /// a wider target, preventing per-frame `SetWindowPos` calls mid-animation.
+    pub(crate) fn widget_width_anim_reserve(&self) -> f32 {
+        if layout::is_vertical(effective_edge(&self.settings)) {
+            return 0.0;
+        }
+        self.widget_visuals
+            .iter()
+            .filter_map(|wv| {
+                wv.awake_anim
+                    .as_ref()
+                    .map(|anim| anim.window_reserve(wv.width_dips))
+            })
+            .sum()
+    }
+
+    /// Synchronises the Keep Awake chip's smooth width + content transition against
+    /// its latest live target width. Returns `(animating, needs_window_bounds)`.
+    pub(crate) fn sync_awake_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
+        let Some(id) = self.widget_visuals.get(index).map(|wv| wv.id) else {
+            return (false, false);
+        };
+        let spec = self
+            .widget_runtime
+            .chip_spec(id, &self.settings, self.is_dark);
+        let Some(next_state) = opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec) else {
+            return (false, false);
+        };
+        let animate = self.awake_motion_enabled();
+        let wv = &mut self.widget_visuals[index];
+        if !animate {
+            let changed = (live_w - wv.width_dips).abs() > 0.5 || wv.awake_anim.is_some();
+            wv.width_dips = live_w;
+            wv.awake_anim = None;
+            wv.awake_state = Some(next_state);
+            if changed {
+                wv.last_key.clear();
+            }
+            return (false, changed);
+        }
+        let mut needs_bounds = false;
+        if let Some(anim) = wv.awake_anim.as_mut() {
+            if anim.to != next_state || (anim.target_width - live_w).abs() > 0.5 {
+                let prev_reserve = anim.window_reserve(wv.width_dips);
+                anim.retarget(next_state.clone(), live_w);
+                if anim.window_reserve(wv.width_dips) > prev_reserve + 0.5 {
+                    needs_bounds = true;
+                }
+                wv.last_key.clear();
+            }
+            wv.awake_state = Some(next_state);
+            return (true, needs_bounds);
+        }
+        let prev_state = wv.awake_state.clone().unwrap_or_else(|| next_state.clone());
+        let started =
+            AwakeChipTransition::begin(prev_state, next_state.clone(), wv.width_dips, live_w, true);
+        wv.awake_state = Some(next_state);
+        if let Some(anim) = started {
+            if anim.window_reserve(wv.width_dips) > 0.5 {
+                needs_bounds = true;
+            }
+            wv.awake_anim = Some(anim);
+            wv.last_key.clear();
+            return (true, needs_bounds);
+        }
+        (false, false)
+    }
+
     pub(crate) fn refresh_widgets(&mut self) -> bool {
         if dynamic_island::is_modal_flyout_active() {
             return false;
@@ -1436,26 +1657,48 @@ impl DockState {
             }
             return changed;
         }
-        self.update_widget_shrink();
+        let live_widths = self.measured_widget_widths();
         let mut changed = false;
         let mut width_changed = false;
-        let live_widths: Vec<f32> = self
-            .widget_visuals
+        let mut awake_animating = false;
+        let awake_anim_allowed = self.awake_motion_enabled();
+        // A resizing widget reflows the strip: its neighbours and the pill
+        // glide from where they show (captured only when a width jumps; the
+        // Keep Awake chip animates its own width smoothly so it skips FLIP).
+        let reflow = if live_widths
             .iter()
-            .map(|wv| self.widget_width_for(wv.id))
-            .collect();
-        for (index, live_w) in live_widths.into_iter().enumerate() {
-            let wv = &mut self.widget_visuals[index];
-            if (live_w - wv.width_dips).abs() > 0.5 {
-                wv.width_dips = live_w;
-                wv.last_key.clear();
-                width_changed = true;
+            .zip(&self.widget_visuals)
+            .any(|((_, live_w), wv)| {
+                !(awake_anim_allowed && widgets::registry::canonical_widget_id(wv.id) == "awake")
+                    && (live_w - wv.width_dips).abs() > 0.5
+            }) {
+            self.reflow_snapshot()
+        } else {
+            None
+        };
+        for (index, (id, live_w)) in live_widths.into_iter().enumerate() {
+            let is_awake = widgets::registry::canonical_widget_id(id) == "awake";
+            if is_awake {
+                let (animating, needs_bounds) = self.sync_awake_transition(index, live_w);
+                awake_animating |= animating;
+                width_changed |= needs_bounds;
+            } else {
+                let wv = &mut self.widget_visuals[index];
+                if (live_w - wv.width_dips).abs() > 0.5 {
+                    wv.width_dips = live_w;
+                    wv.last_key.clear();
+                    width_changed = true;
+                }
             }
             changed |= self.paint_dock_widget_chip(index);
         }
         if width_changed || structure_changed {
             self.sync_window_bounds();
         }
+        if awake_animating {
+            self.ensure_animation();
+        }
+        self.finish_reflow(reflow);
         if self.settings.show_recycle_bin && self.sync_recycle_bin_state() {
             changed = true;
         }
@@ -1475,7 +1718,7 @@ impl DockState {
     }
 }
 
-/// Cadence of `TIMER_WIDGET_ANIM` while only a media progress bar animates.
+/// Cadence of `TIMER_WIDGET_ANIM` for media and live pills.
 pub(super) const MEDIA_PROGRESS_TICK_MS: u32 = 250;
 
 /// Widget animation only runs while some of the dock is on screen: not while the
@@ -1553,7 +1796,7 @@ impl DockState {
         } else {
             0.25
         };
-        let hide_opacity = (1.0 - self.hide_progress * 0.85).clamp(0.0, 1.0);
+        let hide_opacity = (1.0 - self.hide_motion.value * 0.85).clamp(0.0, 1.0);
         let from = (self.ambient_opacity * hide_opacity).clamp(0.0, 1.0);
         let to = (target * hide_opacity).clamp(0.0, 1.0);
         self.dcomp.animate_root_opacity(from, to, duration);
@@ -1565,6 +1808,7 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_theme_surfaces(&mut self) {
+        self.clear_edit_visuals();
         let dpi = self.dpi;
         let is_dark = self.is_dark;
         let base = self.size_profile().cell;
@@ -1800,7 +2044,7 @@ impl DockState {
             )
             .ok();
         let shell_px = (base * dpi).ceil() as u32;
-        let shell_accent = design::palette(is_dark).accent;
+        let shell_accent = design::active_palette(is_dark).accent;
         if let Ok(s) = self.dcomp.create_shell_pill_surface(
             shell_px,
             10.0 * layout::small_dock_factor(pill_h) * dpi,
@@ -1821,7 +2065,8 @@ impl DockState {
         ) {
             self.shell_bg_press = s;
         }
-        let glyph_px = (shell_glyph_size_dips(base, pill_h) * dpi).ceil() as u32;
+        let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, self.icon_bubble.is_some());
+        self.shell_glyph_surf_px = glyph_px;
         for (idx, glyph) in [ShellGlyph::Start, ShellGlyph::Search, ShellGlyph::TaskView]
             .into_iter()
             .enumerate()
@@ -1997,13 +2242,29 @@ impl DockState {
         if !layout::take_deferred_reload(&mut self.settings_reload_pending) {
             return;
         }
+        let commit = self.commit_widget_removal();
+        if commit == edit_mode::RemovalCommit::AlreadySaved {
+            if self.reload_msg != 0 {
+                // SAFETY: same asynchronous reload broadcast as persisted dock drags.
+                unsafe {
+                    PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+                }
+            }
+            return;
+        }
+        let removed = commit == edit_mode::RemovalCommit::SettingsMutated;
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
+        } else if removed && self.reload_msg != 0 {
+            // SAFETY: same asynchronous reload broadcast as persisted dock drags.
+            unsafe {
+                PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+            }
         }
         self.reload_settings_live();
     }
 
-    pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::ContentCell], dpi: f32) {
+    pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::PlacedCell], dpi: f32) {
         let Some(token) = self.keyboard_focus.as_deref() else {
             self.keyboard_focus_scroll_node.hide();
             self.keyboard_focus_pill_node.hide();
@@ -2012,16 +2273,20 @@ impl DockState {
         let (item, rect, slide_x) = if let Some(rect) = self.tray_keyboard_rect() {
             (layout::ContentItem::Tray, rect, 0.0)
         } else {
-            let Some(cell) = cells.iter().find(|cell| {
-                cell.token == token
-                    && match cell.item {
-                        layout::ContentItem::App(index) => {
-                            self.slots.get(index).is_some_and(|slot| !slot.is_exiting())
-                        }
-                        layout::ContentItem::Stack(index) => index < self.stack_visuals.len(),
-                        layout::ContentItem::Widget(index) => index < self.widget_visuals.len(),
-                        layout::ContentItem::Start | layout::ContentItem::Tray => false,
-                    }
+            let Some(cell) = cells.iter().find(|cell| match cell.item {
+                layout::ContentItem::App(index) => self
+                    .slots
+                    .get(index)
+                    .is_some_and(|slot| !slot.is_exiting() && slot.key == token),
+                layout::ContentItem::Stack(index) => self
+                    .stack_visuals
+                    .get(index)
+                    .is_some_and(|stack| stack.order_token == token),
+                layout::ContentItem::Widget(index) => self
+                    .widget_visuals
+                    .get(index)
+                    .is_some_and(|widget| widget.order_token == token),
+                layout::ContentItem::Start | layout::ContentItem::Tray => false,
             }) else {
                 self.keyboard_focus = None;
                 self.keyboard_hovered_app = None;
@@ -2112,4 +2377,32 @@ impl DockState {
 #[must_use]
 pub(crate) const fn clock_second_delay_ms(ms_into_second: u32) -> u32 {
     1000 - (ms_into_second % 1000) + 30
+}
+
+/// `TIMER_WIDGETS` period while nothing of the dock is on screen; only alerts and the
+/// throttled hidden refresh ride on it.
+pub(crate) const WIDGETS_HIDDEN_PERIOD_MS: u32 = 10_000;
+/// Spacing of full telemetry refreshes while the dock is completely hidden.
+pub(crate) const WIDGETS_HIDDEN_REFRESH: Duration = Duration::from_secs(20);
+
+/// Delay until the next `TIMER_WIDGETS` tick. Visible ticks land on even wall-clock
+/// seconds with the same offset as the seconds clock, so both timers share one wake-up.
+#[must_use]
+pub(crate) const fn widgets_timer_delay_ms(on_screen: bool, second: u32, ms: u32) -> u32 {
+    if !on_screen {
+        return WIDGETS_HIDDEN_PERIOD_MS;
+    }
+    let to_next_second = clock_second_delay_ms(ms);
+    if second.is_multiple_of(2) {
+        to_next_second + 1000
+    } else {
+        to_next_second
+    }
+}
+
+/// Whether a completely hidden dock owes a full telemetry refresh. The half-second of
+/// slack keeps timer jitter from pushing a due refresh out by another whole period.
+#[must_use]
+pub(crate) fn hidden_refresh_due(last: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last) + Duration::from_millis(500) >= WIDGETS_HIDDEN_REFRESH
 }

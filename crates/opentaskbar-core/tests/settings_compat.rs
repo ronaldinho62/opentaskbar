@@ -23,7 +23,7 @@ use opentaskbar_core::settings::{
     SurfaceBackground, TemperatureUnit, VanishEffect, WidgetDensityMode, apply_full_profile,
     canonical_widget_setting_id, dock_metrics, effective_bottom_gap, effective_bottom_gap_for,
     effective_height, effective_height_for, effective_top_gap, effective_top_gap_for,
-    effective_width, is_supported_widget_id, load_from, normalize_legacy_json,
+    effective_width, is_supported_widget_id, load_from, location_slug, normalize_legacy_json,
     resolve_widget_density, save_to, widget_density_for, widget_shrink_priority,
 };
 
@@ -636,6 +636,263 @@ fn typed_authority_extra_variants_migrate_over_defaults_only() {
     assert!(parsed.wireless_battery_listen_only);
     assert_eq!(parsed.ignored_wireless_devices, ["typed"]);
     assert_eq!(parsed.ai_usage_ring, AiUsageRing::Weekly);
+}
+
+#[test]
+fn worldclock_and_finance_instance_lists_migrate_from_variant_spellings() {
+    // Cities picked under a variant spelling landed in `extra`, not the typed
+    // field; the finance lists likewise sat under spellings the exact-key
+    // readers miss (or as one comma-separated string). Migration adopts them
+    // so nobody has to redo the setup after upgrading.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "WorldClockCities": ["tokyo", "london"],
+            "currency_extra_pairs": ["EUR-TRY", "GBP-TRY"],
+            "CryptoWatchlist": "SOL,ETH",
+            "stockmarket_extra_symbols": ["NVDA"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+
+    assert_eq!(parsed.worldclock_cities, ["tokyo", "london"]);
+    assert_eq!(
+        parsed.currency_extra_pairs(),
+        [
+            ("EUR".to_owned(), "TRY".to_owned()),
+            ("GBP".to_owned(), "TRY".to_owned())
+        ]
+    );
+    assert!(parsed.crypto_watchlist().contains(&"SOL".to_owned()));
+    assert_eq!(parsed.stock_market_extra_symbols(), ["NVDA"]);
+    for key in [
+        "WorldClockCities",
+        "currency_extra_pairs",
+        "stockmarket_extra_symbols",
+    ] {
+        assert!(
+            !parsed.extra.contains_key(key),
+            "variant {key} must be dropped"
+        );
+    }
+    assert!(parsed.extra.contains_key("CurrencyExtraPairs"));
+    assert!(parsed.extra.contains_key("CryptoWatchlist"));
+    assert!(parsed.extra.contains_key("StockMarketExtraSymbols"));
+
+    // A canonical typed value always wins over a variant copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "WorldclockCities": ["tokyo"],
+            "WorldClockCities": ["london"],
+            "CurrencyExtraPairs": ["EUR-TRY"],
+            "currency_extra_pairs": ["GBP-TRY"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.worldclock_cities, ["tokyo"]);
+    assert_eq!(
+        parsed.currency_extra_pairs(),
+        [("EUR".to_owned(), "TRY".to_owned())]
+    );
+    assert!(!parsed.extra.contains_key("currency_extra_pairs"));
+
+    // The raw-JSON path adopts onto the canonical keys before serde as well.
+    let normalized = normalize_legacy_json(
+        r#"{"worldclock_cities": ["tokyo"], "currency_extra_pairs": ["EUR-TRY"]}"#,
+    );
+    assert!(normalized.contains("\"WorldclockCities\""), "{normalized}");
+    assert!(
+        normalized.contains("\"CurrencyExtraPairs\""),
+        "{normalized}"
+    );
+    assert!(!normalized.contains("currency_extra_pairs"), "{normalized}");
+}
+
+#[test]
+fn git_instance_lists_migrate_from_variant_spellings() {
+    // Extra repo paths / usernames under variant spellings (or one
+    // comma-separated string) adopt onto the canonical `extra` keys.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "GitStatusRepoPath": "D:\\repos\\main",
+            "git_status_extra_repo_paths": ["D:\\repos\\other"],
+            "GitHubActivityExtraUsernames": "octocat,hubber"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+
+    assert_eq!(parsed.git_status_extra_repo_paths(), ["D:\\repos\\other"]);
+    assert_eq!(
+        parsed.github_activity_extra_usernames(),
+        ["octocat", "hubber"]
+    );
+    assert!(!parsed.extra.contains_key("git_status_extra_repo_paths"));
+    assert!(parsed.extra.contains_key("GitStatusExtraRepoPaths"));
+    assert!(parsed.extra.contains_key("GitHubActivityExtraUsernames"));
+
+    // A canonical array always wins over a variant copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "GitStatusExtraRepoPaths": ["D:\\repos\\kept"],
+            "git_status_extra_repo_paths": ["D:\\repos\\dropped"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.git_status_extra_repo_paths(), ["D:\\repos\\kept"]);
+    assert!(!parsed.extra.contains_key("git_status_extra_repo_paths"));
+
+    // The raw-JSON path adopts onto the canonical keys before serde as well.
+    let normalized = normalize_legacy_json(
+        r#"{"github_activity_extra_usernames": ["octocat"], "gitstatus_extra_repo_paths": ["D:\\repos\\x"]}"#,
+    );
+    assert!(
+        normalized.contains("\"GitHubActivityExtraUsernames\""),
+        "{normalized}"
+    );
+    assert!(
+        normalized.contains("\"GitStatusExtraRepoPaths\""),
+        "{normalized}"
+    );
+    assert!(
+        !normalized.contains("github_activity_extra_usernames"),
+        "{normalized}"
+    );
+}
+#[test]
+fn weather_and_prayer_extra_locations_round_trip_cap_and_remove() {
+    let mut parsed = DockSettings {
+        weather_city: "Istanbul".to_owned(),
+        prayer_country: "TR".to_owned(),
+        prayer_city: "Istanbul".to_owned(),
+        ..Default::default()
+    };
+    // Primary duplicates, case duplicates and slug collisions are dropped;
+    // at most 4 locations exist in total.
+    parsed.set_weather_extra_cities(&[
+        "istanbul".to_owned(),
+        "Ankara".to_owned(),
+        "ANKARA".to_owned(),
+        "New York".to_owned(),
+        "New-York".to_owned(),
+        "Berlin".to_owned(),
+        "London".to_owned(),
+    ]);
+    assert_eq!(
+        parsed.weather_extra_cities(),
+        ["Ankara", "New York", "Berlin"]
+    );
+    assert_eq!(
+        parsed.weather_instance_ids(),
+        [
+            "weather",
+            "weather@ankara",
+            "weather@new_york",
+            "weather@berlin"
+        ]
+    );
+    assert_eq!(
+        parsed
+            .weather_city_for_widget("weather@new_york")
+            .as_deref(),
+        Some("New York")
+    );
+    assert_eq!(
+        parsed.weather_city_for_widget("weather").as_deref(),
+        Some("Istanbul")
+    );
+    assert!(parsed.remove_weather_instance("weather@ankara"));
+    assert_eq!(parsed.weather_extra_cities(), ["New York", "Berlin"]);
+    assert!(!parsed.remove_weather_instance("weather"));
+
+    parsed.set_prayer_extra_locations(&[
+        ("TR".to_owned(), "Istanbul".to_owned()),
+        ("de".to_owned(), " Berlin ".to_owned()),
+        ("DE".to_owned(), "berlin".to_owned()),
+        ("US".to_owned(), "New York".to_owned()),
+        ("FR".to_owned(), "Paris".to_owned()),
+        ("GB".to_owned(), "London".to_owned()),
+    ]);
+    assert_eq!(
+        parsed.prayer_extra_locations(),
+        [
+            ("DE".to_owned(), "Berlin".to_owned()),
+            ("US".to_owned(), "New York".to_owned()),
+            ("FR".to_owned(), "Paris".to_owned())
+        ]
+    );
+    assert_eq!(
+        parsed.prayer_instance_ids(),
+        [
+            "prayer",
+            "prayer@de_berlin",
+            "prayer@us_new_york",
+            "prayer@fr_paris"
+        ]
+    );
+    assert_eq!(
+        parsed.prayer_location_for_widget("prayer@de_berlin"),
+        Some(("DE".to_owned(), "Berlin".to_owned()))
+    );
+    assert!(parsed.remove_prayer_instance("prayer@de_berlin"));
+    assert_eq!(parsed.prayer_extra_locations().len(), 2);
+    assert!(!parsed.remove_prayer_instance("prayer"));
+
+    // Slug rules: reused by both widgets, empty for non-ASCII-only names.
+    assert_eq!(location_slug("  New   York! "), "new_york");
+    assert_eq!(location_slug("İzmir"), "izmir");
+    assert_eq!(location_slug("北京"), "");
+    assert_eq!(weather_instance_id_at_fallback(), "weather@weather_1");
+}
+
+fn weather_instance_id_at_fallback() -> String {
+    // A non-ASCII-only city falls back to the positional slug.
+    let mut settings = DockSettings {
+        weather_city: "Istanbul".to_owned(),
+        ..Default::default()
+    };
+    settings.set_weather_extra_cities(&["北京".to_owned()]);
+    settings.weather_instance_ids()[1].clone()
+}
+
+#[test]
+fn weather_and_prayer_extras_migrate_from_variant_spellings() {
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "weather_city": "Istanbul",
+            "weather_extra_cities": ["Ankara"],
+            "PrayerCountry": "TR",
+            "prayer_city": "Istanbul",
+            "prayer_extra_locations": "DE|Berlin,FR|Paris"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.weather_extra_cities(), ["Ankara"]);
+    assert_eq!(
+        parsed.prayer_extra_locations(),
+        [
+            ("DE".to_owned(), "Berlin".to_owned()),
+            ("FR".to_owned(), "Paris".to_owned())
+        ]
+    );
+    assert!(parsed.extra.contains_key("WeatherExtraCities"));
+    assert!(parsed.extra.contains_key("PrayerExtraLocations"));
+    assert!(!parsed.extra.contains_key("weather_extra_cities"));
+
+    let normalized = normalize_legacy_json(
+        r#"{"weather_extra_cities": ["Ankara"], "prayer_extra_locations": ["DE|Berlin"]}"#,
+    );
+    assert!(
+        normalized.contains("\"WeatherExtraCities\""),
+        "{normalized}"
+    );
+    assert!(
+        normalized.contains("\"PrayerExtraLocations\""),
+        "{normalized}"
+    );
 }
 
 #[test]
@@ -1994,5 +2251,60 @@ fn unknown_hotkey_and_animation_effect_values_load_as_defaults() {
     assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
     // Unknown behaves as the default downstream (no hotkey binding, like Disabled).
     assert!(opentaskbar_core::hotkey::HotkeyBinding::from_choice(HotkeyChoice::Unknown).is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retired_widget_settings_keys_load_cleanly_and_are_stripped() {
+    let (dir, path) = temp_settings("retired-widget-keys");
+    // settings.json written before the uptime/fin_* widgets and their typed
+    // fields were retired: every spelling must load without error and none of
+    // the dead keys may survive into `extra` or the next save.
+    fs::write(
+        &path,
+        r#"{
+            "Position": "Right",
+            "UptimeUrls": ["https://example.com", "http://example.org"],
+            "uptime_urls": ["https://legacy.example.com"],
+            "FinanceMonthlyGoalUsd": 25000.0,
+            "finance_monthly_goal_usd": 1000.0,
+            "ShopifyStoreDomain": "my-store.myshopify.com",
+            "shopify_store_domain": "other.myshopify.com"
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    assert_eq!(loaded.position, DockPosition::Right);
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+    for key in [
+        "UptimeUrls",
+        "uptime_urls",
+        "FinanceMonthlyGoalUsd",
+        "finance_monthly_goal_usd",
+        "ShopifyStoreDomain",
+        "shopify_store_domain",
+    ] {
+        assert!(
+            !loaded.extra.contains_key(key),
+            "retired key {key} survived load"
+        );
+    }
+
+    save_to(&path, &loaded).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    for key in [
+        "UptimeUrls",
+        "uptime_urls",
+        "FinanceMonthlyGoalUsd",
+        "finance_monthly_goal_usd",
+        "ShopifyStoreDomain",
+        "shopify_store_domain",
+    ] {
+        assert!(
+            !raw.contains(&format!("\"{key}\"")),
+            "retired key {key} written back: {raw}"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }

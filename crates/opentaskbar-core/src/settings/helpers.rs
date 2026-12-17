@@ -4,6 +4,8 @@ use crate::settings::*;
 pub const DISPLAY_DOCK_SCALE_KEY: &str = "DisplayDockScale";
 /// Smallest and largest per-display dock size multiplier.
 pub const DISPLAY_DOCK_SCALE_RANGE: (f64, f64) = (0.5, 1.5);
+/// `extra` key of the per-display dock horizontal position map (display key -> `0.0..=1.0`).
+pub const DISPLAY_DOCK_HORIZONTAL_POSITION_KEY: &str = "DisplayDockHorizontalPosition";
 
 pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> bool {
     if reference.trim().is_empty() {
@@ -23,9 +25,12 @@ pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> boo
     }
     reference.len() <= legacy_max
 }
-/// Markets available through Kraken's unauthenticated Spot OHLC endpoint.
-pub const CRYPTO_ASSET_SYMBOLS: &[&str] = &["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE"];
-pub const CRYPTO_QUOTE_SYMBOLS: &[&str] = &["USD", "EUR", "GBP", "USDT"];
+/// Upper bound of Markets tickers (primary included), and so of Markets dock chips.
+pub const MAX_MARKETS_SYMBOLS: usize = 8;
+/// Upper bound of Kraken Spot crypto tickers, and so of Crypto dock chips.
+pub const MAX_CRYPTO_WATCHLIST: usize = 8;
+/// Upper bound of Stock Market tickers (primary included), and so of Stock Market dock chips.
+pub const MAX_STOCK_MARKET_SYMBOLS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StockMarketPeriod {
@@ -66,6 +71,109 @@ where
 // `JsonStringEnumConverter` writes `[Flags]` enums as "None", "All" or "A, B"; older files
 // sometimes carry raw integers. Both representations must round-trip.
 
+macro_rules! bool_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> bool {
+                self.extra_bool($key, $default)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: bool) {
+                self.set_extra_bool($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! u32_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr, $min:expr, $max:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> u32 {
+                self.extra_u32_clamped($key, $default, $min, $max)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: u32) {
+                self.set_extra_u32_clamped($key, $param, $min, $max);
+            }
+        )+
+    };
+}
+
+macro_rules! usize_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr, $min:expr, $max:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> usize {
+                self.extra_usize_clamped($key, $default, $min, $max)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: usize) {
+                self.set_extra_usize_clamped($key, $param, $min, $max);
+            }
+        )+
+    };
+}
+
+macro_rules! string_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> String {
+                self.extra_string($key)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: String) {
+                self.set_extra_string($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! string_list_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> Vec<String> {
+                self.extra_string_list($key)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: Vec<String>) {
+                self.set_extra_string_list($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! currency_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> String {
+                self.currency_code($key, $default)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: String) {
+                self.set_currency_code($key, &$param);
+            }
+        )+
+    };
+}
+
+macro_rules! enum_setting {
+    ($(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $ty:path, $key:literal, $default:expr, [$(($variant:expr, $name:literal)),+ $(,)?]) => {
+        $(#[doc = $gdoc])*
+        pub fn $get(&self) -> $ty {
+            self.extra_enum($key, $default, &[$(( $variant, $name )),+])
+        }
+        $(#[doc = $sdoc])*
+        pub fn $set(&mut self, $param: $ty) {
+            self.set_extra_enum($key, $param, &[$(( $variant, $name )),+])
+        }
+    };
+}
+
 impl DockSettings {
     /// Effective launcher hotkey: custom text wins over the persisted enum choice.
     /// `"Disabled"`, `"Backspace"`, `"Esc"` and `"Escape"` are explicit opt-outs and never
@@ -96,92 +204,46 @@ impl DockSettings {
         (digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(raw)
     }
 
-    pub fn dynamic_island_style(&self) -> DynamicIslandStyle {
-        match self
-            .extra
-            .get("DynamicIslandStyle")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Floating") => DynamicIslandStyle::Floating,
-            _ => DynamicIslandStyle::Notch,
-        }
-    }
+    enum_setting!(
+        dynamic_island_style,
+        set_dynamic_island_style,
+        style,
+        DynamicIslandStyle,
+        "DynamicIslandStyle",
+        DynamicIslandStyle::Notch,
+        [
+            (DynamicIslandStyle::Notch, "Notch"),
+            (DynamicIslandStyle::Floating, "Floating")
+        ]
+    );
 
-    pub fn set_dynamic_island_style(&mut self, style: DynamicIslandStyle) {
-        let value = match style {
-            DynamicIslandStyle::Notch => "Notch",
-            DynamicIslandStyle::Floating => "Floating",
-        };
-        self.extra.insert(
-            "DynamicIslandStyle".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
+    enum_setting!(
+        dynamic_island_layout,
+        set_dynamic_island_layout,
+        layout,
+        DynamicIslandLayout,
+        "DynamicIslandLayout",
+        DynamicIslandLayout::Paged,
+        [
+            (DynamicIslandLayout::Paged, "Paged"),
+            (DynamicIslandLayout::Strip, "Strip")
+        ]
+    );
 
-    pub fn dynamic_island_layout(&self) -> DynamicIslandLayout {
-        match self
-            .extra
-            .get("DynamicIslandLayout")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Strip") => DynamicIslandLayout::Strip,
-            _ => DynamicIslandLayout::Paged,
-        }
-    }
-
-    pub fn set_dynamic_island_layout(&mut self, layout: DynamicIslandLayout) {
-        let value = match layout {
-            DynamicIslandLayout::Paged => "Paged",
-            DynamicIslandLayout::Strip => "Strip",
-        };
-        self.extra.insert(
-            "DynamicIslandLayout".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-
-    pub fn dynamic_island_show_focus_widgets(&self) -> bool {
-        self.extra
-            .get("DynamicIslandShowFocusWidgets")
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
-    }
-
-    pub fn set_dynamic_island_show_focus_widgets(&mut self, enabled: bool) {
-        self.extra.insert(
-            "DynamicIslandShowFocusWidgets".to_owned(),
-            Value::Bool(enabled),
-        );
+    bool_settings! {
+        dynamic_island_show_focus_widgets, set_dynamic_island_show_focus_widgets, enabled, "DynamicIslandShowFocusWidgets", true;
     }
 
     pub fn shrink_priority_bias(&self) -> i32 {
-        self.extra
-            .get("ShrinkPriority")
-            .and_then(Value::as_i64)
-            .map_or(0, |value| value.clamp(-10, 10) as i32)
+        self.extra_i32_clamped("ShrinkPriority", 0, -10, 10)
     }
 
     pub fn set_shrink_priority_bias(&mut self, value: i32) {
-        self.extra.insert(
-            "ShrinkPriority".to_owned(),
-            Value::from(value.clamp(-10, 10)),
-        );
+        self.set_extra_i32_clamped("ShrinkPriority", value, -10, 10);
     }
 
-    pub fn countdown_default_minutes(&self) -> u32 {
-        self.extra
-            .get("CountdownDefaultMinutes")
-            .and_then(Value::as_i64)
-            .map_or(15, |value| value.clamp(1, 180) as u32)
-    }
-
-    pub fn set_countdown_default_minutes(&mut self, minutes: u32) {
-        self.extra.insert(
-            "CountdownDefaultMinutes".to_owned(),
-            Value::from(minutes.clamp(1, 180)),
-        );
+    u32_settings! {
+        countdown_default_minutes, set_countdown_default_minutes, minutes, "CountdownDefaultMinutes", 15, 1, 180;
     }
 
     pub(crate) fn extra_bool(&self, key: &str, default: bool) -> bool {
@@ -301,105 +363,96 @@ impl DockSettings {
         }
     }
 
+    pub(crate) fn extra_i32_clamped(&self, key: &str, default: i32, min: i32, max: i32) -> i32 {
+        self.extra
+            .get(key)
+            .and_then(Value::as_i64)
+            .map_or(default, |value| {
+                value.clamp(i64::from(min), i64::from(max)) as i32
+            })
+    }
+
+    pub(crate) fn set_extra_i32_clamped(&mut self, key: &str, value: i32, min: i32, max: i32) {
+        self.extra
+            .insert(key.to_owned(), Value::from(value.clamp(min, max)));
+    }
+
+    pub(crate) fn extra_enum<E: Copy + PartialEq>(
+        &self,
+        key: &str,
+        default: E,
+        variants: &[(E, &str)],
+    ) -> E {
+        let raw = self.extra.get(key).and_then(Value::as_str).map(str::trim);
+        variants
+            .iter()
+            .find(|(_, name)| raw.is_some_and(|value| value.eq_ignore_ascii_case(name)))
+            .map_or(default, |(variant, _)| *variant)
+    }
+
+    pub(crate) fn set_extra_enum<E: Copy + PartialEq>(
+        &mut self,
+        key: &str,
+        value: E,
+        variants: &[(E, &str)],
+    ) {
+        // Variant tables cover every variant of their enum; an unknown value
+        // removes the key, which reads back as the default.
+        match variants.iter().find(|(variant, _)| *variant == value) {
+            Some((_, name)) => {
+                self.extra
+                    .insert(key.to_owned(), Value::String((*name).to_owned()));
+            }
+            None => {
+                self.extra.remove(key);
+            }
+        }
+    }
+
     // ---- N4 Dynamic Island Smart Behavior ----
 
-    pub fn dynamic_island_idle_mode(&self) -> DynamicIslandIdleMode {
-        match self
-            .extra
-            .get("DynamicIslandIdleMode")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Minimal") => DynamicIslandIdleMode::Minimal,
-            Some(value) if value.eq_ignore_ascii_case("Closed") => DynamicIslandIdleMode::Closed,
-            _ => DynamicIslandIdleMode::Full,
-        }
+    enum_setting!(
+        dynamic_island_idle_mode,
+        set_dynamic_island_idle_mode,
+        v,
+        DynamicIslandIdleMode,
+        "DynamicIslandIdleMode",
+        DynamicIslandIdleMode::Full,
+        [
+            (DynamicIslandIdleMode::Full, "Full"),
+            (DynamicIslandIdleMode::Minimal, "Minimal"),
+            (DynamicIslandIdleMode::Closed, "Closed")
+        ]
+    );
+
+    enum_setting!(
+        dynamic_island_closed_display,
+        set_dynamic_island_closed_display,
+        v,
+        DynamicIslandClosedDisplay,
+        "DynamicIslandClosedDisplay",
+        DynamicIslandClosedDisplay::MinimalLine,
+        [
+            (DynamicIslandClosedDisplay::MinimalLine, "MinimalLine"),
+            (DynamicIslandClosedDisplay::Clock, "Clock"),
+            (DynamicIslandClosedDisplay::Music, "Music"),
+            (DynamicIslandClosedDisplay::AiUsage, "AiUsage"),
+            (DynamicIslandClosedDisplay::Hidden, "Hidden")
+        ]
+    );
+
+    bool_settings! {
+        dynamic_island_hover_expand, set_dynamic_island_hover_expand, enabled, "DynamicIslandHoverExpand", false;
     }
 
-    pub fn set_dynamic_island_idle_mode(&mut self, v: DynamicIslandIdleMode) {
-        let value = match v {
-            DynamicIslandIdleMode::Full => "Full",
-            DynamicIslandIdleMode::Minimal => "Minimal",
-            DynamicIslandIdleMode::Closed => "Closed",
-        };
-        self.extra.insert(
-            "DynamicIslandIdleMode".to_owned(),
-            Value::String(value.to_owned()),
-        );
+    u32_settings! {
+        dynamic_island_hover_delay_ms, set_dynamic_island_hover_delay_ms, ms, "DynamicIslandHoverDelayMs", 220, 80, 1000;
+        dynamic_island_auto_close_secs, set_dynamic_island_auto_close_secs, secs, "DynamicIslandAutoCloseSecs", 12, 0, 120;
     }
 
-    pub fn dynamic_island_closed_display(&self) -> DynamicIslandClosedDisplay {
-        match self
-            .extra
-            .get("DynamicIslandClosedDisplay")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Clock") => DynamicIslandClosedDisplay::Clock,
-            Some(value) if value.eq_ignore_ascii_case("Music") => DynamicIslandClosedDisplay::Music,
-            Some(value) if value.eq_ignore_ascii_case("AiUsage") => {
-                DynamicIslandClosedDisplay::AiUsage
-            }
-            Some(value) if value.eq_ignore_ascii_case("Hidden") => {
-                DynamicIslandClosedDisplay::Hidden
-            }
-            _ => DynamicIslandClosedDisplay::MinimalLine,
-        }
-    }
-
-    pub fn set_dynamic_island_closed_display(&mut self, v: DynamicIslandClosedDisplay) {
-        let value = match v {
-            DynamicIslandClosedDisplay::MinimalLine => "MinimalLine",
-            DynamicIslandClosedDisplay::Clock => "Clock",
-            DynamicIslandClosedDisplay::Music => "Music",
-            DynamicIslandClosedDisplay::AiUsage => "AiUsage",
-            DynamicIslandClosedDisplay::Hidden => "Hidden",
-        };
-        self.extra.insert(
-            "DynamicIslandClosedDisplay".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-
-    pub fn dynamic_island_hover_expand(&self) -> bool {
-        self.extra_bool("DynamicIslandHoverExpand", false)
-    }
-
-    pub fn set_dynamic_island_hover_expand(&mut self, enabled: bool) {
-        self.set_extra_bool("DynamicIslandHoverExpand", enabled);
-    }
-
-    pub fn dynamic_island_hover_delay_ms(&self) -> u32 {
-        self.extra_u32_clamped("DynamicIslandHoverDelayMs", 220, 80, 1000)
-    }
-
-    pub fn set_dynamic_island_hover_delay_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("DynamicIslandHoverDelayMs", ms, 80, 1000);
-    }
-
-    pub fn dynamic_island_auto_close_secs(&self) -> u32 {
-        self.extra_u32_clamped("DynamicIslandAutoCloseSecs", 12, 0, 120)
-    }
-
-    pub fn set_dynamic_island_auto_close_secs(&mut self, secs: u32) {
-        self.set_extra_u32_clamped("DynamicIslandAutoCloseSecs", secs, 0, 120);
-    }
-
-    pub fn dynamic_island_follow_mouse(&self) -> bool {
-        self.extra_bool("DynamicIslandFollowMouse", false)
-    }
-
-    pub fn set_dynamic_island_follow_mouse(&mut self, enabled: bool) {
-        self.set_extra_bool("DynamicIslandFollowMouse", enabled);
-    }
-
-    /// Persisted Dynamic Island pin toggle so pinned state survives app restarts.
-    pub fn dynamic_island_pinned(&self) -> bool {
-        self.extra_bool("DynamicIslandPinned", false)
-    }
-
-    pub fn set_dynamic_island_pinned(&mut self, pinned: bool) {
-        self.set_extra_bool("DynamicIslandPinned", pinned);
+    bool_settings! {
+        dynamic_island_follow_mouse, set_dynamic_island_follow_mouse, enabled, "DynamicIslandFollowMouse", false;
+        #[doc = " Persisted Dynamic Island pin toggle so pinned state survives app restarts."] dynamic_island_pinned, set_dynamic_island_pinned, pinned, "DynamicIslandPinned", false;
     }
 
     /// Per-display Dynamic Island enable/disable override (`Some(true)` = explicitly
@@ -496,6 +549,74 @@ impl DockSettings {
             self.extra
                 .insert(DISPLAY_DOCK_SCALE_KEY.to_owned(), Value::Object(map));
         }
+    }
+
+    /// Optional per-display normalized horizontal dock position (`0.0` = left,
+    /// `0.5` = center, `1.0` = right). Stored under `extra` so existing configs
+    /// default safely to `None` and fall back to [`Self::position`].
+    #[must_use]
+    pub fn display_dock_horizontal_ratio(&self, device: &str) -> Option<f32> {
+        let key = Self::island_position_key(device);
+        self.extra
+            .get(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&key))
+            .and_then(Value::as_f64)
+            .filter(|ratio| ratio.is_finite())
+            .map(|ratio| (ratio as f32).clamp(0.0, 1.0))
+    }
+
+    /// Effective normalized horizontal dock position (`0.0..=1.0`) for `device`,
+    /// falling back to the global [`Self::position`] alignment when unset.
+    #[must_use]
+    pub fn effective_dock_horizontal_ratio(&self, device: &str) -> f32 {
+        self.display_dock_horizontal_ratio(device)
+            .unwrap_or_else(|| self.position.horizontal_ratio())
+    }
+
+    /// Stores a clamped, 1%-quantized horizontal dock ratio for `device`.
+    pub fn set_display_dock_horizontal_ratio(&mut self, device: &str, ratio: f32) {
+        let key = Self::island_position_key(device);
+        if !valid_monitor_reference(&key, 64) || !ratio.is_finite() {
+            return;
+        }
+        let mut map = self
+            .extra
+            .get(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if map.len() >= 16 && !map.contains_key(&key) {
+            return;
+        }
+        let quantized = (f64::from(ratio.clamp(0.0, 1.0)) * 100.0).round() / 100.0;
+        map.insert(key, Value::from(quantized));
+        self.extra.insert(
+            DISPLAY_DOCK_HORIZONTAL_POSITION_KEY.to_owned(),
+            Value::Object(map),
+        );
+    }
+
+    /// Removes any saved per-display horizontal dock ratio for `device`.
+    pub fn clear_display_dock_horizontal_ratio(&mut self, device: &str) {
+        let key = Self::island_position_key(device);
+        let Some(map) = self
+            .extra
+            .get_mut(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        map.remove(&key);
+        if map.is_empty() {
+            self.extra.remove(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
+        }
+    }
+
+    /// Removes all saved per-display horizontal dock ratios so the global
+    /// [`Self::position`] alignment takes effect everywhere.
+    pub fn clear_all_display_dock_horizontal_ratios(&mut self) {
+        self.extra.remove(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
     }
 
     /// A dragged island's saved landing spot: `(device, dx_dips, dy_dips)`.
@@ -631,154 +752,385 @@ impl DockSettings {
 
     // ---- N1 System HUDs ----
 
-    pub fn hud_volume_enabled(&self) -> bool {
-        self.extra_bool("HudVolumeEnabled", true)
+    bool_settings! {
+        hud_volume_enabled, set_hud_volume_enabled, enabled, "HudVolumeEnabled", true;
+        hud_brightness_enabled, set_hud_brightness_enabled, enabled, "HudBrightnessEnabled", true;
+        hud_capslock_enabled, set_hud_capslock_enabled, enabled, "HudCapsLockEnabled", true;
+        hud_keyboard_lang_enabled, set_hud_keyboard_lang_enabled, enabled, "HudKeyboardLangEnabled", true;
+        hud_power_enabled, set_hud_power_enabled, enabled, "HudPowerEnabled", true;
+        hud_network_enabled, set_hud_network_enabled, enabled, "HudNetworkEnabled", true;
+        hud_bluetooth_enabled, set_hud_bluetooth_enabled, enabled, "HudBluetoothEnabled", true;
     }
 
-    pub fn set_hud_volume_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudVolumeEnabled", enabled);
-    }
-
-    pub fn hud_brightness_enabled(&self) -> bool {
-        self.extra_bool("HudBrightnessEnabled", true)
-    }
-
-    pub fn set_hud_brightness_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudBrightnessEnabled", enabled);
-    }
-
-    pub fn hud_capslock_enabled(&self) -> bool {
-        self.extra_bool("HudCapsLockEnabled", true)
-    }
-
-    pub fn set_hud_capslock_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudCapsLockEnabled", enabled);
-    }
-
-    pub fn hud_keyboard_lang_enabled(&self) -> bool {
-        self.extra_bool("HudKeyboardLangEnabled", true)
-    }
-
-    pub fn set_hud_keyboard_lang_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudKeyboardLangEnabled", enabled);
-    }
-
-    pub fn hud_power_enabled(&self) -> bool {
-        self.extra_bool("HudPowerEnabled", true)
-    }
-
-    pub fn set_hud_power_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudPowerEnabled", enabled);
-    }
-
-    pub fn hud_network_enabled(&self) -> bool {
-        self.extra_bool("HudNetworkEnabled", true)
-    }
-
-    pub fn set_hud_network_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudNetworkEnabled", enabled);
-    }
-
-    pub fn hud_bluetooth_enabled(&self) -> bool {
-        self.extra_bool("HudBluetoothEnabled", true)
-    }
-
-    pub fn set_hud_bluetooth_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudBluetoothEnabled", enabled);
-    }
-
-    pub fn hud_duration_ms(&self) -> u32 {
-        self.extra_u32_clamped("HudDurationMs", 1600, 600, 6000)
-    }
-
-    pub fn set_hud_duration_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("HudDurationMs", ms, 600, 6000);
+    u32_settings! {
+        hud_duration_ms, set_hud_duration_ms, ms, "HudDurationMs", 1600, 600, 6000;
     }
 
     // ---- O5 Windows Notification Mirroring ----
 
-    pub fn island_notifications_enabled(&self) -> bool {
-        self.extra_bool("IslandNotificationsEnabled", true)
+    bool_settings! {
+        island_notifications_enabled, set_island_notifications_enabled, enabled, "IslandNotificationsEnabled", true;
     }
 
-    pub fn set_island_notifications_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("IslandNotificationsEnabled", enabled);
+    u32_settings! {
+        island_notifications_duration_ms, set_island_notifications_duration_ms, ms, "IslandNotificationsDurationMs", 4500, 1500, 12000;
     }
 
-    pub fn island_notifications_duration_ms(&self) -> u32 {
-        self.extra_u32_clamped("IslandNotificationsDurationMs", 4500, 1500, 12000)
+    bool_settings! {
+        island_notifications_respect_focus, set_island_notifications_respect_focus, enabled, "IslandNotificationsRespectFocus", true;
     }
 
-    pub fn set_island_notifications_duration_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("IslandNotificationsDurationMs", ms, 1500, 12000);
-    }
-
-    pub fn island_notifications_respect_focus(&self) -> bool {
-        self.extra_bool("IslandNotificationsRespectFocus", true)
-    }
-
-    pub fn set_island_notifications_respect_focus(&mut self, enabled: bool) {
-        self.set_extra_bool("IslandNotificationsRespectFocus", enabled);
-    }
-
-    pub fn island_notifications_muted_apps(&self) -> Vec<String> {
-        self.extra_string_list("IslandNotificationsMutedApps")
-    }
-
-    pub fn set_island_notifications_muted_apps(&mut self, apps: Vec<String>) {
-        self.set_extra_string_list("IslandNotificationsMutedApps", apps);
+    string_list_settings! {
+        island_notifications_muted_apps, set_island_notifications_muted_apps, apps, "IslandNotificationsMutedApps";
     }
 
     // ---- N2 File Shelf ----
 
-    pub fn shelf_max_items(&self) -> usize {
-        self.extra_usize_clamped("ShelfMaxItems", 16, 4, 32)
+    usize_settings! {
+        shelf_max_items, set_shelf_max_items, max_items, "ShelfMaxItems", 16, 4, 32;
     }
 
-    pub fn set_shelf_max_items(&mut self, max_items: usize) {
-        self.set_extra_usize_clamped("ShelfMaxItems", max_items, 4, 32);
-    }
-
-    pub fn shelf_confirm_clear(&self) -> bool {
-        self.extra_bool("ShelfConfirmClear", true)
-    }
-
-    pub fn set_shelf_confirm_clear(&mut self, enabled: bool) {
-        self.set_extra_bool("ShelfConfirmClear", enabled);
+    bool_settings! {
+        shelf_confirm_clear, set_shelf_confirm_clear, enabled, "ShelfConfirmClear", true;
     }
 
     // ---- Currency reference widget ----
 
-    pub fn currency_base(&self) -> String {
-        self.currency_code("CurrencyBase", "USD")
+    currency_settings! {
+        currency_base, set_currency_base, code, "CurrencyBase", "USD";
+        currency_quote, set_currency_quote, code, "CurrencyQuote", "TRY";
     }
 
-    pub fn set_currency_base(&mut self, code: String) {
-        self.set_currency_code("CurrencyBase", &code);
+    u32_settings! {
+        currency_refresh_minutes, set_currency_refresh_minutes, minutes, "CurrencyRefreshMinutes", 30, 15, 120;
     }
 
-    pub fn currency_quote(&self) -> String {
-        self.currency_code("CurrencyQuote", "TRY")
+    bool_settings! {
+        currency_show_change, set_currency_show_change, enabled, "CurrencyShowChange", true;
     }
 
-    pub fn set_currency_quote(&mut self, code: String) {
-        self.set_currency_code("CurrencyQuote", &code);
+    /// Additional currency pairs, each shown as its own dock chip next to the primary one.
+    ///
+    /// The primary pair stays in `CurrencyBase`/`CurrencyQuote`, so a settings file from
+    /// before multi-pair support opens as exactly one currency widget, and older builds keep
+    /// reading the same primary pair. Entries equal to the primary pair, self-pairs and
+    /// duplicates are dropped; at most [`MAX_CURRENCY_PAIRS`] pairs exist in total.
+    pub fn currency_extra_pairs(&self) -> Vec<(String, String)> {
+        let primary = (self.currency_base(), self.currency_quote());
+        let mut out: Vec<(String, String)> = Vec::new();
+        for entry in self.extra_string_list("CurrencyExtraPairs") {
+            let Some(pair) = parse_currency_pair_token(&entry) else {
+                continue;
+            };
+            if pair != primary && !out.contains(&pair) {
+                out.push(pair);
+            }
+            if out.len() + 1 >= MAX_CURRENCY_PAIRS {
+                break;
+            }
+        }
+        out
     }
 
-    pub fn currency_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("CurrencyRefreshMinutes", 30, 15, 120)
+    /// Stores the additional pairs exactly as [`Self::currency_extra_pairs`] reads them, so a
+    /// dropped entry (primary pair, self-pair, duplicate) cannot reappear later, e.g. after
+    /// the primary pair changes.
+    pub fn set_currency_extra_pairs(&mut self, pairs: &[(String, String)]) {
+        let primary = (self.currency_base(), self.currency_quote());
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (base, quote) in pairs {
+            let (Some(base), Some(quote)) = (
+                normalized_currency_code(base),
+                normalized_currency_code(quote),
+            ) else {
+                continue;
+            };
+            let pair = (base, quote);
+            if pair.0 != pair.1 && pair != primary && !kept.contains(&pair) {
+                kept.push(pair);
+            }
+        }
+        let tokens = kept
+            .into_iter()
+            .take(MAX_CURRENCY_PAIRS - 1)
+            .map(|(base, quote)| format!("{base}-{quote}"))
+            .collect();
+        self.set_extra_string_list("CurrencyExtraPairs", tokens);
     }
 
-    pub fn set_currency_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("CurrencyRefreshMinutes", minutes, 15, 120);
+    /// Removes the additional pair behind a `currency:<BASE>-<QUOTE>` chip. Returns `false`
+    /// for any other ID (including the primary `currency` chip, which the widget toggle owns).
+    pub fn remove_currency_instance(&mut self, id: &str) -> bool {
+        let Some(pair) = parse_currency_instance_id(id) else {
+            return false;
+        };
+        let mut pairs = self.currency_extra_pairs();
+        let before = pairs.len();
+        pairs.retain(|existing| *existing != pair);
+        if pairs.len() == before {
+            return false;
+        }
+        self.set_currency_extra_pairs(&pairs);
+        true
     }
 
-    pub fn currency_show_change(&self) -> bool {
-        self.extra_bool("CurrencyShowChange", true)
+    /// Every configured pair, primary first.
+    pub fn currency_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = vec![(self.currency_base(), self.currency_quote())];
+        pairs.extend(self.currency_extra_pairs());
+        pairs
     }
 
-    pub fn set_currency_show_change(&mut self, enabled: bool) {
-        self.set_extra_bool("CurrencyShowChange", enabled);
+    /// Dock widget IDs of the configured currency instances: the primary pair keeps the
+    /// catalog ID `currency`, additional pairs use [`currency_instance_id`].
+    pub fn currency_instance_ids(&self) -> Vec<String> {
+        std::iter::once("currency".to_owned())
+            .chain(
+                self.currency_extra_pairs()
+                    .iter()
+                    .map(|(base, quote)| currency_instance_id(base, quote)),
+            )
+            .collect()
+    }
+
+    /// The pair a currency dock chip shows: the primary pair for the catalog ID, the pair
+    /// encoded in an instance ID otherwise.
+    pub fn currency_pair_for_widget(&self, id: &str) -> Option<(String, String)> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("currency") {
+            return Some((self.currency_base(), self.currency_quote()));
+        }
+        parse_currency_instance_id(id)
+    }
+
+    // ---- Weather extra cities ----
+
+    /// Additional Weather cities, each shown as its own `weather@<slug>` chip.
+    /// The primary city stays in `weather_city`/`weather_place`, so an older
+    /// file opens as exactly one weather chip. Entries equal to the primary,
+    /// duplicates and slug collisions are dropped; at most
+    /// [`MAX_WEATHER_LOCATIONS`] locations exist in total.
+    pub fn weather_extra_cities(&self) -> Vec<String> {
+        let primary = self.weather_city.trim();
+        let mut out: Vec<String> = Vec::new();
+        let mut slugs: Vec<String> = Vec::new();
+        for entry in self.extra_string_list("WeatherExtraCities") {
+            if entry.eq_ignore_ascii_case(primary) {
+                continue;
+            }
+            let slug = location_slug(&entry);
+            if !slug.is_empty() && slugs.contains(&slug) {
+                continue;
+            }
+            slugs.push(slug);
+            out.push(entry);
+            if out.len() + 1 >= MAX_WEATHER_LOCATIONS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_weather_extra_cities(&mut self, cities: &[String]) {
+        let primary = self.weather_city.trim().to_owned();
+        let mut kept: Vec<String> = Vec::new();
+        let mut slugs: Vec<String> = Vec::new();
+        for city in cities {
+            let city = city.trim();
+            if city.is_empty() || city.eq_ignore_ascii_case(&primary) {
+                continue;
+            }
+            if kept.iter().any(|c| c.eq_ignore_ascii_case(city)) {
+                continue;
+            }
+            let slug = location_slug(city);
+            if !slug.is_empty() && slugs.contains(&slug) {
+                continue;
+            }
+            slugs.push(slug);
+            kept.push(city.to_owned());
+        }
+        self.set_extra_string_list(
+            "WeatherExtraCities",
+            kept.into_iter().take(MAX_WEATHER_LOCATIONS - 1).collect(),
+        );
+    }
+
+    /// Every configured weather city, primary first.
+    pub fn weather_cities(&self) -> Vec<String> {
+        let mut cities = vec![self.weather_city.trim().to_owned()];
+        cities.extend(self.weather_extra_cities());
+        cities
+    }
+
+    /// Dock widget IDs: primary keeps `weather`, extras use `weather@<slug>`.
+    pub fn weather_instance_ids(&self) -> Vec<String> {
+        std::iter::once("weather".to_owned())
+            .chain(
+                self.weather_extra_cities()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, city)| weather_instance_id_at(city, index)),
+            )
+            .collect()
+    }
+
+    /// City a weather chip shows: primary for `weather`, the extra named by a
+    /// `weather@<slug>` instance ID otherwise.
+    pub fn weather_city_for_widget(&self, id: &str) -> Option<String> {
+        if split_location_instance(id).is_none() {
+            return Some(self.weather_city.trim().to_owned());
+        }
+        // Unknown slug: fall back to the primary so a stale chip still renders.
+        Some(
+            self.weather_extra_cities()
+                .iter()
+                .enumerate()
+                .find(|(index, city)| {
+                    weather_instance_id_at(city, *index).eq_ignore_ascii_case(id.trim())
+                })
+                .map_or_else(
+                    || self.weather_city.trim().to_owned(),
+                    |(_, city)| city.clone(),
+                ),
+        )
+    }
+
+    /// Removes the extra city behind a `weather@<slug>` chip.
+    pub fn remove_weather_instance(&mut self, id: &str) -> bool {
+        if split_location_instance(id).is_none() {
+            return false;
+        }
+        let extras = self.weather_extra_cities();
+        let kept: Vec<String> = extras
+            .iter()
+            .enumerate()
+            .filter(|(index, city)| {
+                !weather_instance_id_at(city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, city)| city.clone())
+            .collect();
+        if kept.len() == extras.len() {
+            return false;
+        }
+        self.set_weather_extra_cities(&kept);
+        true
+    }
+
+    // ---- Prayer extra locations ----
+
+    /// Additional prayer locations (`(country, city)`), each its own
+    /// `prayer@<slug>` chip. Method stays global. At most
+    /// [`MAX_PRAYER_LOCATIONS`] locations exist in total.
+    pub fn prayer_extra_locations(&self) -> Vec<(String, String)> {
+        let primary = self
+            .prayer_location()
+            .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        let mut out: Vec<(String, String)> = Vec::new();
+        for entry in self.extra_string_list("PrayerExtraLocations") {
+            let Some(location) = parse_prayer_location_token(&entry) else {
+                continue;
+            };
+            if primary.as_ref() == Some(&location) {
+                continue;
+            }
+            if out.iter().any(|existing| {
+                existing.0 == location.0 && existing.1.eq_ignore_ascii_case(&location.1)
+            }) {
+                continue;
+            }
+            out.push(location);
+            if out.len() + 1 >= MAX_PRAYER_LOCATIONS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_prayer_extra_locations(&mut self, locations: &[(String, String)]) {
+        let primary = self
+            .prayer_location()
+            .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (country, city) in locations {
+            let Some(location) = parse_prayer_location_token(&format!(
+                "{}|{}",
+                country.trim(),
+                city.trim().replace('|', " ")
+            )) else {
+                continue;
+            };
+            if primary.as_ref() == Some(&location) {
+                continue;
+            }
+            if kept.iter().any(|existing| {
+                existing.0 == location.0 && existing.1.eq_ignore_ascii_case(&location.1)
+            }) {
+                continue;
+            }
+            kept.push(location);
+        }
+        self.set_extra_string_list(
+            "PrayerExtraLocations",
+            kept.into_iter()
+                .take(MAX_PRAYER_LOCATIONS - 1)
+                .map(|(c, city)| format!("{c}|{city}"))
+                .collect(),
+        );
+    }
+
+    /// Dock widget IDs: primary keeps `prayer`, extras use `prayer@<slug>`.
+    pub fn prayer_instance_ids(&self) -> Vec<String> {
+        std::iter::once("prayer".to_owned())
+            .chain(
+                self.prayer_extra_locations()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (country, city))| prayer_instance_id_at(country, city, index)),
+            )
+            .collect()
+    }
+
+    /// Location a prayer chip shows: primary for `prayer`, the extra named by
+    /// a `prayer@<slug>` instance ID otherwise.
+    pub fn prayer_location_for_widget(&self, id: &str) -> Option<(String, String)> {
+        if split_location_instance(id).is_none() {
+            return self
+                .prayer_location()
+                .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        }
+        self.prayer_extra_locations()
+            .iter()
+            .enumerate()
+            .find(|(index, (country, city))| {
+                prayer_instance_id_at(country, city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, location)| location.clone())
+            .or_else(|| {
+                self.prayer_location()
+                    .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()))
+            })
+    }
+
+    /// Removes the extra location behind a `prayer@<slug>` chip.
+    pub fn remove_prayer_instance(&mut self, id: &str) -> bool {
+        if split_location_instance(id).is_none() {
+            return false;
+        }
+        let extras = self.prayer_extra_locations();
+        let kept: Vec<(String, String)> = extras
+            .iter()
+            .enumerate()
+            .filter(|(index, (country, city))| {
+                !prayer_instance_id_at(country, city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, location)| location.clone())
+            .collect();
+        if kept.len() == extras.len() {
+            return false;
+        }
+        self.set_prayer_extra_locations(&kept);
+        true
     }
 
     fn currency_code(&self, key: &str, default: &str) -> String {
@@ -792,6 +1144,68 @@ impl DockSettings {
         self.set_extra_string(key, normalized_currency_code(value).unwrap_or_default());
     }
 
+    // ---- Markets widget ----
+
+    /// Additional Markets tickers, each shown as its own `markets:<SYMBOL>` chip on the dock.
+    pub fn markets_extra_symbols(&self) -> Vec<String> {
+        let primary = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+        let mut out = Vec::new();
+        for entry in self.extra_string_list("MarketsExtraSymbols") {
+            let Some(symbol) = normalized_market_symbol(&entry) else {
+                continue;
+            };
+            if symbol != primary && !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() + 1 >= MAX_MARKETS_SYMBOLS {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Every configured Markets ticker, primary first.
+    pub fn markets_symbols(&self) -> Vec<String> {
+        let primary = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+        let mut out = vec![primary];
+        out.extend(self.markets_extra_symbols());
+        out
+    }
+
+    /// Replaces the full Markets ticker list, keeping the first entry as `markets_primary_symbol`.
+    pub fn set_markets_symbols(&mut self, symbols: &[String]) {
+        let mut unique = Vec::new();
+        for entry in symbols {
+            let Some(symbol) = normalized_market_symbol(entry) else {
+                continue;
+            };
+            if !unique.contains(&symbol) {
+                unique.push(symbol);
+            }
+            if unique.len() >= MAX_MARKETS_SYMBOLS {
+                break;
+            }
+        }
+        if let Some((first, rest)) = unique.split_first() {
+            self.markets_primary_symbol.clone_from(first);
+            self.set_extra_string_list("MarketsExtraSymbols", rest.to_vec());
+        }
+    }
+
+    /// The Markets ticker shown by a dock chip (`markets` -> primary, `markets:<SYM>` -> `<SYM>`).
+    pub fn markets_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("markets") {
+            return Some(
+                normalized_market_symbol(&self.markets_primary_symbol)
+                    .unwrap_or_else(default_markets_primary_symbol),
+            );
+        }
+        parse_markets_instance_id(id)
+    }
+
     // ---- Kraken Spot crypto widget ----
 
     pub fn crypto_watchlist(&self) -> Vec<String> {
@@ -799,20 +1213,89 @@ impl DockSettings {
         if symbols.is_empty() {
             return ["BTC", "ETH"].map(str::to_owned).to_vec();
         }
-        symbols
-            .into_iter()
-            .filter_map(|symbol| normalized_crypto_symbol(&symbol))
-            .collect()
+        let mut out = Vec::new();
+        for symbol in symbols {
+            let Some(symbol) = normalized_crypto_symbol(&symbol) else {
+                continue;
+            };
+            if !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() >= MAX_CRYPTO_WATCHLIST {
+                break;
+            }
+        }
+        out
     }
 
     pub fn set_crypto_watchlist(&mut self, symbols: Vec<String>) {
-        self.set_extra_string_list(
-            "CryptoWatchlist",
-            symbols
-                .into_iter()
-                .filter_map(|symbol| normalized_crypto_symbol(&symbol))
-                .collect(),
-        );
+        let mut out = Vec::new();
+        for symbol in symbols {
+            let Some(symbol) = normalized_crypto_symbol(&symbol) else {
+                continue;
+            };
+            if !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() >= MAX_CRYPTO_WATCHLIST {
+                break;
+            }
+        }
+        self.set_extra_string_list("CryptoWatchlist", out);
+    }
+
+    /// Dock widget IDs of the configured Crypto instances (`crypto`, `crypto:<SYMBOL>`, ...).
+    pub fn crypto_instance_ids(&self) -> Vec<String> {
+        std::iter::once("crypto".to_owned())
+            .chain(
+                self.crypto_watchlist()
+                    .into_iter()
+                    .skip(1)
+                    .map(|symbol| crypto_instance_id(&symbol)),
+            )
+            .collect()
+    }
+
+    /// Returns the normalized pinned crypto ticker, or `None` when unset or invalid.
+    pub fn crypto_pinned_symbol(&self) -> Option<String> {
+        normalized_crypto_symbol(&self.crypto_pinned_symbol)
+    }
+
+    /// Pins a crypto ticker to the primary `crypto` dock chip without reordering `CryptoWatchlist`.
+    /// Passing an empty or invalid value clears the pin.
+    pub fn set_crypto_pinned(&mut self, symbol: impl AsRef<str>) {
+        self.crypto_pinned_symbol = normalized_crypto_symbol(symbol.as_ref()).unwrap_or_default();
+    }
+
+    /// The Crypto symbol shown by a dock chip (`crypto` -> pinned symbol if present in the
+    /// watchlist, otherwise the first watchlist entry; `crypto:<SYM>` -> `<SYM>`).
+    pub fn crypto_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("crypto") {
+            let watchlist = self.crypto_watchlist();
+            if let Some(pinned) = self.crypto_pinned_symbol()
+                && watchlist.iter().any(|item| item == &pinned)
+            {
+                return Some(pinned);
+            }
+            return watchlist.into_iter().next();
+        }
+        parse_crypto_instance_id(id)
+    }
+
+    /// Removes the additional ticker behind a `crypto:<SYMBOL>` chip.
+    pub fn remove_crypto_instance(&mut self, id: &str) -> bool {
+        let Some(symbol) = parse_crypto_instance_id(id) else {
+            return false;
+        };
+        let mut watchlist = self.crypto_watchlist();
+        let before = watchlist.len();
+        watchlist.retain(|existing| *existing != symbol);
+        if watchlist.len() == before || watchlist.is_empty() {
+            return false;
+        }
+        self.set_crypto_watchlist(watchlist);
+        true
     }
 
     pub fn crypto_quote(&self) -> String {
@@ -827,12 +1310,8 @@ impl DockSettings {
         );
     }
 
-    pub fn crypto_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("CryptoRefreshMinutes", 5, 5, 60)
-    }
-
-    pub fn set_crypto_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("CryptoRefreshMinutes", minutes, 5, 60);
+    u32_settings! {
+        crypto_refresh_minutes, set_crypto_refresh_minutes, minutes, "CryptoRefreshMinutes", 5, 5, 60;
     }
 
     pub fn crypto_period_hours(&self) -> u32 {
@@ -868,7 +1347,91 @@ impl DockSettings {
     pub fn set_stock_market_symbol(&mut self, symbol: String) {
         if let Some(symbol) = normalized_stock_symbol(&symbol) {
             self.set_extra_string("StockMarketSymbol", symbol);
+            let extra = self.stock_market_extra_symbols();
+            self.set_stock_market_extra_symbols(&extra);
         }
+    }
+
+    /// Additional Stock Market tickers, each shown as its own `stockmarket:<SYMBOL>` chip.
+    pub fn stock_market_extra_symbols(&self) -> Vec<String> {
+        let primary = self.stock_market_symbol();
+        let mut out = Vec::new();
+        for entry in self.extra_string_list("StockMarketExtraSymbols") {
+            let Some(symbol) = normalized_stock_symbol(&entry) else {
+                continue;
+            };
+            if symbol != primary && !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() + 1 >= MAX_STOCK_MARKET_SYMBOLS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_stock_market_extra_symbols(&mut self, symbols: &[String]) {
+        let primary = self.stock_market_symbol();
+        let mut kept = Vec::new();
+        for entry in symbols {
+            let Some(symbol) = normalized_stock_symbol(entry) else {
+                continue;
+            };
+            if symbol != primary && !kept.contains(&symbol) {
+                kept.push(symbol);
+            }
+            if kept.len() + 1 >= MAX_STOCK_MARKET_SYMBOLS {
+                break;
+            }
+        }
+        self.set_extra_string_list("StockMarketExtraSymbols", kept);
+    }
+
+    /// Every configured Stock Market ticker, primary first.
+    pub fn stock_market_symbols(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let primary = self.stock_market_symbol();
+        if !primary.is_empty() {
+            out.push(primary);
+        }
+        out.extend(self.stock_market_extra_symbols());
+        out
+    }
+
+    /// Dock widget IDs of the configured Stock Market instances (`stockmarket`, `stockmarket:<SYMBOL>`, ...).
+    pub fn stock_market_instance_ids(&self) -> Vec<String> {
+        std::iter::once("stockmarket".to_owned())
+            .chain(
+                self.stock_market_extra_symbols()
+                    .iter()
+                    .map(|symbol| stock_market_instance_id(symbol)),
+            )
+            .collect()
+    }
+
+    /// The Stock Market ticker shown by a dock chip.
+    pub fn stock_market_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("stockmarket") {
+            let primary = self.stock_market_symbol();
+            return (!primary.is_empty()).then_some(primary);
+        }
+        parse_stock_market_instance_id(id)
+    }
+
+    /// Removes the additional ticker behind a `stockmarket:<SYMBOL>` chip.
+    pub fn remove_stock_market_instance(&mut self, id: &str) -> bool {
+        let Some(symbol) = parse_stock_market_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.stock_market_extra_symbols();
+        let before = extra.len();
+        extra.retain(|existing| *existing != symbol);
+        if extra.len() == before {
+            return false;
+        }
+        self.set_stock_market_extra_symbols(&extra);
+        true
     }
 
     pub fn stock_market_exchange(&self) -> String {
@@ -885,12 +1448,8 @@ impl DockSettings {
         );
     }
 
-    pub fn stock_market_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("StockMarketRefreshMinutes", 15, 15, 60)
-    }
-
-    pub fn set_stock_market_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("StockMarketRefreshMinutes", minutes, 15, 60);
+    u32_settings! {
+        stock_market_refresh_minutes, set_stock_market_refresh_minutes, minutes, "StockMarketRefreshMinutes", 15, 15, 60;
     }
 
     pub fn stock_market_period(&self) -> StockMarketPeriod {
@@ -918,66 +1477,150 @@ impl DockSettings {
 
     // ---- Git Status widget ----
 
-    pub fn git_status_repo_path(&self) -> String {
-        self.extra_string("GitStatusRepoPath")
+    string_settings! {
+        git_status_repo_path, set_git_status_repo_path, path, "GitStatusRepoPath";
     }
 
-    pub fn set_git_status_repo_path(&mut self, path: String) {
-        self.set_extra_string("GitStatusRepoPath", path);
+    u32_settings! {
+        git_status_refresh_seconds, set_git_status_refresh_seconds, seconds, "GitStatusRefreshSeconds", 30, 15, 300;
     }
 
-    pub fn git_status_refresh_seconds(&self) -> u32 {
-        self.extra_u32_clamped("GitStatusRefreshSeconds", 30, 15, 300)
+    bool_settings! {
+        git_status_show_branch, set_git_status_show_branch, show, "GitStatusShowBranch", true;
+        git_status_show_changes, set_git_status_show_changes, show, "GitStatusShowChanges", true;
     }
 
-    pub fn set_git_status_refresh_seconds(&mut self, seconds: u32) {
-        self.set_extra_u32_clamped("GitStatusRefreshSeconds", seconds, 15, 300);
+    /// Additional repositories, each shown as its own `gitstatus:<n>` chip
+    /// (the primary repository keeps the plain `gitstatus` chip).
+    pub fn git_status_extra_repo_paths(&self) -> Vec<String> {
+        normalized_git_status_extra_repo_paths(
+            &self.extra_string_list("GitStatusExtraRepoPaths"),
+            &self.git_status_repo_path(),
+        )
     }
 
-    pub fn git_status_show_branch(&self) -> bool {
-        self.extra_bool("GitStatusShowBranch", true)
+    pub fn set_git_status_extra_repo_paths(&mut self, paths: Vec<String>) {
+        let primary = self.git_status_repo_path();
+        let cleaned = normalized_git_status_extra_repo_paths(&paths, &primary);
+        self.set_extra_string_list("GitStatusExtraRepoPaths", cleaned);
     }
 
-    pub fn set_git_status_show_branch(&mut self, show: bool) {
-        self.set_extra_bool("GitStatusShowBranch", show);
+    /// Dock widget IDs of the configured Git Status instances (`gitstatus`, `gitstatus:1`, ...).
+    pub fn git_status_instance_ids(&self) -> Vec<String> {
+        std::iter::once("gitstatus".to_owned())
+            .chain(
+                self.git_status_extra_repo_paths()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("gitstatus:{}", index + 1)),
+            )
+            .collect()
     }
 
-    pub fn git_status_show_changes(&self) -> bool {
-        self.extra_bool("GitStatusShowChanges", true)
-    }
-
-    pub fn set_git_status_show_changes(&mut self, show: bool) {
-        self.set_extra_bool("GitStatusShowChanges", show);
+    /// Removes the additional repository behind a `gitstatus:<n>` chip.
+    pub fn remove_git_status_instance(&mut self, id: &str) -> bool {
+        let Some(index) = parse_git_status_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.git_status_extra_repo_paths();
+        if index == 0 || index > extra.len() {
+            return false;
+        }
+        extra.remove(index - 1);
+        self.set_git_status_extra_repo_paths(extra);
+        true
     }
 
     // ---- GitHub Activity widget ----
 
+    pub fn github_activity_repositories(&self) -> Vec<String> {
+        let configured = self
+            .extra
+            .get("GitHubActivityRepositories")
+            .and_then(Value::as_array);
+        let values: Vec<String> = configured.map_or_else(
+            || {
+                self.extra_str("GitHubActivityRepository")
+                    .map(String::from)
+                    .into_iter()
+                    .collect()
+            },
+            |values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(std::borrow::ToOwned::to_owned)
+                    .collect()
+            },
+        );
+        normalized_github_repositories(&values)
+    }
+
+    pub fn set_github_activity_repositories(&mut self, repositories: Vec<String>) {
+        let repositories = normalized_github_repositories(&repositories);
+        self.extra.insert(
+            "GitHubActivityRepositories".to_owned(),
+            Value::Array(repositories.into_iter().map(Value::String).collect()),
+        );
+        self.extra.remove("GitHubActivityRepository");
+    }
+
     pub fn github_activity_repository(&self) -> String {
-        self.extra_str("GitHubActivityRepository")
-            .and_then(normalized_github_repository)
+        self.github_activity_repositories()
+            .into_iter()
+            .next()
             .unwrap_or_default()
     }
 
     pub fn set_github_activity_repository(&mut self, repository: String) {
         if let Some(repository) = normalized_github_repository(&repository) {
-            self.set_extra_string("GitHubActivityRepository", repository);
+            self.set_github_activity_repositories(vec![repository]);
         }
     }
 
-    pub fn github_activity_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("GitHubActivityRefreshMinutes", 5, 5, 60)
+    /// Additional GitHub usernames, each shown as its own `githubactivity:<n>`
+    /// chip (the primary, token-account chip keeps the plain id).
+    pub fn github_activity_extra_usernames(&self) -> Vec<String> {
+        normalized_github_usernames(&self.extra_string_list("GitHubActivityExtraUsernames"))
     }
 
-    pub fn set_github_activity_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("GitHubActivityRefreshMinutes", minutes, 5, 60);
+    pub fn set_github_activity_extra_usernames(&mut self, usernames: Vec<String>) {
+        let cleaned = normalized_github_usernames(&usernames);
+        self.set_extra_string_list("GitHubActivityExtraUsernames", cleaned);
     }
 
-    pub fn github_activity_review_alerts(&self) -> bool {
-        self.extra_bool("GitHubActivityReviewAlerts", true)
+    /// Dock widget IDs of the configured GitHub Activity instances.
+    pub fn github_activity_instance_ids(&self) -> Vec<String> {
+        std::iter::once("githubactivity".to_owned())
+            .chain(
+                self.github_activity_extra_usernames()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("githubactivity:{}", index + 1)),
+            )
+            .collect()
     }
 
-    pub fn set_github_activity_review_alerts(&mut self, enabled: bool) {
-        self.set_extra_bool("GitHubActivityReviewAlerts", enabled);
+    /// Removes the additional username behind a `githubactivity:<n>` chip.
+    pub fn remove_github_activity_instance(&mut self, id: &str) -> bool {
+        let Some(index) = parse_github_activity_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.github_activity_extra_usernames();
+        if index == 0 || index > extra.len() {
+            return false;
+        }
+        extra.remove(index - 1);
+        self.set_github_activity_extra_usernames(extra);
+        true
+    }
+
+    u32_settings! {
+        github_activity_refresh_minutes, set_github_activity_refresh_minutes, minutes, "GitHubActivityRefreshMinutes", 5, 5, 60;
+    }
+
+    bool_settings! {
+        github_activity_review_alerts, set_github_activity_review_alerts, enabled, "GitHubActivityReviewAlerts", true;
     }
 
     pub fn github_activity_credential_revision(&self) -> u32 {
@@ -996,9 +1639,16 @@ impl DockSettings {
     // ---- Email widget ----
 
     pub fn email_client_id(&self) -> String {
+        self.custom_email_client_id()
+            .or_else(|| {
+                option_env!("OPENTASKBAR_MS_CLIENT_ID").and_then(normalized_microsoft_client_id)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn custom_email_client_id(&self) -> Option<String> {
         self.extra_str("EmailClientId")
             .and_then(normalized_microsoft_client_id)
-            .unwrap_or_default()
     }
 
     pub fn set_email_client_id(&mut self, client_id: String) {
@@ -1011,12 +1661,31 @@ impl DockSettings {
         self.extra.remove("EmailClientId");
     }
 
-    pub fn email_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("EmailRefreshMinutes", 5, 5, 60)
+    pub fn google_email_client_id(&self) -> String {
+        self.custom_google_email_client_id()
+            .or_else(|| {
+                option_env!("OPENTASKBAR_GOOGLE_CLIENT_ID").and_then(normalized_google_client_id)
+            })
+            .unwrap_or_default()
     }
 
-    pub fn set_email_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("EmailRefreshMinutes", minutes, 5, 60);
+    pub fn custom_google_email_client_id(&self) -> Option<String> {
+        self.extra_str("GoogleClientId")
+            .and_then(normalized_google_client_id)
+    }
+
+    pub fn set_google_email_client_id(&mut self, client_id: String) {
+        if let Some(client_id) = normalized_google_client_id(&client_id) {
+            self.set_extra_string("GoogleClientId", client_id);
+        }
+    }
+
+    pub fn clear_google_email_client_id(&mut self) {
+        self.extra.remove("GoogleClientId");
+    }
+
+    u32_settings! {
+        email_refresh_minutes, set_email_refresh_minutes, minutes, "EmailRefreshMinutes", 5, 5, 60;
     }
 
     pub fn email_credential_revision(&self) -> u32 {
@@ -1042,39 +1711,22 @@ impl DockSettings {
     // way for the user to disable deep-link activation. Registration and
     // enablement are separate concepts; this flag controls enablement.
 
-    /// Whether `opentaskbar://` deep links are honoured. Default: enabled.
-    pub fn uri_protocol_enabled(&self) -> bool {
-        self.extra_bool("UriProtocolEnabled", true)
-    }
-
-    pub fn set_uri_protocol_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("UriProtocolEnabled", enabled);
+    bool_settings! {
+        #[doc = " Whether `opentaskbar://` deep links are honoured. Default: enabled."] uri_protocol_enabled, set_uri_protocol_enabled, enabled, "UriProtocolEnabled", true;
     }
 
     // ---- N3 Clipboard History ----
 
-    pub fn clipboard_history_enabled(&self) -> bool {
-        self.extra_bool("ClipboardHistoryEnabled", false)
+    bool_settings! {
+        clipboard_history_enabled, set_clipboard_history_enabled, enabled, "ClipboardHistoryEnabled", false;
     }
 
-    pub fn set_clipboard_history_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("ClipboardHistoryEnabled", enabled);
+    usize_settings! {
+        clipboard_max_items, set_clipboard_max_items, max_items, "ClipboardMaxItems", 50, 5, 50;
     }
 
-    pub fn clipboard_max_items(&self) -> usize {
-        self.extra_usize_clamped("ClipboardMaxItems", 50, 5, 50)
-    }
-
-    pub fn set_clipboard_max_items(&mut self, max_items: usize) {
-        self.set_extra_usize_clamped("ClipboardMaxItems", max_items, 5, 50);
-    }
-
-    pub fn clipboard_retention_days(&self) -> u32 {
-        self.extra_u32_clamped("ClipboardRetentionDays", 7, 1, 30)
-    }
-
-    pub fn set_clipboard_retention_days(&mut self, days: u32) {
-        self.set_extra_u32_clamped("ClipboardRetentionDays", days, 1, 30);
+    u32_settings! {
+        clipboard_retention_days, set_clipboard_retention_days, days, "ClipboardRetentionDays", 7, 1, 30;
     }
 
     pub fn clipboard_excluded_apps(&self) -> Vec<String> {
@@ -1097,28 +1749,10 @@ impl DockSettings {
 
     // ---- N6 Media Waveform & Lyrics ----
 
-    pub fn media_waveform_enabled(&self) -> bool {
-        self.extra_bool("MediaWaveformEnabled", true)
-    }
-
-    pub fn set_media_waveform_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaWaveformEnabled", enabled);
-    }
-
-    pub fn media_lyrics_enabled(&self) -> bool {
-        self.extra_bool("MediaLyricsEnabled", false)
-    }
-
-    pub fn set_media_lyrics_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaLyricsEnabled", enabled);
-    }
-
-    pub fn media_lyrics_pill_enabled(&self) -> bool {
-        self.extra_bool("MediaLyricsPillEnabled", true)
-    }
-
-    pub fn set_media_lyrics_pill_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaLyricsPillEnabled", enabled);
+    bool_settings! {
+        media_waveform_enabled, set_media_waveform_enabled, enabled, "MediaWaveformEnabled", true;
+        media_lyrics_enabled, set_media_lyrics_enabled, enabled, "MediaLyricsEnabled", false;
+        media_lyrics_pill_enabled, set_media_lyrics_pill_enabled, enabled, "MediaLyricsPillEnabled", true;
     }
 
     // ---- Media hidden sources ----
@@ -1198,20 +1832,9 @@ impl DockSettings {
         )
     }
 
-    pub fn media_adaptive_background_enabled(&self) -> bool {
-        self.extra_bool("MediaAdaptiveBackgroundEnabled", true)
-    }
-
-    pub fn set_media_adaptive_background_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaAdaptiveBackgroundEnabled", enabled);
-    }
-
-    pub fn media_animated_gradient_enabled(&self) -> bool {
-        self.extra_bool("MediaAnimatedGradientEnabled", true)
-    }
-
-    pub fn set_media_animated_gradient_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaAnimatedGradientEnabled", enabled);
+    bool_settings! {
+        media_adaptive_background_enabled, set_media_adaptive_background_enabled, enabled, "MediaAdaptiveBackgroundEnabled", true;
+        media_animated_gradient_enabled, set_media_animated_gradient_enabled, enabled, "MediaAnimatedGradientEnabled", true;
     }
 
     pub fn media_animation_speed(&self) -> f64 {
@@ -1274,12 +1897,8 @@ impl DockSettings {
         );
     }
 
-    pub fn media_pause_animation_when_idle(&self) -> bool {
-        self.extra_bool("MediaPauseAnimationWhenIdle", true)
-    }
-
-    pub fn set_media_pause_animation_when_idle(&mut self, pause: bool) {
-        self.set_extra_bool("MediaPauseAnimationWhenIdle", pause);
+    bool_settings! {
+        media_pause_animation_when_idle, set_media_pause_animation_when_idle, pause, "MediaPauseAnimationWhenIdle", true;
     }
 
     /// Resets Media widget adaptive ambient background preferences to their factory defaults
@@ -1295,20 +1914,9 @@ impl DockSettings {
 
     // ---- N9 Privacy Dots, Quick Power & Multi-Hotkey Conflict Detection ----
 
-    pub fn privacy_indicators_enabled(&self) -> bool {
-        self.extra_bool("PrivacyIndicatorsEnabled", true)
-    }
-
-    pub fn set_privacy_indicators_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("PrivacyIndicatorsEnabled", enabled);
-    }
-
-    pub fn quick_power_actions_enabled(&self) -> bool {
-        self.extra_bool("QuickPowerActionsEnabled", true)
-    }
-
-    pub fn set_quick_power_actions_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("QuickPowerActionsEnabled", enabled);
+    bool_settings! {
+        privacy_indicators_enabled, set_privacy_indicators_enabled, enabled, "PrivacyIndicatorsEnabled", true;
+        quick_power_actions_enabled, set_quick_power_actions_enabled, enabled, "QuickPowerActionsEnabled", true;
     }
 
     /// Whether each widget keeps its own density instead of inheriting the global mode.
@@ -1325,12 +1933,8 @@ impl DockSettings {
         self.set_extra_bool("WidgetDensityPerWidget", enabled);
     }
 
-    pub fn island_toggle_hotkey(&self) -> String {
-        self.extra_string("IslandToggleHotkey")
-    }
-
-    pub fn set_island_toggle_hotkey(&mut self, hotkey: String) {
-        self.set_extra_string("IslandToggleHotkey", hotkey);
+    string_settings! {
+        island_toggle_hotkey, set_island_toggle_hotkey, hotkey, "IslandToggleHotkey";
     }
 
     pub fn extra_hotkey_binding(&self, key: &str) -> Option<crate::hotkey::HotkeyBinding> {
@@ -1363,20 +1967,12 @@ impl DockSettings {
 
     // ---- Expanded Wireless Battery Controls ----
 
-    pub fn wireless_multi_brand_enabled(&self) -> bool {
-        self.extra_bool("WirelessMultiBrandEnabled", true)
+    bool_settings! {
+        wireless_multi_brand_enabled, set_wireless_multi_brand_enabled, enabled, "WirelessMultiBrandEnabled", true;
     }
 
-    pub fn set_wireless_multi_brand_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("WirelessMultiBrandEnabled", enabled);
-    }
-
-    pub fn wireless_disabled_vendors(&self) -> Vec<String> {
-        self.extra_string_list("WirelessDisabledVendors")
-    }
-
-    pub fn set_wireless_disabled_vendors(&mut self, v: Vec<String>) {
-        self.set_extra_string_list("WirelessDisabledVendors", v);
+    string_list_settings! {
+        wireless_disabled_vendors, set_wireless_disabled_vendors, v, "WirelessDisabledVendors";
     }
 
     // ---- Brightness Widget (Monitorian-style multi-monitor brightness) ----
@@ -1436,7 +2032,7 @@ impl DockSettings {
     }
 
     pub fn is_widget_enabled(&self, id: &str) -> bool {
-        let id = canonical_widget_setting_id(id);
+        let id = widget_comparison_id(id);
         // `WidgetCoordinator.Apply` deactivates every widget while Focus Mode is on. Clock and
         // Focus stay available in this port because the focus timer is the mode's visible control.
         if self.focus_mode && !id.eq_ignore_ascii_case("Focus") && !id.eq_ignore_ascii_case("Clock")
@@ -1453,7 +2049,7 @@ impl DockSettings {
         // files written by reference (PascalCase) both resolve to the same widget.
         self.enabled_widgets
             .iter()
-            .any(|w| canonical_widget_setting_id(w).eq_ignore_ascii_case(&id))
+            .any(|w| widget_comparison_id(w).eq_ignore_ascii_case(id))
     }
 
     pub fn set_widget_enabled(&mut self, id: &str, enabled: bool) {
@@ -1487,17 +2083,173 @@ fn normalized_currency_code(value: &str) -> Option<String> {
         .then(|| code.to_ascii_uppercase())
 }
 
-fn normalized_crypto_symbol(value: &str) -> Option<String> {
-    let symbol = value.trim().to_ascii_uppercase();
-    CRYPTO_ASSET_SYMBOLS
-        .contains(&symbol.as_str())
-        .then_some(symbol)
+/// Upper bound of currency pairs (primary included), and so of currency dock chips.
+pub const MAX_CURRENCY_PAIRS: usize = 6;
+
+/// Upper bounds of Weather / Prayer locations (primary included).
+pub const MAX_WEATHER_LOCATIONS: usize = 4;
+pub const MAX_PRAYER_LOCATIONS: usize = 4;
+
+/// Deterministic instance slug: lowercase, keep `[a-z0-9_]`, collapse every
+/// other run to one `_`, trim `_`. Non-ASCII names with no ASCII letters
+/// slugify to empty; callers fall back to a positional slug.
+pub fn location_slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            // Keep only the ASCII part of the lowercase form (e.g. `İ` -> `i`,
+            // its combining dot is dropped rather than becoming a separator).
+            for lower in ch.to_lowercase() {
+                if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+                    slug.push(lower);
+                }
+            }
+        } else if ch == '_' {
+            if !slug.is_empty() && !slug.ends_with('_') {
+                slug.push('_');
+            }
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    slug.trim_matches('_').to_owned()
 }
 
-fn normalized_crypto_quote(value: &str) -> Option<String> {
+/// Splits `weather@<slug>` / `prayer@<slug>` (also any `@` instance) into
+/// `(base, slug)`; `None` for a plain ID without `@`.
+pub fn split_location_instance(id: &str) -> Option<(&str, &str)> {
+    let (base, slug) = id.trim().split_once('@')?;
+    (!base.is_empty() && !slug.trim().is_empty()).then_some((base, slug.trim()))
+}
+
+pub(crate) fn weather_instance_id_at(city: &str, position: usize) -> String {
+    let slug = location_slug(city);
+    let slug = if slug.is_empty() {
+        format!("weather_{}", position + 1)
+    } else {
+        slug
+    };
+    format!("weather@{slug}")
+}
+
+pub(crate) fn prayer_instance_id_at(country: &str, city: &str, position: usize) -> String {
+    let slug = location_slug(&format!("{}_{}", country.trim(), city.trim()));
+    let slug = if slug.is_empty() {
+        format!("prayer_{}", position + 1)
+    } else {
+        slug
+    };
+    format!("prayer@{slug}")
+}
+
+fn parse_prayer_location_token(token: &str) -> Option<(String, String)> {
+    let (country, city) = token.trim().split_once('|')?;
+    let country = country.trim();
+    let city = city.trim();
+    (country.len() == 2 && country.chars().all(|c| c.is_ascii_alphabetic()) && !city.is_empty())
+        .then(|| (country.to_ascii_uppercase(), city.to_owned()))
+}
+
+const CURRENCY_INSTANCE_PREFIX: &str = "currency:";
+
+/// Dock widget ID of an additional currency pair, e.g. `currency:EUR-TRY`.
+///
+/// These IDs exist only at runtime and in `DockItemOrder` tokens; the enabled/installed
+/// widget lists keep the single catalog ID `Currency`, so validation is unchanged.
+pub fn currency_instance_id(base: &str, quote: &str) -> String {
+    format!(
+        "{CURRENCY_INSTANCE_PREFIX}{}-{}",
+        base.trim().to_ascii_uppercase(),
+        quote.trim().to_ascii_uppercase()
+    )
+}
+
+/// Parses `currency:<BASE>-<QUOTE>` (prefix ASCII case-insensitive) into an upper-case pair.
+pub fn parse_currency_instance_id(id: &str) -> Option<(String, String)> {
+    let id = id.trim();
+    let rest = id
+        .get(..CURRENCY_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(CURRENCY_INSTANCE_PREFIX))
+        .and_then(|_| id.get(CURRENCY_INSTANCE_PREFIX.len()..))?;
+    parse_currency_pair_token(rest)
+}
+
+/// Parses a persisted `BASE-QUOTE` token.
+fn parse_currency_pair_token(token: &str) -> Option<(String, String)> {
+    let (base, quote) = token.trim().split_once('-')?;
+    let base = normalized_currency_code(base)?;
+    let quote = normalized_currency_code(quote)?;
+    (base != quote).then_some((base, quote))
+}
+
+const MARKETS_INSTANCE_PREFIX: &str = "markets:";
+const CRYPTO_INSTANCE_PREFIX: &str = "crypto:";
+const STOCK_MARKET_INSTANCE_PREFIX: &str = "stockmarket:";
+
+/// Parses `markets:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_markets_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..MARKETS_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(MARKETS_INSTANCE_PREFIX))
+        .and_then(|_| id.get(MARKETS_INSTANCE_PREFIX.len()..))?;
+    normalized_market_symbol(rest)
+}
+
+/// Dock widget ID of an additional Crypto symbol, e.g. `crypto:ETH`.
+pub fn crypto_instance_id(symbol: &str) -> String {
+    let normalized =
+        normalized_crypto_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
+    format!("{CRYPTO_INSTANCE_PREFIX}{normalized}")
+}
+
+/// Parses `crypto:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_crypto_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..CRYPTO_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(CRYPTO_INSTANCE_PREFIX))
+        .and_then(|_| id.get(CRYPTO_INSTANCE_PREFIX.len()..))?;
+    normalized_crypto_symbol(rest)
+}
+
+/// Dock widget ID of an additional Stock Market symbol, e.g. `stockmarket:NVDA`.
+pub fn stock_market_instance_id(symbol: &str) -> String {
+    let normalized =
+        normalized_stock_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
+    format!("{STOCK_MARKET_INSTANCE_PREFIX}{normalized}")
+}
+
+/// Parses `stockmarket:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_stock_market_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..STOCK_MARKET_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(STOCK_MARKET_INSTANCE_PREFIX))
+        .and_then(|_| id.get(STOCK_MARKET_INSTANCE_PREFIX.len()..))?;
+    normalized_stock_symbol(rest)
+}
+
+pub fn normalized_market_symbol(value: &str) -> Option<String> {
+    let compact: String = value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (!compact.is_empty() && compact.len() <= 16).then_some(compact)
+}
+
+pub fn normalized_crypto_symbol(value: &str) -> Option<String> {
+    let symbol = value.trim().to_ascii_uppercase();
+    (!symbol.is_empty()
+        && symbol.len() <= 16
+        && symbol.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then_some(symbol)
+}
+
+pub fn normalized_crypto_quote(value: &str) -> Option<String> {
     let quote = value.trim().to_ascii_uppercase();
-    CRYPTO_QUOTE_SYMBOLS
-        .contains(&quote.as_str())
+    ((2..=8).contains(&quote.len()) && quote.bytes().all(|byte| byte.is_ascii_alphabetic()))
         .then_some(quote)
 }
 
@@ -1512,7 +2264,24 @@ pub fn normalized_stock_symbol(value: &str) -> Option<String> {
 }
 
 pub fn normalized_github_repository(value: &str) -> Option<String> {
-    let repository = value.trim();
+    let value = value.trim();
+    let path = [
+        "https://github.com/",
+        "http://github.com/",
+        "https://www.github.com/",
+        "http://www.github.com/",
+        "github.com/",
+        "www.github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        let (head, tail) = value.split_at_checked(prefix.len())?;
+        head.eq_ignore_ascii_case(prefix).then_some(tail)
+    })
+    .unwrap_or(value);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let repository = path.strip_suffix(".git").unwrap_or(path);
     let (owner, name) = repository.split_once('/')?;
     let valid_segment = |segment: &str, max_len: usize| {
         !segment.is_empty()
@@ -1528,6 +2297,112 @@ pub fn normalized_github_repository(value: &str) -> Option<String> {
         && valid_segment(owner, 39)
         && valid_segment(name, 100))
     .then(|| repository.to_owned())
+}
+
+pub const MAX_GITHUB_ACTIVITY_REPOSITORIES: usize = 20;
+
+pub fn normalized_github_repositories(values: &[String]) -> Vec<String> {
+    let mut repositories = Vec::new();
+    for value in values {
+        let Some(repository) = normalized_github_repository(value) else {
+            continue;
+        };
+        if repositories
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&repository))
+        {
+            continue;
+        }
+        repositories.push(repository);
+        if repositories.len() == MAX_GITHUB_ACTIVITY_REPOSITORIES {
+            break;
+        }
+    }
+    repositories
+}
+
+/// Total Git Status instances (primary repository + extras) shown as dock chips.
+pub const MAX_GIT_STATUS_INSTANCES: usize = 4;
+/// Total GitHub Activity instances (primary account + extra usernames) shown as dock chips.
+pub const MAX_GITHUB_ACTIVITY_INSTANCES: usize = 4;
+
+fn normalized_git_status_extra_repo_paths(values: &[String], primary: &str) -> Vec<String> {
+    let primary = primary.trim();
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let path = value.trim();
+        if path.is_empty()
+            || path.eq_ignore_ascii_case(primary)
+            || out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(path))
+        {
+            continue;
+        }
+        out.push(path.to_owned());
+        if out.len() + 1 >= MAX_GIT_STATUS_INSTANCES {
+            break;
+        }
+    }
+    out
+}
+
+/// GitHub login rules: 1-39 ASCII alphanumerics/hyphens, no leading/trailing hyphen.
+pub fn normalized_github_username(value: &str) -> Option<String> {
+    let username = value
+        .trim()
+        .strip_prefix('@')
+        .unwrap_or_else(|| value.trim());
+    (!username.is_empty()
+        && username.len() <= 39
+        && !username.starts_with('-')
+        && !username.ends_with('-')
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then(|| username.to_owned())
+}
+
+pub fn normalized_github_usernames(values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let Some(username) = normalized_github_username(value) else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&username))
+        {
+            continue;
+        }
+        out.push(username);
+        if out.len() + 1 >= MAX_GITHUB_ACTIVITY_INSTANCES {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_indexed_instance_id(id: &str, base: &str) -> Option<usize> {
+    let (prefix, index) = id.trim().split_once(':')?;
+    if !prefix.eq_ignore_ascii_case(base) {
+        return None;
+    }
+    match index.trim().parse::<usize>() {
+        Ok(value @ 1..) => Some(value),
+        _ => None,
+    }
+}
+
+/// Parses an additional Git Status chip id (`gitstatus:1`, ...); indexes are
+/// 1-based over the extra repo list (the plain `gitstatus` chip is index 0).
+pub fn parse_git_status_instance_id(id: &str) -> Option<usize> {
+    parse_indexed_instance_id(id, "gitstatus")
+}
+
+/// Parses an additional GitHub Activity chip id (`githubactivity:1`, ...).
+pub fn parse_github_activity_instance_id(id: &str) -> Option<usize> {
+    parse_indexed_instance_id(id, "githubactivity")
 }
 
 pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {
@@ -1546,10 +2421,100 @@ pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {
     Some(id.to_ascii_lowercase())
 }
 
+/// Google OAuth client ids end in `.apps.googleusercontent.com`; the local part
+/// is the numeric/project prefix Google issued. Anything else cannot be a
+/// Gmail client id and is rejected rather than stored.
+pub fn normalized_google_client_id(value: &str) -> Option<String> {
+    let id = value.trim();
+    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
+    if prefix.is_empty()
+        || prefix.len() > 128
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+
+/// Supported global stock exchanges: `(exchange_code, yahoo_symbol_suffix)`.
+/// US exchanges use an empty suffix and may also use MarketData.app when an API key is configured.
+pub const STOCK_EXCHANGES: &[(&str, &str)] = &[
+    // United States
+    ("NASDAQ", ""),
+    ("NYSE", ""),
+    ("NYSE ARCA", ""),
+    ("NYSE AMERICAN", ""),
+    // Turkey
+    ("BIST", ".IS"),
+    // Europe
+    ("LSE", ".L"),
+    ("XETRA", ".DE"),
+    ("EURONEXT PARIS", ".PA"),
+    ("EURONEXT AMSTERDAM", ".AS"),
+    ("EURONEXT BRUSSELS", ".BR"),
+    ("EURONEXT LISBON", ".LS"),
+    ("SIX", ".SW"),
+    ("BME", ".MC"),
+    ("BIT", ".MI"),
+    ("OMX STOCKHOLM", ".ST"),
+    ("OMX COPENHAGEN", ".CO"),
+    ("OMX HELSINKI", ".HE"),
+    ("OSLO", ".OL"),
+    ("WSE", ".WA"),
+    ("VIENNA", ".VI"),
+    ("ATHEX", ".AT"),
+    ("PRAGUE", ".PR"),
+    // Asia-Pacific
+    ("TSE", ".T"),
+    ("HKEX", ".HK"),
+    ("SSE", ".SS"),
+    ("SZSE", ".SZ"),
+    ("KRX", ".KS"),
+    ("KOSDAQ", ".KQ"),
+    ("TWSE", ".TW"),
+    ("NSE", ".NS"),
+    ("BSE", ".BO"),
+    ("SGX", ".SI"),
+    ("ASX", ".AX"),
+    ("NZX", ".NZ"),
+    ("IDX", ".JK"),
+    ("SET", ".BK"),
+    ("BURSA", ".KL"),
+    // Americas (ex-US) & Middle East / Africa
+    ("TSX", ".TO"),
+    ("TSXV", ".V"),
+    ("B3", ".SA"),
+    ("BMV", ".MX"),
+    ("TADAWUL", ".SR"),
+    ("TASE", ".TA"),
+    ("JSE", ".JO"),
+];
+
+#[must_use]
+pub fn stock_exchange_yahoo_suffix(exchange: &str) -> &'static str {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    STOCK_EXCHANGES
+        .iter()
+        .find(|(code, _)| *code == normalized)
+        .map_or("", |(_, suffix)| *suffix)
+}
+
+#[must_use]
+pub fn is_us_stock_exchange(exchange: &str) -> bool {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    matches!(
+        normalized.as_str(),
+        "NASDAQ" | "NYSE" | "NYSE ARCA" | "NYSE AMERICAN"
+    )
+}
+
 fn normalized_stock_exchange(value: &str) -> Option<String> {
     let exchange = value.trim().to_ascii_uppercase();
-    ["NASDAQ", "NYSE", "NYSE ARCA", "NYSE AMERICAN"]
-        .contains(&exchange.as_str())
+    STOCK_EXCHANGES
+        .iter()
+        .any(|(code, _)| *code == exchange)
         .then_some(exchange)
 }
 
@@ -1716,7 +2681,7 @@ pub fn widget_shrink_priority(id: &str) -> u8 {
             "Todo" => 46,
             "Focus" => 50,
             "Awake" => 52,
-            "DayProgress" => 60,
+            "DayProgress" | "WeekProgress" | "MonthProgress" | "YearProgress" => 60,
             "KeyboardLayout" => 75,
             "Clock" => 80,
             other if other.starts_with("AiUsage") => 40,
