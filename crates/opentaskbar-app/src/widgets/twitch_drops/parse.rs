@@ -779,34 +779,49 @@ pub fn pick_next(
     Some(open[index].id.clone())
 }
 
-/// Watch time after which a campaign whose minutes never grew is given up:
+/// Watch time after which a campaign that earned (almost) nothing is given up:
 /// Twitch counts nothing for it (a reward the account already has, a channel
 /// that does not really credit it), so watching on only wastes the time.
 pub const STALL_LIMIT: Duration = Duration::from_hours(1);
+/// Minutes a campaign has to gain over [`STALL_LIMIT`] of watching to go on.
+/// Twitch credits about a minute per minute watched, so a real campaign gains
+/// far more even with channel switches; a minute or two trickling in (a new
+/// channel's first minute that is never kept) is no progress.
+pub const STALL_MIN_GAIN: u32 = 15;
 
-/// Counts the watch time spent on a campaign whose watched minutes stay put.
+/// Counts the watch time spent on a campaign and what it gained meanwhile.
 #[derive(Debug, Default)]
 pub struct Stall {
     campaign: String,
-    watched: u32,
+    /// Watched minutes when the current hour began.
+    baseline: u32,
     idle: Duration,
 }
 
 impl Stall {
     /// Adds `step` of watching `campaign`, which now has `watched` minutes;
-    /// returns whether [`STALL_LIMIT`] passed without them growing. `fresh`
-    /// says the minutes were read lately: stale ones neither count nor reset.
+    /// returns whether [`STALL_LIMIT`] of watching gained it less than
+    /// [`STALL_MIN_GAIN`] minutes. `fresh` says the minutes were read lately:
+    /// watch time without a recent read does not count.
     pub fn observe(&mut self, campaign: &str, watched: u32, fresh: bool, step: Duration) -> bool {
-        if self.campaign != campaign || watched > self.watched {
+        if self.campaign != campaign {
             campaign.clone_into(&mut self.campaign);
-            self.watched = watched;
+            self.baseline = watched;
             self.idle = Duration::ZERO;
             return false;
         }
         if fresh {
             self.idle += step;
         }
-        self.idle >= STALL_LIMIT
+        if self.idle < STALL_LIMIT {
+            return false;
+        }
+        if watched.saturating_sub(self.baseline) < STALL_MIN_GAIN {
+            return true;
+        }
+        self.baseline = watched;
+        self.idle = Duration::ZERO;
+        false
     }
 }
 
@@ -1033,16 +1048,21 @@ mod tests {
     fn a_campaign_counts_as_stalled_after_an_hour_without_progress() {
         let tick = Duration::from_mins(1);
         let mut stall = Stall::default();
-        for _ in 0..60 {
-            assert!(!stall.observe("rl", 2, true, tick));
+        assert!(!stall.observe("rl", 2, true, tick));
+        for minute in 1..60 {
+            // A minute or two trickling in and dropping back is no progress.
+            assert!(!stall.observe("rl", 2 + minute % 3, true, tick));
         }
-        // A read that is not fresh neither counts nor resets.
+        // A read that is not fresh does not count.
         assert!(!stall.observe("rl", 2, false, tick));
-        assert!(stall.observe("rl", 2, true, tick));
-        // Progress or another campaign starts the count again.
-        assert!(!stall.observe("rl", 3, true, tick));
-        assert!(!stall.observe("other", 3, true, STALL_LIMIT));
-        assert!(stall.observe("other", 3, true, STALL_LIMIT));
+        assert!(stall.observe("rl", 4, true, tick));
+        // Another campaign starts the count again.
+        assert!(!stall.observe("other", 0, true, tick));
+        assert!(!stall.observe("other", 0, true, Duration::from_mins(59)));
+        // Real progress over the hour goes on and starts the next hour.
+        assert!(!stall.observe("other", 50, true, tick));
+        assert!(!stall.observe("other", 55, true, Duration::from_mins(59)));
+        assert!(stall.observe("other", 55, true, tick));
     }
 
     #[test]

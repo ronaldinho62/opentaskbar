@@ -156,32 +156,56 @@ pub fn channels(settings: &DockSettings) -> Vec<String> {
     )
 }
 
-/// The file whose presence keeps the widget paused across restarts.
-fn pause_file() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(
-        std::path::PathBuf::from(base)
-            .join("OpenTaskbar")
-            .join("drops_paused"),
-    )
+/// A part of the widget the user can pause on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Kick,
+    Twitch,
 }
 
-fn pause_flag() -> &'static AtomicBool {
-    static PAUSED: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
-    PAUSED.get_or_init(|| AtomicBool::new(pause_file().is_some_and(|file| file.exists())))
+impl Service {
+    const fn index(self) -> usize {
+        match self {
+            Self::Kick => 0,
+            Self::Twitch => 1,
+        }
+    }
+
+    /// The file whose presence keeps the service paused across restarts.
+    fn pause_file(self) -> Option<std::path::PathBuf> {
+        let name = match self {
+            Self::Kick => "kick_paused",
+            Self::Twitch => "twitch_paused",
+        };
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        Some(
+            std::path::PathBuf::from(base)
+                .join("OpenTaskbar")
+                .join(name),
+        )
+    }
 }
 
-/// Whether the user paused the widget: no Kick or Twitch page runs then.
+fn pause_flags() -> &'static [AtomicBool; 2] {
+    static PAUSED: std::sync::OnceLock<[AtomicBool; 2]> = std::sync::OnceLock::new();
+    PAUSED.get_or_init(|| {
+        [Service::Kick, Service::Twitch]
+            .map(|service| AtomicBool::new(service.pause_file().is_some_and(|f| f.exists())))
+    })
+}
+
+/// Whether the user paused `service`: none of its pages (and no WebView2
+/// process of its profile) runs then.
 #[must_use]
-pub fn paused() -> bool {
-    pause_flag().load(Ordering::Relaxed)
+pub fn paused(service: Service) -> bool {
+    pause_flags()[service.index()].load(Ordering::Relaxed)
 }
 
-/// Pauses the widget (closes every hidden page) or resumes it, where the
-/// started campaign and the channel list carry on from.
-pub fn set_paused(paused: bool, settings: &DockSettings) {
-    pause_flag().store(paused, Ordering::Relaxed);
-    if let Some(file) = pause_file() {
+/// Pauses `service` (closes its hidden pages) or resumes it, where its started
+/// campaign or channel list carries on from.
+pub fn set_paused(service: Service, paused: bool, settings: &DockSettings) {
+    pause_flags()[service.index()].store(paused, Ordering::Relaxed);
+    if let Some(file) = service.pause_file() {
         let saved = if paused {
             file.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -199,8 +223,10 @@ pub fn set_paused(paused: bool, settings: &DockSettings) {
             opentaskbar_core::log::warn(format!("Drops pause state not saved: {error}"));
         }
     }
-    sync(settings);
-    crate::widgets::twitch_drops::sync(settings);
+    match service {
+        Service::Kick => sync(settings),
+        Service::Twitch => crate::widgets::twitch_drops::sync(settings),
+    }
     notify();
 }
 
@@ -208,7 +234,7 @@ pub fn set_paused(paused: bool, settings: &DockSettings) {
 /// the pause. Cheap when nothing changed; called on every widget tick.
 pub fn sync(settings: &DockSettings) {
     static LAST: Mutex<Option<Vec<String>>> = Mutex::new(None);
-    let wanted = (settings.is_widget_enabled(KICK_LOOT_ID) && !paused())
+    let wanted = (settings.is_widget_enabled(KICK_LOOT_ID) && !paused(Service::Kick))
         .then(|| channels(settings))
         .filter(|list| !list.is_empty());
     let Ok(mut last) = LAST.lock() else {

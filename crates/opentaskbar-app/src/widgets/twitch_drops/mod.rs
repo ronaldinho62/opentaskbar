@@ -413,7 +413,7 @@ pub(crate) fn give_up(campaign: &str) {
 pub fn sync(settings: &DockSettings) {
     static LAST: Mutex<bool> = Mutex::new(false);
     let wanted = settings.is_widget_enabled(crate::widgets::kick_loot::KICK_LOOT_ID)
-        && !crate::widgets::kick_loot::paused();
+        && !crate::widgets::kick_loot::paused(crate::widgets::kick_loot::Service::Twitch);
     let Ok(mut last) = LAST.lock() else {
         return;
     };

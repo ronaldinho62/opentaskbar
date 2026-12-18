@@ -1934,8 +1934,15 @@ impl WidgetRuntime {
                         kick_loot::open_login();
                         LiveOutcome::Close
                     }
-                    LiveEvent::Click(kick_loot::KICK_LOOT_PAUSE_ID) => {
-                        kick_loot::set_paused(!kick_loot::paused(), settings);
+                    LiveEvent::Click(
+                        id @ (kick_loot::KICK_LOOT_PAUSE_ID | kick_loot::KICK_LOOT_TWITCH_PAUSE_ID),
+                    ) => {
+                        let service = if id == kick_loot::KICK_LOOT_PAUSE_ID {
+                            kick_loot::Service::Kick
+                        } else {
+                            kick_loot::Service::Twitch
+                        };
+                        kick_loot::set_paused(service, !kick_loot::paused(service), settings);
                         LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
                     }
                     LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {

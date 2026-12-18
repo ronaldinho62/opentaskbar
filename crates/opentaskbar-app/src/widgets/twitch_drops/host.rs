@@ -39,7 +39,9 @@ use windows::core::{HSTRING, Interface, PWSTR, w};
 
 use super::parse::{self, Candidate};
 use super::{Phase, images, now_unix, update};
-use crate::widgets::kick_loot::host::{create_controller, create_environment_with, set_cloaked};
+use crate::widgets::kick_loot::host::{
+    browser_process, create_controller, create_environment_with, end_browser, set_cloaked,
+};
 
 /// Requests to the page thread.
 pub(super) enum Cmd {
@@ -480,6 +482,7 @@ fn start() -> Result<(), String> {
 fn teardown() {
     let app = APP.with(|cell| cell.borrow_mut().take());
     if let Some(app) = app {
+        let browser = browser_process(&app.api);
         // SAFETY: the controllers and window belong to this thread.
         unsafe {
             let _ = KillTimer(Some(app.hwnd), TICK_TIMER);
@@ -487,6 +490,10 @@ fn teardown() {
             let _ = app.player_ctl.Close();
             let _ = app.api_ctl.Close();
             let _ = DestroyWindow(app.hwnd);
+        }
+        drop(app);
+        if let Some(browser) = browser {
+            end_browser(browser);
         }
     }
     update(|s| {
@@ -1352,20 +1359,27 @@ fn on_tick() {
 }
 
 /// Gives up the started campaign once an hour of watching (over any number of
-/// channels) left its minutes where they were, and goes on with the next one.
+/// channels) gained it next to nothing, and goes on with the next one.
 fn give_up_if_stalled() {
     let state = super::state();
     let Some(campaign) = state.selected_campaign() else {
         return;
     };
-    let fresh = state
-        .fetched_at
-        .is_some_and(|at| at.elapsed() < 3 * REFRESH_WATCHING);
     let watched = campaign.totals().0;
-    let stalled =
-        with_app(|app| app.stall.observe(&campaign.id, watched, fresh, TICK)).unwrap_or(false);
+    let stalled = with_app(|app| {
+        // A read cycle finished lately, so the minutes are current.
+        let fresh = app
+            .refreshed
+            .is_some_and(|at| at.elapsed() < 3 * REFRESH_WATCHING);
+        app.stall.observe(&campaign.id, watched, fresh, TICK)
+    })
+    .unwrap_or(false);
     if stalled {
         let id = campaign.id.clone();
+        opentaskbar_core::log::info(format!(
+            "Twitch drops: campaign {id} gained under {} minutes in an hour of watching; skipped",
+            parse::STALL_MIN_GAIN
+        ));
         super::give_up(&id);
         campaign_done(&super::state(), &id);
     }

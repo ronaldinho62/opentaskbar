@@ -22,11 +22,16 @@ use webview2_com::{
     NavigationCompletedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{E_POINTER, ERROR_BUSY, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, E_POINTER, ERROR_BUSY, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
     GetClientRect, GetMessageW, GetSystemMetrics, KillTimer, MSG, PM_NOREMOVE, PeekMessageW,
@@ -383,11 +388,16 @@ fn teardown() {
         }
     });
     if let Some(app) = app {
+        let browser = browser_process(&app.webview);
         // SAFETY: the controller and window belong to this thread.
         unsafe {
             let _ = KillTimer(Some(app.hwnd), TICK_TIMER);
             let _ = app.controller.Close();
             let _ = DestroyWindow(app.hwnd);
+        }
+        drop(app);
+        if let Some(browser) = browser {
+            end_browser(browser);
         }
     }
     update(|s| {
@@ -496,6 +506,34 @@ pub(crate) unsafe fn create_environment_with(
         }
     }
     Err(last_error)
+}
+
+/// Holds the browser process of `webview` so it can be awaited once its
+/// controllers are closed (`None` when WebView2 does not name it).
+pub(crate) fn browser_process(
+    webview: &ICoreWebView2,
+) -> Option<windows::Win32::Foundation::HANDLE> {
+    let mut pid = 0u32;
+    // SAFETY: plain property read on the thread that owns the WebView, and a
+    // process handle the caller closes through `end_browser`.
+    unsafe {
+        webview.BrowserProcessId(&raw mut pid).ok()?;
+        OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).ok()
+    }
+}
+
+/// Waits for the browser process from `browser_process` to exit after its last
+/// controller closed and every reference to it was dropped, and ends it if it
+/// lingers, so a stopped or paused widget leaves no WebView2 process running.
+pub(crate) fn end_browser(process: windows::Win32::Foundation::HANDLE) {
+    const GRACE_MS: u32 = 5_000;
+    // SAFETY: the handle came from `browser_process` and is closed here once.
+    unsafe {
+        if WaitForSingleObject(process, GRACE_MS) == WAIT_TIMEOUT {
+            let _ = TerminateProcess(process, 0);
+        }
+        let _ = CloseHandle(process);
+    }
 }
 
 /// Ends WebView2 processes still running on the profile in `dir` (left over

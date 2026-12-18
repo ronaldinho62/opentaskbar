@@ -4,7 +4,7 @@
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use super::{ChallengeStatus, LootState, Phase, channels, paused, state};
+use super::{ChallengeStatus, LootState, Phase, Service, channels, paused, state};
 use crate::design::Rgb;
 use crate::ui::flyout::{BarTone, FlyoutBlock, FlyoutButton, FlyoutSpec};
 use crate::widgets::WidgetIcon;
@@ -33,20 +33,23 @@ pub fn show_twitch_tab(twitch: bool) {
 pub const KICK_LOOT_REFRESH_ID: u32 = 1;
 pub const KICK_LOOT_LOGIN_ID: u32 = 2;
 pub const KICK_LOOT_SETTINGS_ID: u32 = 3;
-/// Pauses or resumes the whole widget; shown on both pages.
+/// Pause / resume buttons of the Kick page and of the Twitch page.
 pub const KICK_LOOT_PAUSE_ID: u32 = 4;
+pub const KICK_LOOT_TWITCH_PAUSE_ID: u32 = 5;
 const PAUSE_GLYPH: u16 = 0xE769;
 const RESUME_GLYPH: u16 = 0xE768;
 
-/// The pause / resume button of the flyout pages.
+/// The pause / resume button of `service`'s flyout page.
 #[must_use]
-pub fn pause_button() -> FlyoutButton {
-    if paused() {
-        FlyoutButton::new(KICK_LOOT_PAUSE_ID, loc::t("KickLootResume"), false)
-            .with_glyph(RESUME_GLYPH)
+pub fn pause_button(service: Service) -> FlyoutButton {
+    let id = match service {
+        Service::Kick => KICK_LOOT_PAUSE_ID,
+        Service::Twitch => KICK_LOOT_TWITCH_PAUSE_ID,
+    };
+    if paused(service) {
+        FlyoutButton::new(id, loc::t("KickLootResume"), false).with_glyph(RESUME_GLYPH)
     } else {
-        FlyoutButton::new(KICK_LOOT_PAUSE_ID, loc::t("KickLootPause"), false)
-            .with_glyph(PAUSE_GLYPH)
+        FlyoutButton::new(id, loc::t("KickLootPause"), false).with_glyph(PAUSE_GLYPH)
     }
 }
 
@@ -55,7 +58,7 @@ pub const PAUSED_RED: Rgb = ERROR_RED;
 
 /// What the player is doing, in one short line.
 fn phase_text(state: &LootState) -> String {
-    if paused() {
+    if paused(Service::Kick) {
         return loc::t("KickLootPaused");
     }
     if state.login_open {
@@ -113,7 +116,7 @@ fn cases_text(state: &LootState) -> String {
 }
 
 fn phase_color(state: &LootState) -> Rgb {
-    if paused() {
+    if paused(Service::Kick) {
         return PAUSED_RED;
     }
     match state.phase {
@@ -127,25 +130,33 @@ fn phase_color(state: &LootState) -> Rgb {
 /// Dock chip: what plays (or why nothing does) over its progress. A Kick
 /// stream that plays wins over Twitch, a Twitch stream that plays over an idle
 /// Kick player; with neither, Kick's state when it has channels, else Twitch's.
+/// A paused service steps aside, and any pause turns the icon red.
 pub fn kick_loot_chip_spec(settings: &DockSettings) -> crate::widgets::WidgetChipSpec {
     let state = state();
-    let configured = !channels(settings).is_empty();
+    let kick_paused = paused(Service::Kick);
+    let twitch_paused = paused(Service::Twitch);
+    let kick_on = !kick_paused && !channels(settings).is_empty();
     let kick = || (phase_text(&state), cases_text(&state), phase_color(&state));
-    let twitch = crate::widgets::twitch_drops::chip_lines();
+    let twitch = crate::widgets::twitch_drops::chip_lines().filter(|_| !twitch_paused);
     let (top, bottom, icon_color) = match twitch {
-        _ if paused() => (
+        _ if kick_on && state.phase == Phase::Watching => kick(),
+        Some(lines) if crate::widgets::twitch_drops::watching() || !kick_on => lines,
+        _ if kick_on => kick(),
+        _ if kick_paused || twitch_paused => (
             loc::t("KickLootPaused"),
             loc::t("KickLootPausedHint"),
             PAUSED_RED,
         ),
-        _ if configured && state.phase == Phase::Watching => kick(),
-        Some(lines) if crate::widgets::twitch_drops::watching() || !configured => lines,
-        _ if configured => kick(),
         _ => (
             loc::t("WidgetKickLoot"),
             loc::t("KickLootPickSomething"),
             IDLE_GREY,
         ),
+    };
+    let icon_color = if kick_paused || twitch_paused {
+        PAUSED_RED
+    } else {
+        icon_color
     };
     crate::widgets::WidgetChipSpec::Simple {
         icon: WidgetIcon::Glyph(KICK_LOOT_GLYPH),
@@ -157,13 +168,6 @@ pub fn kick_loot_chip_spec(settings: &DockSettings) -> crate::widgets::WidgetChi
 
 /// Tooltip of the chip: one line for Kick, one for Twitch.
 pub fn kick_loot_tooltip(settings: &DockSettings) -> String {
-    if paused() {
-        return format!(
-            "{} · {}",
-            loc::t("WidgetKickLoot"),
-            loc::t("KickLootPaused")
-        );
-    }
     let state = state();
     let kick = if channels(settings).is_empty() {
         format!(
@@ -358,7 +362,7 @@ fn kick_blocks(settings: &DockSettings) -> Vec<FlyoutBlock> {
         )
         .with_glyph(0xE713),
     );
-    buttons.push(pause_button());
+    buttons.push(pause_button(Service::Kick));
     blocks.push(FlyoutBlock::ButtonBar(buttons));
     blocks
 }
