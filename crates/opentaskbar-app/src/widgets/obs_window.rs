@@ -483,6 +483,7 @@ mod platform {
     /// Starts OBS from its own folder: it looks for its data next to the
     /// working directory and refuses to start from anywhere else.
     fn launch(exe: &str) -> bool {
+        opentaskbar_core::launch_trace::record("obs_window::launch", exe);
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let Some(dir) = Path::new(exe).parent() else {

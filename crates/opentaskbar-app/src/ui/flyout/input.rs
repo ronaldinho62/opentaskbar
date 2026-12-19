@@ -486,6 +486,10 @@ impl FlyoutState<'_> {
 
     pub(crate) fn dispatch_live(&mut self, event: LiveEvent) -> bool {
         let is_tick = matches!(event, LiveEvent::Update);
+        // Only the control id: text commits may carry what the user typed.
+        if let LiveEvent::Click(id) = event {
+            opentaskbar_core::launch_trace::note_trigger(format!("flyout click id={id}"));
+        }
         let outcome = if let Some(cb) = self.on_live.as_deref_mut() {
             cb(event)
         } else {

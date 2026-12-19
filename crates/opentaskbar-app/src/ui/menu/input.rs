@@ -699,6 +699,7 @@ unsafe extern "system" fn menu_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam as u32 & 0xffff) as i16 as i32;
             let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
+            opentaskbar_core::launch_trace::note_trigger(format!("menu lbutton_up client={x},{y}"));
             let idx = unsafe {
                 let pane = &*pane_ptr;
                 hit_row_index_with_sections(

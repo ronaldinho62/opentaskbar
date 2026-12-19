@@ -1886,6 +1886,9 @@ impl DockState {
             },
             TouchEvent::Up { .. } => match gesture {
                 Some(TouchGesture::Tap { x, y } | TouchGesture::DragEnded { x, y }) => {
+                    opentaskbar_core::launch_trace::note_trigger(format!(
+                        "dock touch up dips={x:.0},{y:.0}"
+                    ));
                     self.handle_lbutton_up(x, y);
                     self.finish_widget_pointer_capture();
                     self.reconcile_pointer_after_interaction();

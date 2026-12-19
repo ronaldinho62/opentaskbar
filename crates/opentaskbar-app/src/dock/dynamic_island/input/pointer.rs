@@ -53,6 +53,7 @@ impl DynamicIslandWindow {
             }
             TouchEvent::Up { .. } => match gesture {
                 Some(TouchGesture::Tap { x, y } | TouchGesture::DragEnded { x, y }) => {
+                    opentaskbar_core::launch_trace::note_trigger("island touch up");
                     self.handle_lbutton_up(x * dpi, y * dpi);
                 }
                 // Long-press and two-finger tap are both the right-click path.

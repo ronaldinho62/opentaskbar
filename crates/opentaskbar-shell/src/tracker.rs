@@ -899,6 +899,14 @@ pub fn activate_window(hwnd_val: usize) {
         if IsWindow(hwnd) == 0 {
             return;
         }
+        // Activating the frame of a suspended or closed UWP app (Settings
+        // included) relaunches that app at its start page, like a launch.
+        if window_has_class(hwnd, "ApplicationFrameWindow") {
+            opentaskbar_core::launch_trace::record(
+                "tracker::activate_window",
+                &format!("ApplicationFrameWindow hwnd=0x{hwnd_val:x}"),
+            );
+        }
         let initial_fg = GetForegroundWindow();
         let was_shell_flyout = initial_fg != hwnd && is_shell_flyout_window(initial_fg);
         if was_shell_flyout {

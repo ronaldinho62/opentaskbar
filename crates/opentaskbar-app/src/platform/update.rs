@@ -997,6 +997,7 @@ fn apply_update(
     let Some(url) = release.download_url.as_deref() else {
         #[cfg(windows)]
         if !automatic {
+            opentaskbar_core::launch_trace::record("update::releases_page", RELEASES_PAGE);
             let page = super::win32_helpers::wide(RELEASES_PAGE);
             // SAFETY: the URL is a NUL-terminated HTTPS constant. The shell opens it as a URL.
             unsafe {
@@ -1321,6 +1322,10 @@ fn launch_updater(
     let args = build_updater_args(dock_pid, settings_pid, temp_exe, target, digest);
     if force_elevation || !is_directory_writable(parent, nonce) {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        opentaskbar_core::launch_trace::record(
+            "update::updater(runas)",
+            &updater_exe.to_string_lossy(),
+        );
         let verb = super::win32_helpers::wide("runas");
         let file: Vec<u16> = updater_exe
             .as_os_str()

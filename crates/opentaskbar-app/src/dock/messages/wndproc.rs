@@ -541,6 +541,9 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
+            opentaskbar_core::launch_trace::note_trigger(format!(
+                "dock lbutton_up dips={mx:.0},{my:.0}"
+            ));
             state.handle_lbutton_up(mx, my);
             state.finish_widget_pointer_capture();
             state.reconcile_pointer_after_interaction();
@@ -556,6 +559,9 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_MBUTTONUP => {
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
+            opentaskbar_core::launch_trace::note_trigger(format!(
+                "dock mbutton_up dips={mx:.0},{my:.0}"
+            ));
             state.handle_mbutton_up(mx, my);
             0
         }
@@ -807,6 +813,10 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_WIN_SLOT => {
+            opentaskbar_core::launch_trace::note_trigger(format!(
+                "win_slot hotkey wparam={wparam} shift={}",
+                lparam != 0
+            ));
             if wparam == crate::dock::run::WIN_TRAY_FOCUS {
                 state.start_tray_keyboard_navigation();
             } else {
@@ -2371,6 +2381,7 @@ impl DockState {
     }
 
     pub(crate) fn activate_keyboard_slot(&mut self) {
+        opentaskbar_core::launch_trace::note_trigger("dock keyboard activate");
         let Some(cell) = self.current_keyboard_focus_cell() else {
             return;
         };

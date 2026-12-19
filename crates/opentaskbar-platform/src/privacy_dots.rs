@@ -363,6 +363,7 @@ pub fn launch_windows_snipping() -> bool {
 }
 
 fn shell_open(target: &str, parameters: Option<&str>) -> bool {
+    opentaskbar_core::launch_trace::record("privacy_dots::shell_open", target);
     let verb = wide("open");
     let file = wide(target);
     let params = parameters.map(wide);

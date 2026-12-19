@@ -551,6 +551,9 @@ unsafe extern "system" fn host_wnd_proc(
             let event = (raw & 0xffff) as u32;
             let id = ((raw >> 16) & 0xffff) as u32;
             if event == WM_LBUTTONUP || event == NIN_SELECT || event == NIN_KEYSELECT {
+                opentaskbar_core::launch_trace::note_trigger(format!(
+                    "tray_icon_host event=0x{event:x} id={id}"
+                ));
                 let target = ICONS.with(|icons| {
                     icons
                         .borrow()

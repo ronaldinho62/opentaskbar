@@ -330,6 +330,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             if is_modal_flyout_active() {
                 return 0;
             }
+            opentaskbar_core::launch_trace::note_trigger("island lbutton_up");
             state.handle_lbutton_up(loword_i16(lparam), hiword_i16(lparam));
             0
         }
@@ -337,6 +338,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
+            opentaskbar_core::launch_trace::note_trigger("island mbutton_up");
             state.handle_mbutton_up(loword_i16(lparam), hiword_i16(lparam));
             0
         }

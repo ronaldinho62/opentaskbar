@@ -843,6 +843,7 @@ fn search_is_visible() -> bool {
 }
 
 fn launch_search_protocol(owner_hwnd: usize) -> bool {
+    opentaskbar_core::launch_trace::record("taskbar::search_protocol", "ms-search:");
     let uri = wide("ms-search:");
     // SAFETY: initialize this shortcut worker for shell protocol activation.
     // The default request uses the NUL-terminated URI and an optional owner

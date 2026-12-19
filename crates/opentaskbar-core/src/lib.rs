@@ -18,6 +18,8 @@ pub mod external_command;
 pub mod hotkey;
 pub mod i18n;
 pub mod json;
+#[cfg(windows)]
+pub mod launch_trace;
 pub mod local_widget_data;
 pub mod log;
 pub mod paths;

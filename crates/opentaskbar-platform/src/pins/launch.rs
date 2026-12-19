@@ -317,6 +317,7 @@ fn launch_impl(
     elevated: bool,
     args: Option<String>,
 ) {
+    let origin = opentaskbar_core::launch_trace::LaunchOrigin::capture();
     let worker = std::thread::Builder::new()
         .name("opentaskbar-launch".into())
         .spawn(move || {
@@ -327,6 +328,12 @@ fn launch_impl(
                 return;
             };
             let target = target();
+            let api = match (elevated, args.as_deref()) {
+                (true, _) => "pins::launch(runas)".to_owned(),
+                (false, Some(args)) => format!("pins::launch(args={args:?})"),
+                (false, None) => "pins::launch".to_owned(),
+            };
+            origin.record(&api, &target);
             if target.trim().is_empty() {
                 // Resolve-to-helper failures are reported by `resolve_app_target`.
                 // Never hand an empty/unresolved helper back to the shell.

@@ -774,6 +774,7 @@ impl DockState {
         if let Some(idx) = self.hovered_idx
             && let Some(slot) = self.slots.get(idx)
         {
+            opentaskbar_core::launch_trace::note_trigger("dock file drop on app");
             let target = drop_launch_target(slot, &self.pins, &self.running_windows);
             let args = layout::build_quoted_arguments(&files);
             pins::launch_with_args(target, args);

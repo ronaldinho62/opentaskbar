@@ -404,6 +404,7 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     if launch.target.trim().is_empty() {
         return false;
     }
+    opentaskbar_core::launch_trace::record("jumplist::session", &launch.target);
 
     // ShellExecuteExW does not require COM, but a valid apartment makes shell
     // extensions and activation contexts behave consistently.
@@ -1965,6 +1966,7 @@ impl BuildLaunchInfo {
         if path.is_empty() {
             return false;
         }
+        opentaskbar_core::launch_trace::record("BuildLaunchInfo::launch", path);
         if !self.needs_shell() {
             let mut command = std::process::Command::new(path);
             if !self.arguments.is_empty() {

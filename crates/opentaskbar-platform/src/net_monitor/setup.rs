@@ -663,6 +663,10 @@ pub fn request(action: SetupAction) -> bool {
     };
     // ShellExecuteEx may hand the verb to shell extensions, which expect COM.
     let _com = ComApartment::sta();
+    opentaskbar_core::launch_trace::record(
+        "net_monitor::setup(runas)",
+        &executable.to_string_lossy(),
+    );
     let file = wide(&executable.to_string_lossy());
     let verb = wide("runas");
     let parameters = wide(&format!("{SETUP_ARG} {}", action.arg()));
