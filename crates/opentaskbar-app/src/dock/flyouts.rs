@@ -1797,7 +1797,8 @@ impl DockState {
             return;
         }
         let key = slot.key.clone();
-        let items = slot.windows.clone();
+        let mut items = slot.windows.clone();
+        sort_by_window_order(&mut items, &self.window_order);
         let (win_x, win_y, _, _) = self
             .last_window_rect
             .unwrap_or_else(|| self.window_rect_for_layout());

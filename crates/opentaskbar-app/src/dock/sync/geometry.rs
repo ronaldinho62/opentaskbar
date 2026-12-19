@@ -159,6 +159,9 @@ impl DockState {
         if let Some(rx) = &self.window_snapshot_rx {
             match rx.try_recv() {
                 Ok(windows) => {
+                    // The raw snapshot, before the monitor/desktop filters below,
+                    // so a window that briefly leaves this dock keeps its place.
+                    update_window_order(&mut self.window_order, &windows);
                     self.running_windows = windows;
                     self.last_window_snapshot = Some(now);
                     self.window_snapshot_in_flight = false;

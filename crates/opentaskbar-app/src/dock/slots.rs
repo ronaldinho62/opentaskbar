@@ -1939,6 +1939,33 @@ pub fn last_window_closed(slot: &DockSlot, is_visible: impl Fn(usize) -> bool) -
     !slot.windows.is_empty() && slot.windows.iter().all(|window| !is_visible(window.hwnd))
 }
 
+/// Keeps windows in the order they were first seen, like the Windows taskbar's
+/// thumbnail list: activating a window raises it in the z-order the snapshots
+/// arrive in, but must not move its preview card. Windows gone from `snapshot`
+/// are dropped; new ones join at the end.
+pub fn update_window_order(order: &mut Vec<usize>, snapshot: &[RunningWindow]) {
+    let alive: HashSet<usize> = snapshot.iter().map(|window| window.hwnd).collect();
+    order.retain(|hwnd| alive.contains(hwnd));
+    let known: HashSet<usize> = order.iter().copied().collect();
+    order.extend(
+        snapshot
+            .iter()
+            .map(|window| window.hwnd)
+            .filter(|hwnd| !known.contains(hwnd)),
+    );
+}
+
+/// Sorts preview cards by [`update_window_order`]; unknown handles go last,
+/// keeping their relative order.
+pub fn sort_by_window_order(items: &mut [PreviewItem], order: &[usize]) {
+    items.sort_by_key(|item| {
+        order
+            .iter()
+            .position(|hwnd| *hwnd == item.hwnd)
+            .unwrap_or(usize::MAX)
+    });
+}
+
 pub fn tracked_window_is_visible(hwnd: usize) -> bool {
     // SAFETY: Windows checks the handle. Minimizing leaves WS_VISIBLE set.
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }

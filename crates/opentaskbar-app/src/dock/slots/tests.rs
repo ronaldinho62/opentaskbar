@@ -117,3 +117,54 @@ fn different_notification_ids_have_independent_pins() {
     update_background_pin(&mut settings, first, false);
     assert_eq!(settings.user_pinned_background_apps, [second]);
 }
+
+fn window_with_hwnd(hwnd: usize) -> RunningWindow {
+    RunningWindow {
+        hwnd,
+        pid: 1,
+        title: String::new(),
+        exe_path: String::new(),
+        aumid: String::new(),
+        is_foreground: false,
+    }
+}
+
+fn preview_with_hwnd(hwnd: usize) -> PreviewItem {
+    PreviewItem {
+        hwnd,
+        pid: 1,
+        title: String::new(),
+    }
+}
+
+#[test]
+fn activating_a_window_keeps_its_preview_position() {
+    let mut order = Vec::new();
+    update_window_order(&mut order, &[window_with_hwnd(1), window_with_hwnd(2)]);
+    // Clicking the second card raises its window to the top of the z-order.
+    update_window_order(&mut order, &[window_with_hwnd(2), window_with_hwnd(1)]);
+    let mut items = vec![preview_with_hwnd(2), preview_with_hwnd(1)];
+    sort_by_window_order(&mut items, &order);
+    assert_eq!(items.iter().map(|i| i.hwnd).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[test]
+fn window_order_drops_closed_and_appends_new_windows() {
+    let mut order = vec![1, 2, 3];
+    update_window_order(
+        &mut order,
+        &[
+            window_with_hwnd(4),
+            window_with_hwnd(3),
+            window_with_hwnd(1),
+        ],
+    );
+    assert_eq!(order, [1, 3, 4]);
+    let mut items = vec![
+        preview_with_hwnd(9),
+        preview_with_hwnd(4),
+        preview_with_hwnd(1),
+    ];
+    sort_by_window_order(&mut items, &order);
+    assert_eq!(items.iter().map(|i| i.hwnd).collect::<Vec<_>>(), [1, 4, 9]);
+}

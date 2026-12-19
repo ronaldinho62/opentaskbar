@@ -861,6 +861,8 @@ pub struct DockState {
     pub(crate) slots: Vec<DockSlot>,
     /// Window snapshot from the last async `sync_slots` call, reused by auto-hide overlap checks.
     pub(crate) running_windows: Vec<RunningWindow>,
+    /// Window handles in first-seen order; preview cards follow it (see `update_window_order`).
+    pub(crate) window_order: Vec<usize>,
     /// Worker replies to `enumerate_windows_async`; the UI thread only drains them.
     pub(crate) window_snapshot_rx: Option<mpsc::Receiver<Vec<RunningWindow>>>,
     pub(crate) window_snapshot_in_flight: bool,
@@ -1517,6 +1519,7 @@ impl DockState {
             effective,
             pins,
             slots: initial_slots,
+            window_order: initial_running.iter().map(|window| window.hwnd).collect(),
             running_windows: initial_running,
             window_snapshot_rx: None,
             window_snapshot_in_flight: false,
