@@ -38,6 +38,14 @@ pub fn is_hidden_cloak(cloaked: u32) -> bool {
     cloaked & !CLOAKED_SHELL != 0
 }
 
+/// The shell cloak also hides windows that are on the current desktop but were
+/// never shown: apps Windows prelaunches in the background (SysMain prelaunches
+/// Settings, for example). Only a window on another desktop keeps its button;
+/// an unknown desktop keeps the virtual-desktop behaviour.
+pub fn is_hidden_shell_cloak(cloaked: u32, on_current_desktop: Option<bool>) -> bool {
+    cloaked == CLOAKED_SHELL && on_current_desktop == Some(true)
+}
+
 /// Immersive shell frames without `WS_EX_WINDOWEDGE` are internal surfaces,
 /// not app windows.
 pub fn is_hidden_immersive_frame(class_name: &str, extended_style: usize) -> bool {
@@ -80,8 +88,16 @@ pub fn extended_style(hwnd: usize) -> usize {
 ///
 /// `cloaked` is the raw `DWMWA_CLOAKED` value (0 when the query failed): passing
 /// the value rather than a bool keeps the shell-cloak exception intact.
-pub fn has_taskbar_button_for_hwnd(hwnd: usize, cloaked: u32) -> bool {
+/// `on_current_desktop` is asked only for shell-cloaked windows.
+pub fn has_taskbar_button_for_hwnd(
+    hwnd: usize,
+    cloaked: u32,
+    on_current_desktop: impl FnOnce() -> Option<bool>,
+) -> bool {
     if hwnd == 0 || is_hidden_cloak(cloaked) || is_deleted_from_taskbar(hwnd) {
+        return false;
+    }
+    if cloaked == CLOAKED_SHELL && is_hidden_shell_cloak(cloaked, on_current_desktop()) {
         return false;
     }
     let style = extended_style(hwnd);

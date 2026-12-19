@@ -88,6 +88,12 @@ pub(crate) fn has_cached_virtual_desktop_manager() -> bool {
 /// True when `hwnd` belongs to the active virtual desktop. Reader-friendly fallback:
 /// if the COM manager is unavailable (older Windows / no COM), keep the window visible.
 pub fn is_on_current_desktop(hwnd: usize) -> bool {
+    current_desktop_membership(hwnd).unwrap_or(true)
+}
+
+/// Whether `hwnd` is on the active virtual desktop, or `None` when the
+/// virtual desktop manager is unavailable or the query fails.
+fn current_desktop_membership(hwnd: usize) -> Option<bool> {
     // Clone the COM interface out of the `RefCell` before making the out-of-proc STA
     // RPC call, which can pump inbound messages and re-enter this thread.
     let manager = VIRTUAL_DESKTOP_MANAGER.with(|cell| {
@@ -110,12 +116,10 @@ pub fn is_on_current_desktop(hwnd: usize) -> bool {
             VirtualDesktopCache::Uninitialized | VirtualDesktopCache::Unavailable => None,
         }
     });
-    let Some(manager) = manager else {
-        return true;
-    };
     // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
-    unsafe { manager.IsWindowOnCurrentVirtualDesktop(WinHwnd(hwnd as *mut core::ffi::c_void)) }
-        .map_or(true, windows::core::BOOL::as_bool)
+    unsafe { manager?.IsWindowOnCurrentVirtualDesktop(WinHwnd(hwnd as *mut core::ffi::c_void)) }
+        .ok()
+        .map(windows::core::BOOL::as_bool)
 }
 
 #[derive(Clone, Debug)]
@@ -533,7 +537,16 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // One authoritative shell-eligibility check: WS_EX owner/tool/noactivate
         // rules, ITaskbarList_Deleted, hidden DWM cloak (with the shell-cloak
         // exception) and hidden immersive frames.
-        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak_state(hwnd)) {
+        let has_com = ctx.has_com;
+        if !crate::window_rules::has_taskbar_button_for_hwnd(
+            hwnd as usize,
+            cloak_state(hwnd),
+            || {
+                has_com
+                    .then(|| current_desktop_membership(hwnd as usize))
+                    .flatten()
+            },
+        ) {
             return 1;
         }
         let title = window_title(hwnd);
