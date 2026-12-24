@@ -160,7 +160,7 @@ fn cursor_unauthenticated_flyout_uses_localized_cursor_sign_in_key() {
     assert!(
         spec.blocks
             .iter()
-            .any(|b| matches!(b, FlyoutBlock::Note(text) if text == &expected)),
+            .any(|b| matches!(b, FlyoutBlock::Note(text) if text == expected)),
         "expected localized Cursor sign-in note `{expected}`, got {:?}",
         spec.blocks
     );

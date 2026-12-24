@@ -233,7 +233,7 @@ pub fn build_ai_flyout(
     };
     blocks.push(FlyoutBlock::StatusHeader {
         title: name.clone().into(),
-        status_label: status_label.into(),
+        status_label,
         status_color: detail.severity.color(&pal),
         action_id: Some(1),
         action_label: Some(loc::t("Open").into()),
@@ -246,7 +246,7 @@ pub fn build_ai_flyout(
     // Spend header.
     if let Some(bal) = &snap.balance_text {
         blocks.push(FlyoutBlock::Hero {
-            value: bal.clone().into(),
+            value: bal.clone(),
             caption: Some(if id.eq_ignore_ascii_case("aiusage_openrouter") {
                 loc::t("AiUsageRemainingCredits").to_owned()
             } else {
@@ -260,7 +260,7 @@ pub fn build_ai_flyout(
     for (label, value) in &detail.spend {
         blocks.push(FlyoutBlock::StatRow {
             label: label.clone().into(),
-            value: value.clone().into(),
+            value: value.clone(),
         });
     }
 
@@ -268,7 +268,7 @@ pub fn build_ai_flyout(
     if let Some(ref countdown) = detail.reset_countdown {
         blocks.push(FlyoutBlock::StatRow {
             label: loc::t("AiUsageResetsInLabel").into(),
-            value: countdown.clone().into(),
+            value: countdown.clone(),
         });
     }
     if let Some(retry) = detail.retry_after_secs {
@@ -287,7 +287,7 @@ pub fn build_ai_flyout(
         };
         blocks.push(FlyoutBlock::StatRow {
             label: loc::t("AiUsageRingLabel").into(),
-            value: format!("{ring_label} · {}", ordered_windows[0].label).into(),
+            value: format!("{ring_label} · {}", ordered_windows[0].label),
         });
     }
     for (idx, w) in ordered_windows.iter().enumerate() {
@@ -310,8 +310,8 @@ pub fn build_ai_flyout(
             w.label.clone()
         };
         blocks.push(FlyoutBlock::ProgressBar {
-            label: label.into(),
-            value_text: value_text.into(),
+            label,
+            value_text,
             ratio: remaining,
             tone: BarTone::Level,
         });
@@ -322,12 +322,12 @@ pub fn build_ai_flyout(
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::StatRow {
             label: loc::t("AiUsageBreakdown").into(),
-            value: String::new().into(),
+            value: String::new(),
         });
         for (label, value) in &detail.breakdown {
             blocks.push(FlyoutBlock::StatRow {
                 label: label.clone().into(),
-                value: value.clone().into(),
+                value: value.clone(),
             });
         }
     }

@@ -1995,7 +1995,17 @@
     "ClaudeAutoStartWindow": "Start a new 5-hour window when one ends",
     "ClaudeQuotaAlert": "Warn at 90% quota",
     "AiUsageClaudeExpired": "Session expired · click to renew",
-    "AiUsageClaudeRenewing": "Renewing session…"
+    "AiUsageClaudeRenewing": "Renewing session…",
+    "AiUsageAvailableBalance": "Available balance",
+    "AiUsageBreakdown": "This week by app",
+    "AiUsageCreditsUnlimited": "Unlimited credits",
+    "AiUsageExtra": "Extra usage",
+    "AiUsageFullRefresh": "Refresh usage",
+    "AiUsageLimitReached": "Limit reached",
+    "AiUsageProviderCliFallback": "provider CLI",
+    "AiUsageQuota": "AI usage quota",
+    "AiUsageRemainingCredits": "Remaining credits",
+    "AiUsageResetsInLabel": "Resets in"
   },
   "common": {
     "SearchButtonColor": "Search icon color",
@@ -2120,7 +2130,8 @@
     "OpenCodeShowResetDesc": "Show time remaining until quota reset in the taskbar layout.",
     "OpenCodeCompactMode": "Compact mode",
     "OpenCodeCompactModeDesc": "Shows only the priority period as a single block on narrow taskbars.",
-    "ErrorSaveIconStyle": "The icon look could not be saved."
+    "ErrorSaveIconStyle": "The icon look could not be saved.",
+    "ErrorAiUsageCursorSignIn": "Sign in to Cursor in widget settings."
   },
   "telemetry": {
     "StatsSettingsHeading": "System meters settings",

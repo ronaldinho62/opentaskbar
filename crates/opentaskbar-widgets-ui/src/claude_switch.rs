@@ -242,12 +242,12 @@ pub fn quota_details(quota: Option<&Quota>, now: i64) -> Vec<String> {
     let line = |key: &str, w: Option<QuotaWindow>| {
         let name = loc::t(key);
         match w {
-            None => loc::t_fmt("ClaudeQuotaWindowNoData", &[&name]),
-            Some(w) if w.resets_at <= now => loc::t_fmt("ClaudeQuotaWindowReset", &[&name]),
+            None => loc::t_fmt("ClaudeQuotaWindowNoData", &[name]),
+            Some(w) if w.resets_at <= now => loc::t_fmt("ClaudeQuotaWindowReset", &[name]),
             Some(w) => loc::t_fmt(
                 "ClaudeQuotaWindowLine",
                 &[
-                    &name,
+                    name,
                     &loc::t_fmt("Percent", &[&format!("{}", w.used.round() as i64)]),
                     &telemetry::countdown_from_unix(w.resets_at, now.max(0) as u64)
                         .unwrap_or_default(),
@@ -351,7 +351,7 @@ fn check_alerts(accounts: &[telemetry::ClaudeAccount], now: i64) {
                 "ClaudeQuotaAlertToast",
                 &[
                     &account.label,
-                    &loc::t(name),
+                    loc::t(name),
                     &loc::t_fmt("Percent", &[&format!("{}", used.round() as i64)]),
                 ],
             ));
@@ -1110,7 +1110,10 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].0, "Ana|five_hour|500");
         announced.insert(due[0].0.clone());
-        assert!(due_alerts("Ana", &quota, 100, &announced).is_empty());
+        assert_eq!(
+            due_alerts("Ana", &quota, 100, &announced),
+            [] as [(std::string::String, &str, f64, i64); 0]
+        );
     }
 
     #[test]

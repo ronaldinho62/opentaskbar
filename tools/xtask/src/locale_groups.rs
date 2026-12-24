@@ -75,6 +75,7 @@ const RULES: &[(&str, &[&str])] = &[
             "DynamicIsland",
             "Island",
             "AiUsage",
+            "Claude",
             "Focus",
             "Timer",
             "Countdown",

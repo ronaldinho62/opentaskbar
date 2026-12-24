@@ -857,7 +857,12 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
                 .zip(
                     english
                         .iter()
-                        .flat_map(|(c, g)| g.keys().map(move |k| (c, k))),
+                        .flat_map(|(c, g)| g.keys().map(move |k| (c, k)))
+                        // Fork: a partial catalog keeps the order of the keys it carries.
+                        .filter(|(c, k)| {
+                            !fork_partial_locale(lang)
+                                || catalog.get(*c).is_some_and(|g| g.contains_key(*k))
+                        }),
                 )
             {
                 if category != en_category || key != en_key {

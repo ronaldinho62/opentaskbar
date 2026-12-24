@@ -1995,7 +1995,17 @@
     "ClaudeAutoStartWindow": "5 saatlik pencere bitince yenisini başlat",
     "ClaudeQuotaAlert": "%90 kotada uyar",
     "AiUsageClaudeExpired": "Oturum süresi doldu · yenilemek için tıklayın",
-    "AiUsageClaudeRenewing": "Oturum yenileniyor…"
+    "AiUsageClaudeRenewing": "Oturum yenileniyor…",
+    "AiUsageAvailableBalance": "Kullanılabilir bakiye",
+    "AiUsageBreakdown": "Bu hafta uygulamaya göre",
+    "AiUsageCreditsUnlimited": "Sınırsız kredi",
+    "AiUsageExtra": "Ek kullanım",
+    "AiUsageFullRefresh": "Kullanımı yenile",
+    "AiUsageLimitReached": "Sınıra ulaşıldı",
+    "AiUsageProviderCliFallback": "sağlayıcı CLI'si",
+    "AiUsageQuota": "AI kullanım kotası",
+    "AiUsageRemainingCredits": "Kalan kredi",
+    "AiUsageResetsInLabel": "Sıfırlanmasına"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",
@@ -2120,7 +2130,8 @@
     "OpenCodeShowResetDesc": "Kota yenilenmesine kalan süreyi görev çubuğu düzeninde gösterin.",
     "OpenCodeCompactMode": "Sıkışık mod",
     "OpenCodeCompactModeDesc": "Dar görev çubuğunda yalnızca öncelikli dönemi tek blok olarak gösterir.",
-    "ErrorSaveIconStyle": "Simge görünümü kaydedilemedi."
+    "ErrorSaveIconStyle": "Simge görünümü kaydedilemedi.",
+    "ErrorAiUsageCursorSignIn": "Widget ayarlarından Cursor hesabınızda oturum açın."
   },
   "telemetry": {
     "StatsSettingsHeading": "Sistem göstergeleri ayarları",
