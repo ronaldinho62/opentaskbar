@@ -304,6 +304,17 @@ fn main() {
         "LocaleId encodes index in u8 (max 255 catalogs)"
     );
 
+    // Fork: only en-US and tr-TR must carry every key. The other catalogs may leave
+    // out fork-only strings, which are filled in with the English text here.
+    let default_catalog = catalogs[default_lang_index].1.clone();
+    for (tag, flat) in &mut catalogs {
+        if !matches!(tag.as_str(), "en-US" | "tr-TR") {
+            for (full, value) in &default_catalog {
+                flat.entry(full.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+
     // Keep the default locale (`en-US`) uncompressed in `.rdata` for zero startup
     // allocation and zero-cost fallback, while compressing each other locale
     // independently as NUL-terminated UTF-8 values for lazy per-locale inflation.

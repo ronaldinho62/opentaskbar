@@ -714,9 +714,17 @@ fn high_visibility_labels_stay_translated_in_every_language() {
 
 #[test]
 fn no_catalog_regresses_to_more_english_identical_values() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
     for (tag, budget) in ENGLISH_IDENTICAL_BUDGET {
+        // Fork: strings a catalog leaves out show in English by design; count only
+        // the ones it carries itself.
+        let catalog = std::fs::read_to_string(dir.join(format!("{tag}.json"))).expect("catalog");
         let identical = i18n::keys(DEFAULT_LANGUAGE)
             .iter()
+            .filter(|key| {
+                let leaf = key.rsplit('.').next().unwrap_or(key);
+                catalog.contains(&format!("\"{leaf}\":"))
+            })
             .filter(|key| i18n::t(key.locale(tag)) == i18n::t(key.locale(DEFAULT_LANGUAGE)))
             .count();
         assert!(
