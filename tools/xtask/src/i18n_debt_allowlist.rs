@@ -717,6 +717,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("tr-TR", "other.IconStyleNeon", fnv1a("Neon")),
     ("tr-TR", "telemetry.NetSpeedPing", fnv1a("Ping")),
     ("tr-TR", "telemetry.NetSpeedPingValue", fnv1a("{0} ms")),
+    ("tr-TR", "widgets.KickLootXp", fnv1a("{0} / {1} XP")),
+    ("tr-TR", "widgets.WidgetObs", fnv1a("OBS Studio")),
     ("tr-TR", "widgets.WidgetPresetMinimal", fnv1a("Minimal")),
     ("uk-UA", "dock.DockWidthPixelsValue", fnv1a("{0} ({1}px)")),
     ("uk-UA", "other.SecondsValue", fnv1a("{0}s")),

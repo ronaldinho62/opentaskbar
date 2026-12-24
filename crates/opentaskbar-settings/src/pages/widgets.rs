@@ -245,6 +245,11 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         ],
         "githubactivity" => &["GitHubActivityRefreshMinutes", "GitHubActivityReviewAlerts"],
         "twitch" => &[widgets::TWITCH_CHANNELS_SETTING],
+        "releases" => &[
+            widgets::telemetry::RELEASE_REPOS_SETTING,
+            widgets::releases_widget::RELEASE_UPDATE_SCRIPTS_SETTING,
+        ],
+        "kick_loot" => &[widgets::kick_loot::KICK_LOOT_CHANNELS_SETTING],
         "kick" => &[widgets::KICK_CHANNELS_SETTING],
         "countdown" => &["CountdownDefaultMinutes"],
         id if widgets::telemetry::ai_provider_meta(id).is_some() => {

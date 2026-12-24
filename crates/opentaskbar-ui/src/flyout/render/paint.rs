@@ -732,7 +732,11 @@ impl FlyoutState<'_> {
                         let is_finance_glyph = matches!(*glyph, 0xe945 | 0xe8c7 | 0xe9d2);
                         let brand_logo = is_finance_glyph
                             .then(|| opentaskbar_design::brand_paths::finance_hero_logo(title))
-                            .flatten();
+                            .flatten()
+                            .or_else(|| {
+                                crate::flyout::hero_brand_path(*glyph)
+                                    .map(|path| (path, *glyph_color))
+                            });
                         let icon_rgb = system_ink
                             .or_else(|| brand_logo.map(|(_, rgb)| rgb))
                             .unwrap_or(*glyph_color);
@@ -3047,6 +3051,262 @@ impl FlyoutState<'_> {
                         }
                         y += block_h;
                     }
+                    FlyoutBlock::RichActionRow {
+                        id,
+                        glyph,
+                        glyph_color,
+                        icon,
+                        title,
+                        subtitle,
+                        badge,
+                        button,
+                    } => {
+                        let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
+                        let hf = h as f32;
+                        let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                        d2d.fill_rrect_bordered(
+                            pad_f,
+                            yf,
+                            pad_f + content_wf,
+                            yf + hf,
+                            card_r,
+                            if hovered { hover_bg } else { card_bg },
+                            if hovered { border_col } else { subtle_border },
+                            1.0,
+                        );
+                        let well = sf(28.0);
+                        let wl = pad_f + sf(8.0);
+                        let wt = yf + (hf - well) * 0.5;
+                        if let Some(ic) = icon {
+                            icon_bitmaps.draw_revision_icon(
+                                d2d,
+                                ic.width,
+                                ic.height,
+                                &ic.bgra,
+                                d2d_rect(wl, wt, wl + well, wt + well),
+                            );
+                        } else {
+                            d2d.fill_rrect(
+                                wl,
+                                wt,
+                                wl + well,
+                                wt + well,
+                                sf(7.0),
+                                d2d_rgba(*glyph_color, if is_dark { 0.16 } else { 0.13 }),
+                            );
+                            let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E8B7}');
+                            d2d.draw_glyph(
+                                ch,
+                                d2d_rect(wl, wt, wl + well, wt + well),
+                                sf(14.0),
+                                d2d_rgba(*glyph_color, 1.0),
+                            );
+                        }
+                        let text_l = wl + well + sf(10.0);
+                        let button_w = if button.is_some() { sf(44.0) } else { sf(22.0) };
+                        let right_reserve = if badge.is_some() {
+                            button_w + sf(68.0)
+                        } else {
+                            button_w + sf(2.0)
+                        };
+                        let text_r = (pad_f + content_wf - right_reserve).max(text_l + sf(40.0));
+                        if let Some(sub) = subtitle {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf + sf(4.0), text_r, yf + sf(22.0)),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Start,
+                                text_fg,
+                                false,
+                            );
+                            d2d.draw_text(
+                                sub,
+                                d2d_rect(text_l, yf + sf(22.0), text_r, yf + hf - sf(4.0)),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Start,
+                                muted_fg,
+                                false,
+                            );
+                        } else {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf, text_r, yf + hf),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Start,
+                                text_fg,
+                                false,
+                            );
+                        }
+                        if let Some(b) = badge {
+                            d2d.draw_text(
+                                b,
+                                d2d_rect(text_r, yf, pad_f + content_wf - button_w, yf + hf),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Right,
+                                muted_fg,
+                                true,
+                            );
+                        }
+                        if let Some((button_id, button_glyph, button_color)) = *button {
+                            let (bl, bt, br, bb) = crate::flyout::layout::glyph_row_button_rect(
+                                pad, y, content_w, h, dpi,
+                            );
+                            let button_hovered =
+                                hovered_id == Some(button_id) || focused_id == Some(button_id);
+                            d2d.fill_rrect(
+                                bl as f32,
+                                bt as f32,
+                                br as f32,
+                                bb as f32,
+                                sf(14.0),
+                                d2d_rgba(
+                                    button_color,
+                                    if button_hovered {
+                                        0.32
+                                    } else if is_dark {
+                                        0.18
+                                    } else {
+                                        0.14
+                                    },
+                                ),
+                            );
+                            d2d.draw_glyph(
+                                char::from_u32(u32::from(button_glyph)).unwrap_or('\u{E896}'),
+                                d2d_rect(bl as f32, bt as f32, br as f32, bb as f32),
+                                sf(12.0),
+                                d2d_rgba(button_color, 1.0),
+                            );
+                        } else {
+                            d2d.draw_glyph(
+                                '\u{E76C}',
+                                d2d_rect(
+                                    pad_f + content_wf - sf(22.0),
+                                    yf,
+                                    pad_f + content_wf - sf(6.0),
+                                    yf + hf,
+                                ),
+                                sf(10.0),
+                                if hovered { text_fg } else { muted_fg },
+                            );
+                        }
+                        y += h + s(5.0);
+                    }
+                    FlyoutBlock::HighlightRow {
+                        glyph,
+                        color,
+                        label,
+                        value,
+                        image,
+                    } => {
+                        let h = s(crate::flyout::layout::HIGHLIGHT_ROW_DIPS);
+                        let hf = h as f32;
+                        // Light surfaces need a deeper tone for the glyph and value to read.
+                        let tone = if is_dark {
+                            *color
+                        } else {
+                            let deepen = |c: u8| (f32::from(c) * 0.62).round() as u8;
+                            (deepen(color.0), deepen(color.1), deepen(color.2))
+                        };
+                        d2d.fill_rrect_bordered(
+                            pad_f,
+                            yf,
+                            pad_f + content_wf,
+                            yf + hf,
+                            card_r,
+                            d2d_rgba(*color, if is_dark { 0.14 } else { 0.12 }),
+                            d2d_rgba(*color, if is_dark { 0.42 } else { 0.48 }),
+                            1.0,
+                        );
+                        let well = sf(28.0);
+                        let wl = pad_f + sf(7.0);
+                        let wt = yf + (hf - well) * 0.5;
+                        d2d.fill_rrect(
+                            wl,
+                            wt,
+                            wl + well,
+                            wt + well,
+                            sf(8.0),
+                            d2d_rgba(*color, if is_dark { 0.22 } else { 0.18 }),
+                        );
+                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E787}');
+                        d2d.draw_glyph(
+                            ch,
+                            d2d_rect(wl, wt, wl + well, wt + well),
+                            sf(15.0),
+                            d2d_rgba(tone, 1.0),
+                        );
+                        let text_l = wl + well + sf(10.0);
+                        let mut right = pad_f + content_wf - sf(10.0);
+                        // A picture sits at the right end, the value just left of it.
+                        if let Some(path) = image.as_deref().filter(|p| !p.is_empty()) {
+                            let side = well;
+                            let il = pad_f + content_wf - sf(7.0) - side;
+                            d2d.draw_cover_image(path, d2d_rect(il, wt, il + side, wt + side));
+                            right = il - sf(8.0);
+                        }
+                        // Step both texts down until they fit side by side; past the
+                        // smallest step the label keeps its room and the value is cut.
+                        const STEPS: [(f32, f32); 3] = [(14.0, 12.5), (13.0, 12.0), (12.0, 11.5)];
+                        let mut widths = [(0.0_f32, 0.0_f32); 3];
+                        for (slot, (lp, vp)) in widths.iter_mut().zip(STEPS) {
+                            for (text, pt, out) in [
+                                (label.as_str(), lp, &mut slot.0),
+                                (value.as_str(), vp, &mut slot.1),
+                            ] {
+                                if !text.is_empty() {
+                                    *out = d2d.measure_text_width(
+                                        text,
+                                        sf(pt),
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                        true,
+                                    ) + sf(4.0);
+                                }
+                            }
+                        }
+                        let gap = if value.is_empty() { 0.0 } else { sf(8.0) };
+                        let step = (0..STEPS.len())
+                            .find(|&i| widths[i].0 + gap + widths[i].1 <= right - text_l)
+                            .unwrap_or(STEPS.len() - 1);
+                        let (label_pt, value_pt) = STEPS[step];
+                        let (label_w, value_w) = widths[step];
+                        let value_l = (text_l + label_w + gap)
+                            .max(right - value_w)
+                            .min(right - sf(24.0));
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(
+                                text_l,
+                                yf,
+                                if value.is_empty() {
+                                    right
+                                } else {
+                                    value_l - gap * 0.5
+                                },
+                                yf + hf,
+                            ),
+                            sf(label_pt),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Start,
+                            text_fg,
+                            false,
+                        );
+                        if !value.is_empty() {
+                            d2d.draw_text(
+                                value,
+                                d2d_rect(value_l, yf, right, yf + hf),
+                                sf(value_pt),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Right,
+                                d2d_rgba(tone, 1.0),
+                                true,
+                            );
+                        }
+                        y += h + s(crate::flyout::layout::HIGHLIGHT_ROW_GAP_DIPS);
+                    }
                     FlyoutBlock::GlyphActionRow {
                         id,
                         glyph,
@@ -4566,12 +4826,28 @@ impl FlyoutState<'_> {
                                     .min((bwf - pad_x * 2.0 - icon_w - gap_w).max(0.0));
                                 let start =
                                     left + ((bwf - icon_w - gap_w - text_w) * 0.5).max(pad_x);
-                                d2d.draw_glyph(
-                                    glyph,
-                                    d2d_rect(start, yf, start + icon_w, yf + hf),
-                                    sf(if is_gallery_panel(spec) { 18.0 } else { 13.0 }),
-                                    fg,
-                                );
+                                if let Some(path) =
+                                    button.glyph.and_then(crate::flyout::hero_brand_path)
+                                {
+                                    let top = yf + (hf - icon_w) * 0.5;
+                                    d2d.draw_brand_path(
+                                        path,
+                                        d2d_rect(start, top, start + icon_w, top + icon_w),
+                                        (
+                                            (fg.r * 255.0).round() as u8,
+                                            (fg.g * 255.0).round() as u8,
+                                            (fg.b * 255.0).round() as u8,
+                                        ),
+                                        fg.a,
+                                    );
+                                } else {
+                                    d2d.draw_glyph(
+                                        glyph,
+                                        d2d_rect(start, yf, start + icon_w, yf + hf),
+                                        sf(if is_gallery_panel(spec) { 18.0 } else { 13.0 }),
+                                        fg,
+                                    );
+                                }
                                 d2d.draw_text(
                                     label,
                                     d2d_rect(

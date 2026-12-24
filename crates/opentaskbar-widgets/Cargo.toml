@@ -19,6 +19,7 @@ workspace = true
 store = []
 
 [dependencies]
+base64.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
 
 [target.'cfg(windows)'.dependencies]
@@ -50,6 +51,7 @@ windows-sys = { workspace = true, features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",

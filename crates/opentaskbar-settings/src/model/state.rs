@@ -247,6 +247,8 @@ impl SettingsView {
             .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
             .chain(DEVELOPER_ACCOUNT_FIELDS)
             .chain([widgets::TWITCH_CHANNELS_SETTING])
+            .chain([widgets::telemetry::RELEASE_REPOS_SETTING])
+            .chain([widgets::kick_loot::KICK_LOOT_CHANNELS_SETTING])
             .chain([
                 widgets::KICK_CHANNELS_SETTING,
                 "weather-extra-city",

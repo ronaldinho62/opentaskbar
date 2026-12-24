@@ -500,6 +500,8 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "netspeed"
                 | "media"
                 | "awake"
+                | "obs"
+                | "kick_loot"
                 | "quicknotes"
                 | "stockmarket"
                 | "crypto"
@@ -1725,6 +1727,22 @@ pub struct ScreenTimePanelSpec {
     pub tracking_paused: bool,
 }
 
+/// Brand mark for a `HeroHeader` well or a button glyph: the Kick logo instead of a
+/// Fluent glyph.
+pub const HERO_BRAND_KICK: u16 = 0x0001;
+/// Brand mark for a `HeroHeader` well or a button glyph: the Twitch logo.
+pub const HERO_BRAND_TWITCH: u16 = 0x0002;
+
+/// The brand path behind a brand mark code, `None` for a Fluent glyph.
+#[must_use]
+pub fn hero_brand_path(glyph: u16) -> Option<&'static str> {
+    match glyph {
+        HERO_BRAND_KICK => Some(opentaskbar_design::brand_paths::KICK_PATH),
+        HERO_BRAND_TWITCH => Some(opentaskbar_design::brand_paths::TWITCH_PATH),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlyoutBlock {
     /// Prominent hero metric (Clock 28px, Focus 44px, Weather 24px) with optional right metadata.
@@ -1881,6 +1899,29 @@ pub enum FlyoutBlock {
         title: String,
         subtitle: Option<String>,
         badge: Option<String>,
+    },
+    /// [`Self::GlyphActionRow`] that can show a picture (`icon`, in place of the
+    /// glyph well) and a round icon button `(id, glyph, color)` in place of the
+    /// chevron.
+    RichActionRow {
+        id: u32,
+        glyph: u16,
+        glyph_color: Rgb,
+        icon: Option<FlyoutIcon>,
+        title: String,
+        subtitle: Option<String>,
+        badge: Option<String>,
+        button: Option<(u32, u16, Rgb)>,
+    },
+    /// Emphasised row for a noteworthy entry: a softly tinted card with a leading glyph,
+    /// a larger semibold label and a trailing value, all in `color`'s family.
+    HighlightRow {
+        glyph: u16,
+        color: Rgb,
+        label: String,
+        value: String,
+        /// Picture file drawn in the glyph's place.
+        image: Option<String>,
     },
     /// Flat Wi-Fi row: leading signal bars, SSID, optional lock
     /// and a trailing chevron. Rows share one list surface instead of cards.

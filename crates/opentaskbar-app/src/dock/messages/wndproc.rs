@@ -3922,12 +3922,14 @@ impl DockState {
 
     /// Seconds clock: repaints the seconds chip at the wall-clock boundary.
     fn tick_clock_second(&mut self) {
-        if !self.is_suspended()
-            && !dynamic_island::is_modal_flyout_active()
-            && let Some(index) = self.seconds_clock_index()
-            && self.paint_dock_widget_chip(index)
-        {
-            self.update_visuals();
+        if !self.is_suspended() && !dynamic_island::is_modal_flyout_active() {
+            let mut changed = false;
+            for index in self.per_second_chip_indices() {
+                changed |= self.paint_dock_widget_chip(index);
+            }
+            if changed {
+                self.update_visuals();
+            }
         }
         self.sync_clock_second_timer();
     }

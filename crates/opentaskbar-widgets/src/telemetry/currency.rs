@@ -648,7 +648,9 @@ pub(super) struct OpenErSnapshot {
     pub rates: BTreeMap<String, f64>,
 }
 
-fn format_unix_iso_date(unix_secs: i64) -> String {
+/// Formats a Unix timestamp as `YYYY-MM-DD` (UTC).
+#[must_use]
+pub fn format_unix_iso_date(unix_secs: i64) -> String {
     let (year, month, day) = opentaskbar_core::civil_from_days(unix_secs.div_euclid(86_400));
     format!("{year:04}-{month:02}-{day:02}")
 }

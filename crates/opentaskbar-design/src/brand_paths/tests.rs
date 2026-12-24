@@ -18,6 +18,8 @@ fn all_reference_brand_logos_parse_cleanly() {
         "dev_plausible",
         "dev_datafast",
         "dev_dub",
+        "obs",
+        "releases",
         "social_youtube",
         "dev_resend",
         "dev_linear",

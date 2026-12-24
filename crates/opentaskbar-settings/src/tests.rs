@@ -623,7 +623,9 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("widget_cards/insights.rs"),
         include_str!("widget_cards/media_style_picker.rs"),
         include_str!("widget_cards/net_speed.rs"),
+        include_str!("widget_cards/kick_loot_drawer.rs"),
         include_str!("widget_cards/opencode_drawer.rs"),
+        include_str!("widget_cards/releases_drawer.rs"),
         include_str!("widget_cards/personalize.rs"),
         include_str!("widget_cards/preview.rs"),
         include_str!("widget_cards/resource_pickers.rs"),
@@ -974,7 +976,7 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
     // Widgets whose drawer renders no widget-specific rows (the `_ => Vec::new()`
     // arm in `render_widget_inline_settings`): no gear button may be shown.
     // A new drawer arm must be added here as filled, never as empty.
-    const EMPTY_DRAWER_WIDGETS: &[&str] = &["powermode", "stickynotes", "todo"];
+    const EMPTY_DRAWER_WIDGETS: &[&str] = &["obs", "powermode", "stickynotes", "todo"];
     assert_eq!(opentaskbar_widgets::telemetry::AI_PROVIDERS.len(), 9);
     for provider in opentaskbar_widgets::telemetry::AI_PROVIDERS {
         assert!(

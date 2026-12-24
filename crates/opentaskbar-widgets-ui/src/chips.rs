@@ -1557,6 +1557,22 @@ impl WidgetRuntime {
                     fullscreen_label,
                 }
             }
+            "releases" => {
+                super::releases_widget::ensure_dock_listener();
+                super::releases_widget::releases_chip_spec(
+                    settings,
+                    crisp_icon_ink(design::active_palette(is_dark).widget_accent, is_dark),
+                )
+            }
+            "kick_loot" => super::kick_loot::kick_loot_chip_spec(settings),
+            "obs" => {
+                telemetry::refresh_obs();
+                super::obs_widget::ensure_dock_listener();
+                super::obs_widget::obs_chip_spec(crisp_icon_ink(
+                    design::active_palette(is_dark).widget_accent,
+                    is_dark,
+                ))
+            }
             "social_youtube" => {
                 let configured = telemetry::social_is_configured(
                     telemetry::SOCIAL_YOUTUBE_ID,
@@ -2338,6 +2354,9 @@ impl WidgetRuntime {
                     loc::t(loc::Key::PrayerChooseCity).to_owned()
                 }
             }
+            "obs" => super::obs_widget::obs_tooltip(),
+            "kick_loot" => super::kick_loot::kick_loot_tooltip(settings),
+            "releases" => super::releases_widget::releases_tooltip(settings),
             "social_youtube" => {
                 let snap = self
                     .social
@@ -2832,6 +2851,9 @@ impl WidgetRuntime {
             | "gitstatus"
             | "githubactivity"
             | "email"
+            | "obs"
+            | "kick_loot"
+            | "releases"
             | "social_youtube"
             | "social_twitch"
             | "social_kick"

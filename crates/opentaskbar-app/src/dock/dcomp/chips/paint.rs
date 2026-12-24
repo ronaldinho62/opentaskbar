@@ -278,6 +278,11 @@ fn vertical_widget_summary(
         "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
         "dev_dub" => WidgetIcon::Glyph(0xE71B),
         "social_youtube" => WidgetIcon::Glyph(0xE714),
+        "kick_loot" => WidgetIcon::Glyph(0xE7FC),
+        "obs" | "releases" => design::brand_paths::brand_path_data(id)
+            .map_or(WidgetIcon::Glyph(0xE8A5), |path| {
+                WidgetIcon::PathData(path.to_owned())
+            }),
         "powermode" => WidgetIcon::Glyph(0xEC4A),
         _ => WidgetIcon::Glyph(0xE8A5),
     };

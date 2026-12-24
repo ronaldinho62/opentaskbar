@@ -3598,7 +3598,7 @@ impl DockState {
         let has_live_chip = self
             .widget_visuals
             .iter()
-            .any(|wv| matches!(wv.id.as_str(), "netspeed" | "stats"));
+            .any(|wv| matches!(wv.id.as_str(), "netspeed" | "stats" | "obs"));
         if !has_running_timer && !has_live_chip {
             return false;
         }
@@ -3617,7 +3617,7 @@ impl DockState {
         for wv in &mut self.widget_visuals {
             if !matches!(
                 wv.id.as_str(),
-                "stopwatch" | "countdown" | "focus" | "netspeed" | "stats"
+                "stopwatch" | "countdown" | "focus" | "netspeed" | "stats" | "obs"
             ) {
                 continue;
             }

@@ -169,7 +169,9 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             | "dev_resend"
             | "dev_github_notifications"
             | "dev_github_activity"
-            | "dev_github_overview" => (0xf3, 0xf4, 0xf6),
+            | "dev_github_overview"
+            | "releases"
+            | "obs" => (0xf3, 0xf4, 0xf6),
             "dev_linear" => (0x7c, 0x86, 0xff),
             "dev_supabase" => (0x3e, 0xcf, 0x8e),
             "dev_leetcode" => (0xff, 0xa1, 0x16),
@@ -178,7 +180,7 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             "dev_dub" => (0xe4, 0xe4, 0xe7),
             "social_youtube" => (0xff, 0x3b, 0x3b),
             "social_twitch" => (0xb5, 0x8c, 0xff),
-            "social_kick" => (0x6f, 0xe2, 0x4a),
+            "social_kick" | "kick_loot" => (0x6f, 0xe2, 0x4a),
             "social_instagram" => (0xe1, 0x30, 0x6c),
             "social_x" => (0xf1, 0xf2, 0xf4),
             "fin_total_revenue" => (0x34, 0xd3, 0x99),
@@ -207,13 +209,15 @@ pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {
             | "dev_github_notifications"
             | "dev_github_activity"
             | "dev_github_overview"
+            | "releases"
+            | "obs"
             | "dev_dub" => (0x18, 0x18, 0x1b),
             "dev_leetcode" => (0xd9, 0x77, 0x06),
             "dev_plausible" => (0x4f, 0x46, 0xe5),
             "dev_datafast" => (0xea, 0x58, 0x0c),
             "social_youtube" => (0xdc, 0x26, 0x26),
             "social_twitch" => (0x8a, 0x43, 0xf0),
-            "social_kick" => (0x2f, 0xa8, 0x0c),
+            "social_kick" | "kick_loot" => (0x2f, 0xa8, 0x0c),
             "social_instagram" => (0xd6, 0x24, 0x9f),
             "social_x" => (0x15, 0x17, 0x1c),
             "fin_total_revenue" => (0x05, 0x96, 0x69),
@@ -249,4 +253,13 @@ pub fn time_of_day_text(minutes: u32, clock_24_hour: bool) -> String {
         };
         format!("{h12}:{minute:02} {period}")
     }
+}
+
+/// Ink for an accent-coloured icon on its accent-tinted tile: the accent pushed
+/// towards white (dark theme) or black (light), so the icon reads crisply, as the
+/// active Quick Settings toggles do.
+pub fn crisp_icon_ink(accent: Rgb, is_dark: bool) -> Rgb {
+    let (toward, t) = if is_dark { (255.0, 0.55) } else { (0.0, 0.30) };
+    let mix = |v: u8| (f32::from(v) + (toward - f32::from(v)) * t).round() as u8;
+    (mix(accent.0), mix(accent.1), mix(accent.2))
 }

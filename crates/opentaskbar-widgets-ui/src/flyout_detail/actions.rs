@@ -2757,6 +2757,180 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
+            "releases" => {
+                use crate::releases_widget as rw;
+                let repos = rw::release_repos(settings);
+                let handle = flyout::LiveUpdateHandle::new();
+                let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                    let handle = handle.clone();
+                    std::sync::Arc::new(move || handle.notify())
+                };
+                telemetry::subscribe_releases_updates(&listener);
+                flyout::set_next_live_update_handle(Some(handle));
+                // Badges show what was new when the flyout opened; opening it counts
+                // as seeing them.
+                let mut new_keys = telemetry::releases_unseen_keys();
+                telemetry::mark_releases_seen();
+                telemetry::refresh_releases(&repos, telemetry::RELEASES_OPEN_REFRESH);
+                // An app may have been updated by its own launcher since.
+                rw::probe_installed_versions(settings, Duration::from_secs(3));
+                let (init, mut urls, mut scripts) = rw::releases_flyout(settings, &new_keys);
+                show_live!("releases", init, |ev| match ev {
+                    LiveEvent::Click(rw::RELEASES_REFRESH_ID) => {
+                        telemetry::refresh_releases(&repos, telemetry::RELEASES_MANUAL_REFRESH);
+                        let (spec, rows, row_scripts) = rw::releases_flyout(settings, &new_keys);
+                        urls = rows;
+                        scripts = row_scripts;
+                        LiveOutcome::Update(spec)
+                    }
+                    LiveEvent::Click(rw::RELEASES_SETTINGS_ID) => {
+                        self.open_settings_for_widget("releases");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id) if id >= rw::RELEASES_UPDATE_BASE => {
+                        if let Some(Some(script)) =
+                            scripts.get((id - rw::RELEASES_UPDATE_BASE) as usize)
+                        {
+                            rw::run_update_script(script);
+                        }
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(id) if id >= rw::RELEASES_ROW_BASE => {
+                        if let Some(url) = urls.get((id - rw::RELEASES_ROW_BASE) as usize) {
+                            pins::launch(url.clone());
+                        }
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Update => {
+                        // Releases found while the flyout is open are new too.
+                        for key in telemetry::releases_unseen_keys() {
+                            if !new_keys.contains(&key) {
+                                new_keys.push(key);
+                            }
+                        }
+                        telemetry::mark_releases_seen();
+                        let (spec, rows, row_scripts) = rw::releases_flyout(settings, &new_keys);
+                        urls = rows;
+                        scripts = row_scripts;
+                        LiveOutcome::Update(spec)
+                    }
+                    _ => LiveOutcome::Unchanged,
+                });
+            }
+            "kick_loot" => {
+                use crate::{kick_loot, twitch_drops};
+                let handle = flyout::LiveUpdateHandle::new();
+                let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                    let handle = handle.clone();
+                    std::sync::Arc::new(move || handle.notify())
+                };
+                kick_loot::subscribe(&listener);
+                twitch_drops::subscribe(&listener);
+                flyout::set_next_live_update_handle(Some(handle));
+                // Opening the flyout reads the cases and campaigns when the last
+                // read is a while ago.
+                kick_loot::refresh(std::time::Duration::from_mins(5));
+                twitch_drops::refresh(std::time::Duration::from_mins(10));
+                // Right-click on a Twitch campaign: start, queue or hide its game.
+                let menu_border = BorderStyle::from_menu_settings(is_dark, settings);
+                let mut on_secondary = |id: u32| {
+                    twitch_drops::twitch_drops_secondary(id, owner_hwnd, is_dark, menu_border)
+                };
+                let open_settings = self.open_settings_for_widget_cb.clone();
+                let handler = |ev| match ev {
+                    LiveEvent::Click(kick_loot::KICK_LOOT_REFRESH_ID) => {
+                        kick_loot::refresh(std::time::Duration::from_secs(30));
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::Click(kick_loot::KICK_LOOT_LOGIN_ID) => {
+                        kick_loot::open_login();
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(
+                        id @ (kick_loot::KICK_LOOT_PAUSE_ID | kick_loot::KICK_LOOT_TWITCH_PAUSE_ID),
+                    ) => {
+                        let service = if id == kick_loot::KICK_LOOT_PAUSE_ID {
+                            kick_loot::Service::Kick
+                        } else {
+                            kick_loot::Service::Twitch
+                        };
+                        kick_loot::set_paused(service, !kick_loot::paused(service), settings);
+                        LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
+                    }
+                    LiveEvent::Click(kick_loot::KICK_LOOT_SETTINGS_ID) => {
+                        if let Some(open_settings) = &open_settings {
+                            open_settings(kick_loot::KICK_LOOT_ID);
+                        }
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(
+                        id
+                        @ (kick_loot::KICK_LOOT_TAB_KICK_ID | kick_loot::KICK_LOOT_TAB_TWITCH_ID),
+                    ) => {
+                        kick_loot::show_twitch_tab(id == kick_loot::KICK_LOOT_TAB_TWITCH_ID);
+                        LiveOutcome::Update(kick_loot::kick_loot_flyout(settings))
+                    }
+                    LiveEvent::Click(id) => match twitch_drops::twitch_drops_click(id) {
+                        Some(true) => LiveOutcome::Close,
+                        Some(false) => LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                        None => LiveOutcome::Unchanged,
+                    },
+                    LiveEvent::Update => LiveOutcome::Update(kick_loot::kick_loot_flyout(settings)),
+                    _ => LiveOutcome::Unchanged,
+                };
+                let init = self.decorate_flyout(
+                    background_id,
+                    settings,
+                    is_dark,
+                    kick_loot::kick_loot_flyout(settings),
+                );
+                flyout::show_flyout_interactive_live_with_options(
+                    "kick_loot",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
+                    init,
+                    Some(&mut on_secondary),
+                    border,
+                    options.with_background_events(),
+                    &mut |ev| match ev {
+                        LiveEvent::Background => {
+                            self.background_refresh(background_id, settings, is_dark, refresh_all);
+                            LiveOutcome::Unchanged
+                        }
+                        ev => {
+                            let outcome = handler(ev);
+                            self.decorate_outcome(background_id, settings, is_dark, outcome)
+                        }
+                    },
+                );
+            }
+            "obs" => {
+                use crate::obs_widget;
+                telemetry::refresh_obs();
+                let handle = flyout::LiveUpdateHandle::new();
+                let listener: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                    let handle = handle.clone();
+                    std::sync::Arc::new(move || handle.notify())
+                };
+                telemetry::subscribe_obs_updates(&listener);
+                flyout::set_next_live_update_handle(Some(handle));
+                show_live!("obs", obs_widget::obs_flyout(), |ev| match ev {
+                    LiveEvent::Click(id) => {
+                        if obs_widget::obs_click(id) {
+                            LiveOutcome::Update(obs_widget::obs_flyout())
+                        } else {
+                            LiveOutcome::Unchanged
+                        }
+                    }
+                    LiveEvent::Update => {
+                        telemetry::refresh_obs();
+                        LiveOutcome::Update(obs_widget::obs_flyout())
+                    }
+                    _ => LiveOutcome::Unchanged,
+                });
+            }
             "social_youtube" => {
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));

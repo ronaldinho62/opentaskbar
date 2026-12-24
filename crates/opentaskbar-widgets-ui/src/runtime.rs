@@ -2294,6 +2294,19 @@ impl WidgetRuntime {
         {
             telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, false);
         }
+        if settings.is_widget_enabled(telemetry::OBS_ID) {
+            telemetry::refresh_obs();
+        }
+        // Starts or stops the hidden Kick player with the widget and its channels.
+        super::kick_loot::sync(settings);
+        // The same widget also opens or closes the hidden Twitch pages.
+        super::twitch_drops::sync(settings);
+        if settings.is_widget_enabled(telemetry::RELEASES_ID) && allow_remote_fetch() {
+            telemetry::refresh_releases(
+                &super::releases_widget::release_repos(settings),
+                telemetry::RELEASES_AUTO_REFRESH,
+            );
+        }
         for (platform, handle) in [
             (
                 telemetry::SocialFollowerPlatform::Twitch,

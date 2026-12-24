@@ -675,6 +675,10 @@ fn check_store_compliance(root: &Path, sources: &[(PathBuf, String)], errors: &m
                 ) | (
                     "crates/opentaskbar-widgets-ui/src/shutdown_timer.rs",
                     "shutdown.exe"
+                ) | (
+                    "crates/opentaskbar-widgets-ui/src/releases_widget.rs"
+                        | "crates/opentaskbar-widgets-ui/src/kick_loot/host.rs",
+                    "powershell.exe"
                 )
             );
             if !allowed {

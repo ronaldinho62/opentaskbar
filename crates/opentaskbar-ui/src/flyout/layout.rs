@@ -2180,6 +2180,26 @@ pub(crate) fn wireless_battery_chart_index_at(
     Some((ratio * 48.0).round().clamp(0.0, 48.0) as u8)
 }
 
+/// Card height of a [`FlyoutBlock::HighlightRow`], and the space below it, in DIPs.
+pub(crate) const HIGHLIGHT_ROW_DIPS: f32 = 40.0;
+pub(crate) const HIGHLIGHT_ROW_GAP_DIPS: f32 = 6.0;
+
+/// The round button of a [`FlyoutBlock::RichActionRow`] row whose card
+/// spans `left..left + width` and `top..top + height`: `(left, top, right, bottom)`.
+pub(crate) fn glyph_row_button_rect(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    dpi: f32,
+) -> (i32, i32, i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let size = s(28.0);
+    let right = left + width - s(8.0);
+    let t = top + (height - size) / 2;
+    (right - size, t, right, t + size)
+}
+
 #[must_use]
 pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
@@ -2242,7 +2262,9 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
                 + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                 - if rows.is_empty() { 0 } else { s(9.0) }
         }
-        FlyoutBlock::GlyphActionRow { subtitle, .. } => {
+        FlyoutBlock::HighlightRow { .. } => s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS),
+        FlyoutBlock::GlyphActionRow { subtitle, .. }
+        | FlyoutBlock::RichActionRow { subtitle, .. } => {
             (if subtitle.is_some() { s(44.0) } else { s(38.0) }) + s(5.0)
         }
         FlyoutBlock::WifiNetworkRow {
@@ -2891,6 +2913,27 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += header_h
                     + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                     - if rows.is_empty() { 0 } else { s(9.0) };
+            }
+            FlyoutBlock::RichActionRow {
+                id,
+                subtitle,
+                button,
+                ..
+            } => {
+                let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
+                // The button first: the first target under the pointer wins.
+                if let Some((button_id, _, _)) = button {
+                    let (bl, bt, br, bb) = glyph_row_button_rect(pad, y, content_w, h, dpi);
+                    targets.push(HitTarget::click(*button_id, rect_i32(bl, bt, br, bb)));
+                }
+                targets.push(HitTarget::click(
+                    *id,
+                    rect_i32(pad, y, pad + content_w, y + h),
+                ));
+                y += h + s(5.0);
+            }
+            FlyoutBlock::HighlightRow { .. } => {
+                y += s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS);
             }
             FlyoutBlock::GlyphActionRow { id, subtitle, .. } => {
                 let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };

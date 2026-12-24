@@ -287,6 +287,17 @@ pub type PostGenieCallback = Arc<dyn Fn(Option<usize>, GenieWindowAction) -> boo
 /// Host callback: wake dock windows after fresh telemetry lands.
 pub type NotifyDataReadyCallback = Arc<dyn Fn() + Send + Sync>;
 
+/// The host's data-ready wakeup for process-wide workers that hold no runtime
+/// (OBS, releases and drops listeners). The first installed callback stays.
+static DATA_READY: std::sync::OnceLock<NotifyDataReadyCallback> = std::sync::OnceLock::new();
+
+/// Wakes the dock windows after a process-wide worker published fresh data.
+pub(crate) fn notify_widget_data_ready() {
+    if let Some(callback) = DATA_READY.get() {
+        callback();
+    }
+}
+
 /// Clock chips render `HH:MM`, and the dock already polls telemetry at 1 Hz, so a
 /// one-second memo can never serve a visibly stale wall clock.
 const CLOCK_SAMPLE_TTL: Duration = Duration::from_secs(1);
@@ -907,6 +918,7 @@ impl WidgetRuntime {
     ) {
         self.open_settings_for_widget_cb = Some(open_settings_for_widget);
         self.post_genie_action_cb = Some(post_genie_action);
+        let _ = DATA_READY.set(notify_data_ready.clone());
         self.notify_data_ready_cb = Some(notify_data_ready);
     }
 

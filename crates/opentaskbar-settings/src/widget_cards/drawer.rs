@@ -1533,6 +1533,8 @@ impl SettingsView {
                 looks.extend(rows);
                 looks
             }
+            "releases" => self.render_releases_drawer(t, window, cx),
+            "kick_loot" => self.render_kick_loot_drawer(t, window, cx),
             "twitch" => {
                 let current = widgets::twitch_channels(&self.settings);
                 let placeholder = if current.is_empty() {
