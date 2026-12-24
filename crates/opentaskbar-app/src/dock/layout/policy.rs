@@ -132,26 +132,79 @@ pub(crate) fn content_token_matches(a: &str, b: &str) -> bool {
         return a.eq_ignore_ascii_case(b);
     }
     // Legacy saved executable paths and running-slot keys identify the same app.
-    if let Some(path) = token_payload(a, "exe:") {
-        return opentaskbar_platform::pins::eq_ignore_unicode_case(path, b);
+    match (token_payload(a, "exe:"), token_payload(b, "exe:")) {
+        (Some(a), Some(b)) => exe_order_paths_match(a, b),
+        (Some(path), None) => exe_order_paths_match(path, b),
+        (None, Some(path)) => exe_order_paths_match(a, path),
+        (None, None) => false,
     }
-    token_payload(b, "exe:")
-        .is_some_and(|path| opentaskbar_platform::pins::eq_ignore_unicode_case(path, a))
+}
+
+fn exe_order_paths_match(a: &str, b: &str) -> bool {
+    opentaskbar_platform::pins::eq_ignore_unicode_case(a, b)
+        || version_neutral_exe_path(a) == version_neutral_exe_path(b)
+}
+
+/// Lower-cased executable path with versioned install folders reduced to their
+/// stable part. Self-updating and packaged apps move to a new folder on every
+/// update (`app-1.0.9275`, `Name_1.2.3.0_x64__publisher`, `versions\2.2.3-hash`),
+/// and the saved dock order must still recognize the same app afterwards. Only
+/// folders change: the executable file name always has to match.
+fn version_neutral_exe_path(path: &str) -> String {
+    let path = path.trim().to_lowercase().replace('/', "\\");
+    let Some((folders, file)) = path.rsplit_once('\\') else {
+        return path;
+    };
+    let mut neutral: Vec<String> = folders.split('\\').map(version_neutral_folder).collect();
+    neutral.push(file.to_owned());
+    neutral.join("\\")
+}
+
+/// `app-1.0.9275` -> `app-*`; `claude_18.1.0_x64__pzs8` -> `claude_*__pzs8`;
+/// `2.2.3-21a7b1f` -> `*`. A folder without a dotted version stays unchanged.
+fn version_neutral_folder(folder: &str) -> String {
+    let bytes = folder.as_bytes();
+    let dotted_version = (1..bytes.len().saturating_sub(1)).find(|&dot| {
+        bytes[dot] == b'.' && bytes[dot - 1].is_ascii_digit() && bytes[dot + 1].is_ascii_digit()
+    });
+    let Some(dot) = dotted_version else {
+        return folder.to_owned();
+    };
+    let start = bytes[..dot]
+        .iter()
+        .rposition(|byte| !byte.is_ascii_digit())
+        .map_or(0, |index| index + 1);
+    let publisher = folder
+        .rfind("__")
+        .filter(|&index| index > dot)
+        .map_or("", |index| &folder[index..]);
+    format!("{}*{publisher}", &folder[..start])
+}
+
+/// The saved index an item binds to: its exact token, otherwise the most
+/// recently recorded alias (e.g. the previous version of an updated app).
+fn saved_order_position(saved: &[String], token: &str) -> Option<usize> {
+    saved
+        .iter()
+        .position(|saved| saved.trim().eq_ignore_ascii_case(token.trim()))
+        .or_else(|| {
+            saved
+                .iter()
+                .rposition(|saved| content_token_matches(saved, token))
+        })
 }
 
 /// Saved positions take precedence. Unlisted items join their natural neighbors
 /// without moving any previously ordered item, even when categories are mixed.
-fn resolve_content_order(mut cells: Vec<ContentCell>, saved: &[String]) -> Vec<ContentCell> {
-    let mut ordered = Vec::with_capacity(cells.len());
-    for token in saved {
-        if let Some(index) = cells
-            .iter()
-            .position(|cell| content_token_matches(token, &cell.token))
-        {
-            ordered.push(cells.remove(index));
-        }
-    }
-    for cell in cells {
+fn resolve_content_order(cells: Vec<ContentCell>, saved: &[String]) -> Vec<ContentCell> {
+    let (mut listed, unlisted): (Vec<_>, Vec<_>) = cells
+        .into_iter()
+        .map(|cell| (saved_order_position(saved, &cell.token), cell))
+        .partition(|(position, _)| position.is_some());
+    listed.sort_by_key(|(position, _)| *position);
+    let mut ordered: Vec<ContentCell> = Vec::with_capacity(listed.len() + unlisted.len());
+    ordered.extend(listed.into_iter().map(|(_, cell)| cell));
+    for (_, cell) in unlisted {
         let position = match cell.item {
             ContentItem::App(_) => ordered
                 .iter()

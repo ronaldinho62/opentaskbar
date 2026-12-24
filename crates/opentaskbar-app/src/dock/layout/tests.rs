@@ -2239,6 +2239,161 @@ fn order_tokens_match_pin_and_running_identities_without_merging_distinct_aumids
 }
 
 #[test]
+fn order_tokens_survive_versioned_install_folders() {
+    for (old, new) in [
+        (
+            r"exe:c:\users\u\appdata\local\discord\app-1.0.9271\discord.exe",
+            r"exe:c:\users\u\appdata\local\discord\app-1.0.9275\discord.exe",
+        ),
+        (
+            r"exe:c:\program files\windowsapps\claude_18.19841.1.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+            r"exe:c:\program files\windowsapps\claude_19.39161.4.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+        ),
+        (
+            r"exe:c:\users\u\appdata\local\programs\veyra\versions\2.2.3-21a7b1fb7f62\veyra.exe",
+            r"exe:C:\Users\u\AppData\Local\Programs\Veyra\versions\2.3.0-9c0ffee\veyra.exe",
+        ),
+        // A legacy plain path still matches a running-slot key.
+        (
+            r"c:\apps\tool\app-1.2\tool.exe",
+            r"exe:c:\apps\tool\app-1.3\tool.exe",
+        ),
+    ] {
+        assert!(content_token_matches(old, new), "{old} vs {new}");
+    }
+
+    for (a, b) in [
+        // Different executables in the same versioned folder layout.
+        (
+            r"exe:c:\program files\windowsapps\claude_18.1.0.0_x64__pzs8sxrjxfjjc\app\claude.exe",
+            r"exe:c:\program files\windowsapps\upnote_9.22.9.0_x64__kq65c2wy2rx02\app\claude.exe",
+        ),
+        (
+            r"exe:c:\games\vodka\vodka-launcher.exe",
+            r"exe:c:\games\vodka\vodka.exe",
+        ),
+        // Unversioned sibling installs stay distinct.
+        (
+            r"exe:c:\users\u\obs-portable\bin\64bit\obs64.exe",
+            r"exe:c:\users\u\obs-stream\bin\64bit\obs64.exe",
+        ),
+        (r"exe:c:\apps\tool-1.2.exe", r"exe:c:\apps\tool-1.3.exe"),
+    ] {
+        assert!(!content_token_matches(a, b), "{a} vs {b}");
+    }
+}
+
+#[test]
+fn updated_app_keeps_its_saved_dock_position() {
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: ContentItem::App(index),
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    // The user moved the game to the far right while Discord ran 1.0.9271.
+    let saved: Vec<String> = [
+        r"exe:c:\discord\app-1.0.9271\discord.exe",
+        r"exe:c:\notes\notes.exe",
+        r"exe:c:\games\game.exe",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    // After a reboot the game starts first and Discord has updated.
+    let cells = vec![
+        cell(0, r"exe:c:\games\game.exe", 0.0),
+        cell(1, r"exe:c:\discord\app-1.0.9275\discord.exe", 10.0),
+        cell(2, r"exe:c:\notes\notes.exe", 20.0),
+    ];
+    let placed: Vec<_> = ordered_content_cells(cells, &saved)
+        .into_iter()
+        .map(|cell| cell.item)
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ContentItem::App(1),
+            ContentItem::App(2),
+            ContentItem::App(0)
+        ]
+    );
+}
+
+#[test]
+fn exact_order_token_wins_over_the_latest_version_alias() {
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: ContentItem::App(index),
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    let order = |saved: &[&str]| {
+        let saved: Vec<String> = saved.iter().map(|token| (*token).to_owned()).collect();
+        let cells = vec![
+            cell(0, r"exe:c:\a\a.exe", 0.0),
+            cell(1, r"exe:c:\d\app-1.0.3\d.exe", 10.0),
+            cell(2, r"exe:c:\b\b.exe", 20.0),
+        ];
+        ordered_content_cells(cells, &saved)
+            .into_iter()
+            .map(|cell| cell.item)
+            .collect::<Vec<_>>()
+    };
+    // No exact token: the most recently recorded version alias decides.
+    assert_eq!(
+        order(&[
+            r"exe:c:\d\app-1.0.1\d.exe",
+            r"exe:c:\a\a.exe",
+            r"exe:c:\b\b.exe",
+            r"exe:c:\d\app-1.0.2\d.exe",
+        ]),
+        [
+            ContentItem::App(0),
+            ContentItem::App(2),
+            ContentItem::App(1)
+        ]
+    );
+    // The current version's own token takes precedence over older aliases.
+    assert_eq!(
+        order(&[
+            r"exe:c:\a\a.exe",
+            r"exe:c:\d\app-1.0.3\d.exe",
+            r"exe:c:\b\b.exe",
+            r"exe:c:\d\app-1.0.2\d.exe",
+        ]),
+        [
+            ContentItem::App(0),
+            ContentItem::App(1),
+            ContentItem::App(2)
+        ]
+    );
+}
+
+#[test]
+fn saving_the_order_collapses_stale_version_aliases() {
+    let saved: Vec<String> = [
+        r"exe:c:\d\app-1.0.1\d.exe",
+        r"exe:c:\a\a.exe",
+        r"exe:c:\d\app-1.0.2\d.exe",
+        r"exe:c:\closed\closed.exe",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let visible: Vec<String> = [r"exe:c:\a\a.exe", r"exe:c:\d\app-1.0.3\d.exe"]
+        .map(str::to_owned)
+        .to_vec();
+    let next = move_content_token(&saved, &visible, r"exe:c:\d\app-1.0.3\d.exe", 0);
+    assert_eq!(
+        next,
+        [
+            r"exe:c:\d\app-1.0.3\d.exe",
+            r"exe:c:\a\a.exe",
+            r"exe:c:\closed\closed.exe",
+        ]
+    );
+}
+
+#[test]
 fn tray_group_trails_only_behind_every_visible_widget() {
     let widgets = ["widget:Clock", "widget:Audio"].map(str::to_owned);
     let order = |tokens: &[&str]| tokens.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
