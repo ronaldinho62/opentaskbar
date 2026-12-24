@@ -29,12 +29,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, ChangeWindowMessageFilterEx, EnumWindows,
-    GWL_STYLE, GetPropW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GWL_STYLE, GetForegroundWindow, GetPropW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HTBORDER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
-    IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, MSGFLT_ALLOW, PostMessageW,
-    RemovePropW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, MSGFLT_ALLOW,
+    PostMessageW, RemovePropW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG,
+    SMTO_BLOCK, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetPropW, SetWindowPos, ShowWindow,
     WM_APP, WM_COPYDATA, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCCALCSIZE,
     WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WS_BORDER,
@@ -730,9 +730,9 @@ pub fn allow_foreground(pid: u32) {
 
 /// Restores (if minimized or hidden) and brings a live Settings HWND to the foreground.
 ///
-/// Windows' foreground lock can still refuse this when another application owns
-/// the foreground; there is no safe local override, so the caller keeps the
-/// existing best-effort behavior.
+/// Windows' foreground lock can refuse the activation, for example right after a dock menu
+/// closed and the previous application became active again. The window is then still raised
+/// above the other windows, so it never stays hidden behind them.
 pub fn focus_settings_hwnd(hwnd: HWND) {
     if hwnd.is_null() {
         return;
@@ -750,6 +750,21 @@ pub fn focus_settings_hwnd(hwnd: HWND) {
         }
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            // Entering and leaving the topmost band changes the z-order without
+            // needing foreground rights.
+            for band in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                SetWindowPos(
+                    hwnd,
+                    band,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 }
 
