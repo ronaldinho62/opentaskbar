@@ -1750,7 +1750,7 @@ pub const MAX_ISLAND_PLACEMENTS: usize = 128;
 pub const MAX_ISLAND_ORDER_IDS: usize = 128;
 pub const MAX_ISLAND_MONITOR_ORDERS: usize = 32;
 
-pub const RETIRED_WIDGET_IDS: [&str; 22] = [
+pub const RETIRED_WIDGET_IDS: [&str; 23] = [
     "Memory",
     "Search",
     "Desktops",
@@ -1769,6 +1769,7 @@ pub const RETIRED_WIDGET_IDS: [&str; 22] = [
     "FinDodo",
     "FinShopify",
     "Uptime",
+    "YtStudio",
     "Privacy",
     "ColorPicker",
     "Markets",

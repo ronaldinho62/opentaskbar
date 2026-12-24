@@ -24,7 +24,7 @@ use opentaskbar_core::settings::{
     canonical_widget_setting_id, dock_metrics, effective_bottom_gap, effective_bottom_gap_for,
     effective_height, effective_height_for, effective_top_gap, effective_top_gap_for,
     effective_width, is_supported_widget_id, load_from, location_slug, normalize_legacy_json,
-    resolve_widget_density, save_to, widget_density_for, widget_shrink_priority,
+    resolve_widget_density, save_to, try_load_from, widget_density_for, widget_shrink_priority,
 };
 
 fn temp_settings(name: &str) -> (PathBuf, PathBuf) {
@@ -2395,4 +2395,20 @@ fn clear_glass_is_used_only_after_choosing_it_for_a_glass_dock() {
         assert!(!uses(material, SurfaceBackground::Solid));
         assert!(!uses(material, SurfaceBackground::TrueBlack));
     }
+}
+
+/// Fork: the YT Studio widget was dropped; a settings file that still lists it must
+/// keep loading instead of falling back to defaults.
+#[test]
+fn dropped_yt_studio_widget_does_not_reject_the_settings_file() {
+    let (dir, path) = temp_settings("yt-studio-retired");
+    fs::write(
+        &path,
+        r#"{"Widgets":["Clock","Obs"],"InstalledWidgets":["Clock","YtStudio","Obs"],"DockItemOrder":["widget:YtStudio","widget:Obs"]}"#,
+    )
+    .unwrap();
+    let settings = try_load_from(&path).expect("settings load");
+    assert_eq!(settings.installed_widgets, ["Clock", "Obs"]);
+    assert!(settings.is_widget_enabled("obs"));
+    fs::remove_dir_all(dir).unwrap();
 }
