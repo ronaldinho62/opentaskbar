@@ -416,6 +416,31 @@ fn acquire_after_logon_readiness<T>(
     acquire().ok_or(StartupAcquireError::AlreadyRunning)
 }
 
+/// Covers a dock's teardown and the watchdog, which keeps the session name for up to 5 s
+/// while it restores the taskbar of a dock that did not exit cleanly.
+#[cfg(windows)]
+const PREVIOUS_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Takes the session name, waiting while it only belongs to a dock that is on its way out.
+/// A dock that is really running owns the command window and ends the wait at once.
+#[cfg(windows)]
+fn acquire_after_previous_exit<T>(
+    acquire: impl Fn() -> Option<T>,
+    dock_running: impl Fn() -> bool,
+    wait: std::time::Duration,
+) -> Option<T> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(lock) = acquire() {
+            return Some(lock);
+        }
+        if dock_running() || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(RESTORE_DOCK_EXIT_POLL);
+    }
+}
+
 /// How a manual `--restore` left the running dock.
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -898,7 +923,18 @@ pub fn run() {
         let _lock = match acquire_after_logon_readiness(
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,
-            || platform::startup_registration::acquire_dock(is_logon_launch, &args),
+            || {
+                let acquire =
+                    || platform::startup_registration::acquire_dock(is_logon_launch, &args);
+                if is_logon_launch {
+                    return acquire();
+                }
+                acquire_after_previous_exit(
+                    acquire,
+                    || running_dock_pid().is_some(),
+                    PREVIOUS_EXIT_WAIT,
+                )
+            },
         ) {
             Ok(lock) => lock,
             Err(StartupAcquireError::LogonReadinessUnavailable) => return,
@@ -1142,7 +1178,27 @@ mod native_flyout_default_tests {
 
 #[cfg(all(test, windows))]
 mod startup_order_tests {
-    use super::{StartupAcquireError, acquire_after_logon_readiness};
+    use super::{StartupAcquireError, acquire_after_logon_readiness, acquire_after_previous_exit};
+
+    #[test]
+    fn a_launch_waits_for_an_exiting_dock_but_not_for_a_running_one() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let tries = Cell::new(0);
+        let freed_on_third = || {
+            tries.set(tries.get() + 1);
+            (tries.get() == 3).then_some(())
+        };
+        let long = Duration::from_secs(60);
+        assert!(acquire_after_previous_exit(freed_on_third, || false, long).is_some());
+        assert_eq!(tries.get(), 3);
+
+        tries.set(10);
+        assert!(acquire_after_previous_exit(freed_on_third, || true, long).is_none());
+        assert_eq!(tries.get(), 11);
+        assert!(acquire_after_previous_exit(freed_on_third, || false, Duration::ZERO).is_none());
+    }
 
     #[test]
     fn logon_readiness_runs_before_single_instance_acquisition() {

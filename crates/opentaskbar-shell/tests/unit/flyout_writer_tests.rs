@@ -212,3 +212,14 @@ fn executable_names_match_whole_file_name() {
         &names
     ));
 }
+
+#[test]
+fn a_closed_flyout_window_leaves_nothing_to_restore() {
+    let closed = FlyoutPosition {
+        hwnd: usize::MAX,
+        pid: std::process::id(),
+        left: 0,
+        top: 0,
+    };
+    assert!(!still_owned(closed));
+}

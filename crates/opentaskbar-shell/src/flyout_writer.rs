@@ -338,10 +338,23 @@ pub fn restore() -> bool {
         registry.positions.clear();
         positions
     };
-    if positions.is_empty() {
-        return restore_positions(read());
-    }
+    let mut positions = if positions.is_empty() {
+        read()
+    } else {
+        positions
+    };
+    // A flyout host that closed its window since took the moved position with it. Counting
+    // it as unrestored would make every later exit look like a crash to the watchdog.
+    positions.retain(|position| still_owned(*position));
     restore_positions(positions)
+}
+
+/// Whether the recorded window still exists and belongs to the process it was recorded for.
+fn still_owned(position: FlyoutPosition) -> bool {
+    let mut pid = 0;
+    // SAFETY: read-only query with a valid out pointer; a dead handle returns 0.
+    let thread = unsafe { GetWindowThreadProcessId(position.hwnd as HWND, &raw mut pid) };
+    thread != 0 && pid == position.pid
 }
 
 /// Recovery path for a hard kill: use only the journal, since the in-process
