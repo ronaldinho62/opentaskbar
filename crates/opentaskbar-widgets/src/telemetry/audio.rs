@@ -388,7 +388,14 @@ fn smtc_media_command(command: MediaCommand) -> Result<(), WaitOutcome> {
     let operation = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .map_err(|_| WaitOutcome::Error)?;
     let manager = wait_media_operation(&operation)?;
-    let session = select_smtc_session(&manager).ok_or(WaitOutcome::Error)?;
+    let Some(session) = select_smtc_session(&manager) else {
+        // Only hidden players remain: the global key would reach them.
+        return if smtc_has_excluded_session(&manager) {
+            Ok(())
+        } else {
+            Err(WaitOutcome::Error)
+        };
+    };
     let operation = match command {
         MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
         MediaCommand::Previous => session.TrySkipPreviousAsync(),

@@ -127,3 +127,67 @@ impl SettingsView {
         vec![appearance_block, title_width_row]
     }
 }
+
+impl SettingsView {
+    /// Media sources the widget can ignore: the players Windows listed last plus the ones
+    /// already hidden, each with a switch that hides it from the chip and the flyout.
+    pub(crate) fn render_hidden_media_sources_row(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hidden = self.settings.media_excluded_sources();
+        let hidden_count = hidden.len();
+        let mut sources = hidden;
+        for id in widgets::telemetry::list_media_source_ids() {
+            if !sources.iter().any(|known| known.eq_ignore_ascii_case(&id)) {
+                sources.push(id);
+            }
+        }
+        let description = if sources.is_empty() {
+            "MediaHiddenSourcesEmpty"
+        } else {
+            "MediaHiddenSourcesDescription"
+        };
+        let mut list = div().w_full().flex().flex_col().gap(px(spacing::MD));
+        for (index, id) in sources.into_iter().enumerate() {
+            let name = SharedString::from(widgets::media_ext::friendly_source_app_name(&id));
+            let is_hidden = index < hidden_count;
+            let toggle = crate::a11y::name_scope(
+                name.clone(),
+                self.bool_switch_with_state(
+                    SharedString::from(format!("media-hidden-source-{index}")),
+                    t,
+                    true,
+                    BoolSwitchBinding::Custom {
+                        checked: is_hidden,
+                        on_toggle: Rc::new(move |this, _, cx| {
+                            this.settings.set_media_source_excluded(&id, !is_hidden);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }),
+                    },
+                    cx,
+                ),
+            );
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(name)
+                    .child(toggle),
+            );
+        }
+        self.setting_row(
+            None,
+            t,
+            Some("\u{ED1A}"),
+            loc::t("MediaHiddenSources"),
+            Some(loc::t(description).into()),
+            list,
+            SettingRowLayout::Stack,
+        )
+    }
+}

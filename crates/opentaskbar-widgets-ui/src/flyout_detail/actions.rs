@@ -4695,12 +4695,22 @@ impl WidgetRuntime {
                         FlyoutButton::new(6, lyrics_label, lyrics_on),
                         FlyoutButton::new(5, loc::t("MediaSwitchSource"), false).with_glyph(0xE8AB),
                     ]));
-                    spec.blocks
-                        .push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                            4,
-                            loc::t_fmt("RadioSettings", &[loc::t("LauncherSound")]),
-                            false,
-                        )]));
+                    let mut footer = Vec::with_capacity(2);
+                    if !snap.source_app_id.trim().is_empty() && !snap.title.is_empty() {
+                        // Quick exclusion for a player the user never wants on the chip (e.g.
+                        // a browser tab with a live stream left open); undo in settings.
+                        let source = media_ext::friendly_source_app_name(&snap.source_app_id);
+                        footer.push(
+                            FlyoutButton::new(7, loc::t_fmt("MediaHideSource", &[&source]), false)
+                                .with_glyph(0xED1A),
+                        );
+                    }
+                    footer.push(FlyoutButton::new(
+                        4,
+                        loc::t_fmt("RadioSettings", &[loc::t("LauncherSound")]),
+                        false,
+                    ));
+                    spec.blocks.push(FlyoutBlock::ButtonBar(footer));
                     spec
                 };
                 let init = build(self, settings);
@@ -4724,6 +4734,17 @@ impl WidgetRuntime {
                         media_ext::cycle_media_session();
                         telemetry::schedule_fast_media_refresh(&self.media_session);
                         telemetry::refresh_media_session(&self.media_session, true);
+                        refresh_chip(self, settings);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(7) => {
+                        let source = self.media_snapshot().source_app_id;
+                        if !source.trim().is_empty() {
+                            settings.set_media_source_excluded(&source, true);
+                            self.sync_media_exclusions(settings);
+                            settings_changed = true;
+                            telemetry::schedule_fast_media_refresh(&self.media_session);
+                        }
                         refresh_chip(self, settings);
                         LiveOutcome::Update(build(self, settings))
                     }

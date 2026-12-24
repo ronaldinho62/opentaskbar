@@ -1415,6 +1415,36 @@ struct CollectedSmtcSession {
         Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties>,
 }
 
+fn is_hidden_session(session: &SmtcSession) -> bool {
+    session
+        .SourceAppUserModelId()
+        .is_ok_and(|id| crate::media_ext::is_excluded_media_source(&id.to_string()))
+}
+
+/// Returns `true` when Windows lists a media session the user hid from the Media widget, so
+/// a transport command with no other session must not fall back to the global media key
+/// (which would reach the hidden player).
+pub(crate) fn smtc_has_excluded_session(
+    manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+) -> bool {
+    manager.GetSessions().is_ok_and(|sessions| {
+        sessions
+            .into_iter()
+            .any(|session| is_hidden_session(&session))
+    })
+}
+
+static LISTED_SOURCE_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every SMTC `SourceAppUserModelId` the last session poll saw, hidden ones included, for the
+/// settings page's source list.
+pub fn list_media_source_ids() -> Vec<String> {
+    LISTED_SOURCE_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn collect_current_session_fallback(
     current: SmtcSession,
     want_props: bool,
@@ -1472,6 +1502,7 @@ fn collect_smtc_sessions_checked(
         .and_then(|s| s.SourceAppUserModelId().ok())
         .map(|s| s.to_string());
     let mut collected = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
     for i in 0..count {
         let Ok(session) = sessions.GetAt(i) else {
             continue;
@@ -1480,6 +1511,17 @@ fn collect_smtc_sessions_checked(
             .SourceAppUserModelId()
             .map(|s| s.to_string())
             .unwrap_or_default();
+        if !source_app_id.trim().is_empty()
+            && !listed
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&source_app_id))
+        {
+            listed.push(source_app_id.clone());
+        }
+        // Sources hidden by the user never reach the ranker or the switcher.
+        if crate::media_ext::is_excluded_media_source(&source_app_id) {
+            continue;
+        }
         let status = session
             .GetPlaybackInfo()
             .ok()
@@ -1521,8 +1563,11 @@ fn collect_smtc_sessions_checked(
             props,
         });
     }
+    *LISTED_SOURCE_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = listed;
     if collected.is_empty()
-        && let Some(session) = current
+        && let Some(session) = current.filter(|session| !is_hidden_session(session))
     {
         collected.push(collect_current_session_fallback(session, want_props));
     }
@@ -1540,6 +1585,7 @@ fn collect_smtc_sessions(
         manager
             .GetCurrentSession()
             .ok()
+            .filter(|session| !is_hidden_session(session))
             .map(|session| vec![collect_current_session_fallback(session, want_props)])
             .unwrap_or_default()
     })

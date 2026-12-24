@@ -1354,6 +1354,7 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
+                    self.render_hidden_media_sources_row(t, cx),
                     self.setting_row(
                         Some("ResetMediaAmbient"),
                         t,

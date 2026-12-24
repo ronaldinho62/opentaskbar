@@ -4270,3 +4270,25 @@ fn every_ai_provider_offers_only_layouts_its_data_can_fill() {
     }
     assert_eq!(AiWidgetFamily::for_widget("aiusage_opencode"), None);
 }
+
+#[test]
+fn media_excluded_sources_toggle_case_insensitively_and_round_trip() {
+    let mut s = DockSettings::default();
+    assert_eq!(s.media_excluded_sources(), [] as [String; 0]);
+    s.set_media_source_excluded("chrome.exe", true);
+    s.set_media_source_excluded("  Spotify.exe ", true);
+    s.set_media_source_excluded("CHROME.EXE", true);
+    assert_eq!(s.media_excluded_sources(), ["Spotify.exe", "CHROME.EXE"]);
+    s.set_media_source_excluded("Chrome.exe", false);
+    assert_eq!(s.media_excluded_sources(), ["Spotify.exe"]);
+    s.set_media_source_excluded("", true);
+    assert_eq!(s.media_excluded_sources(), ["Spotify.exe"]);
+    s.set_media_excluded_sources((0..40).map(|i| format!("app{i}.exe")).collect());
+    assert_eq!(
+        s.media_excluded_sources().len(),
+        DockSettings::MEDIA_EXCLUDED_SOURCES_MAX
+    );
+    s.set_media_excluded_sources(Vec::new());
+    assert_eq!(s.media_excluded_sources(), [] as [String; 0]);
+    assert!(!s.extra.contains_key("MediaExcludedSources"));
+}

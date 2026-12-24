@@ -1182,3 +1182,16 @@ fn app_slider_write_keeps_the_cached_row_in_sync_only_on_success() {
     assert_eq!(seen, vec![0, 100, 0]);
     assert_eq!(session.volume, 0);
 }
+
+#[test]
+fn excluded_media_sources_match_case_insensitively_and_drop_a_hidden_selection() {
+    select_media_source_id(Some("Chrome.exe".to_owned()));
+    assert!(set_excluded_media_sources(&["chrome.exe".to_owned()]));
+    assert!(!set_excluded_media_sources(&["Chrome.EXE".to_owned()]));
+    assert!(is_excluded_media_source("CHROME.EXE"));
+    assert!(!is_excluded_media_source("Spotify.exe"));
+    assert!(!is_excluded_media_source(""));
+    assert_eq!(selected_media_source_id(), None);
+    assert!(set_excluded_media_sources(&[]));
+    assert!(!is_excluded_media_source("chrome.exe"));
+}
