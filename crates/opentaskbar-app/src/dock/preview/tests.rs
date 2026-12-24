@@ -269,239 +269,6 @@ fn preview_grace_is_short_but_nonzero() {
 }
 
 #[test]
-fn peek_activation_raises_minimized_and_skips_invalid_targets() {
-    let idle = PeekState::default();
-    let existing = PeekState {
-        target: 0x1001,
-        previous: 0x2002,
-    };
-
-    // Minimized targets peek like any other window: the caller shows them
-    // with `SW_SHOWNOACTIVATE` (never activating) and re-minimizes them when
-    // the peek ends, so the plan is a plain raise that tracks the previous
-    // foreground window for z-order restoration.
-    assert_eq!(
-        plan_peek_activation(idle, 0x3003, true, true, 0x2002),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x3003,
-                previous: 0x2002,
-            }
-        }
-    );
-    assert_eq!(
-        plan_peek_activation(existing, 0x3003, true, true, 0x2002),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x3003,
-                previous: 0x2002,
-            }
-        }
-    );
-
-    // Invalid or zero handles are ignored without touching existing state.
-    assert_eq!(
-        plan_peek_activation(existing, 0, true, false, 0x2002),
-        PeekActivationPlan::Skip
-    );
-    assert_eq!(
-        plan_peek_activation(existing, 0x3003, false, false, 0x2002),
-        PeekActivationPlan::Skip
-    );
-
-    // Non-minimized valid target raises without activation and tracks the
-    // unchanged foreground window for z-order restoration.
-    assert_eq!(
-        plan_peek_activation(idle, 0x1001, true, false, 0x2002),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x1001,
-                previous: 0x2002,
-            }
-        }
-    );
-
-    // Re-peeking the already active target preserves its original previous window.
-    assert_eq!(
-        plan_peek_activation(existing, 0x1001, true, false, 0x9999),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: existing
-        }
-    );
-
-    // Switching to another non-minimized card updates the target while keeping
-    // the current foreground as the restore target.
-    assert_eq!(
-        plan_peek_activation(existing, 0x4004, true, false, 0x2002),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x4004,
-                previous: 0x2002,
-            }
-        }
-    );
-}
-
-#[test]
-fn card_to_card_hover_preserves_original_pre_peek_foreground() {
-    let existing = PeekState {
-        target: 0x1001,
-        previous: 0x2002,
-    };
-    // The foreground moved onto the currently peeked window mid-session;
-    // `previous` must stay the window that was foreground before the peek
-    // session began instead of adopting the peeked target.
-    assert_eq!(
-        plan_peek_activation(existing, 0x3003, true, false, 0x1001),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x3003,
-                previous: 0x2002,
-            }
-        }
-    );
-    // When the foreground is still the original pre-peek window, it remains
-    // the restore target across card-to-card transitions.
-    assert_eq!(
-        plan_peek_activation(existing, 0x3003, true, false, 0x2002),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x3003,
-                previous: 0x2002,
-            }
-        }
-    );
-    // A session that began on the foreground window itself keeps pointing
-    // `previous` at that window, so deactivation stays a no-op.
-    assert_eq!(
-        plan_peek_activation(
-            PeekState {
-                target: 0x1001,
-                previous: 0x1001,
-            },
-            0x3003,
-            true,
-            false,
-            0x1001,
-        ),
-        PeekActivationPlan::RaiseNoActivate {
-            next_state: PeekState {
-                target: 0x3003,
-                previous: 0x1001,
-            }
-        }
-    );
-}
-
-#[test]
-fn hover_transitions_only_update_peek_when_hovered_card_changes() {
-    // Entering a card triggers peek.
-    assert_eq!(
-        hover_peek_action(true, None, Some(0)),
-        HoverPeekAction::PeekCard(0)
-    );
-    // Moving onto the same card's close button (or back onto its body) keeps
-    // `hovered_card == Some(0)` and must NOT re-trigger peek.
-    assert_eq!(
-        hover_peek_action(true, Some(0), Some(0)),
-        HoverPeekAction::None
-    );
-    // Switching to another card updates peek to the new card.
-    assert_eq!(
-        hover_peek_action(true, Some(0), Some(1)),
-        HoverPeekAction::PeekCard(1)
-    );
-    // Moving off cards into popup padding deactivates any active peek.
-    assert_eq!(
-        hover_peek_action(true, Some(1), None),
-        HoverPeekAction::Deactivate
-    );
-    // Staying outside cards does nothing.
-    assert_eq!(hover_peek_action(true, None, None), HoverPeekAction::None);
-    // When live preview is disabled, no hover transition triggers peek or deactivation.
-    assert_eq!(
-        hover_peek_action(false, None, Some(0)),
-        HoverPeekAction::None
-    );
-    assert_eq!(
-        hover_peek_action(false, Some(0), Some(1)),
-        HoverPeekAction::None
-    );
-    assert_eq!(
-        hover_peek_action(false, Some(0), None),
-        HoverPeekAction::None
-    );
-}
-
-#[test]
-fn peek_uses_restore_rect_only_for_minimized_windows() {
-    // Visible windows peek at their live rect; the restore rect is ignored.
-    assert_eq!(
-        peek_source_rect(false, (10, 20, 110, 220), (0, 0, 50, 50)),
-        Some((10, 20, 110, 220))
-    );
-    // Minimized windows have no on-screen bounds; peek at the restore rect.
-    assert_eq!(
-        peek_source_rect(true, (-32000, -32000, -31800, -31700), (30, 40, 330, 540)),
-        Some((30, 40, 330, 540))
-    );
-    // Empty or inverted rects never produce a peek window.
-    assert_eq!(
-        peek_source_rect(false, (10, 20, 10, 220), (0, 0, 0, 0)),
-        None
-    );
-    assert_eq!(peek_source_rect(true, (0, 0, 9, 9), (5, 5, 5, 9)), None);
-}
-
-#[test]
-fn peek_copy_is_click_through_and_never_activates_the_source() {
-    let src = include_str!("../preview.rs");
-    let show_fn = src
-        .split("fn show_live_peek(")
-        .nth(1)
-        .expect("show_live_peek")
-        .split("fn hide_live_peek(")
-        .next()
-        .unwrap_or_default();
-    for needle in [
-        "WS_EX_LAYERED",
-        "WS_EX_TRANSPARENT",
-        "WS_EX_NOACTIVATE",
-        "SetLayeredWindowAttributes",
-        "register_dwm_thumbnail",
-        "GetWindowPlacement",
-    ] {
-        assert!(
-            show_fn.contains(needle),
-            "peek copy must use {needle} for click-through, non-activating display"
-        );
-    }
-    assert!(
-        !show_fn.contains("activate_window") && !show_fn.contains("SW_RESTORE"),
-        "peek copy must never activate or restore the source window"
-    );
-    assert!(
-        !show_fn.contains("ShowWindow"),
-        "peek copy visibility comes from SetWindowPos below the popup, not ShowWindow on the source"
-    );
-}
-
-#[test]
-fn click_commit_clears_peek_state_preventing_pre_peek_z_order_rollback() {
-    PEEK_FRONT.with(|cell| {
-        *cell.borrow_mut() = PeekState {
-            target: 0x1001,
-            previous: 0x2002,
-        };
-    });
-
-    // Clicking a card clears tracked peek state before `hide()` runs.
-    clear_live_preview_state();
-    let remaining = PEEK_FRONT.with(|cell| *cell.borrow());
-    assert_eq!(remaining, PeekState::default());
-}
-
-#[test]
 fn preview_hover_never_activates_window_while_click_still_activates() {
     let src = include_str!("../preview.rs");
 
@@ -529,8 +296,8 @@ fn preview_hover_never_activates_window_while_click_still_activates() {
         "hovering a preview card must never call tracker::activate_window or SW_RESTORE"
     );
     assert!(
-        mouse_move_fn.contains("hover_peek_action("),
-        "handle_mouse_move must route peek updates through hover_peek_action"
+        mouse_move_fn.contains("PEEK_HOVER_DELAY_MS"),
+        "the first peek must wait until the pointer rests on a card"
     );
 
     let click_fn = src
@@ -540,17 +307,41 @@ fn preview_hover_never_activates_window_while_click_still_activates() {
         .split("fn handle_mbutton_up(")
         .next()
         .unwrap_or_default();
-    let clear_pos = click_fn
-        .find("clear_live_preview_state()")
-        .expect("click must clear peek state before hide()");
-    let hide_pos = click_fn.find("self.hide()").expect("click must hide popup");
     assert!(
-        clear_pos < hide_pos,
-        "peek state must be cleared before self.hide() to avoid z-order rollback"
+        click_fn.contains("self.hide()"),
+        "click must hide the popup, which ends the peek"
     );
     assert!(
         click_fn.contains("GenieWindowAction::Activate")
             && click_fn.contains("tracker::activate_window(target.hwnd)"),
         "explicit card click must still activate/restore the clicked window"
     );
+}
+
+#[test]
+fn pointer_aim_follows_the_ray_toward_the_popup() {
+    let p = |x, y| POINT { x, y };
+    // Popup to the upper right of the hovered icon (screen px).
+    let popup = RECT {
+        left: 360,
+        top: 50,
+        right: 700,
+        bottom: 290,
+    };
+    // Diagonal move up and to the right, still over the dock: heading in.
+    assert!(pointer_aims_at_rect(p(180, 340), p(230, 320), popup, 0));
+    // Flat sideways move along the dock row: not heading in.
+    assert!(!pointer_aims_at_rect(p(180, 340), p(260, 340), popup, 0));
+    // Moving away (down/left) never counts, even though the line crosses it.
+    assert!(!pointer_aims_at_rect(p(230, 320), p(180, 340), popup, 0));
+    // Jitter below the minimum distance is ignored.
+    assert!(!pointer_aims_at_rect(p(180, 340), p(181, 339), popup, 0));
+    // Slack widens the target for a near miss.
+    assert!(!pointer_aims_at_rect(p(300, 340), p(300, 330), popup, 0));
+    assert!(pointer_aims_at_rect(p(300, 340), p(300, 330), popup, 64));
+}
+
+#[test]
+fn peek_waits_briefly_on_a_card_before_showing() {
+    assert!((200..=800).contains(&super::PEEK_HOVER_DELAY_MS));
 }

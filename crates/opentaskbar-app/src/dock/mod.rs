@@ -258,6 +258,10 @@ const TIMER_MOTION_SETTLE: usize = 19;
 /// One-shot retry after the graphics recovery backoff.
 const TIMER_GRAPHICS_RECOVERY: usize = 20;
 const TIMER_DRAG_HOVER: usize = 22;
+/// One-shot re-check of a preview swap deferred while the pointer was heading
+/// for the open preview popup across other running icons.
+const TIMER_PREVIEW_AIM: usize = 23;
+const PREVIEW_AIM_MS: u32 = 250;
 /// Cadence of the dock poll (shell state, slots, tray) driven by the coalesced
 /// scheduler.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(800);

@@ -129,6 +129,7 @@ impl DockState {
         let phys_main = axis.main_coordinate(mx, my);
         let main = self.logical_main_coordinate(axis, mx, my);
         let cleared_keyboard_nav = self.clear_keyboard_navigation(true);
+        self.note_preview_aim_sample();
         self.pointer_over_content = self.hit_test_dips(mx, my);
         if cleared_keyboard_nav {
             self.update_visuals(); // Also synchronizes the input region.
@@ -758,6 +759,8 @@ impl DockState {
         self.last_dock_scroll_at = None;
         self.tracking_mouse = false;
         self.pointer_over_content = false;
+        // A later re-entry must not read a direction from this hover's samples.
+        self.preview_aim_trail = [None; 4];
         // Re-entry at the same coordinates must run hit testing again.
         self.last_mouse_move = None;
         // A slider capture keeps the panel open; `on_leave` is a no-op while captured.
