@@ -158,7 +158,7 @@ pub struct PdhGpu {
 }
 
 /// Wait between a new query's baseline collection and its first rated sample.
-const GPU_PRIME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const GPU_PRIME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl PdhGpu {
     pub(crate) fn new() -> Option<Self> {
@@ -293,11 +293,6 @@ impl PdhGpu {
         }
         Some((best, best_engine))
     }
-
-    /// One per-process sample: GPU utilization percent by process ID.
-    pub(crate) fn read_per_process(&mut self) -> Option<HashMap<u32, f32>> {
-        self.collect_items().map(gpu_per_process)
-    }
 }
 
 /// Sums GPU load per engine node (luid + engine) and returns the busiest
@@ -362,27 +357,6 @@ pub fn sample_gpu_pdh() -> Option<(f32, String)> {
     ratio.is_finite().then(|| (ratio.clamp(0.0, 1.0), best.1))
 }
 
-pub static GPU_PROCESS_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
-
-/// Per-process GPU utilization (percent by process ID) from the GPU Engine counter.
-///
-/// Uses its own long-lived PDH query so the 1 Hz GPU meter keeps its rate
-/// baseline. Call it from background sweep threads only: a brand-new query is
-/// primed with one short wait, exactly like [`sample_gpu_pdh`].
-pub fn sample_gpu_per_process() -> Option<HashMap<u32, f32>> {
-    let slot = GPU_PROCESS_QUERY.get_or_init(|| Mutex::new(PdhGpu::new()));
-    let mut guard = slot.try_lock().ok()?;
-    let query = guard.as_mut()?;
-    if !query.primed {
-        let _ = query.read_per_process();
-        query.primed = true;
-        std::thread::sleep(GPU_PRIME_INTERVAL);
-    }
-    let sample = query.read_per_process();
-    drop(guard);
-    sample
-}
-
 /// Engine kind of the busiest GPU engine from the latest background PDH sample
 /// (e.g. `"3D"`, `"Video Decode"`). Never invokes `PdhCollectQueryData` synchronously
 /// on the UI thread; reads the value cached by `sample_gpu_temp()`'s worker.
@@ -402,6 +376,7 @@ pub type NvmlShutdownFn = unsafe extern "C" fn() -> i32;
 pub type NvmlCountFn = unsafe extern "C" fn(*mut u32) -> i32;
 pub type NvmlHandleFn = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
 pub type NvmlTempFn = unsafe extern "C" fn(*mut c_void, i32, *mut u32) -> i32;
+pub type NvmlPowerFn = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 
 pub struct NvmlLib {
     /// Integer handle keeps the `OnceLock` static `Send + Sync`.
@@ -410,6 +385,8 @@ pub struct NvmlLib {
     pub(crate) get_count: NvmlCountFn,
     pub(crate) get_handle: NvmlHandleFn,
     pub(crate) get_temp: NvmlTempFn,
+    /// Missing on old drivers.
+    pub(crate) get_power: Option<NvmlPowerFn>,
 }
 
 impl Drop for NvmlLib {
@@ -477,6 +454,7 @@ pub fn nvml_lib() -> Option<&'static NvmlLib> {
             get_count,
             get_handle,
             get_temp,
+            get_power: nvml_symbol::<NvmlPowerFn>(module, b"nvmlDeviceGetPowerUsage\0"),
         })
     })
     .as_ref()
@@ -689,6 +667,78 @@ pub fn sample_nvml_temperature() -> Option<f32> {
         }
         (hottest > 0.0).then_some(hottest)
     }
+}
+
+/// Board power of every NVIDIA GPU together, in watts.
+pub fn sample_nvml_power() -> Option<f64> {
+    let lib = nvml_lib()?;
+    let get_power = lib.get_power?;
+    let mut count = 0u32;
+    // SAFETY: the functions come from the initialized NVML library and get live out pointers.
+    if unsafe { (lib.get_count)(&mut count) } != 0 {
+        return None;
+    }
+    let milliwatts: f64 = (0..count.min(64))
+        .filter_map(|index| {
+            let mut device: *mut c_void = std::ptr::null_mut();
+            let mut power = 0u32;
+            // SAFETY: as above; `device` is only used after NVML filled it in.
+            let read = unsafe {
+                (lib.get_handle)(index, &mut device) == 0
+                    && !device.is_null()
+                    && get_power(device, &mut power) == 0
+            };
+            read.then_some(f64::from(power))
+        })
+        .sum();
+    (milliwatts > 0.0).then_some(milliwatts / 1000.0)
+}
+
+/// LUIDs of the NVIDIA adapters as PDH instance names spell them (`0x00000000_0x00014594`).
+pub fn nvidia_adapter_luids() -> Vec<String> {
+    const KMTQAITYPE_PHYSICALADAPTERDEVICEIDS: u32 = 31;
+    const NVIDIA_VENDOR_ID: u32 = 0x10DE;
+    let mut count = D3dkmtEnumAdapters2 {
+        num_adapters: 0,
+        adapters: std::ptr::null_mut(),
+    };
+    // SAFETY: a null adapter list asks for the count only.
+    if unsafe { D3DKMTEnumAdapters2(&mut count) } != 0 || count.num_adapters == 0 {
+        return Vec::new();
+    }
+    let mut adapters = vec![D3dkmtAdapterInfo::default(); count.num_adapters as usize];
+    count.adapters = adapters.as_mut_ptr();
+    // SAFETY: `adapters` outlives the call and has exactly `num_adapters` elements.
+    if unsafe { D3DKMTEnumAdapters2(&mut count) } != 0 {
+        return Vec::new();
+    }
+    adapters.truncate(count.num_adapters as usize);
+    let mut luids = Vec::new();
+    for info in &adapters {
+        // `D3DKMT_QUERY_DEVICE_IDS`: adapter index, vendor, device, subvendor, subsystem,
+        // revision and bus type.
+        let mut ids = [0u32; 7];
+        let mut query = D3dkmtQueryAdapterInfo {
+            adapter: info.adapter,
+            info_type: KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,
+            private_driver_data: ids.as_mut_ptr().cast(),
+            private_driver_data_size: size_of_val(&ids) as u32,
+        };
+        // SAFETY: `query` points at a live buffer of the documented size.
+        let known = unsafe { D3DKMTQueryAdapterInfo(&mut query) } == 0;
+        if known && ids[1] == NVIDIA_VENDOR_ID {
+            luids.push(format!(
+                "0x{:08X}_0x{:08X}",
+                info.adapter_luid.high_part, info.adapter_luid.low_part
+            ));
+        }
+        let mut close = D3dkmtCloseAdapter {
+            adapter: info.adapter,
+        };
+        // SAFETY: the handle was opened by D3DKMTEnumAdapters2 and is closed exactly once.
+        unsafe { D3DKMTCloseAdapter(&mut close) };
+    }
+    luids
 }
 
 // --- AMD ADL Overdrive5 temperature fallback (optional, loaded on demand) ---

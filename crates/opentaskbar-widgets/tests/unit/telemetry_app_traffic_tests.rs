@@ -178,6 +178,7 @@ fn process(name: &str, cpu_time: u64) -> TopProcess {
         bytes: 0,
         cpu_time,
         gpu_percent: None,
+        pids: Vec::new(),
     }
 }
 

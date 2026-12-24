@@ -256,6 +256,11 @@ pub struct TopProcessRow {
     /// GPU utilization (%) from the last GPU sweep; `None` when the machine
     /// exposes no GPU Engine counter.
     pub gpu_percent: Option<f32>,
+    /// Graphics memory resident on the adapter.
+    pub gpu_bytes: Option<u64>,
+    /// Estimated shares of the CPU core and NVIDIA board power, where they are metered.
+    pub cpu_watts: Option<f32>,
+    pub gpu_watts: Option<f32>,
 }
 
 /// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
@@ -265,14 +270,14 @@ pub type TopCpuRow = (String, Option<opentaskbar_ui::flyout::FlyoutIcon>, f32);
 pub type CpuTimeBaseline = (Instant, HashMap<String, u64>);
 
 /// Active sort column of the Stats flyout process table (Task Manager style).
-/// Memory descending is the historical default; clicking a column header in
+/// CPU descending is the default, matching the first chart tab; clicking a column header in
 /// the live flyout switches the column (always descending, Name ascending).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatsProcessSort {
     Name,
+    #[default]
     Cpu,
     Gpu,
-    #[default]
     Memory,
 }
 
@@ -325,6 +330,8 @@ pub struct WidgetRuntime {
     pub stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
     /// Sort column chosen in the Stats flyout process table header.
     pub stats_process_sort: StatsProcessSort,
+    /// GPU and energy counters of the process table; replaced when its flyout closes.
+    pub stats_usage: Arc<Mutex<telemetry::UsageSampler>>,
     pub stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
     /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.
     pub stats_island_seen: Option<Instant>,
@@ -1174,6 +1181,7 @@ impl WidgetRuntime {
                 |s| Arc::clone(&s.stats_top_cpu),
             ),
             stats_process_sort: StatsProcessSort::default(),
+            stats_usage: Arc::default(),
             stats_cpu_baseline: shared.map_or_else(
                 || Arc::new(Mutex::new(None)),
                 |s| Arc::clone(&s.stats_cpu_baseline),

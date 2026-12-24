@@ -2795,6 +2795,8 @@ impl WidgetRuntime {
                 if let Ok(mut slot) = self.stats_live_update.lock() {
                     *slot = None;
                 }
+                // Closes the counters once a sweep still using them ends.
+                self.stats_usage = Arc::default();
             }
             "prayer" => {
                 let handle = flyout::LiveUpdateHandle::new();

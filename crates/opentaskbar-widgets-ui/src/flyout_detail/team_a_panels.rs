@@ -29,6 +29,8 @@ pub const STATS_SORT_GPU: u32 = 13;
 pub const STATS_TAB_CPU: u32 = 20;
 pub const STATS_TAB_GPU: u32 = 21;
 pub const STATS_TAB_RAM: u32 = 22;
+/// Unit buttons above the process table, one per [`StatsUnit`].
+pub const STATS_UNIT_BASE: u32 = 30;
 
 // ---- Storage / Disk Cleanup click IDs ----
 pub const STORAGE_TOGGLE_CLEANUP: u32 = 2;
@@ -55,12 +57,115 @@ pub enum StatsMetricTab {
     Ram,
 }
 
+/// Unit the processes of a hardware tab are listed in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatsUnit {
+    #[default]
+    Percent,
+    Watts,
+    /// Graphics memory for the GPU, working set for the RAM.
+    Bytes,
+}
+
+impl StatsUnit {
+    const ALL: [Self; 3] = [Self::Percent, Self::Watts, Self::Bytes];
+}
+
+/// The unit chosen for each hardware tab of the process table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatsUnits {
+    pub cpu: StatsUnit,
+    pub gpu: StatsUnit,
+    pub memory: StatsUnit,
+}
+
+impl Default for StatsUnits {
+    fn default() -> Self {
+        Self {
+            cpu: StatsUnit::Percent,
+            gpu: StatsUnit::Percent,
+            memory: StatsUnit::Bytes,
+        }
+    }
+}
+
+impl StatsUnits {
+    /// The unit slot of the hardware measured by `sort`; the name has none.
+    fn of(&mut self, sort: StatsProcessSort) -> Option<&mut StatsUnit> {
+        match sort {
+            StatsProcessSort::Name => None,
+            StatsProcessSort::Cpu => Some(&mut self.cpu),
+            StatsProcessSort::Gpu => Some(&mut self.gpu),
+            StatsProcessSort::Memory => Some(&mut self.memory),
+        }
+    }
+
+    /// What the last, widest column shows while `tab` is open: the unit chosen for it, or
+    /// memory when that unit already has its own percent column.
+    fn last_column(mut self, tab: StatsMetricTab) -> (StatsProcessSort, StatsUnit) {
+        let column = tab.column();
+        match self.of(column) {
+            Some(StatsUnit::Percent) | None => (StatsProcessSort::Memory, self.memory),
+            Some(unit) => (column, *unit),
+        }
+    }
+}
+
+impl StatsMetricTab {
+    /// The process measurement of this tab's hardware.
+    const fn column(self) -> StatsProcessSort {
+        match self {
+            Self::Cpu => StatsProcessSort::Cpu,
+            Self::Gpu => StatsProcessSort::Gpu,
+            Self::Ram => StatsProcessSort::Memory,
+        }
+    }
+}
+
+/// Value of a row's column in `unit`; `None` where it was not measured.
+fn stats_cell_value(
+    row: &TopProcessRow,
+    column: StatsProcessSort,
+    unit: StatsUnit,
+    total_memory: f64,
+) -> Option<f64> {
+    use StatsProcessSort as Column;
+    match (column, unit) {
+        (Column::Cpu, StatsUnit::Percent) => row.cpu_percent.map(f64::from),
+        (Column::Cpu, StatsUnit::Watts) => row.cpu_watts.map(f64::from),
+        (Column::Gpu, StatsUnit::Percent) => row.gpu_percent.map(f64::from),
+        (Column::Gpu, StatsUnit::Watts) => row.gpu_watts.map(f64::from),
+        (Column::Gpu, StatsUnit::Bytes) => row.gpu_bytes.map(|bytes| bytes as f64),
+        (Column::Memory, StatsUnit::Bytes) => Some(row.bytes as f64),
+        (Column::Memory, StatsUnit::Percent) => {
+            (total_memory > 0.0).then(|| row.bytes as f64 / total_memory * 100.0)
+        }
+        _ => None,
+    }
+}
+
+/// Watts are estimates, so they carry a tilde.
+fn stats_cell_text(value: f64, unit: StatsUnit) -> String {
+    match unit {
+        StatsUnit::Percent => format_percent_cell(value as f32),
+        StatsUnit::Watts if value < 0.05 => "–".to_owned(),
+        // Two significant digits are all the estimate is good for, and all the column fits.
+        StatsUnit::Watts => format!(
+            "~{} W",
+            telemetry::culture_number(value, usize::from(value < 10.0))
+        ),
+        StatsUnit::Bytes if value < 1.0 => "–".to_owned(),
+        StatsUnit::Bytes => format_cleanup_bytes(value as u64),
+    }
+}
+
 /// Interactive session state for an open System Indicators flyout.
 #[derive(Clone, Debug)]
 pub struct StatsFlyoutSession {
     pub active_tab: StatsMetricTab,
     pub sort: StatsProcessSort,
     pub sort_ascending: bool,
+    pub units: StatsUnits,
     pub paused: bool,
     pub frozen_samples: Option<Vec<f32>>,
 }
@@ -75,9 +180,15 @@ impl StatsFlyoutSession {
     #[must_use]
     pub fn new(reduced_motion: bool, initial_sort: StatsProcessSort) -> Self {
         Self {
-            active_tab: StatsMetricTab::Cpu,
+            // The chart opens on the hardware whose processes are listed.
+            active_tab: match initial_sort {
+                StatsProcessSort::Name | StatsProcessSort::Cpu => StatsMetricTab::Cpu,
+                StatsProcessSort::Gpu => StatsMetricTab::Gpu,
+                StatsProcessSort::Memory => StatsMetricTab::Ram,
+            },
             sort: initial_sort,
             sort_ascending: false,
+            units: StatsUnits::default(),
             paused: reduced_motion,
             frozen_samples: None,
         }
@@ -95,9 +206,19 @@ impl StatsFlyoutSession {
         }
     }
 
-    /// Switches the chart without changing the selected process sort.
+    /// Switches the chart and lists the processes that use this hardware most.
     pub fn select_tab(&mut self, tab: StatsMetricTab) {
         self.active_tab = tab;
+        self.sort_by_tab_unit();
+    }
+
+    /// Orders by the column that shows the active tab in its chosen unit.
+    fn sort_by_tab_unit(&mut self) {
+        self.sort = match self.units.last_column(self.active_tab) {
+            (column, _) if column == self.active_tab.column() => StatsProcessSort::Memory,
+            _ => self.active_tab.column(),
+        };
+        self.sort_ascending = false;
         self.frozen_samples = None;
     }
 }
@@ -176,6 +297,7 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_TAB_CPU) => {
             session.select_tab(StatsMetricTab::Cpu);
+            runtime.stats_process_sort = session.active_tab.column();
             if session.paused {
                 session.frozen_samples = Some(runtime.active_stats_samples(session.active_tab));
             }
@@ -183,6 +305,7 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_TAB_GPU) => {
             session.select_tab(StatsMetricTab::Gpu);
+            runtime.stats_process_sort = session.active_tab.column();
             if session.paused {
                 session.frozen_samples = Some(runtime.active_stats_samples(session.active_tab));
             }
@@ -190,9 +313,20 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_TAB_RAM) => {
             session.select_tab(StatsMetricTab::Ram);
+            runtime.stats_process_sort = session.active_tab.column();
             if session.paused {
                 session.frozen_samples = Some(runtime.active_stats_samples(session.active_tab));
             }
+            LiveOutcome::Update(runtime.build_stats_spec_with_session(session, settings, is_dark))
+        }
+        LiveEvent::Click(id)
+            if let Some(unit) = id
+                .checked_sub(STATS_UNIT_BASE)
+                .and_then(|index| StatsUnit::ALL.get(index as usize))
+                && let Some(slot) = session.units.of(session.active_tab.column()) =>
+        {
+            *slot = *unit;
+            session.sort_by_tab_unit();
             LiveOutcome::Update(runtime.build_stats_spec_with_session(session, settings, is_dark))
         }
         LiveEvent::Click(STATS_SORT_CPU) => {
@@ -202,7 +336,8 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_SORT_MEMORY) => {
             session.toggle_sort(StatsProcessSort::Memory);
-            runtime.stats_process_sort = session.sort;
+            // The last column may hold graphics memory or watts of the open tab.
+            runtime.stats_process_sort = session.units.last_column(session.active_tab).0;
             LiveOutcome::Update(runtime.build_stats_spec_with_session(session, settings, is_dark))
         }
         LiveEvent::Click(STATS_SORT_GPU) => {
@@ -380,29 +515,79 @@ impl WidgetRuntime {
             }))));
         } else {
             let mut sorted_top = top;
+            let total_memory = f64::from(total_gib) * 1_073_741_824.0;
+            let mut units = session.units;
+            // A unit the last sweep could not measure falls back to the column's default.
+            for (column, slot, default) in [
+                (StatsProcessSort::Cpu, &mut units.cpu, StatsUnit::Percent),
+                (StatsProcessSort::Gpu, &mut units.gpu, StatsUnit::Percent),
+                (
+                    StatsProcessSort::Memory,
+                    &mut units.memory,
+                    StatsUnit::Bytes,
+                ),
+            ] {
+                if !sorted_top
+                    .iter()
+                    .any(|row| stats_cell_value(row, column, *slot, total_memory).is_some())
+                {
+                    *slot = default;
+                }
+            }
+            let cell = |row: &TopProcessRow, column, unit| {
+                stats_cell_value(row, column, unit, total_memory)
+            };
+            let measured = active_tab.column();
+            if let Some(selected) = units.of(measured).copied() {
+                let items: Vec<(u32, String, bool)> = StatsUnit::ALL
+                    .into_iter()
+                    .zip(STATS_UNIT_BASE..)
+                    .filter(|(unit, _)| {
+                        *unit == selected
+                            || sorted_top
+                                .iter()
+                                .any(|row| cell(row, measured, *unit).is_some())
+                    })
+                    .map(|(unit, id)| {
+                        let label = match (unit, measured) {
+                            (StatsUnit::Percent, _) => "%",
+                            (StatsUnit::Watts, _) => "W",
+                            (StatsUnit::Bytes, StatsProcessSort::Gpu) => "VRAM",
+                            (StatsUnit::Bytes, _) => "GB",
+                        };
+                        (id, label.to_owned(), unit == selected)
+                    })
+                    .collect();
+                if items.len() > 1 {
+                    blocks.push(FlyoutBlock::Spacer(12.0));
+                    blocks.push(FlyoutBlock::SegmentedTabs {
+                        items,
+                        disabled: false,
+                    });
+                }
+            }
+            let (last_column, last_unit) = units.last_column(active_tab);
             let ascending = session.sort_ascending;
             sorted_top.sort_by(|a, b| {
                 let ord = match session.sort {
                     StatsProcessSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                    StatsProcessSort::Cpu => a
-                        .cpu_percent
-                        .unwrap_or(0.0)
-                        .total_cmp(&b.cpu_percent.unwrap_or(0.0)),
-                    StatsProcessSort::Gpu => a
-                        .gpu_percent
-                        .unwrap_or(0.0)
-                        .total_cmp(&b.gpu_percent.unwrap_or(0.0)),
-                    StatsProcessSort::Memory => a.bytes.cmp(&b.bytes),
+                    column => {
+                        let (column, unit) = if column == StatsProcessSort::Memory {
+                            (last_column, last_unit)
+                        } else {
+                            (column, StatsUnit::Percent)
+                        };
+                        let value = |row| cell(row, column, unit).unwrap_or(0.0);
+                        value(a).total_cmp(&value(b))
+                    }
                 };
                 let directed = if ascending { ord } else { ord.reverse() };
                 directed.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             });
-            let max_bytes = sorted_top
+            let last_max = sorted_top
                 .iter()
-                .map(|row| row.bytes)
-                .max()
-                .unwrap_or(1)
-                .max(1);
+                .filter_map(|row| cell(row, last_column, last_unit))
+                .fold(0.0, f64::max);
             blocks.push(FlyoutBlock::Spacer(16.0));
             blocks.push(FlyoutBlock::ProcessTable {
                 name_header_id: STATS_SORT_NAME,
@@ -412,7 +597,16 @@ impl WidgetRuntime {
                 name_header: loc::t(loc::Key::StatsProcessColumn).to_owned(),
                 cpu_header: loc::t(loc::Key::StatsCpuShort).to_owned(),
                 gpu_header: gpu_visible.then(|| loc::t(loc::Key::StatsGpuShort).to_owned()),
-                memory_header: loc::t(loc::Key::Memory).to_owned(),
+                memory_header: match (last_column, last_unit) {
+                    (StatsProcessSort::Gpu, StatsUnit::Bytes) => "VRAM".to_owned(),
+                    (StatsProcessSort::Gpu, _) => {
+                        format!("{} W", loc::t(loc::Key::StatsGpuShort))
+                    }
+                    (StatsProcessSort::Cpu, _) => {
+                        format!("{} W", loc::t(loc::Key::StatsCpuShort))
+                    }
+                    _ => loc::t(loc::Key::Memory).to_owned(),
+                },
                 sorted: match session.sort {
                     StatsProcessSort::Name => ProcessTableSort::Name,
                     StatsProcessSort::Cpu => ProcessTableSort::Cpu,
@@ -423,19 +617,26 @@ impl WidgetRuntime {
                 accent: Some(tones.mint),
                 rows: sorted_top
                     .into_iter()
-                    .map(|row| ProcessTableRow {
-                        icon: row.icon,
-                        label: row.name,
-                        cpu: row.cpu_percent.map(format_percent_cell),
-                        gpu: row
-                            .gpu_percent
-                            .filter(|_| gpu_visible)
-                            .map(format_percent_cell),
-                        memory: format_cleanup_bytes(row.bytes),
-                        share: Some((row.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0)),
-                        fallback_glyph: Some(0xE943),
-                        col1_color: None,
-                        col2_color: None,
+                    .map(|row| {
+                        let last = cell(&row, last_column, last_unit);
+                        ProcessTableRow {
+                            cpu: row.cpu_percent.map(format_percent_cell),
+                            gpu: row
+                                .gpu_percent
+                                .filter(|_| gpu_visible)
+                                .map(format_percent_cell),
+                            memory: last
+                                .map(|value| stats_cell_text(value, last_unit))
+                                .unwrap_or_default(),
+                            icon: row.icon,
+                            label: row.name,
+                            share: last
+                                .filter(|_| last_max > 0.0)
+                                .map(|value| (value / last_max) as f32),
+                            fallback_glyph: Some(0xE943),
+                            col1_color: None,
+                            col2_color: None,
+                        }
                     })
                     .collect(),
             });
@@ -1173,6 +1374,111 @@ mod tests {
     }
 
     #[test]
+    fn stats_unit_buttons_change_and_order_the_listed_column() {
+        let mut runtime = WidgetRuntime {
+            gpu_samples: 4,
+            ..WidgetRuntime::default()
+        };
+        let settings = DockSettings::default();
+        let row = |name: &str, cpu_watts, bytes| TopProcessRow {
+            name: name.to_owned(),
+            bytes,
+            cpu_percent: Some(1.0),
+            gpu_percent: Some(1.0),
+            gpu_bytes: Some(bytes * 2),
+            cpu_watts,
+            ..TopProcessRow::default()
+        };
+        runtime
+            .stats_top
+            .lock()
+            .unwrap()
+            .extend([row("Light", Some(2.5), 300), row("Heavy", Some(24.0), 200)]);
+        let table = |spec: &FlyoutSpec| {
+            let units = spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::SegmentedTabs { items, .. } => Some(
+                    items
+                        .iter()
+                        .map(|(_, label, selected)| (label.clone(), *selected))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            });
+            let rows = spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::ProcessTable {
+                    rows,
+                    memory_header,
+                    sorted,
+                    ..
+                } => Some((
+                    memory_header.clone(),
+                    *sorted,
+                    rows.iter()
+                        .map(|row| (row.label.clone(), row.memory.clone()))
+                        .collect::<Vec<_>>(),
+                )),
+                _ => None,
+            });
+            {
+                let (header, sorted, rows) = rows.expect("a process table");
+                (units.unwrap_or_default(), header, sorted, rows)
+            }
+        };
+        let mut session = StatsFlyoutSession::new(false, StatsProcessSort::Memory);
+        let mut click = |id| {
+            let LiveOutcome::Update(spec) = handle_stats_flyout_event(
+                &mut runtime,
+                &mut session,
+                LiveEvent::Click(id),
+                &settings,
+                true,
+            ) else {
+                panic!("the table is rebuilt");
+            };
+            table(&spec)
+        };
+
+        let memory = loc::t(loc::Key::Memory);
+        // Percentages have their own columns, so the last one keeps showing memory.
+        let (units, header, sorted, _) = click(STATS_TAB_CPU);
+        assert_eq!(units, [("%".to_owned(), true), ("W".to_owned(), false)]);
+        assert_eq!((header.as_str(), sorted), (memory, ProcessTableSort::Cpu));
+        // Any other unit takes the last column over and orders by it.
+        let (units, header, sorted, rows) = click(STATS_UNIT_BASE + 1);
+        assert_eq!(units, [("%".to_owned(), false), ("W".to_owned(), true)]);
+        assert_eq!(
+            (header, sorted),
+            (
+                format!("{} W", loc::t(loc::Key::StatsCpuShort)),
+                ProcessTableSort::Memory
+            )
+        );
+        assert_eq!(rows[0], ("Heavy".to_owned(), "~24 W".to_owned()));
+        // Every hardware keeps its own unit.
+        let (units, header, sorted, rows) = click(STATS_TAB_GPU);
+        assert_eq!(units, [("%".to_owned(), true), ("VRAM".to_owned(), false)]);
+        assert_eq!((header.as_str(), sorted), (memory, ProcessTableSort::Gpu));
+        assert_eq!(rows.len(), 2);
+        let (_, header, sorted, rows) = click(STATS_UNIT_BASE + 2);
+        assert_eq!(
+            (header.as_str(), sorted),
+            ("VRAM", ProcessTableSort::Memory)
+        );
+        assert_eq!(rows[0].0, "Light");
+        let (units, header, _, rows) = click(STATS_TAB_RAM);
+        assert_eq!(units, [("%".to_owned(), false), ("GB".to_owned(), true)]);
+        assert_eq!((header.as_str(), rows[0].0.as_str()), (memory, "Light"));
+        let (_, header, sorted, _) = click(STATS_TAB_CPU);
+        assert_eq!(
+            (header, sorted),
+            (
+                format!("{} W", loc::t(loc::Key::StatsCpuShort)),
+                ProcessTableSort::Memory
+            )
+        );
+    }
+
+    #[test]
     fn stats_hides_gpu_tab_when_hardware_provider_unavailable() {
         let runtime = WidgetRuntime::default();
         let session = StatsFlyoutSession::default();
@@ -1385,6 +1691,7 @@ mod tests {
                     bytes,
                     cpu_percent: Some(cpu),
                     gpu_percent: Some(gpu),
+                    ..TopProcessRow::default()
                 });
             }
         }

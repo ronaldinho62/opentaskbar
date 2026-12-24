@@ -44,9 +44,6 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows_sys::Win32::System::ProcessStatus::{
-    EnumProcesses, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-};
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, RegCloseKey, RegNotifyChangeKeyValue,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -55,9 +52,8 @@ use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GetSystemTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetProcessTimes, GetSystemTimes, INFINITE, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    CreateEventW, GetSystemTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardLayoutList, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
@@ -104,10 +100,11 @@ mod markets;
 mod model;
 mod network;
 mod night_light;
-mod religious_days;
 mod obs;
 mod prayer;
+mod process_usage;
 mod releases;
+mod religious_days;
 mod sample_cache;
 mod seek;
 mod smtc;
@@ -140,9 +137,10 @@ pub use self::model::*;
 pub use self::network::*;
 pub use self::night_light::*;
 pub use self::obs::*;
-pub use self::religious_days::*;
 pub use self::prayer::*;
+pub use self::process_usage::*;
 pub use self::releases::*;
+pub use self::religious_days::*;
 pub use self::sample_cache::*;
 pub use self::seek::*;
 pub use self::smtc::*;

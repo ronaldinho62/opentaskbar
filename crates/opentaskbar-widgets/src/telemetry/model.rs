@@ -523,6 +523,8 @@ pub struct TopProcess {
     /// GPU utilization percent summed over the merged processes and capped at
     /// 100; `None` when GPU sampling was unavailable for this sweep.
     pub gpu_percent: Option<f32>,
+    /// The merged processes.
+    pub pids: Vec<u32>,
 }
 
 /// Processes ranked by CPU share between two [`sample_processes`] snapshots:
@@ -606,105 +608,45 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
     }
 }
 
-/// Every queryable real process, merged by executable name, with its memory and
+/// Every running process, system and elevated ones included, merged by executable name, with its memory and
 /// cumulative CPU time.
 pub fn sample_processes() -> Vec<TopProcess> {
     sample_processes_with_gpu(None::<&HashMap<u32, f32>>)
 }
 
 /// [`sample_processes`] with per-process GPU utilization: `gpu` maps process
-/// IDs to percent, as returned by [`crate::telemetry::sample_gpu_per_process`]. Names that own
+/// IDs to percent, as returned by [`crate::telemetry::UsageCounters::gpu_percent`]. Names that own
 /// several processes sum their shares (capped at 100); a process missing from
 /// the map counts as zero while the map itself exists, and every entry stays
 /// `None` when GPU sampling failed entirely.
 pub fn sample_processes_with_gpu<S: std::hash::BuildHasher>(
     gpu: Option<&HashMap<u32, f32, S>>,
 ) -> Vec<TopProcess> {
-    let mut pids = [0u32; 1024];
-    let mut needed = 0u32;
-    if unsafe {
-        EnumProcesses(
-            pids.as_mut_ptr(),
-            (pids.len() * size_of::<u32>()) as u32,
-            &mut needed,
-        )
-    } == 0
-    {
-        return Vec::new();
-    }
-    let count = (needed as usize / size_of::<u32>()).min(pids.len());
-    // Merge helpers as we enumerate them so duplicate paths are dropped immediately.
-    let mut merged: HashMap<String, (Option<String>, u64, u64, Option<f32>)> = HashMap::new();
-    let mut path_buf = [0u16; 260];
-    let filetime = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    for &pid in &pids[..count] {
-        if pid <= 4 {
-            continue;
+    let mut merged: HashMap<String, TopProcess> = HashMap::new();
+    for process in list_processes() {
+        let share = gpu.map(|gpu| gpu.get(&process.pid).copied().unwrap_or(0.0));
+        let entry = merged
+            .entry(process.name)
+            .or_insert_with_key(|name| TopProcess {
+                name: name.clone(),
+                exe_path: None,
+                bytes: 0,
+                cpu_time: 0,
+                gpu_percent: gpu.map(|_| 0.0),
+                pids: Vec::new(),
+            });
+        if entry.exe_path.is_none() {
+            entry.exe_path = process_image_path(process.pid);
         }
-        let gpu_percent = gpu.map(|gpu| gpu.get(&pid).copied().unwrap_or(0.0));
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
-            if h.is_null() {
-                continue;
-            }
-            let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
-            pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-            let got_mem = GetProcessMemoryInfo(h, &mut pmc, pmc.cb) != 0;
-            if !got_mem {
-                let _ = CloseHandle(h);
-                continue;
-            }
-            let mut len = path_buf.len() as u32;
-            let got_name =
-                QueryFullProcessImageNameW(h, 0, path_buf.as_mut_ptr(), &mut len) != 0 && len > 0;
-            if !got_name {
-                let _ = CloseHandle(h);
-                continue;
-            }
-            let zero = FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            };
-            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-            let cpu_time =
-                if GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
-                    filetime(kernel).saturating_add(filetime(user))
-                } else {
-                    0
-                };
-            let _ = CloseHandle(h);
-            let full = String::from_utf16_lossy(&path_buf[..len as usize]);
-            let name = process_name_slice(&full);
-            if !name.is_empty() {
-                let entry = if let Some(existing) = merged.get_mut(name) {
-                    existing
-                } else {
-                    merged.entry(name.to_owned()).or_insert((None, 0, 0, None))
-                };
-                if entry.0.is_none() && !full.is_empty() {
-                    entry.0 = Some(full);
-                }
-                entry.1 += pmc.WorkingSetSize as u64;
-                entry.2 = entry.2.saturating_add(cpu_time);
-                entry.3 = match (entry.3, gpu_percent) {
-                    (Some(total), Some(share)) => Some((total + share).min(100.0)),
-                    (total, share) => total.or(share),
-                };
-            }
-        }
+        entry.bytes += process.bytes;
+        entry.cpu_time = entry.cpu_time.saturating_add(process.cpu_time);
+        entry.gpu_percent = entry
+            .gpu_percent
+            .zip(share)
+            .map(|(total, share)| (total + share).min(100.0));
+        entry.pids.push(process.pid);
     }
-    merged
-        .into_iter()
-        .map(
-            |(name, (exe_path, bytes, cpu_time, gpu_percent))| TopProcess {
-                name,
-                exe_path,
-                bytes,
-                cpu_time,
-                gpu_percent,
-            },
-        )
-        .collect()
+    merged.into_values().collect()
 }
 
 // --- GPU Usage & Temperature (PDH + optional NVIDIA NVML) ---

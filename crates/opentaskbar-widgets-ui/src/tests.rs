@@ -5864,7 +5864,7 @@ fn stats_process_gpu_is_sampled_only_for_an_open_flyout() {
         Some(std::collections::HashMap::from([(42, 12.5)]))
     );
     assert_eq!(calls.get(), 1);
-    assert!(crate::runtime::sample_process_gpu_if_visible(true, || None).is_none());
+    assert!(crate::runtime::sample_process_gpu_if_visible::<()>(true, || None).is_none());
 }
 
 #[test]

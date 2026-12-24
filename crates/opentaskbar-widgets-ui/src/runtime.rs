@@ -15,10 +15,10 @@ use crate::poll_deadlines::{PollDue, PollSource};
 use crate::*;
 
 // The process GPU column is only displayed in the open Stats flyout.
-pub(super) fn sample_process_gpu_if_visible(
+pub(super) fn sample_process_gpu_if_visible<T>(
     flyout_open: bool,
-    sample: impl FnOnce() -> Option<HashMap<u32, f32>>,
-) -> Option<HashMap<u32, f32>> {
+    sample: impl FnOnce() -> Option<T>,
+) -> Option<T> {
     flyout_open.then(sample).flatten()
 }
 
@@ -3697,6 +3697,7 @@ impl WidgetRuntime {
         let shared = Arc::clone(&self.stats_top);
         let shared_cpu = Arc::clone(&self.stats_top_cpu);
         let baseline = Arc::clone(&self.stats_cpu_baseline);
+        let usage = Arc::clone(&self.stats_usage);
         let in_flight = Arc::clone(&self.stats_top_in_flight);
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-stats".to_owned())
@@ -3705,9 +3706,14 @@ impl WidgetRuntime {
                 let sampled_at = Instant::now();
                 // Its own PDH query, so the 1 Hz GPU meter keeps its baseline;
                 // the query primes on first use (one short wait, background thread only).
-                let gpu =
-                    sample_process_gpu_if_visible(flyout_open, telemetry::sample_gpu_per_process);
-                let mut processes = telemetry::sample_processes_with_gpu(gpu.as_ref());
+                let counters = sample_process_gpu_if_visible(flyout_open, || {
+                    usage
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .read()
+                });
+                let gpu = counters.as_ref().map(|c| &c.gpu_percent);
+                let mut processes = telemetry::sample_processes_with_gpu(gpu);
                 let icon = |process: &telemetry::TopProcess| {
                     process.exe_path.as_deref().and_then(|exe| {
                         opentaskbar_platform::icon_cache::extract_process_icon_cached(exe).map(
@@ -3779,6 +3785,11 @@ impl WidgetRuntime {
                         .into_iter()
                         .map(|(index, _)| index)
                         .collect();
+                let cpu_total: f32 = ranked.iter().map(|(_, percent)| percent).sum();
+                // Processes have no power meter of their own: the cores' power is split by
+                // CPU time.
+                let core_watts = counters.as_ref().and_then(|c| c.cpu_watts);
+                let metered_gpu = counters.as_ref().filter(|c| c.gpu_power.is_some());
                 let top = processes
                     .iter()
                     .enumerate()
@@ -3788,6 +3799,11 @@ impl WidgetRuntime {
                         bytes: process.bytes,
                         cpu_percent: cpu_percent.get(&index).copied(),
                         gpu_percent: process.gpu_percent,
+                        gpu_bytes: counters.as_ref().map(|c| c.gpu_bytes(&process.pids) as u64),
+                        cpu_watts: core_watts
+                            .zip(cpu_percent.get(&index))
+                            .map(|(watts, percent)| watts as f32 * percent / cpu_total),
+                        gpu_watts: metered_gpu.map(|c| c.gpu_watts(&process.pids) as f32),
                     })
                     .collect();
                 if let Ok(mut guard) = shared.lock() {
