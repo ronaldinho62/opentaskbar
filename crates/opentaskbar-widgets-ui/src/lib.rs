@@ -152,7 +152,8 @@ use telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
 
 pub use awake::CaffeineMood;
 pub use catalog_ops::{
-    AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
+    AUDIO_WHEEL_VOLUME_SETTING, CLOCK_NATIONAL_DAYS_SETTING, CLOCK_RELIGIOUS_DAYS_SETTING,
+    CLOCK_WORLD_DAYS_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
     MEDIA_PLAYER_FLYOUT_SETTING, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, TWITCH_CHANNELS_SETTING,
     VOLUME_WHEEL_STEP_MAX, VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog,
     compact_id, kick_channels, kick_chip_label, media_hide_when_idle, media_player_flyout_enabled,
@@ -202,6 +203,7 @@ mod chip_looks;
 pub use chip_looks::{clock_after, control_look_data, fill_look_sample, fill_personal_sample};
 mod chips;
 pub use chips::clock_chip_spec;
+mod civic_days;
 mod crypto;
 mod currency;
 pub mod developer;
@@ -218,6 +220,7 @@ pub mod island_system;
 mod live_card;
 mod model;
 mod net_monitor_client;
+mod observed_days;
 pub mod personalize;
 mod poll_deadlines;
 pub mod resource_styles;

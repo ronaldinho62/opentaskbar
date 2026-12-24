@@ -1985,6 +1985,12 @@ impl WidgetRuntime {
                 }),
             );
         }
+        if crate::setting_bool(settings, crate::CLOCK_RELIGIOUS_DAYS_SETTING, false)
+            || due.contains(PollSource::Prayer)
+        {
+            // Keeps the Hijri calendar behind the religious days current.
+            let _ = self.religious_calendar(settings);
+        }
         if due.contains(PollSource::Prayer)
             && let Some(key) = self.prayer_key(settings)
             && let Some(now_sec) = telemetry::now_unix_sec()
@@ -2986,6 +2992,20 @@ impl WidgetRuntime {
         Some(telemetry::PrayerRefreshKey::new(
             country,
             city,
+            settings.prayer_method_id(),
+        ))
+    }
+
+    /// The Hijri calendar of the country's prayer method; fetched in the background when due.
+    pub(crate) fn religious_calendar(
+        &self,
+        settings: &DockSettings,
+    ) -> Option<Vec<(i64, telemetry::HijriDate)>> {
+        let country = settings
+            .prayer_location()
+            .map_or("TR", |(country, _)| country);
+        telemetry::religious_calendar_now(telemetry::resolved_prayer_method(
+            country,
             settings.prayer_method_id(),
         ))
     }

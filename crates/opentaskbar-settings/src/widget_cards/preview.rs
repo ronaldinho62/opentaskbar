@@ -1954,6 +1954,7 @@ fn with_preview_fixtures(
             countdown,
             city,
             status,
+            ..
         } if !*available => {
             *available = true;
             *period = Some(opentaskbar_widgets::telemetry::PrayerPeriod::Asr);

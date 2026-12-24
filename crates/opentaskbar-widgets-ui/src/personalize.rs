@@ -1172,6 +1172,8 @@ mod tests {
             tz_label: "UTC".into(),
             numeric_date: false,
             font: None,
+            special_day: None,
+            day_mark: None,
         }
     }
 

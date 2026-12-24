@@ -44,6 +44,7 @@ impl FlyoutState<'_> {
                 self.spec.atmosphere,
                 Some(
                     SurfaceAtmosphere::Clock(_)
+                        | SurfaceAtmosphere::SpecialDay(_)
                         | SurfaceAtmosphere::Weather(..)
                         | SurfaceAtmosphere::WorldClock { .. }
                         | SurfaceAtmosphere::Battery { .. }
@@ -233,7 +234,10 @@ impl FlyoutState<'_> {
         };
         let text_fg = d2d_rgba(ink.unwrap_or(pal.text_primary), 1.0);
         let muted_fg = d2d_rgba(ink.unwrap_or(pal.text_secondary), 1.0);
-        let dim_fg = if matches!(spec.atmosphere, Some(SurfaceAtmosphere::Clock(_))) {
+        let dim_fg = if matches!(
+            spec.atmosphere,
+            Some(SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::SpecialDay(_))
+        ) {
             let dim = if border.glass_mode && !themed {
                 SurfaceAtmosphere::secondary_glass_ink(is_dark, pal.text_secondary)
             } else {
@@ -385,7 +389,10 @@ impl FlyoutState<'_> {
 
             // Header title + optional subtitle. Reserve a right-hand pocket only for
             // Prayer motifs (Clock and Weather render beside the hero).
-            let has_header_motif = matches!(spec.atmosphere, Some(SurfaceAtmosphere::Prayer(_)));
+            let has_header_motif = matches!(
+                spec.atmosphere,
+                Some(SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::SpecialDay(_))
+            );
             let header_action = spec.blocks.iter().find_map(|block| match block {
                 FlyoutBlock::HeaderAction { id, glyph, label } => Some((*id, *glyph, label)),
                 _ => None,
@@ -521,7 +528,9 @@ impl FlyoutState<'_> {
             // for Clock (Date) and Weather only.
             let hero_motif = |d2d: &DcD2d, right: f32, center_y: f32| {
                 if let Some((
-                    scene @ (SurfaceAtmosphere::Clock(_) | SurfaceAtmosphere::Weather(..)),
+                    scene @ (SurfaceAtmosphere::Clock(_)
+                    | SurfaceAtmosphere::SpecialDay(_)
+                    | SurfaceAtmosphere::Weather(..)),
                     sky,
                 )) = atmosphere
                     && content_wf >= sf(250.0)

@@ -188,6 +188,9 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "volumewheelstep"
             | "mediaplayerflyout"
             | "mediahidewhenidle"
+            | "clockreligiousdays"
+            | "clocknationaldays"
+            | "clockworlddays"
             | "brightnessunison"
             | "brightnessshowpercent"
             | "brightnesswheelenabled"
@@ -309,6 +312,12 @@ pub const MEDIA_PLAYER_FLYOUT_SETTING: &str = "MediaPlayerFlyout";
 pub fn media_player_flyout_enabled(settings: &DockSettings) -> bool {
     setting_bool(settings, MEDIA_PLAYER_FLYOUT_SETTING, false)
 }
+
+/// Settings keys of the Clock's observed days: religious days, national holidays and
+/// widely observed world days. All are off by default.
+pub const CLOCK_RELIGIOUS_DAYS_SETTING: &str = "ClockReligiousDays";
+pub const CLOCK_NATIONAL_DAYS_SETTING: &str = "ClockNationalDays";
+pub const CLOCK_WORLD_DAYS_SETTING: &str = "ClockWorldDays";
 
 /// Settings key of the opt-in "hide the Media widget while nothing is playing or paused".
 pub const MEDIA_HIDE_WHEN_IDLE_SETTING: &str = "MediaHideWhenIdle";

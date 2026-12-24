@@ -849,6 +849,16 @@ impl WidgetRuntime {
                 items,
                 accent: amber,
             });
+            if let Some(calendar) = self.religious_calendar(settings)
+                && let Some(now_sec) = telemetry::now_unix_sec()
+            {
+                blocks.extend(bayram_prayer_row(
+                    &calendar,
+                    &cache.days,
+                    now_sec,
+                    settings.clock_24_hour,
+                ));
+            }
         }
         if self.prayer_chip_location(id, settings).is_some() {
             let status = if self.prayer_fetching_for(id, settings) && !has_times {
@@ -877,9 +887,13 @@ impl WidgetRuntime {
             ]));
         }
         FlyoutSpec {
-            atmosphere: self
-                .prayer_period_for_widget(id, settings)
-                .map(SurfaceAtmosphere::Prayer),
+            atmosphere: crate::observed_days::active_special_day()
+                .filter(|_| has_times)
+                .map(SurfaceAtmosphere::SpecialDay)
+                .or_else(|| {
+                    self.prayer_period_for_widget(id, settings)
+                        .map(SurfaceAtmosphere::Prayer)
+                }),
             title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
@@ -1268,7 +1282,7 @@ impl WidgetRuntime {
         view: flyout::CalendarView,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
-        _settings: &DockSettings,
+        settings: &DockSettings,
         today: (i32, u32, u32),
         hour: u32,
         minute: u32,
@@ -1295,38 +1309,58 @@ impl WidgetRuntime {
             "{} {wd_name}",
             telemetry::format_month_day(loc::language(), today.1, today.2, false)
         );
-        let mut blocks = vec![
-            FlyoutBlock::ClockHero {
-                time_text: time_hm,
-                date_text,
-                today_id: 6,
-                today_label: loc::t(loc::Key::Today).to_owned(),
-            },
-            FlyoutBlock::CalendarGrid {
-                year: shown_y,
-                month: shown_m,
-                today,
-                selected,
-                view,
-                prev_year_id: 1,
-                prev_month_id: 2,
-                title_id: 3,
-                next_month_id: 4,
-                next_year_id: 5,
-                day_id_base: 100,
-                marked_cells,
-                note_cells,
-                ics_cells,
-            },
-        ];
+        let mut blocks = vec![FlyoutBlock::ClockHero {
+            time_text: time_hm,
+            date_text,
+            today_id: 6,
+            today_label: loc::t(loc::Key::Today).to_owned(),
+        }];
+        let observed = crate::observed_days::ClockDays::active(settings);
+        // The days under way get a band under the time.
+        if let Some(kind) = observed.kandil {
+            let (glyph, color) = crate::observed_days::KANDIL_MARK;
+            blocks.push(FlyoutBlock::HighlightRow {
+                glyph,
+                color,
+                label: kind.localized(),
+                value: loc::t("PrayerKandilGreeting").to_owned(),
+                image: None,
+            });
+        }
+        if let Some(day) = observed.civic {
+            blocks.push(FlyoutBlock::HighlightRow {
+                glyph: day.glyph(),
+                color: day.color(),
+                label: day.localized(),
+                value: day.greeting(),
+                image: None,
+            });
+        }
+        blocks.push(FlyoutBlock::CalendarGrid {
+            year: shown_y,
+            month: shown_m,
+            today,
+            selected,
+            view,
+            prev_year_id: 1,
+            prev_month_id: 2,
+            title_id: 3,
+            next_month_id: 4,
+            next_year_id: 5,
+            day_id_base: 100,
+            marked_cells,
+            note_cells,
+            ics_cells,
+        });
         if let Some(panel) = panel {
             blocks.push(FlyoutBlock::Separator);
             blocks.extend(panel);
         }
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
-                hour * 60 + minute,
-            ))),
+            atmosphere: Some(observed.special_day.map_or_else(
+                || SurfaceAtmosphere::Clock(SkyTime::from_minutes(hour * 60 + minute)),
+                SurfaceAtmosphere::SpecialDay,
+            )),
             title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
@@ -2412,6 +2446,42 @@ fn format_period_hm(lang: &str, hours: u32, mins: u32) -> String {
     }
 }
 
+/// The approximate bayram prayer time, from two days before until an hour after it begins.
+fn bayram_prayer_row(
+    calendar: &[(i64, telemetry::HijriDate)],
+    days: &[telemetry::PrayerDay],
+    now_sec: i64,
+    use_24_hour: bool,
+) -> Option<FlyoutBlock> {
+    let civil_day = |date: &str| {
+        let (y, m, d) = telemetry::parse_civil_date(date)?;
+        Some(opentaskbar_core::days_from_civil(y, m as i64, d as i64))
+    };
+    let sunrise = days.first()?;
+    let sunrise_day = civil_day(&sunrise.d)?;
+    let (sunrise_min, offset) = sunrise.event(telemetry::PrayerPeriod::Sunrise);
+    let now_min = now_sec.div_euclid(60);
+    let today = (now_min + i64::from(offset)).div_euclid(24 * 60);
+    let event =
+        telemetry::upcoming_religious_days(calendar, today, telemetry::BAYRAM_PRAYER_LEAD_DAYS)
+            .into_iter()
+            .find(|event| event.kind.is_bayram_prayer_day())?;
+    let at = telemetry::bayram_prayer_utc_min(sunrise_day, sunrise_min, event.day);
+    (now_min <= at + 60).then(|| FlyoutBlock::HighlightRow {
+        glyph: 0xE823,
+        color: (0x34, 0xd3, 0x99),
+        label: loc::t("PrayerReligiousBayramPrayer").to_owned(),
+        value: loc::t_fmt(
+            "PrayerReligiousBayramPrayerTime",
+            &[
+                &telemetry::format_prayer_time(at, offset, use_24_hour),
+                &telemetry::religious_day_when_text(&event),
+            ],
+        ),
+        image: None,
+    })
+}
+
 /// The iftar / sahur countdown card of the Prayer flyout, or `None` when the cached
 /// times do not reach the next imsak.
 fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<FlyoutBlock> {
@@ -2459,4 +2529,54 @@ fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<Flyo
         value,
         progress: state.progress,
     })
+}
+
+#[cfg(test)]
+mod bayram_prayer_tests {
+    use super::*;
+    use opentaskbar_core::days_from_civil;
+
+    #[test]
+    fn the_bayram_prayer_shows_from_two_days_before_until_an_hour_after_it_begins() {
+        // 1 Shawwal 1447 falls on 20 March 2026.
+        let bayram = days_from_civil(2026, 3, 20);
+        let calendar: Vec<(i64, telemetry::HijriDate)> = (-4..=3)
+            .map(|offset| {
+                let hijri = if offset < 0 {
+                    telemetry::HijriDate {
+                        y: 1447,
+                        m: 9,
+                        d: (30 + offset) as u8,
+                    }
+                } else {
+                    telemetry::HijriDate {
+                        y: 1447,
+                        m: 10,
+                        d: (1 + offset) as u8,
+                    }
+                };
+                (bayram + offset, hijri)
+            })
+            .collect();
+        let row = |days_before: i64, minute_of_day: i64| {
+            let day = bayram - days_before;
+            let (y, m, d) = opentaskbar_core::civil_from_days(day);
+            // Sunrise at 07:00, in a city on UTC.
+            let sunrise = telemetry::PrayerDay {
+                d: format!("{y:04}-{m:02}-{d:02}"),
+                u: [day * 24 * 60 + 420; 6],
+                o: [0; 6],
+            };
+            bayram_prayer_row(
+                &calendar,
+                &[sunrise],
+                (day * 24 * 60 + minute_of_day) * 60,
+                true,
+            )
+        };
+        assert!(row(3, 600).is_none());
+        assert!(row(2, 600).is_some());
+        assert!(row(0, 0).is_some());
+        assert!(row(0, 23 * 60).is_none());
+    }
 }

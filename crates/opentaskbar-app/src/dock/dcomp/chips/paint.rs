@@ -1652,8 +1652,10 @@ impl DcompEngine {
             .filter(|scene| {
                 chrome != ChipChrome::Bare
                     && !forced_colors
-                    && (matches!(scene, SurfaceAtmosphere::Prayer(_))
-                        || card_style.surface.background != SurfaceBackground::None)
+                    && (matches!(
+                        scene,
+                        SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::SpecialDay(_)
+                    ) || card_style.surface.background != SurfaceBackground::None)
             })
             .map(|scene| (scene, scene.palette(dark_sky)));
         let surface_ink = system_colors
@@ -2245,7 +2247,10 @@ impl DcompEngine {
                 if let Some((scene, sky)) = atmosphere {
                     let tint = if card_style.surface.background == SurfaceBackground::TrueBlack {
                         Some(((0, 0, 0), 1.0))
-                    } else if matches!(scene, SurfaceAtmosphere::Prayer(_)) {
+                    } else if matches!(
+                        scene,
+                        SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::SpecialDay(_)
+                    ) {
                         None
                     } else {
                         // Glass and frosted shell chrome can be translucent even when the
@@ -3097,6 +3102,7 @@ impl DcompEngine {
                     tz_label,
                     numeric_date,
                     font,
+                    day_mark,
                     ..
                 } => {
                     use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout};
@@ -3129,12 +3135,12 @@ impl DcompEngine {
                             pal: &pal,
                             system_colors,
                         };
-                        super::clock_styles::paint_clock_style(
+                        super::clock_styles::paint_after_day_mark(
                             self,
                             dc,
-                            &p_brush,
-                            &s_brush,
-                            &style_args,
+                            (&p_brush, &s_brush),
+                            *day_mark,
+                            style_args,
                         )?;
                     } else {
                     let clock_family = font.as_deref();
@@ -3208,6 +3214,9 @@ impl DcompEngine {
                     let clock_glyph = icons::named_glyph("Clock").unwrap_or("\u{E823}");
                     let draw_clock_glyph = |r: D2D_RECT_F, size: f32, col: Rgb, alpha: f32| -> Result<()> {
                         use crate::dock::dcomp::text::{fluent_glyph_format, text_ink_center_offset};
+                        let day_glyph = day_mark.map(|(glyph, _)| String::from_utf16_lossy(&[glyph]));
+                        let clock_glyph = day_glyph.as_deref().unwrap_or(clock_glyph);
+                        let (col, alpha) = day_mark.map_or((col, alpha), |(_, color)| (color, 1.0));
                         let (col, alpha) = system_colors.map_or((col, alpha), |(ink, _)| (ink, 1.0));
                         let fmt = fluent_glyph_format(self, size)?;
                         let glyph: Vec<u16> = clock_glyph.encode_utf16().collect();
@@ -5440,6 +5449,7 @@ impl DcompEngine {
                     countdown,
                     city,
                     status,
+                    ..
                 } => {
                     let ink = surface_ink.unwrap_or(SurfaceAtmosphere::ink(dark_sky));
                     let ink_brush = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
@@ -5587,7 +5597,7 @@ impl DcompEngine {
                                 dc,
                                 width_dips - 18.0,
                                 height_dips * 0.5,
-                                SurfaceAtmosphere::Prayer(*period),
+                                atmosphere.map_or(SurfaceAtmosphere::Prayer(*period), |(scene, _)| scene),
                                 *pal6,
                                 dark_sky,
                                 0.22,
@@ -8778,6 +8788,8 @@ fn island_clock_ignores_the_dock_appearance() {
             tz_label: "UTC".into(),
             numeric_date: false,
             font: None,
+            special_day: None,
+            day_mark: None,
         };
         let page = |appearance| {
             let spec = spec(appearance);
@@ -8835,6 +8847,8 @@ fn high_contrast_calendar_leaf_keeps_its_month_readable() {
         tz_label: "UTC".into(),
         numeric_date: false,
         font: None,
+        special_day: None,
+        day_mark: None,
     };
     let (white, black) = ((255, 255, 255), (0, 0, 0));
     for (dark, pair) in [(true, (white, black)), (false, (black, white))] {

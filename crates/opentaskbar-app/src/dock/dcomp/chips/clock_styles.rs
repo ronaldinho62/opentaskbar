@@ -50,6 +50,7 @@ pub(super) fn dock_clock_style_min_width(
         tz_label,
         numeric_date,
         font,
+        day_mark,
         ..
     } = spec
     else {
@@ -126,7 +127,95 @@ pub(super) fn dock_clock_style_min_width(
             (22.0 + time_w.max(date_w) + 8.0 + tz_w).max(132.0)
         }
     };
-    Some(width.ceil())
+    Some((width + day_mark_width(*day_mark)).ceil())
+}
+
+/// Room of the observed day's glyph before a clock style.
+const DAY_MARK_DIPS: f32 = 22.0;
+const DAY_MARK_GLYPH_DIPS: f32 = 15.0;
+
+/// How far the glyph moves a stacked time and date: less than it is wide, so that both read as
+/// one group centred in the chip.
+const STACKED_DAY_MARK_SHIFT_DIPS: f32 = 12.375;
+/// The glyph sits a little past halfway between the chip's edge and the stacked text, which
+/// reads as centred next to the bold time.
+const STACKED_DAY_MARK_NUDGE_DIPS: f32 = 5.125;
+
+fn day_mark_width(mark: Option<(u16, Rgb)>) -> f32 {
+    mark.map_or(0.0, |_| DAY_MARK_DIPS)
+}
+
+/// Center of the day's glyph and the distance the clock moves past it. `stacked_text_width` is
+/// the width of a time and date column centred in the chip, for the style that has one.
+fn day_mark_placement(chip_width: f32, stacked_text_width: Option<f32>) -> (f32, f32) {
+    stacked_text_width.map_or((5.0 + DAY_MARK_DIPS * 0.5, DAY_MARK_DIPS), |text| {
+        let shift = STACKED_DAY_MARK_SHIFT_DIPS;
+        let text_left = shift + ((chip_width - shift - text) * 0.5).max(6.0);
+        (text_left * 0.5 + STACKED_DAY_MARK_NUDGE_DIPS, shift)
+    })
+}
+
+/// Paints the clock style, moved past the observed day's glyph when there is one.
+pub(super) fn paint_after_day_mark(
+    renderer: &DcompEngine,
+    dc: &ID2D1RenderTarget,
+    (p_brush, s_brush): (&ID2D1SolidColorBrush, &ID2D1SolidColorBrush),
+    mark: Option<(u16, Rgb)>,
+    args: ClockStylePaint<'_>,
+) -> Result<()> {
+    let Some((glyph, color)) = mark else {
+        // SAFETY: called between BeginDraw and EndDraw.
+        return unsafe { paint_clock_style(renderer, dc, p_brush, s_brush, &args) };
+    };
+    let measure = |text: &str, size: f32, bold: bool| {
+        renderer.measure_cached_chip_text_for_family(
+            text,
+            design::fonts::scaled_size(size),
+            bold,
+            args.font,
+            38.0,
+        )
+    };
+    let stacked_text_width = (args.appearance.resolved() == ClockAppearance::StackedClassic)
+        .then(|| {
+            let time = measure(&stable_digits(args.time), 13.5, true)?;
+            Some(time.max(measure(args.date, 10.5, false).unwrap_or(0.0)))
+        })
+        .flatten();
+    let (glyph_center, shift) = day_mark_placement(args.width_dips, stacked_text_width);
+    let center_y = args.height_dips * 0.5;
+    let args = ClockStylePaint {
+        width_dips: args.width_dips - shift,
+        ..args
+    };
+    let color = args.system_colors.map_or(color, |(ink, _)| ink);
+    // SAFETY: called between BeginDraw and EndDraw; the transform is restored before returning.
+    unsafe {
+        let format = crate::dock::dcomp::text::fluent_glyph_format(renderer, DAY_MARK_GLYPH_DIPS)?;
+        let layout = renderer.dwrite_factory.CreateTextLayout(
+            &[glyph],
+            &format,
+            DAY_MARK_DIPS,
+            DAY_MARK_GLYPH_DIPS,
+        )?;
+        let brush = dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, 1.0), None)?;
+        dc.DrawTextLayout(
+            Vector2 {
+                X: glyph_center - DAY_MARK_DIPS * 0.5,
+                Y: center_y - DAY_MARK_GLYPH_DIPS * 0.5
+                    + crate::dock::dcomp::text::text_ink_center_offset(&layout),
+            },
+            &layout,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+        );
+        let mut base = Matrix3x2::identity();
+        dc.GetTransform(&raw mut base);
+        dc.SetTransform(&(Matrix3x2::translation(shift, 0.0) * base));
+        let painted = paint_clock_style(renderer, dc, p_brush, s_brush, &args);
+        dc.SetTransform(&raw const base);
+        painted
+    }
 }
 
 /// All inputs required to paint an opt-in clock appearance into the active D2D surface.
@@ -801,5 +890,23 @@ mod tests {
         assert!((second_hand_degrees(15, 2.5) - 87.5).abs() < 1e-5);
         // Second 0 with lag sits just before 12 o'clock (negative degrees).
         assert!((second_hand_degrees(0, 3.5) - (-3.5)).abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod day_mark_tests {
+    use super::*;
+
+    #[test]
+    fn a_stacked_clock_is_centred_as_one_group_with_its_day_glyph() {
+        let (chip, text) = (106.0, 63.0);
+        let (glyph, shift) = day_mark_placement(chip, Some(text));
+        let text_left = shift + (chip - shift - text) * 0.5;
+        let glyph_left = glyph - DAY_MARK_GLYPH_DIPS * 0.5;
+        let glyph_right = glyph + DAY_MARK_GLYPH_DIPS * 0.5;
+        assert!((0.0..4.0).contains(&(text_left - glyph_right)));
+        assert!((glyph_left - (chip - text_left - text)).abs() < 5.0);
+        // Other styles keep a column of their own for the glyph.
+        assert_eq!(day_mark_placement(chip, None).1, DAY_MARK_DIPS);
     }
 }

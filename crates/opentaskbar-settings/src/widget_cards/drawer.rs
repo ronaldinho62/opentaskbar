@@ -759,6 +759,60 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
                 self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E708}"),
+                    loc::t("ClockReligiousDays"),
+                    Some(loc::t("SettingDescClockReligiousDays").into()),
+                    self.bool_switch(
+                        "sw-clock-religious-days",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::CLOCK_RELIGIOUS_DAYS_SETTING.into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E7C1}"),
+                    loc::t("ClockNationalDays"),
+                    Some(loc::t("SettingDescClockNationalDays").into()),
+                    self.bool_switch(
+                        "sw-clock-national-days",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::CLOCK_NATIONAL_DAYS_SETTING.into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E774}"),
+                    loc::t("ClockWorldDays"),
+                    Some(loc::t("SettingDescClockWorldDays").into()),
+                    self.bool_switch(
+                        "sw-clock-world-days",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::CLOCK_WORLD_DAYS_SETTING.into(),
+                            default: false,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+                self.setting_row(
                     Some("DateStyleDayShort"),
                     t,
                     Some("\u{E787}"),

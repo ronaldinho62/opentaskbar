@@ -420,6 +420,10 @@ pub enum WidgetChipSpec {
         tz_label: String,
         numeric_date: bool,
         font: Option<String>,
+        /// A religious day is under way: its sky replaces the time of day's.
+        special_day: Option<crate::atmosphere::SpecialDayMotif>,
+        /// Glyph and colour of the day being observed, in place of the clock glyph.
+        day_mark: Option<(u16, Rgb)>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -513,6 +517,8 @@ pub enum WidgetChipSpec {
         city: String,
         /// Localized status line while unconfigured, fetching or failed.
         status: Option<String>,
+        /// A religious day is under way: its sky replaces the period's.
+        special_day: Option<crate::atmosphere::SpecialDayMotif>,
     },
     /// Zero-API-key Markets (Crypto, FX & Gold) reactive atmospheric chip.
     Markets {
@@ -846,6 +852,15 @@ impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::atmosphere::SurfaceAtmosphere> {
         use crate::atmosphere::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
         match self {
+            Self::Clock {
+                special_day: Some(motif),
+                ..
+            }
+            | Self::Prayer {
+                available: true,
+                special_day: Some(motif),
+                ..
+            } => Some(SurfaceAtmosphere::SpecialDay(*motif)),
             Self::Clock { sky_time, .. } => Some(SurfaceAtmosphere::Clock(*sky_time)),
             Self::WorldClock {
                 is_night,
@@ -1462,6 +1477,7 @@ impl WidgetChipSpec {
                 countdown,
                 city,
                 status,
+                ..
             } => {
                 let mut out = Vec::new();
                 if let Some(period) = period {
@@ -3725,6 +3741,8 @@ mod count_chip_layout_tests {
                 tz_label: "UTC+0".to_owned(),
                 numeric_date: false,
                 font: font.map(str::to_owned),
+                special_day: None,
+                day_mark: None,
             };
             let mut key = String::new();
             spec.write_cache_key(&mut key);

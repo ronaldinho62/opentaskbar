@@ -949,6 +949,7 @@ impl WidgetRuntime {
                     countdown,
                     city,
                     status,
+                    special_day: crate::observed_days::active_special_day(),
                 }
             }
             "stopwatch" => WidgetChipSpec::Timed {
@@ -3142,6 +3143,7 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         && appearance == opentaskbar_core::settings::ClockAppearance::AnalogDial)
         .then_some(info.second.min(59) as u8);
     let font = settings.clock_font_family();
+    let days = crate::observed_days::ClockDays::active(settings);
     WidgetChipSpec::Clock {
         layout: settings.clock_date_layout,
         appearance,
@@ -3160,6 +3162,8 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         numeric_date: settings.date_style
             == opentaskbar_core::settings::ClockDateStyle::NumericDate,
         font,
+        special_day: days.special_day,
+        day_mark: days.mark(),
     }
 }
 

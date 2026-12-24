@@ -517,6 +517,8 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                 return draw_caffeine_motif(factory, dc, cx, cy, mood, pal, is_dark, halo_alpha);
             }
             SurfaceAtmosphere::Prayer(period) => period,
+            // The crescent, in the day's own accent.
+            SurfaceAtmosphere::SpecialDay(_) => PrayerPeriod::Isha,
             SurfaceAtmosphere::Developer(kind) => {
                 return draw_developer_motif(dc, cx, cy, kind, pal, is_dark, body_a);
             }

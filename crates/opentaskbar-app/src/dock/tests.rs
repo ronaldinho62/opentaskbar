@@ -5658,6 +5658,8 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             tz_label: "UTC+0".to_owned(),
             numeric_date: false,
             font: None,
+            special_day: None,
+            day_mark: None,
         };
         let mut key = String::new();
         spec.write_cache_key(&mut key);
@@ -5689,6 +5691,8 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
             font: None,
+            special_day: None,
+            day_mark: None,
         };
         let after = dcomp::WidgetChipSpec::Clock {
             layout: Beside,
@@ -5707,6 +5711,8 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
             font: None,
+            special_day: None,
+            day_mark: None,
         };
         let mut k_before = String::new();
         let mut k_after = String::new();

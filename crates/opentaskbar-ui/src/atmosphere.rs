@@ -125,6 +125,8 @@ impl AnalyticsAtmosphereKind {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SurfaceAtmosphere {
     Prayer(PrayerPeriod),
+    /// A religious special day (kandil, bayram, ...) on the Prayer and Clock widgets.
+    SpecialDay(SpecialDayMotif),
     Clock(SkyTime),
     Weather(WeatherKind, SkyTime),
     /// Broadcast-reactive Twitch wash: vibrant on-air violet while any configured
@@ -227,6 +229,7 @@ impl SurfaceAtmosphere {
     pub fn palette(self, dark: bool) -> AmbientPalette {
         let mut sky = match self {
             Self::Prayer(period) => return prayer_ambient_palette(period, dark),
+            Self::SpecialDay(motif) => return special_day_palette(motif),
             Self::LiveStream { live_count } => live_stream_palette(live_count),
             Self::Caffeine(mood) => return caffeine_ambient_palette(mood, dark),
             Self::Developer(kind) => return developer_ambient_palette(kind, dark),
@@ -631,6 +634,46 @@ pub fn caffeine_ambient_palette(mood: CaffeineMood, dark_family: bool) -> Ambien
     }
 }
 
+/// The look of a religious special day: its own night sky and accent.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum SpecialDayMotif {
+    /// Holy nights: a violet sky with a gold accent.
+    Kandil,
+    /// Bayrams and their eves: a green sky.
+    Bayram,
+    /// The first day of Ramadan: a warm dusk.
+    Ramadan,
+    /// Hijri New Year, Ashura and the start of the three months: a blue sky.
+    Hijri,
+}
+
+/// Sky of a special day, in both themes: these skies stay dark like a night sky.
+fn special_day_palette(motif: SpecialDayMotif) -> AmbientPalette {
+    let (colors, accent) = match motif {
+        SpecialDayMotif::Kandil => (
+            [(0x1b, 0x12, 0x4d), (0x3d, 0x22, 0x7e), (0x10, 0x1c, 0x52)],
+            (0xf6, 0xc8, 0x5f),
+        ),
+        SpecialDayMotif::Bayram => (
+            [(0x0b, 0x3d, 0x2e), (0x13, 0x6b, 0x4f), (0x0d, 0x2f, 0x3a)],
+            (0xf6, 0xd3, 0x65),
+        ),
+        SpecialDayMotif::Ramadan => (
+            [(0x3a, 0x1d, 0x10), (0x7a, 0x3b, 0x12), (0x22, 0x1a, 0x40)],
+            (0xfb, 0xbf, 0x5c),
+        ),
+        SpecialDayMotif::Hijri => (
+            [(0x0e, 0x2a, 0x4a), (0x1b, 0x4f, 0x7a), (0x12, 0x23, 0x45)],
+            (0x9d, 0xd5, 0xff),
+        ),
+    };
+    AmbientPalette {
+        colors,
+        accent,
+        is_monochrome: false,
+    }
+}
+
 /// Approved three-stop sRGB mesh palette and accent for one of the six prayer periods.
 /// `dark_family` selects the dark stops whenever the island paints on a dark family
 /// surface (Dark, or True Black even under a light system theme).
@@ -922,7 +965,7 @@ impl SurfaceAtmosphere {
     pub fn builtin_colors(self) -> Option<[u32; 3]> {
         use SurfaceAtmosphere::{
             Audio, Brightness, Clock, ControlCenter, Countdown, DayProgress, Focus, Prayer,
-            Stopwatch, Storage, Weather, WorldClock,
+            SpecialDay, Stopwatch, Storage, Weather, WorldClock,
         };
         Some(match self {
             Audio(AudioMood::Muted) => [0x0016_1b26, 0x0033_4155, 0x0064_748b],
@@ -974,6 +1017,7 @@ impl SurfaceAtmosphere {
             Self::QuickNotes => [0x002e_281d, 0x0061_4f2b, 0x00ff_d18a],
             Self::Todo => [0x0018_2d26, 0x001d_5e4a, 0x0074_e2c4],
             Prayer(_)
+            | SpecialDay(_)
             | Clock(_)
             | Weather(..)
             | WorldClock { .. }
