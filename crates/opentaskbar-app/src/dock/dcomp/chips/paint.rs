@@ -5143,8 +5143,9 @@ impl DcompEngine {
                     }
                 }
                 WidgetChipSpec::QuickSettings { pills, order } => {
+                    use opentaskbar_core::settings::QuickSettingsGroup;
                     draw_card(border_rgb)?;
-                    // The two radios and Night light, drawn straight on the card.
+                    // The buttons, drawn straight on the card.
                     let layout = crate::dock::layout::quick_settings_layout(width_dips, order);
                     let scale = layout.scale;
                     let zones = layout.zones;
@@ -5166,8 +5167,14 @@ impl DcompEngine {
                     // (A tinted container + edge used to sit as a second,
                     // slightly greyer background over the card.)
 
-                    for (i, (x0, x1)) in zones.into_iter().take(2).enumerate() {
-                        let active = pills.get(i).is_some_and(|(_, active)| *active);
+                    for group in order
+                        .iter()
+                        .copied()
+                        .filter(|group| *group != QuickSettingsGroup::NightLight)
+                    {
+                        let i = group as usize;
+                        let (x0, x1) = zones[i];
+                        let active = pills[i];
                         let icon_hover = active_sub == Some(i as u8);
                         let accent =
                             color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
@@ -5219,6 +5226,13 @@ impl DcompEngine {
                         }
 
                         let center = (x0 + x1) * 0.5;
+                        let active_or_text = if active {
+                            active_ink
+                        } else if is_dark {
+                            pal.text_primary
+                        } else {
+                            (0x18, 0x18, 0x1b)
+                        };
                         let icon_color = if active {
                             color_rgba(active_ink.0, active_ink.1, active_ink.2, 1.0)
                         } else if is_dark {
@@ -5232,7 +5246,23 @@ impl DcompEngine {
                             color_rgba(0x18, 0x18, 0x1b, if icon_hover { 0.82 } else { 0.50 })
                         };
                         let ib = dc.CreateSolidColorBrush(&icon_color, None)?;
-                        if i == 0 {
+                        if !matches!(
+                            group,
+                            QuickSettingsGroup::WiFi | QuickSettingsGroup::Bluetooth
+                        ) {
+                            // A pulled cable or silenced sound is worth noticing.
+                            let warns = !active && group != QuickSettingsGroup::Microphone;
+                            let ink = if warns { pal.danger } else { active_or_text };
+                            let alpha = if warns { 0.95 } else { icon_color.a };
+                            let glyph = opentaskbar_ui::chip_look::control_glyph(group, active);
+                            draw_glyph(
+                                glyph.encode_utf8(&mut [0; 4]),
+                                rect(x0, cy - side, x1, cy + side),
+                                16.0 * scale,
+                                ink,
+                                alpha,
+                            )?;
+                        } else if i == 0 {
                             let oy = cy + 4.8 * scale;
                             let (a0, a1) = (
                                 -std::f32::consts::FRAC_PI_4 * 3.0,
@@ -5295,10 +5325,11 @@ impl DcompEngine {
                         }
                     }
 
+                    if order.contains(&QuickSettingsGroup::NightLight) {
                     let (night_left, night_right) = zones[2];
                     let night_center = (night_left + night_right) * 0.5;
                     let hov = active_sub == Some(2);
-                    let active = pills.get(2).is_some_and(|(_, active)| *active);
+                    let active = pills[2];
                     let r = (night_right - night_left) * 0.5;
                     let ell = D2D1_ELLIPSE {
                         point: Vector2 {
@@ -5397,6 +5428,7 @@ impl DcompEngine {
                     } else {
                         dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                     }
+                }
                 }
                 WidgetChipSpec::Prayer {
                     available,
@@ -7957,12 +7989,12 @@ fn reordered_and_tail_buttons_are_highlighted_in_place() {
         QuickSettingsGroup::WiFi,
     ];
     let controls = WidgetChipSpec::QuickSettings {
-        pills: [false; 3].map(|on| (String::new(), on)),
-        order,
+        pills: [false; 6],
+        order: order.to_vec(),
     };
     let rest = render(&controls, 114.0, None);
     let zones = crate::dock::layout::quick_settings_layout(114.0, &order).zones;
-    for (zone, (left, right)) in zones.into_iter().enumerate() {
+    for (zone, (left, right)) in zones.into_iter().take(3).enumerate() {
         let hovered = render(&controls, 114.0, Some(zone as u8));
         let (first, last) = changed_columns(&rest, &hovered).expect("a highlight");
         let scale = rest.width() as f32 / 114.0;
@@ -9238,8 +9270,8 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
             "quicksettings",
             Family::QuickSettings,
             control(WidgetChipSpec::QuickSettings {
-                pills: [true, false, true].map(|on| (String::new(), on)),
-                order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
+                pills: [true, false, true, true, true, false],
+                order: opentaskbar_core::settings::QuickSettingsGroup::ORIGINAL.to_vec(),
             }),
         ),
         (

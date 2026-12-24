@@ -2869,7 +2869,7 @@ pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Op
         "quicksettings" => Some(crate::dock::layout::quick_settings_zone(
             rel_x,
             width,
-            &opentaskbar_core::settings::QuickSettingsGroup::ALL,
+            &opentaskbar_core::settings::QuickSettingsGroup::ORIGINAL,
         )),
         "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
             rel_x, width,

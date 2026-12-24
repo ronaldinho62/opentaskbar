@@ -573,6 +573,9 @@ pub struct WidgetRuntime {
     pub night_light_on: bool,
     /// Real Wi-Fi / Bluetooth radio states (C4 `platform::radio`).
     pub wifi_on: bool,
+    /// Whether a network cable is connected; assumed until the first poll.
+    pub ethernet_on: bool,
+    pub mic_muted: bool,
     pub bluetooth_on: bool,
     pub radio_loading: bool,
     pub radio_unavailable: bool,
@@ -1336,6 +1339,8 @@ impl WidgetRuntime {
             // never hits the registry for an unused widget.
             night_light_on: false,
             wifi_on: false,
+            ethernet_on: true,
+            mic_muted: false,
             bluetooth_on: false,
             radio_loading: true,
             radio_unavailable: false,

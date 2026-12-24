@@ -1693,7 +1693,7 @@ fn hot_paths_stay_well_within_240fps_frame_budget() {
         let bg = effective_dock_background(&settings, false, true);
         let fps_live = compute_target_fps(&settings, "");
         let fps_hz = target_fps_for_hz(&settings, 240);
-        let shrunk = widget_shrink_factors(&shrink_inputs, 140.0, 2, 1.0, 0.0);
+        let shrunk = widget_shrink_factors(&shrink_inputs, 140.0, 2, 1.0, 0.0, 3);
         std::hint::black_box((bg, fps_live, fps_hz, shrunk.len()));
     }
     let dock_math_avg_us = t4.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(ITERS);

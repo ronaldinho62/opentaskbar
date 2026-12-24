@@ -615,7 +615,8 @@ pub enum WidgetChipSpec {
     },
     /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
     QuickSettings {
-        pills: [(String, bool); 3],
+        /// Whether each group of [`QuickSettingsGroup::ALL`] is on.
+        pills: [bool; 6],
         /// Button groups from left to right.
         order: QuickSettingsOrder,
     },
@@ -945,12 +946,12 @@ impl WidgetChipSpec {
     }
 
     /// Puts the Quick Settings buttons in the user's order, whatever look the chip has.
-    pub fn order_buttons(&mut self, groups: QuickSettingsOrder) {
+    pub fn order_buttons(&mut self, groups: &QuickSettingsOrder) {
         match self {
-            Self::QuickSettings { order, .. } => *order = groups,
+            Self::QuickSettings { order, .. } => order.clone_from(groups),
             Self::Styled { base, data, .. } => {
                 if let crate::chip_look::ChipLookData::Controls { order, .. } = data {
-                    *order = groups;
+                    order.clone_from(groups);
                 }
                 base.order_buttons(groups);
             }
@@ -1600,12 +1601,7 @@ impl WidgetChipSpec {
             Self::QuickSettings { pills, order } => order
                 .iter()
                 .map(|group| {
-                    let pill = match group {
-                        QuickSettingsGroup::WiFi => 0,
-                        QuickSettingsGroup::Bluetooth => 1,
-                        QuickSettingsGroup::NightLight => 2,
-                    };
-                    let state = if pills[pill].1 {
+                    let state = if pills[*group as usize] {
                         loc::t(loc::Key::WidgetDetailOn)
                     } else {
                         loc::t(loc::Key::WidgetDetailOff)
@@ -2572,44 +2568,43 @@ impl ProductivityChip {
     }
 }
 
-/// Quick Settings chip has three hover zones: Wi-Fi, Bluetooth and Night light. A click
-/// anywhere opens the panel. A zone keeps its number wherever the user puts its button.
-pub const QUICK_SETTINGS_ZONES: u8 = 3;
+/// Hover zones of the Quick Settings chip, one per group in [`QuickSettingsGroup::ALL`]. A
+/// click anywhere opens the panel. A zone keeps its number wherever the user puts its button.
+pub const QUICK_SETTINGS_ZONES: usize = QuickSettingsGroup::ALL.len();
 const QUICK_SETTINGS_ICON: f32 = 30.0;
 const QUICK_SETTINGS_GAP: f32 = 4.0;
 const QUICK_SETTINGS_PAD: f32 = 8.0;
-/// Natural width of the Quick Settings chip in every look.
-pub const QUICK_SETTINGS_CHIP_WIDTH: f32 =
-    QUICK_SETTINGS_ICON * 3.0 + QUICK_SETTINGS_GAP * 2.0 + QUICK_SETTINGS_PAD * 2.0;
+
+/// Natural width of a Quick Settings chip with `buttons` buttons, in every look.
+#[must_use]
+pub const fn quick_settings_chip_width(buttons: usize) -> f32 {
+    let buttons = if buttons == 0 { 1.0 } else { buttons as f32 };
+    QUICK_SETTINGS_ICON * buttons + QUICK_SETTINGS_GAP * (buttons - 1.0) + QUICK_SETTINGS_PAD * 2.0
+}
 
 pub struct QuickSettingsLayout {
     pub scale: f32,
-    /// Left and right edge of each button, by zone number.
-    pub zones: [(f32, f32); QUICK_SETTINGS_ZONES as usize],
+    /// Left and right edge of each button, by zone number; empty for a hidden button.
+    pub zones: [(f32, f32); QUICK_SETTINGS_ZONES],
 }
 
 /// Zone numbers in the order they are drawn, left to right.
 #[must_use]
-pub fn quick_settings_drawn_zones(
-    order: &QuickSettingsOrder,
-) -> [u8; QUICK_SETTINGS_ZONES as usize] {
-    order.map(|group| match group {
-        QuickSettingsGroup::WiFi => 0,
-        QuickSettingsGroup::Bluetooth => 1,
-        QuickSettingsGroup::NightLight => 2,
-    })
+pub fn quick_settings_drawn_zones(order: &[QuickSettingsGroup]) -> Vec<u8> {
+    order.iter().map(|group| *group as u8).collect()
 }
 
-pub fn quick_settings_layout(width: f32, order: &QuickSettingsOrder) -> QuickSettingsLayout {
+pub fn quick_settings_layout(width: f32, order: &[QuickSettingsGroup]) -> QuickSettingsLayout {
     let width = if width.is_finite() && width > 1.0 {
         width
     } else {
         1.0
     };
-    let scale = (width / QUICK_SETTINGS_CHIP_WIDTH).min(1.0);
-    let content = QUICK_SETTINGS_CHIP_WIDTH - QUICK_SETTINGS_PAD * 2.0;
+    let natural = quick_settings_chip_width(order.len());
+    let scale = (width / natural).min(1.0);
+    let content = natural - QUICK_SETTINGS_PAD * 2.0;
     let mut x = (width - content * scale) * 0.5;
-    let mut zones = [(0.0, 0.0); QUICK_SETTINGS_ZONES as usize];
+    let mut zones = [(0.0, 0.0); QUICK_SETTINGS_ZONES];
     for zone in quick_settings_drawn_zones(order) {
         let right = x + QUICK_SETTINGS_ICON * scale;
         zones[usize::from(zone)] = (x, right);
@@ -2619,7 +2614,7 @@ pub fn quick_settings_layout(width: f32, order: &QuickSettingsOrder) -> QuickSet
 }
 
 /// Zone number of the button under `rel_x`. A gap belongs to the button after it.
-pub fn quick_settings_zone(rel_x: f32, width: f32, order: &QuickSettingsOrder) -> u8 {
+pub fn quick_settings_zone(rel_x: f32, width: f32, order: &[QuickSettingsGroup]) -> u8 {
     let x = if rel_x.is_finite() {
         rel_x.max(0.0)
     } else {
@@ -2628,9 +2623,11 @@ pub fn quick_settings_zone(rel_x: f32, width: f32, order: &QuickSettingsOrder) -
     let zones = quick_settings_layout(width, order).zones;
     let drawn = quick_settings_drawn_zones(order);
     drawn
-        .into_iter()
-        .find(|zone| x < zones[usize::from(*zone)].1)
-        .unwrap_or(drawn[drawn.len() - 1])
+        .iter()
+        .find(|zone| x < zones[usize::from(**zone)].1)
+        .or(drawn.last())
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Resolves chip selection fill and stroke from the active semantic palette so custom theme

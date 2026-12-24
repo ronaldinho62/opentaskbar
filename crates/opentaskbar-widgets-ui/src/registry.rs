@@ -611,7 +611,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Quick Settings",
         "WidgetQuickSettings",
         "Media & Controls",
-        opentaskbar_ui::chip_spec::QUICK_SETTINGS_CHIP_WIDTH,
+        opentaskbar_ui::chip_spec::quick_settings_chip_width(3),
         true,
         true,
         HardwareNeed::None,

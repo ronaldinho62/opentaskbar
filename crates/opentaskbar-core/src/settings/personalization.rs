@@ -157,14 +157,31 @@ pub enum QuickSettingsGroup {
     WiFi,
     Bluetooth,
     NightLight,
+    Ethernet,
+    Volume,
+    Microphone,
 }
 
-/// The Quick Settings groups from left to right.
-pub type QuickSettingsOrder = [QuickSettingsGroup; 3];
+/// The Quick Settings groups shown on the dock, from left to right. Groups that are not
+/// listed are hidden; at least one is always shown.
+pub type QuickSettingsOrder = Vec<QuickSettingsGroup>;
+
+/// Setting of earlier versions that listed the icons on the Quick Settings chip.
+const LEGACY_QUICK_SETTINGS_ITEMS: &str = "QuickSettingsChipItems";
 
 impl QuickSettingsGroup {
-    /// Every group, in the order of the original chip.
-    pub const ALL: QuickSettingsOrder = [Self::WiFi, Self::Bluetooth, Self::NightLight];
+    /// Every group a user can put on the chip. A group's place here is its zone number.
+    pub const ALL: [Self; 6] = [
+        Self::WiFi,
+        Self::Bluetooth,
+        Self::NightLight,
+        Self::Ethernet,
+        Self::Volume,
+        Self::Microphone,
+    ];
+
+    /// The groups of the original chip, in its order.
+    pub const ORIGINAL: [Self; 3] = [Self::WiFi, Self::Bluetooth, Self::NightLight];
 
     /// Locale key of the group name.
     #[must_use]
@@ -173,19 +190,34 @@ impl QuickSettingsGroup {
             Self::WiFi => "WiFi",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
+            Self::Ethernet => "QuickEthernet",
+            Self::Volume => "Volume",
+            Self::Microphone => "Microphone",
         }
     }
 
-    /// Completes a stored order: repeats are dropped and missing groups follow at the end,
-    /// so no button can be lost.
-    fn complete_order(stored: &[Self]) -> QuickSettingsOrder {
-        let mut groups: Vec<Self> = Vec::with_capacity(4);
-        for group in stored.iter().chain(&Self::ALL) {
-            if !groups.contains(group) {
-                groups.push(*group);
+    /// `stored` without repeats, or `None` when it names no group.
+    fn clean_order(stored: impl IntoIterator<Item = Self>) -> Option<QuickSettingsOrder> {
+        let mut groups = QuickSettingsOrder::new();
+        for group in stored {
+            if !groups.contains(&group) {
+                groups.push(group);
             }
         }
-        std::array::from_fn(|index| groups[index])
+        (!groups.is_empty()).then_some(groups)
+    }
+
+    /// The group an earlier version stored as `name`.
+    fn from_legacy(name: &str) -> Option<Self> {
+        Some(match name {
+            "wifi" => Self::WiFi,
+            "bluetooth" => Self::Bluetooth,
+            "nightlight" => Self::NightLight,
+            "ethernet" => Self::Ethernet,
+            "volume" => Self::Volume,
+            "microphone" => Self::Microphone,
+            _ => return None,
+        })
     }
 }
 
@@ -404,7 +436,7 @@ impl WidgetGlass {
 pub struct WidgetPersonal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<ChipPartLayout>,
-    /// Order of the Quick Settings buttons.
+    /// The Quick Settings buttons on the dock, in order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buttons: Option<QuickSettingsOrder>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -515,9 +547,9 @@ impl WidgetPersonalization {
             if !supports_chip_layout(&key) {
                 personal.layout = None;
             }
-            personal.buttons = personal
-                .buttons
-                .filter(|order| supports_button_order(&key) && *order != QuickSettingsGroup::ALL);
+            personal.buttons = personal.buttons.filter(|order| {
+                supports_button_order(&key) && *order != QuickSettingsGroup::ORIGINAL
+            });
             personal.rule = personal
                 .rule
                 .filter(|rule| rule.when.applies_to(&key))
@@ -586,7 +618,7 @@ fn read_widget(value: Value) -> WidgetPersonal {
     let buttons: Vec<QuickSettingsGroup> = read_list(fields.remove("Buttons"));
     WidgetPersonal {
         layout,
-        buttons: (!buttons.is_empty()).then(|| QuickSettingsGroup::complete_order(&buttons)),
+        buttons: QuickSettingsGroup::clean_order(buttons),
         expand: fields
             .get("Expand")
             .and_then(Value::as_bool)
@@ -731,13 +763,27 @@ impl DockSettings {
     #[must_use]
     pub fn quick_settings_order(&self) -> QuickSettingsOrder {
         self.widget_personal("QuickSettings")
-            .and_then(|personal| personal.buttons)
-            .unwrap_or(QuickSettingsGroup::ALL)
+            .and_then(|personal| personal.buttons.clone())
+            .or_else(|| {
+                let items = self.extra.get(LEGACY_QUICK_SETTINGS_ITEMS)?.as_array()?;
+                QuickSettingsGroup::clean_order(
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(QuickSettingsGroup::from_legacy),
+                )
+            })
+            .unwrap_or_else(|| QuickSettingsGroup::ORIGINAL.to_vec())
     }
 
-    /// Stores the order of the Quick Settings groups; the original order stores nothing.
+    /// Stores the shown Quick Settings groups; the original chip stores nothing. An empty
+    /// list is ignored, so the chip always keeps a button.
     pub fn set_quick_settings_order(&mut self, order: QuickSettingsOrder) {
-        let buttons = Some(order).filter(|order| *order != QuickSettingsGroup::ALL);
+        let Some(order) = QuickSettingsGroup::clean_order(order) else {
+            return;
+        };
+        self.extra.remove(LEGACY_QUICK_SETTINGS_ITEMS);
+        let buttons = Some(order).filter(|order| *order != QuickSettingsGroup::ORIGINAL);
         self.edit_widget_personal("QuickSettings", |personal| personal.buttons = buttons);
     }
 

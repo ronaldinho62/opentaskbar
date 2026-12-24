@@ -109,12 +109,15 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             battery: false,
         },
         WidgetChipSpec::QuickSettings { pills, order } => ChipLookData::Controls {
-            on: pills.each_ref().map(|(_, on)| *on),
-            order: *order,
+            on: *pills,
+            order: order.clone(),
             labels: [
                 text(loc::Key::WiFi),
                 "BT".to_owned(),
                 text(loc::Key::ChipLookNightShort),
+                "LAN".to_owned(),
+                text(loc::Key::Volume),
+                text(loc::Key::Microphone),
             ],
         },
         WidgetChipSpec::Keyboard { code, display_name } => ChipLookData::Layout {

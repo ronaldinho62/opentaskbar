@@ -1663,6 +1663,7 @@ impl DockState {
                 self.settings.shrink_priority_bias(),
                 fit,
                 clock_min_width,
+                self.settings.quick_settings_order().len(),
             )
         };
         // Preserve owned keys across refreshes. The calculation borrows visual IDs

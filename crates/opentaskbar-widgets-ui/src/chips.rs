@@ -338,6 +338,16 @@ pub(crate) fn analytics_status(
     })
 }
 
+/// `name: On` or `name: Off`, for the tooltip of a Quick Settings button.
+fn on_off_line(name: loc::Key, on: bool) -> String {
+    let state = if on {
+        loc::Key::QuickOn
+    } else {
+        loc::Key::QuickOff
+    };
+    format!("{}: {}", loc::t(name), loc::t(state))
+}
+
 impl WidgetRuntime {
     fn crypto_chip(&self, raw_id: &str, settings: &DockSettings, daily: bool) -> WidgetChipSpec {
         let mut display =
@@ -1336,11 +1346,14 @@ impl WidgetRuntime {
                 };
                 WidgetChipSpec::QuickSettings {
                     pills: [
-                        ("\u{E701}".to_owned(), wifi),
-                        ("\u{E702}".to_owned(), bt),
-                        ("\u{E708}".to_owned(), self.night_light_on),
+                        wifi,
+                        bt,
+                        self.night_light_on,
+                        self.ethernet_on,
+                        !self.audio_muted,
+                        !self.mic_muted,
                     ],
-                    order: QuickSettingsGroup::ALL,
+                    order: QuickSettingsGroup::ORIGINAL.to_vec(),
                 }
             }
             "quicknotes" => {
@@ -1705,7 +1718,7 @@ impl WidgetRuntime {
         if !cached {
             let mut text = self.build_hover_tooltip(id, None, settings);
             let mut spec = self.chip_spec(id, settings, is_dark);
-            spec.order_buttons(settings.quick_settings_order());
+            spec.order_buttons(&settings.quick_settings_order());
             let lines = personalize::expansion_lines(spec.unstyled(), self.expansion_extra(id));
             append_detail_lines(&mut text, lines);
             self.tooltip_text = Some(TooltipTextCache {
@@ -2021,6 +2034,13 @@ impl WidgetRuntime {
                 } else {
                     loc::t(loc::Key::QuickOff)
                 })),
+                Some(3) => on_off_line(loc::Key::QuickEthernet, self.ethernet_on),
+                Some(4) => format!(
+                    "{}: {}",
+                    loc::t(loc::Key::Volume),
+                    loc::t(loc::Key::Percent.arg(&self.audio_vol.to_string()))
+                ),
+                Some(5) => on_off_line(loc::Key::Microphone, !self.mic_muted),
                 _ => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
             },
             "screenshot" => match sub.and_then(TailAction::from_zone) {

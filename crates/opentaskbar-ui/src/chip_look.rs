@@ -3,15 +3,13 @@
 //! [`ChipLookData`] is what the chip knows at the moment it is drawn. A share that the
 //! widget cannot report stays `None` and draws an empty track, never a made-up value.
 
-use opentaskbar_core::settings::{ChipLook as Look, QuickSettingsOrder};
+use opentaskbar_core::settings::{ChipLook as Look, QuickSettingsGroup, QuickSettingsOrder};
 
 use crate::chip_marks::{
     ChipLayout, ChipMark, DAY_COLUMNS, LEAN_GRAPHIC, LEAN_SQUEEZE_MIN, MarkAlign, MarkInk,
     MarkTone, Pen, SQUEEZE_MIN, fit,
 };
-use crate::chip_spec::{
-    IslandDevIcon, WidgetIcon, quick_settings_drawn_zones, quick_settings_layout,
-};
+use crate::chip_spec::{IslandDevIcon, WidgetIcon, quick_settings_layout};
 
 mod composed;
 mod developer;
@@ -42,8 +40,23 @@ const GLYPH_CHARGING: char = '\u{E945}';
 const GLYPH_UP: char = '\u{E74A}';
 const GLYPH_DOWN: char = '\u{E74B}';
 const GLYPH_FLAT: char = '\u{E738}';
-/// Wi-Fi, Bluetooth and Night light.
-const CONTROL_GLYPHS: [char; 3] = ['\u{E701}', '\u{E702}', GLYPH_MOON];
+
+/// Glyph of a Quick Settings control. A cut cable or a muted device has a crossed out one.
+#[must_use]
+pub const fn control_glyph(group: QuickSettingsGroup, on: bool) -> char {
+    match (group, on) {
+        (QuickSettingsGroup::WiFi, _) => '\u{E701}',
+        (QuickSettingsGroup::Bluetooth, _) => '\u{E702}',
+        (QuickSettingsGroup::NightLight, _) => GLYPH_MOON,
+        (QuickSettingsGroup::Ethernet, true) => '\u{E839}',
+        (QuickSettingsGroup::Ethernet, false) => '\u{EB55}',
+        (QuickSettingsGroup::Volume, true) => '\u{E767}',
+        (QuickSettingsGroup::Volume, false) => '\u{E74F}',
+        (QuickSettingsGroup::Microphone, true) => '\u{E720}',
+        (QuickSettingsGroup::Microphone, false) => '\u{EC54}',
+    }
+}
+
 /// Region, window and full screen capture.
 const CAPTURE_GLYPHS: [char; 3] = ['\u{E7A8}', '\u{E737}', '\u{E7F4}'];
 /// Longest capture mode name in the three-name look before it is trimmed.
@@ -304,10 +317,10 @@ pub enum ChipLookData {
         /// The level is a charge, which its capsule shows as the cells of a battery.
         battery: bool,
     },
-    /// Quick Settings: Wi-Fi, Bluetooth and Night light.
+    /// Quick Settings: state and name of each group of [`QuickSettingsGroup::ALL`].
     Controls {
-        on: [bool; 3],
-        labels: [String; 3],
+        on: [bool; 6],
+        labels: [String; 6],
         /// Button groups from left to right.
         order: QuickSettingsOrder,
     },
@@ -565,7 +578,9 @@ fn layout_beside_switch(
             let width = available.map(|(width, _)| width);
             let drawn = match data {
                 ChipLookData::Controls { on, labels, order } => {
-                    let width = width.unwrap_or(crate::chip_spec::QUICK_SETTINGS_CHIP_WIDTH);
+                    let width = width.unwrap_or_else(|| {
+                        crate::chip_spec::quick_settings_chip_width(order.len())
+                    });
                     pen.draw_controls(*on, labels, order, look, width)
                 }
                 ChipLookData::Capture(names) => pen.draw_capture(names, look, width),
@@ -1236,39 +1251,43 @@ impl Pen<'_> {
     /// Draws the Quick Settings controls into their click zones and returns the width.
     fn draw_controls(
         &mut self,
-        on: [bool; 3],
-        labels: &[String; 3],
-        order: &QuickSettingsOrder,
+        on: [bool; 6],
+        labels: &[String; 6],
+        order: &[QuickSettingsGroup],
         look: Look,
         width: f32,
     ) -> f32 {
         let layout = quick_settings_layout(width, order);
         let (zones, scale) = (layout.zones, layout.scale);
-        let drawn = quick_settings_drawn_zones(order).map(usize::from);
+        let (Some(first), Some(last)) = (order.first(), order.last()) else {
+            return width;
+        };
+        let (left, right) = (zones[*first as usize].0, zones[*last as usize].1);
         let accent = MarkInk::Tone(MarkTone::Accent);
         let muted = MarkInk::Tone(MarkTone::Muted);
         if look == Look::Joined {
             self.marks.push(ChipMark::Pill {
-                left: zones[drawn[0]].0 - 4.0 * scale,
-                right: zones[drawn[2]].1 + 4.0 * scale,
+                left: left - 4.0 * scale,
+                right: right + 4.0 * scale,
                 height: self.graphic.min(26.0),
                 ratio: None,
                 ink: muted,
             });
-            for pair in drawn.windows(2) {
+            for pair in order.windows(2) {
                 self.marks.push(ChipMark::Divider {
-                    x: (zones[pair[0]].1 + zones[pair[1]].0) * 0.5,
+                    x: (zones[pair[0] as usize].1 + zones[pair[1] as usize].0) * 0.5,
                     height: self.graphic * 0.5,
                 });
             }
         }
         if look == Look::Joined {
             // Filled segments of the shared bar are the switched-on ones.
-            for (index, group) in zones.into_iter().enumerate() {
-                if on[index] {
+            for group in order {
+                let zone = zones[*group as usize];
+                if on[*group as usize] {
                     self.marks.push(ChipMark::Pill {
-                        left: group.0 - 2.0 * scale,
-                        right: group.1 + 2.0 * scale,
+                        left: zone.0 - 2.0 * scale,
+                        right: zone.1 + 2.0 * scale,
                         height: self.graphic.min(26.0) - 4.0,
                         ratio: Some(1.0),
                         ink: accent,
@@ -1276,7 +1295,9 @@ impl Pen<'_> {
                 }
             }
         }
-        for (index, active) in on.into_iter().enumerate() {
+        for group in order {
+            let index = *group as usize;
+            let active = on[index];
             let zone = zones[index];
             let ink = match (active, look) {
                 // The switch or segment already carries the accent.
@@ -1306,7 +1327,7 @@ impl Pen<'_> {
                     radius: 2.0,
                     ink,
                 }),
-                _ => self.zone_glyph(CONTROL_GLYPHS[index], zone, 15.0 * scale, ink),
+                _ => self.zone_glyph(control_glyph(*group, active), zone, 15.0 * scale, ink),
             }
             if look == Look::Dot {
                 // A small switch: the side of its knob tells the state without a colour.
@@ -1325,10 +1346,10 @@ impl Pen<'_> {
         }
         if look == Look::Count {
             // One step above the buttons for every control that is on, whichever it is,
-            // and the sum below the middle one.
-            let count = on.into_iter().filter(|on| *on).count();
-            for (index, zone) in drawn.into_iter().enumerate() {
-                let (left, right) = zones[zone];
+            // and the sum below their middle.
+            let count = order.iter().filter(|group| on[**group as usize]).count();
+            for (index, group) in order.iter().enumerate() {
+                let (left, right) = zones[*group as usize];
                 let lit = (index < count).then_some(1.0);
                 self.bar(
                     left + 4.0 * scale,
@@ -1339,9 +1360,8 @@ impl Pen<'_> {
                     accent,
                 );
             }
-            let (left, right) = zones[drawn[1]];
             self.text(
-                &format!("{count}/3"),
+                &format!("{count}/{}", order.len()),
                 10.0,
                 true,
                 MarkAlign::Center,
@@ -2229,9 +2249,9 @@ mod tests {
 
     fn controls(on: [bool; 3]) -> ChipLookData {
         ChipLookData::Controls {
-            on,
-            labels: ["Wi-Fi", "BT", "Night"].map(Into::into),
-            order: QuickSettingsGroup::ALL,
+            on: [on[0], on[1], on[2], true, true, false],
+            labels: ["Wi-Fi", "BT", "Night", "LAN", "Volume", "Microphone"].map(Into::into),
+            order: QuickSettingsGroup::ORIGINAL.to_vec(),
         }
     }
 
@@ -2458,9 +2478,10 @@ mod tests {
                     let chip = layout(&controls(on), look, Some((width, 40.0)), &measure);
                     assert!(!chip.mirrored);
                     for (zone, (left, right)) in
-                        quick_settings_layout(width, &QuickSettingsGroup::ALL)
+                        quick_settings_layout(width, &QuickSettingsGroup::ORIGINAL)
                             .zones
                             .into_iter()
+                            .take(3)
                             .enumerate()
                     {
                         let marked = chip.marks.iter().any(|mark| {
@@ -2477,13 +2498,51 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_settings_chip_draws_only_the_chosen_buttons() {
+        use QuickSettingsGroup::{Ethernet, Microphone, Volume, WiFi};
+        for order in [
+            vec![Volume],
+            vec![Ethernet, Volume],
+            vec![Microphone, WiFi, Ethernet, Volume],
+        ] {
+            let data = ChipLookData::Controls {
+                on: [true; 6],
+                labels: ["Wi-Fi", "BT", "Night", "LAN", "Vol", "Mic"].map(Into::into),
+                order: order.clone(),
+            };
+            let natural = 30.0 * order.len() as f32 + 4.0 * (order.len() - 1) as f32 + 16.0;
+            for &look in &Family::QuickSettings.looks()[1..] {
+                let chip = layout(&data, look, None, &measure);
+                assert_eq!(chip.width, natural, "{look:?} {order:?}");
+                let shown = chip
+                    .marks
+                    .iter()
+                    .filter_map(|mark| match mark {
+                        ChipMark::Glyph { glyph, .. } => Some(*glyph),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !shown.is_empty() {
+                    let expected: Vec<char> = order
+                        .iter()
+                        .map(|group| control_glyph(*group, true))
+                        .collect();
+                    assert_eq!(shown, expected, "{look:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reordered_quick_settings_look_the_same_group_by_group() {
         use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
         let order = [NightLight, Bluetooth, WiFi];
         let reorder = |data: ChipLookData| match data {
-            ChipLookData::Controls { on, labels, .. } => {
-                ChipLookData::Controls { on, labels, order }
-            }
+            ChipLookData::Controls { on, labels, .. } => ChipLookData::Controls {
+                on,
+                labels,
+                order: order.to_vec(),
+            },
             other => other,
         };
         let on = [true, false, true];
@@ -2494,9 +2553,9 @@ mod tests {
                 let moved = layout(&reorder(controls(on)), look, size, &measure);
                 assert_eq!(moved.marks.len(), usual.marks.len(), "{look:?} {width}");
                 // Every glyph and label moves along with its button.
-                let from = quick_settings_layout(width, &QuickSettingsGroup::ALL).zones;
+                let from = quick_settings_layout(width, &QuickSettingsGroup::ORIGINAL).zones;
                 let to = quick_settings_layout(width, &order).zones;
-                for (zone, (from, to)) in from.into_iter().zip(to).enumerate() {
+                for (zone, (from, to)) in from.into_iter().zip(to).take(3).enumerate() {
                     let inside = |chip: &ChipLayout, (left, right): (f32, f32)| {
                         let mut found: Vec<String> = chip
                             .marks

@@ -2562,7 +2562,7 @@ fn wheel_twins_from_hook_and_window_fire_once() {
 
 /// Zone under `rel_x` on the original Quick Settings chip.
 fn original_quick_settings_zone(rel_x: f32, width: f32) -> u8 {
-    quick_settings_zone(rel_x, width, &QuickSettingsGroup::ALL)
+    quick_settings_zone(rel_x, width, &QuickSettingsGroup::ORIGINAL)
 }
 
 #[test]
@@ -2583,11 +2583,11 @@ fn quick_settings_has_one_zone_per_control() {
 fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
     // Normal, compact, automatic overflow compaction and a narrow island chip.
     for width in [114.0, 93.48, 80.0, 60.0] {
-        let layout = quick_settings_layout(width, &QuickSettingsGroup::ALL);
+        let layout = quick_settings_layout(width, &QuickSettingsGroup::ORIGINAL);
         let zones = layout.zones;
         assert!(zones[0].0 > 0.0);
         assert!(zones[2].1 < width);
-        for (index, (left, right)) in zones.into_iter().enumerate() {
+        for (index, (left, right)) in zones.into_iter().take(3).enumerate() {
             assert!(right > left);
             assert_eq!(
                 original_quick_settings_zone((left + right) * 0.5, width),
@@ -2599,16 +2599,16 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
         }
     }
 
-    let full = quick_settings_layout(114.0, &QuickSettingsGroup::ALL);
+    let full = quick_settings_layout(114.0, &QuickSettingsGroup::ORIGINAL);
     assert_eq!(full.scale, 1.0);
-    assert_eq!(full.zones, [(8.0, 38.0), (42.0, 72.0), (76.0, 106.0)]);
+    assert_eq!(full.zones[..3], [(8.0, 38.0), (42.0, 72.0), (76.0, 106.0)]);
 }
 
 #[test]
 fn reordered_quick_settings_name_the_button_under_the_pointer() {
     use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
     let orders = [
-        QuickSettingsGroup::ALL,
+        QuickSettingsGroup::ORIGINAL,
         [NightLight, Bluetooth, WiFi],
         [NightLight, WiFi, Bluetooth],
     ];
@@ -2618,7 +2618,7 @@ fn reordered_quick_settings_name_the_button_under_the_pointer() {
             let layout = quick_settings_layout(width, &order);
             // Drawn left to right without overlap, inside the chip and in the chosen order.
             let mut last = 0.0;
-            for zone in drawn {
+            for zone in drawn.iter().copied() {
                 let (left, right) = layout.zones[usize::from(zone)];
                 assert!(left >= last && right > left, "{order:?} {width} {zone}");
                 last = right;

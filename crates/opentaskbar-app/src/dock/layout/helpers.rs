@@ -573,8 +573,9 @@ pub fn apply_widget_order<'a>(ids: &[&'a str], order: &[String]) -> Vec<&'a str>
 }
 
 /// Keep overflow compaction at or above the chip's compact density width.
-pub(crate) const QUICK_SETTINGS_MIN_WIDTH_DIPS: f32 =
-    opentaskbar_ui::chip_spec::QUICK_SETTINGS_CHIP_WIDTH * 0.82;
+pub(crate) fn quick_settings_min_width_dips(buttons: usize) -> f32 {
+    opentaskbar_ui::chip_spec::quick_settings_chip_width(buttons) * 0.82
+}
 
 /// Click position on the original Screenshot chip that captures the mode under `rel_x` in
 /// the chosen look, whose capture zones may differ in width.

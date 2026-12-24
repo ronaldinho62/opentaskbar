@@ -154,7 +154,7 @@ fn normalizing_applies_the_limits_and_keeps_a_widget_in_one_group() {
         WidgetPersonal {
             layout: Some(ChipPartLayout::default()),
             // The original order is not a choice worth storing.
-            buttons: Some(QuickSettingsGroup::ALL),
+            buttons: Some(QuickSettingsGroup::ORIGINAL.to_vec()),
             expand: true,
             // Quick Settings has no percentage.
             rule: Some(rule(VisibilityTrigger::ValueBelow, 30)),
@@ -166,7 +166,7 @@ fn normalizing_applies_the_limits_and_keeps_a_widget_in_one_group() {
         WidgetPersonal {
             layout: Some(ChipPartLayout::default()),
             // Only Quick Settings has buttons to reorder.
-            buttons: Some(NIGHT_LIGHT_FIRST),
+            buttons: Some(NIGHT_LIGHT_FIRST.to_vec()),
             expand: true,
             // Screenshot has no percentage.
             rule: Some(rule(VisibilityTrigger::ValueBelow, 30)),
@@ -435,32 +435,36 @@ fn special_widgets_store_only_supported_personalization_and_round_trip_json() {
     }
 }
 
-/// A Quick Settings order with the panel button at the start.
-const NIGHT_LIGHT_FIRST: QuickSettingsOrder = [
+/// A Quick Settings order with Night light at the start.
+const NIGHT_LIGHT_FIRST: [QuickSettingsGroup; 3] = [
     QuickSettingsGroup::NightLight,
     QuickSettingsGroup::WiFi,
     QuickSettingsGroup::Bluetooth,
 ];
 
 #[test]
-fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
+fn quick_settings_order_is_stored_only_when_changed_and_never_empty() {
     let mut settings = DockSettings::default();
-    assert_eq!(settings.quick_settings_order(), QuickSettingsGroup::ALL);
+    assert_eq!(
+        settings.quick_settings_order(),
+        QuickSettingsGroup::ORIGINAL
+    );
     let untouched = serde_json::to_string(&settings).expect("serialize defaults");
 
-    settings.set_quick_settings_order(NIGHT_LIGHT_FIRST);
+    settings.set_quick_settings_order(NIGHT_LIGHT_FIRST.to_vec());
     let json = serde_json::to_string(&settings).expect("serialize order");
     let loaded: DockSettings = serde_json::from_str(&json).expect("load order");
     assert_eq!(loaded.quick_settings_order(), NIGHT_LIGHT_FIRST);
 
-    settings.set_quick_settings_order(QuickSettingsGroup::ALL);
+    settings.set_quick_settings_order(QuickSettingsGroup::ORIGINAL.to_vec());
     assert!(settings.widget_personal("quicksettings").is_none());
     assert_eq!(
         serde_json::to_string(&settings).expect("serialize reset"),
         untouched
     );
 
-    // Unknown and repeated names are skipped (older versions stored a "Panel"), missing groups follow at the end.
+    // Unknown and repeated names are skipped (older versions
+    // stored a "Panel"), and groups that are not named are hidden.
     let read = |buttons: &str| {
         let json = format!(
             r#"{{"WidgetPersonalization":{{"Widgets":{{"QuickSettings":{{"Buttons":{buttons}}}}}}}}}"#
@@ -469,15 +473,24 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
     };
     assert_eq!(
         read(r#"["Panel","NightLight","NightLight","Hotspot"]"#).quick_settings_order(),
-        NIGHT_LIGHT_FIRST
+        [QuickSettingsGroup::NightLight]
     );
-    for ignored in ["[]", "7", r#"["WiFi","Bluetooth"]"#] {
+    settings.set_quick_settings_order(vec![QuickSettingsGroup::Volume]);
+    settings.set_quick_settings_order(Vec::new());
+    assert_eq!(
+        settings.quick_settings_order(),
+        [QuickSettingsGroup::Volume]
+    );
+    for ignored in ["[]", "7", r#"["WiFi","Bluetooth","NightLight"]"#] {
         let settings = read(ignored);
         assert!(
             settings.widget_personal("quicksettings").is_none(),
             "{ignored}"
         );
-        assert_eq!(settings.quick_settings_order(), QuickSettingsGroup::ALL);
+        assert_eq!(
+            settings.quick_settings_order(),
+            QuickSettingsGroup::ORIGINAL
+        );
     }
 }
 
@@ -542,4 +555,22 @@ fn a_group_turns_in_the_order_of_its_list() {
     assert_eq!(next(Some("weather"), true), Some("battery"));
     // Unknown state counts as the first member.
     assert_eq!(next(None, false), Some("clock"));
+}
+
+#[test]
+fn quick_settings_icons_chosen_in_an_earlier_version_come_back() {
+    use QuickSettingsGroup::{Ethernet, Volume, WiFi};
+    let mut settings: DockSettings =
+        serde_json::from_str(r#"{"QuickSettingsChipItems":["ethernet","hotspot","volume"]}"#)
+            .expect("load settings");
+    assert_eq!(settings.quick_settings_order(), [Ethernet, Volume]);
+
+    // A new choice replaces the old one, also when it is the original chip.
+    settings.set_quick_settings_order(vec![WiFi]);
+    assert_eq!(settings.quick_settings_order(), [WiFi]);
+    settings.set_quick_settings_order(QuickSettingsGroup::ORIGINAL.to_vec());
+    assert_eq!(
+        settings.quick_settings_order(),
+        QuickSettingsGroup::ORIGINAL
+    );
 }

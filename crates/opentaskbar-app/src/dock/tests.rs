@@ -2772,23 +2772,23 @@ fn burn_in_shift_cycles_one_pixel_steps_only_when_enabled() {
 #[test]
 fn shrink_priority_compacts_lowest_priority_widgets_first() {
     let widths = [("clock", 120.0), ("media", 314.0), ("weather", 168.0)];
-    assert_eq!(widget_shrink_factors(&widths, 0.0, 0, 1.0, 0.0).len(), 0);
+    assert_eq!(widget_shrink_factors(&widths, 0.0, 0, 1.0, 0.0, 3).len(), 0);
     assert_eq!(
-        widget_shrink_factors(&widths, f32::NAN, 0, 1.0, 0.0).len(),
+        widget_shrink_factors(&widths, f32::NAN, 0, 1.0, 0.0, 3).len(),
         0
     );
     // A small overflow compacts only Media (priority 10) at the 0.84 scale.
-    let small = widget_shrink_factors(&widths, 20.0, 0, 1.0, 0.0);
+    let small = widget_shrink_factors(&widths, 20.0, 0, 1.0, 0.0, 3);
     assert_eq!(small.len(), 1);
     assert!((small["media"] - 0.84).abs() < 0.001);
     // A larger overflow continues with Weather (15) before Clock (80).
-    let large = widget_shrink_factors(&widths, 70.0, 0, 1.0, 0.0);
+    let large = widget_shrink_factors(&widths, 70.0, 0, 1.0, 0.0, 3);
     assert!(large.contains_key("media") && large.contains_key("weather"));
     assert!(!large.contains_key("clock"));
     // Positive bias compacts harder; negative bias is gentler and protects Clock.
-    let hard = widget_shrink_factors(&widths, 20.0, 5, 1.0, 0.0);
+    let hard = widget_shrink_factors(&widths, 20.0, 5, 1.0, 0.0, 3);
     assert!(hard["media"] < 0.84);
-    let gentle = widget_shrink_factors(&widths, 10_000.0, -3, 1.0, 0.0);
+    let gentle = widget_shrink_factors(&widths, 10_000.0, -3, 1.0, 0.0, 3);
     assert!(gentle.values().all(|scale| *scale > 0.84));
     assert!(!gentle.contains_key("clock"), "priority 80 > ceiling 76");
 }
@@ -2808,7 +2808,7 @@ fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
 
     let candidates = widget_shrink_candidates(&settings, &widths);
     assert_eq!(candidates, [("media", 314.0)]);
-    let factors = widget_shrink_factors(&candidates, 40.0, 0, 1.0, 0.0);
+    let factors = widget_shrink_factors(&candidates, 40.0, 0, 1.0, 0.0, 3);
     assert!(factors.contains_key("media"));
     assert!(!factors.contains_key("clock"));
     assert!(!factors.contains_key("weather"));
@@ -2816,7 +2816,7 @@ fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
 
 #[test]
 fn audio_overflow_keeps_the_percentage_label_readable() {
-    let scales = widget_shrink_factors(&[("audio", 84.0)], 10_000.0, 0, 1.0, 0.0);
+    let scales = widget_shrink_factors(&[("audio", 84.0)], 10_000.0, 0, 1.0, 0.0, 3);
     assert_eq!(scales.get("audio"), Some(&0.90));
 }
 

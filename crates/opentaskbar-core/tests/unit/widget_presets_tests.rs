@@ -506,19 +506,22 @@ fn undo_merges_widget_personal_fields_independently() {
     );
 
     // The button order from before the profile returns; one chosen after it stays.
-    let mut before = QuickSettingsGroup::ALL;
+    let mut before = QuickSettingsGroup::ORIGINAL.to_vec();
     before.swap(0, 1);
-    let mut after = QuickSettingsGroup::ALL;
+    let mut after = QuickSettingsGroup::ORIGINAL.to_vec();
     after.reverse();
     for edited in [None, Some(after)] {
         let mut settings = DockSettings::default();
-        settings.set_quick_settings_order(before);
+        settings.set_quick_settings_order(before.clone());
         settings.apply_widget_preset(WidgetPreset::Minimal);
-        if let Some(order) = edited {
+        if let Some(order) = edited.clone() {
             settings.set_quick_settings_order(order);
         }
         assert!(settings.undo_widget_preset());
-        assert_eq!(settings.quick_settings_order(), edited.unwrap_or(before));
+        assert_eq!(
+            settings.quick_settings_order(),
+            edited.unwrap_or(before.clone())
+        );
     }
 }
 

@@ -110,23 +110,32 @@ impl Drop for NetInFlightGuard {
     }
 }
 
-/// Queues one adapter read unless one is already running or queued. Never blocks and
-/// never calls `GetIfTable2` on the caller's thread.
-fn request_net_totals() {
-    static WORKER: OnceLock<Option<SyncSender<()>>> = OnceLock::new();
-    if NET_TOTALS_IN_FLIGHT
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
+/// What the network worker reads next.
+enum NetRequest {
+    Totals,
+    Ethernet,
+}
+
+/// Queues `request` on the network worker, started on first use. `false` when the worker
+/// is unavailable or its queue is full.
+fn send_net_request(request: NetRequest) -> bool {
+    static WORKER: OnceLock<Option<SyncSender<NetRequest>>> = OnceLock::new();
     let worker = WORKER.get_or_init(|| {
-        let (tx, rx) = sync_channel::<()>(1);
+        // Each kind of request is queued at most once.
+        let (tx, rx) = sync_channel::<NetRequest>(2);
         std::thread::Builder::new()
             .name("opentaskbar-net".to_owned())
             .stack_size(NET_WORKER_STACK_BYTES)
             .spawn(move || {
-                while rx.recv().is_ok() {
+                while let Ok(request) = rx.recv() {
+                    if matches!(request, NetRequest::Ethernet) {
+                        let connected = read_ethernet_connected();
+                        *ETHERNET
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = connected;
+                        ETHERNET_IN_FLIGHT.store(false, Ordering::Release);
+                        continue;
+                    }
                     let _guard = NetInFlightGuard;
                     let totals = std::panic::catch_unwind(read_net_counters).ok().flatten();
                     let at = Instant::now();
@@ -139,9 +148,72 @@ fn request_net_totals() {
             .ok()
             .map(|_| tx)
     });
-    let queued = worker.as_ref().is_some_and(|tx| tx.try_send(()).is_ok());
-    if !queued {
+    worker
+        .as_ref()
+        .is_some_and(|tx| tx.try_send(request).is_ok())
+}
+
+/// Queues one adapter read unless one is already running or queued. Never blocks and
+/// never calls `GetIfTable2` on the caller's thread.
+fn request_net_totals() {
+    if NET_TOTALS_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    if !send_net_request(NetRequest::Totals) {
         NET_TOTALS_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Latest cable state read by the network worker; `None` until a read succeeds.
+static ETHERNET: Mutex<Option<bool>> = Mutex::new(None);
+static ETHERNET_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a physical wired adapter has a live link, as of the previous call's read, and
+/// requests the next read on the network worker.
+pub fn poll_ethernet_connected() -> Option<bool> {
+    if ETHERNET_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        && !send_net_request(NetRequest::Ethernet)
+    {
+        ETHERNET_IN_FLIGHT.store(false, Ordering::Release);
+    }
+    *ETHERNET
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Reads whether a physical wired (Ethernet) adapter has a live link. Virtual, filter and
+/// Wi-Fi interfaces are ignored, so a Hyper-V switch or a VPN never reads as a cable.
+fn read_ethernet_connected() -> Option<bool> {
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: the table is freed on every path after a successful call, and its rows are
+    // only read before that. The row count is checked against the address space.
+    unsafe {
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return None;
+        }
+        type Row = windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2;
+        let count = std::ptr::addr_of!((*table).NumEntries).read() as usize;
+        let offset = std::mem::offset_of!(MIB_IF_TABLE2, Table);
+        if count > (isize::MAX as usize - offset) / std::mem::size_of::<Row>() {
+            FreeMibTable(table.cast());
+            return None;
+        }
+        let rows = std::slice::from_raw_parts(table.cast::<u8>().add(offset).cast::<Row>(), count);
+        // IF_TYPE_ETHERNET_CSMACD; flag bit 0 = HardwareInterface, bit 1 = FilterInterface.
+        let connected = rows.iter().any(|row| {
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            row.Type == 6
+                && flags & 0x01 != 0
+                && flags & 0x02 == 0
+                && row.OperStatus == IfOperStatusUp
+        });
+        FreeMibTable(table.cast());
+        Some(connected)
     }
 }
 

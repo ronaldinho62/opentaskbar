@@ -95,12 +95,8 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
     );
 
     let qs = WidgetChipSpec::QuickSettings {
-        pills: [
-            ("\u{E701}".to_owned(), true),
-            ("\u{E702}".to_owned(), false),
-            ("\u{E708}".to_owned(), true),
-        ],
-        order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
+        pills: [true, false, true, true, true, false],
+        order: opentaskbar_core::settings::QuickSettingsGroup::ORIGINAL.to_vec(),
     };
     let qs_lines = qs.details_lines();
     assert_eq!(qs_lines.len(), 3);

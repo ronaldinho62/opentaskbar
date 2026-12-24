@@ -48,12 +48,12 @@ fn personalize_with(
     expanded: bool,
     extra: Vec<(String, String)>,
 ) -> WidgetChipSpec {
+    if matches!(spec.unstyled(), WidgetChipSpec::QuickSettings { .. }) {
+        spec.order_buttons(&settings.quick_settings_order());
+    }
     let Some(personal) = settings.widget_personal(id) else {
         return spec;
     };
-    if let Some(order) = personal.buttons {
-        spec.order_buttons(order);
-    }
     let layout = personal
         .layout
         .as_ref()
@@ -1231,12 +1231,8 @@ mod tests {
             (
                 "quicksettings",
                 WidgetChipSpec::QuickSettings {
-                    pills: [
-                        ("Wi-Fi".into(), true),
-                        ("Bluetooth".into(), true),
-                        ("Night light".into(), false),
-                    ],
-                    order: QuickSettingsGroup::ALL,
+                    pills: [true, true, false, true, true, false],
+                    order: QuickSettingsGroup::ORIGINAL.to_vec(),
                 },
             ),
             (
@@ -1446,7 +1442,7 @@ mod tests {
         use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
         let chosen = [NightLight, Bluetooth, WiFi];
         let shown = |spec: &WidgetChipSpec| match spec.body() {
-            WidgetChipSpec::QuickSettings { order, .. } => *order,
+            WidgetChipSpec::QuickSettings { order, .. } => order.clone(),
             WidgetChipSpec::Styled {
                 base,
                 data: ChipLookData::Controls { order, .. },
@@ -1456,21 +1452,21 @@ mod tests {
                     panic!("unexpected base {base:?}");
                 };
                 assert_eq!(base, order);
-                *order
+                order.clone()
             }
             other => panic!("unexpected {other:?}"),
         };
         for look in opentaskbar_core::settings::ChipLookFamily::QuickSettings.looks() {
             let mut settings = DockSettings::default();
             settings.set_chip_look("quicksettings", *look);
-            settings.set_quick_settings_order(chosen);
+            settings.set_quick_settings_order(chosen.to_vec());
             settings.set_widget_expand("quicksettings", true);
             let mut runtime = WidgetRuntime::with_settings(&settings);
             let dock = runtime.dock_chip_spec("quicksettings", &settings, true);
             assert_eq!(shown(&dock), chosen, "{look:?}");
             // The Dynamic Island and vertical docks keep the original order.
             let plain = runtime.chip_spec("quicksettings", &settings, true);
-            assert_eq!(shown(&plain), QuickSettingsGroup::ALL, "{look:?}");
+            assert_eq!(shown(&plain), QuickSettingsGroup::ORIGINAL, "{look:?}");
 
             runtime.expanded_chip = Some("quicksettings".into());
             let open = runtime.dock_chip_spec("quicksettings", &settings, true);

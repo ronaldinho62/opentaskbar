@@ -50,6 +50,22 @@ fn move_button_group(
     order
 }
 
+/// `order` without `group`, or with it at the end when it was hidden. The last shown
+/// button stays.
+fn toggle_button_group(
+    mut order: QuickSettingsOrder,
+    group: QuickSettingsGroup,
+) -> QuickSettingsOrder {
+    match order.iter().position(|item| *item == group) {
+        Some(index) if order.len() > 1 => {
+            order.remove(index);
+        }
+        Some(_) => {}
+        None => order.push(group),
+    }
+    order
+}
+
 /// One line of a reorderable list: its name and the controls that change it.
 fn order_line(
     label: &'static str,
@@ -314,16 +330,27 @@ impl SettingsView {
         )
     }
 
-    /// The order of the buttons on the quick settings chip.
+    /// Which buttons the quick settings chip shows, and their order. Hidden buttons follow
+    /// the shown ones.
     fn render_button_order_row(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
         let order = self.settings.quick_settings_order();
         let mut list = div().w_full().flex().flex_col().gap(px(spacing::MD));
-        for (index, group) in order.into_iter().enumerate() {
+        let hidden = QuickSettingsGroup::ALL
+            .into_iter()
+            .filter(|group| !order.contains(group));
+        for (index, group) in order.iter().copied().chain(hidden).enumerate() {
             let label = loc::t(group.label_key());
-            let buttons = self.move_buttons(
-                &(group as u8).to_string(),
+            let slug = (group as u8).to_string();
+            let visible = index < order.len();
+            let [earlier, later] = self.move_buttons(
+                &slug,
                 label,
-                (index, order.len()),
+                // A hidden button has no place to move from.
+                if visible {
+                    (index, order.len())
+                } else {
+                    (0, 1)
+                },
                 t,
                 move |settings, later| {
                     let order = move_button_group(settings.quick_settings_order(), group, later);
@@ -331,12 +358,36 @@ impl SettingsView {
                 },
                 cx,
             );
-            list = list.child(order_line(label, true, buttons, t));
+            let toggle = crate::a11y::name_scope(
+                SharedString::from(label),
+                self.bool_switch_with_state(
+                    SharedString::from(format!("quick-button-visible-{slug}")),
+                    t,
+                    !visible || order.len() > 1,
+                    BoolSwitchBinding::Custom {
+                        checked: visible,
+                        on_toggle: Rc::new(move |this, _, cx| {
+                            let order =
+                                toggle_button_group(this.settings.quick_settings_order(), group);
+                            this.settings.set_quick_settings_order(order);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }),
+                    },
+                    cx,
+                ),
+            );
+            list = list.child(order_line(
+                label,
+                visible,
+                [earlier, later, toggle.into_any_element()],
+                t,
+            ));
         }
-        if order != QuickSettingsGroup::ALL {
+        if order != QuickSettingsGroup::ORIGINAL {
             list = list.child(self.order_reset(
                 t,
-                |settings| settings.set_quick_settings_order(QuickSettingsGroup::ALL),
+                |settings| settings.set_quick_settings_order(QuickSettingsGroup::ORIGINAL.to_vec()),
                 cx,
             ));
         }
@@ -1019,17 +1070,25 @@ mod tests {
     #[test]
     fn a_button_group_moves_one_step_and_stops_at_the_ends() {
         use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
-        let start = QuickSettingsGroup::ALL;
+        let start = || QuickSettingsGroup::ORIGINAL.to_vec();
         assert_eq!(
-            move_button_group(start, NightLight, false),
+            move_button_group(start(), NightLight, false),
             [WiFi, NightLight, Bluetooth]
         );
         assert_eq!(
-            move_button_group(start, WiFi, true),
+            move_button_group(start(), WiFi, true),
             [Bluetooth, WiFi, NightLight]
         );
-        assert_eq!(move_button_group(start, WiFi, false), start);
-        assert_eq!(move_button_group(start, NightLight, true), start);
+        assert_eq!(move_button_group(start(), WiFi, false), start());
+        assert_eq!(move_button_group(start(), NightLight, true), start());
+    }
+
+    #[test]
+    fn a_button_can_be_hidden_and_shown_but_never_the_last_one() {
+        use QuickSettingsGroup::{Volume, WiFi};
+        assert_eq!(toggle_button_group(vec![WiFi], Volume), [WiFi, Volume]);
+        assert_eq!(toggle_button_group(vec![WiFi, Volume], WiFi), [Volume]);
+        assert_eq!(toggle_button_group(vec![Volume], Volume), [Volume]);
     }
 
     #[test]

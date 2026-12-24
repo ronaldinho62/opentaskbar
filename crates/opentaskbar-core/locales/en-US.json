@@ -426,6 +426,7 @@
     "QuickAccessibility": "Accessibility",
     "QuickLoading": "Checking Windows state…",
     "QuickOn": "On",
+    "QuickEthernet": "Ethernet",
     "QuickOff": "Off",
     "QuickNoNetworks": "No Wi-Fi networks found.",
     "QuickHiddenNetwork": "Hidden network",

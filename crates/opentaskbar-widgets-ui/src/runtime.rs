@@ -2237,6 +2237,15 @@ impl WidgetRuntime {
             // C4: platform::radio::{state,set} — WinRT Radio control.
             self.wifi_on = opentaskbar_platform::radio::state("wifi");
             self.bluetooth_on = opentaskbar_platform::radio::state("bluetooth");
+            let shown = settings.quick_settings_order();
+            if shown.contains(&opentaskbar_core::settings::QuickSettingsGroup::Ethernet)
+                && let Some(connected) = telemetry::poll_ethernet_connected()
+            {
+                self.ethernet_on = connected;
+            }
+            if shown.contains(&opentaskbar_core::settings::QuickSettingsGroup::Microphone) {
+                self.mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
+            }
             // Reconcile a previous toggle: access denied has no refresh at all, a failed write
             // leaves a refresh but the state does not match the requested target (reference ChangeResult).
             if let Some(target) = self.wifi_target.take()
@@ -2556,6 +2565,9 @@ impl WidgetRuntime {
         match canonical {
             "clock" => clock_width_dips(settings),
             "weather" => weather_width_dips_for(settings),
+            "quicksettings" => opentaskbar_ui::chip_spec::quick_settings_chip_width(
+                settings.quick_settings_order().len(),
+            ),
             "prayer" => {
                 let compact =
                     opentaskbar_core::settings::resolve_widget_density(settings, "prayer")

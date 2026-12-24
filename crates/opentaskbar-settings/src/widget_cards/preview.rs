@@ -254,7 +254,11 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
     let base = match spec {
         WidgetChipSpec::Styled { base, data, .. } => {
             match data {
-                ChipLookData::Controls { on, .. } if *on == [false; 3] => *on = SWITCHES,
+                ChipLookData::Controls { on, order, .. }
+                    if order.iter().all(|group| !on[*group as usize]) =>
+                {
+                    on[..SWITCHES.len()].copy_from_slice(&SWITCHES);
+                }
                 ChipLookData::Period {
                     percent,
                     left,
@@ -276,10 +280,10 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
         base => base,
     };
     match base {
-        WidgetChipSpec::QuickSettings { pills, .. } if pills.iter().all(|(_, on)| !on) => {
-            for ((_, on), sample) in pills.iter_mut().zip(SWITCHES) {
-                *on = sample;
-            }
+        WidgetChipSpec::QuickSettings { pills, order }
+            if order.iter().all(|group| !pills[*group as usize]) =>
+        {
+            pills[..SWITCHES.len()].copy_from_slice(&SWITCHES);
         }
         WidgetChipSpec::DayProgress {
             ratio,
@@ -412,7 +416,7 @@ impl PersonalPreviewKey {
             .glass
             .as_ref()
             .map(|glass| (glass.color.clone(), glass.opacity));
-        let buttons = personal.buttons;
+        let buttons = personal.buttons.clone();
         (parts.is_some() || buttons.is_some() || glass.is_some()).then_some(Self {
             parts,
             buttons,
@@ -3157,12 +3161,12 @@ mod tests {
             fill_card_sample(&mut spec, id);
             spec
         };
-        let controls = |on: [bool; 3]| WidgetChipSpec::QuickSettings {
-            pills: on.map(|on| ("W".to_owned(), on)),
-            order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
+        let controls = |[wifi, bluetooth, night]: [bool; 3]| WidgetChipSpec::QuickSettings {
+            pills: [wifi, bluetooth, night, true, true, true],
+            order: opentaskbar_core::settings::QuickSettingsGroup::ORIGINAL.to_vec(),
         };
         let states = |spec: &WidgetChipSpec| match spec {
-            WidgetChipSpec::QuickSettings { pills, .. } => pills.clone().map(|(_, on)| on),
+            WidgetChipSpec::QuickSettings { pills, .. } => [pills[0], pills[1], pills[2]],
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(
@@ -3345,9 +3349,9 @@ mod tests {
         assert!(matches!(qs_spec, WidgetChipSpec::QuickSettings { .. }));
 
         // Its button order does reach the card.
-        let mut order = opentaskbar_core::settings::QuickSettingsGroup::ALL;
+        let mut order = opentaskbar_core::settings::QuickSettingsGroup::ORIGINAL.to_vec();
         order.reverse();
-        custom.set_quick_settings_order(order);
+        custom.set_quick_settings_order(order.clone());
         assert_ne!(
             widget_preview_key("quicksettings", &baseline),
             widget_preview_key("quicksettings", &custom)
