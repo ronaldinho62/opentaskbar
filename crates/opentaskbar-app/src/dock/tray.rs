@@ -952,6 +952,35 @@ impl RunningProcessMap {
     }
 }
 
+/// The one `(pid, window, icon uid)` among `candidates` the Shell has an icon for.
+///
+/// Some apps (MSI Afterburner, RTSS) register their window handle as the icon uid,
+/// so the registry only knows the uid of an earlier run. When no window owns the
+/// recorded uid, a window whose own handle is a registered uid is that same icon.
+fn registered_tray_owner(
+    candidates: &[(u32, usize)],
+    recorded_uid: u32,
+    icon_exists: impl Fn(usize, u32) -> bool,
+) -> Option<(u32, usize, u32)> {
+    let only_owner = |uid_of: &dyn Fn(usize) -> u32| {
+        let mut owners = candidates
+            .iter()
+            .map(|&(pid, hwnd)| (pid, hwnd, uid_of(hwnd)))
+            .filter(|&(_, hwnd, uid)| icon_exists(hwnd, uid));
+        let owner = owners.next();
+        (owner, owners.next().is_some())
+    };
+    match only_owner(&|_| recorded_uid) {
+        (Some(owner), false) => Some(owner),
+        (Some(_), true) => None,
+        // Window handles are 32-bit values, also in 64-bit processes.
+        (None, _) => match only_owner(&|hwnd| hwnd as u32) {
+            (owner, false) => owner,
+            (_, true) => None,
+        },
+    }
+}
+
 /// Registry entries describe notification preferences, including icons that
 /// were removed by apps still running in the background. Check the exact
 /// registration with the Shell before exposing a fallback as a live row.
@@ -994,7 +1023,7 @@ fn confirm_registry_tray_owners(apps: &mut Vec<BackgroundApp>, processes: &mut R
             return false;
         };
         let wanted = exe_lower(&app.exe_path);
-        let mut registered = None;
+        let mut candidates = Vec::new();
         for pid in pids {
             if session.is_some() && process_session_id(pid) != session {
                 continue;
@@ -1002,18 +1031,20 @@ fn confirm_registry_tray_owners(apps: &mut Vec<BackgroundApp>, processes: &mut R
             if processes.full_path_lower(pid) != Some(wanted.as_str()) {
                 continue;
             }
-            for &hwnd in windows.get(&pid).into_iter().flatten() {
-                if tray_host::notification_icon_exists(hwnd, Some(uid), None) {
-                    if registered.is_some() {
-                        return false;
-                    }
-                    registered = Some((pid, hwnd));
-                }
-            }
+            candidates.extend(
+                windows
+                    .get(&pid)
+                    .into_iter()
+                    .flatten()
+                    .map(|&hwnd| (pid, hwnd)),
+            );
         }
-        let Some((pid, hwnd)) = registered else {
+        let Some((pid, hwnd, live_uid)) = registered_tray_owner(&candidates, uid, |hwnd, uid| {
+            tray_host::notification_icon_exists(hwnd, Some(uid), None)
+        }) else {
             return false;
         };
+        app.tray_uid = Some(live_uid);
         if app.pid != pid {
             app.hwnd = 0;
         }

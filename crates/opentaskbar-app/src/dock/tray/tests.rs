@@ -1241,3 +1241,23 @@ fn transparent_flashing_tray_icon_falls_back_to_visible_artwork() {
     assert!(!super::has_visible_pixels(&blank));
     assert!(super::has_visible_pixels(&visible));
 }
+
+#[test]
+fn tray_owner_is_found_when_the_app_uses_its_window_handle_as_icon_uid() {
+    let windows = [(7, 100), (7, 200)];
+    // The recorded uid wins when a window still owns it.
+    let recorded = |hwnd: usize, uid: u32| (hwnd, uid) == (100, 5);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, recorded),
+        Some((7, 100, 5))
+    );
+    // Per-run uid: the registry holds the handle of an earlier run.
+    let per_run = |hwnd: usize, uid: u32| (hwnd, uid) == (200, 200);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, per_run),
+        Some((7, 200, 200))
+    );
+    // No icon at all, and an ambiguous owner, stay hidden.
+    assert_eq!(registered_tray_owner(&windows, 5, |_, _| false), None);
+    assert_eq!(registered_tray_owner(&windows, 5, |_, uid| uid == 5), None);
+}
