@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use windows_sys::Win32::Foundation::{
@@ -31,14 +32,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, ChangeWindowMessageFilterEx, EnumWindows,
     GWL_STYLE, GetForegroundWindow, GetPropW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HTBORDER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
-    IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, MSGFLT_ALLOW,
-    PostMessageW, RemovePropW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG,
-    SMTO_BLOCK, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetPropW, SetWindowPos, ShowWindow,
-    WM_APP, WM_COPYDATA, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG,
+    ICON_SMALL, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTCOLOR,
+    LoadImageW, MSGFLT_ALLOW, PostMessageW, RemovePropW, SM_CXICON, SM_CXSMICON, SM_CYICON,
+    SM_CYSMICON, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
+    SetPropW, SetTimer, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_APP, WM_COPYDATA,
+    WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use opentaskbar_core::external_command::SettingsSection;
@@ -404,6 +406,15 @@ pub fn apply_dwm_chrome(hwnd: HWND) {
     }
 }
 
+/// Closing a dock menu makes Windows reactivate the application that was in front before it.
+/// That application raises itself a moment later, above a Settings window the menu has just
+/// activated. Settings therefore stays on top for a moment after its activation, for as long
+/// as it is the foreground window.
+const RAISE_TIMER_ID: usize = 0x4F54_5253;
+const RAISE_TICK_MS: u32 = 40;
+const RAISE_TICKS: u32 = 12;
+static RAISE_TICKS_LEFT: AtomicU32 = AtomicU32::new(0);
+
 /// GPUI's `WM_NCCALCSIZE` handler insets `frame_thickness` (~8 px) on the left, right and
 /// bottom even for non-resizable windows, exposing the class' black background brush as a
 /// sharp skirt around the rounded surface. Returning 0 without touching `rgrc[0]` (when not
@@ -418,6 +429,37 @@ unsafe extern "system" fn nc_subclass_proc(
     _ref_data: usize,
 ) -> LRESULT {
     match msg {
+        WM_ACTIVATE if wparam & 0xffff != 0 => {
+            RAISE_TICKS_LEFT.store(RAISE_TICKS, Ordering::Relaxed);
+            // SAFETY: `hwnd` is a live window on this thread; the timer dies with it.
+            unsafe {
+                SetTimer(hwnd, RAISE_TIMER_ID, RAISE_TICK_MS, None);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_TIMER if wparam == RAISE_TIMER_ID => {
+            let left = RAISE_TICKS_LEFT.load(Ordering::Relaxed).saturating_sub(1);
+            RAISE_TICKS_LEFT.store(left, Ordering::Relaxed);
+            // SAFETY: plain calls on this thread's live window.
+            unsafe {
+                let foreground = GetForegroundWindow() == hwnd;
+                if foreground {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+                if left == 0 || !foreground {
+                    KillTimer(hwnd, RAISE_TIMER_ID);
+                }
+            }
+            0
+        }
         // SAFETY: `hwnd` is a live window on this thread.
         WM_NCCALCSIZE if wparam != 0 && unsafe { IsZoomed(hwnd) } == 0 => 0,
         WM_NCHITTEST => {
