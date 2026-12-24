@@ -5924,3 +5924,23 @@ fn weather_icon_only_form_survives_trying_another_appearance() {
     crate::set_weather_icon_only(&mut settings, false);
     assert!(!crate::weather_icon_only(&settings));
 }
+
+#[test]
+fn net_speed_app_list_keeps_five_rows_while_apps_come_and_go() {
+    // The list is padded to NET_APPS_LIMIT rows so the flyout keeps its height
+    // when the number of active apps changes from one second to the next.
+    let runtime = WidgetRuntime {
+        net_monitor: crate::net_monitor_client::NetMonitorClient::running_for_test(),
+        ..WidgetRuntime::default()
+    };
+    let rows: usize = runtime
+        .net_apps_blocks(true)
+        .iter()
+        .map(|block| match block {
+            FlyoutBlock::GlyphStatRow { .. } => 1,
+            FlyoutBlock::BlankRows(rows) => *rows,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(rows, 5);
+}
