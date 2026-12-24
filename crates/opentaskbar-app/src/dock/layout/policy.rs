@@ -603,27 +603,49 @@ pub fn move_visible_item(
     let moved = visible.remove(from);
     visible.insert(destination, moved);
 
-    let visible_set: Vec<String> = visible_order.to_vec();
-    let mut result = Vec::with_capacity(saved_order.len() + visible.len());
-    let mut seen: Vec<String> = Vec::new();
-    let mut next_visible = 0;
+    // Saved visible items take the saved visible slots in their new order.
+    // Items seen for the first time are inserted next to their visible
+    // neighbor below instead of shifting every later item one slot on: that
+    // shift pushed a newly opened app behind a hidden widget (e.g. Media while
+    // no music plays), so the app later reappeared among the widgets.
+    let (listed, unlisted): (Vec<&String>, Vec<&String>) = visible
+        .iter()
+        .partition(|token| saved_order.iter().any(|saved| eq(saved, token)));
+    let is_unlisted = |token: &str| unlisted.iter().any(|new| eq(new, token));
+    let mut result = Vec::with_capacity(saved_order.len() + unlisted.len());
+    let mut next_listed = listed.into_iter();
+    let mut seen: Vec<&String> = Vec::new();
     for token in saved_order {
         if seen.iter().any(|v| eq(v, token)) {
             continue;
         }
-        seen.push(token.clone());
-        if visible_set.iter().any(|v| eq(v, token)) {
-            if next_visible < visible.len() {
-                result.push(visible[next_visible].clone());
-                next_visible += 1;
+        seen.push(token);
+        if visible.iter().any(|v| eq(v, token)) {
+            if let Some(next) = next_listed.next() {
+                result.push(next.clone());
             }
         } else {
             result.push(token.clone());
         }
     }
-    while next_visible < visible.len() {
-        result.push(visible[next_visible].clone());
-        next_visible += 1;
+
+    let mut cursor: Option<usize> = None;
+    for token in &visible {
+        if !is_unlisted(token) {
+            cursor = result.iter().position(|placed| eq(placed, token));
+            continue;
+        }
+        let at = cursor.map_or_else(
+            || {
+                result
+                    .iter()
+                    .position(|placed| visible.iter().any(|v| eq(v, placed)))
+                    .unwrap_or(result.len())
+            },
+            |index| index + 1,
+        );
+        result.insert(at, token.clone());
+        cursor = Some(at);
     }
     result
 }

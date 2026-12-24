@@ -1300,6 +1300,54 @@ fn move_visible_item_keeps_hidden_items_in_place() {
 }
 
 #[test]
+fn newly_opened_app_is_saved_beside_its_neighbor_not_behind_a_hidden_widget() {
+    // Media is hidden while no music plays; a newly opened game shows up
+    // after the other apps and the user drags something to save the order.
+    let saved = ["app:a", "app:b", "widget:media", "widget:clock"].map(str::to_owned);
+    let shown = ["app:a", "app:b", "app:game", "widget:clock"].map(str::to_owned);
+    let order = move_visible_item(&saved, &shown, "app:a", 2);
+    assert_eq!(
+        order,
+        ["app:b", "app:a", "app:game", "widget:media", "widget:clock"]
+    );
+    // When music starts, the game stays among the apps.
+    let cell = |index, token: &str, x: f32| ContentCell {
+        item: if token.starts_with("widget:") {
+            ContentItem::Widget(index)
+        } else {
+            ContentItem::App(index)
+        },
+        token: token.to_owned(),
+        rect: (x, 0.0, x + 10.0, 10.0),
+        axis: DockAxis::Horizontal,
+    };
+    let cells = vec![
+        cell(0, "app:a", 0.0),
+        cell(1, "app:b", 10.0),
+        cell(2, "app:game", 20.0),
+        cell(0, "widget:media", 30.0),
+        cell(1, "widget:clock", 40.0),
+    ];
+    let placed: Vec<_> = ordered_content_cells(cells, &order)
+        .into_iter()
+        .map(|cell| cell.token)
+        .collect();
+    assert_eq!(
+        placed,
+        ["app:b", "app:a", "app:game", "widget:media", "widget:clock"]
+    );
+
+    // A new item that leads the strip goes before the first visible item.
+    let order = move_visible_item(
+        &["widget:hidden".to_owned(), "app:a".to_owned()],
+        &["app:new".to_owned(), "app:a".to_owned()],
+        "app:a",
+        1,
+    );
+    assert_eq!(order, ["widget:hidden", "app:new", "app:a"]);
+}
+
+#[test]
 fn quoted_arguments_follow_windows_argv_rules() {
     let args = [
         "C:\\Program Files\\App.exe".to_owned(),
