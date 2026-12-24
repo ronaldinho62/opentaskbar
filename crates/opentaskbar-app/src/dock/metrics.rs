@@ -602,6 +602,7 @@ pub fn widget_shrink_factors<S: AsRef<str> + Clone + Eq + std::hash::Hash>(
             // These chips have no abbreviated state. Keep their glyphs and counts at
             // the same minimum scale as the audio readout instead of clipping them.
             "audio" | "dev_github_notifications" => scale.max(0.90),
+            "stats" => scale.max(crate::widgets::STATS_MIN_SCALE),
             "quicksettings" => {
                 let min = layout::quick_settings_min_width_dips(quick_settings_buttons);
                 scale.max(min * widget_fit_scale / *width)

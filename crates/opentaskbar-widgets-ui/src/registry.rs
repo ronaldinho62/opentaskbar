@@ -1775,17 +1775,17 @@ pub fn bluetooth_tile_at(rel_x: f32, width: f32, count: usize) -> Option<u8> {
 
 /// Dynamic SystemStats chip width matching visible stat columns (`1..=4`).
 pub fn stats_width_dips(col_count: u8) -> f32 {
-    match col_count {
-        1 => 64.0,
-        2 => 114.0,
-        3 => 168.0,
-        _ => 226.0,
-    }
+    let columns = f32::from(col_count.clamp(1, 4));
+    columns * STATS_MIN_COLUMN_DIPS + (columns + 1.0) * STATS_GUTTER_DIPS
 }
 
 /// Narrowest System Stats column that still fits a short heading (`GPU °C`) and a
 /// three-digit percentage without trimming at the default typography.
 pub const STATS_MIN_COLUMN_DIPS: f32 = 40.0;
+/// Room beside and between the System Stats columns of a full-width chip.
+const STATS_GUTTER_DIPS: f32 = 7.0;
+/// Smallest scale of the original System Stats chip at which its text columns still fit.
+pub const STATS_MIN_SCALE: f32 = 0.93;
 /// Conservative Segoe UI line height used to reserve non-clipping Stats text rows.
 const STATS_LINE_HEIGHT: f32 = 1.35;
 
@@ -1798,8 +1798,8 @@ pub struct StatsColumnLayout {
     pub text_width: f32,
 }
 
-/// Fits `count` stat columns into `chip_width`. Full-width chips keep the reference
-/// 10 DIP inset/gap. Compact chips reserve balanced gutters around their bars,
+/// Fits `count` stat columns into `chip_width`. Full-width chips keep a
+/// 7 DIP inset/gap. Compact chips reserve balanced gutters around their bars,
 /// while text can use the space up to the divider when needed.
 #[must_use]
 pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnLayout {
@@ -1810,7 +1810,7 @@ pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnL
         1.0
     };
     let gutter = ((width - STATS_MIN_COLUMN_DIPS * count) / (count + 1.0))
-        .clamp(6.0, 10.0)
+        .clamp(6.0, STATS_GUTTER_DIPS)
         .min(width / (2.0 * (count + 1.0)));
     let column_width = (width - gutter * (count + 1.0)) / count;
     let text_width =

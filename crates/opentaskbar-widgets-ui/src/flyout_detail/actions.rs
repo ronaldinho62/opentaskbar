@@ -1074,13 +1074,13 @@ impl WidgetRuntime {
             anchor_y,
             edge,
             settings,
-            &mut |_| {},
-            &mut |_| {},
+            &mut |_, _| {},
+            &mut |_, _| {},
         )
     }
 
     /// Like [`Self::open_widget_flyout_on_edge`]; live flyouts whose values the
-    /// dock chip also shows pass each fresh chip spec to `refresh_chip`, because
+    /// dock chip also shows call `refresh_chip` with each fresh state, because
     /// the dock cannot repaint while its flyout runs. Once a second the runtime
     /// also polls as the dock would and hands every chip's spec to
     /// `refresh_all`, so the rest of the dock keeps moving behind the flyout.
@@ -1094,8 +1094,8 @@ impl WidgetRuntime {
         anchor_y: i32,
         edge: flyout::FlyoutEdge,
         settings: &mut DockSettings,
-        refresh_chip: &mut dyn FnMut(&WidgetChipSpec),
-        refresh_all: &mut dyn FnMut(&crate::ChipSpecSource<'_>),
+        refresh_chip: &mut crate::ChipRefresh<'_>,
+        refresh_all: &mut crate::ChipRefresh<'_>,
     ) -> bool {
         let background_id = id;
         let canonical = canonical_widget_id(id);
@@ -1131,7 +1131,7 @@ impl WidgetRuntime {
             ($spec:expr) => {{
                 let spec: FlyoutSpec = $spec;
                 flyout::with_background_tick(
-                    &mut || self.background_refresh(background_id, settings, is_dark, refresh_all),
+                    &mut || self.background_refresh(background_id, settings, refresh_all),
                     || {
                         flyout::show_primary_with_options(
                             owner_hwnd, is_dark, anchor_x, anchor_y, spec, border, options,
@@ -1155,7 +1155,7 @@ impl WidgetRuntime {
                     options.with_background_events(),
                     |ev| match ev {
                         LiveEvent::Background => {
-                            self.background_refresh(background_id, settings, is_dark, refresh_all);
+                            self.background_refresh(background_id, settings, refresh_all);
                             LiveOutcome::Unchanged
                         }
                         // A fresh handler per event: it borrows the runtime only
@@ -2788,7 +2788,7 @@ impl WidgetRuntime {
                     let outcome =
                         handle_stats_flyout_event(self, &mut session, ev, settings, is_dark);
                     if is_update {
-                        refresh_chip(&self.chip_spec("stats", settings, is_dark));
+                        refresh_chip(self, settings);
                     }
                     outcome
                 });
@@ -2965,7 +2965,7 @@ impl WidgetRuntime {
                     options.with_background_events(),
                     &mut |ev| match ev {
                         LiveEvent::Background => {
-                            self.background_refresh(background_id, settings, is_dark, refresh_all);
+                            self.background_refresh(background_id, settings, refresh_all);
                             LiveOutcome::Unchanged
                         }
                         ev => {
@@ -3218,7 +3218,7 @@ impl WidgetRuntime {
                         _ => {
                             self.tick_timers(settings);
                             self.show_due_reminders(settings);
-                            refresh_chip(&self.chip_spec("clock", settings, is_dark));
+                            refresh_chip(self, settings);
                         }
                     }
                     LiveOutcome::Update(self.calendar_spec(
@@ -3359,12 +3359,7 @@ impl WidgetRuntime {
                         match ev {
                             LiveEvent::Update => refresh_mixer!(),
                             LiveEvent::Background => {
-                                self.background_refresh(
-                                    background_id,
-                                    settings,
-                                    is_dark,
-                                    refresh_all,
-                                );
+                                self.background_refresh(background_id, settings, refresh_all);
                                 LiveOutcome::Unchanged
                             }
                             LiveEvent::Click(1) => {
@@ -3983,13 +3978,21 @@ impl WidgetRuntime {
             }
             // `NetSpeedWidget`: live 2-column download/upload area sparklines and connection row.
             "netspeed" => {
+                // Follows an installed helper without a UAC prompt; installing one needs a
+                // click on the section's own button.
+                self.net_monitor.poll(Instant::now());
                 let build = |runtime: &Self| runtime.build_netspeed_gallery_spec(is_dark);
                 let init = build(self);
                 show_live!("netspeed", init, |ev| match ev {
+                    LiveEvent::Click(NET_APPS_ENABLE_ID) => {
+                        self.net_monitor.enable(Instant::now());
+                        LiveOutcome::Update(build(self))
+                    }
                     LiveEvent::Update => {
                         // The widget tick waits while this flyout is open.
                         self.sample_net_speed();
-                        refresh_chip(&self.chip_spec("netspeed", settings, is_dark));
+                        self.net_monitor.poll(Instant::now());
+                        refresh_chip(self, settings);
                         LiveOutcome::Update(build(self))
                     }
                     _ => LiveOutcome::KeepOpen,
@@ -4276,7 +4279,7 @@ impl WidgetRuntime {
                             session.last_hidden = None;
                             settings_changed = true;
                             self.tooltip_text = None;
-                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                            refresh_chip(self, settings);
                         } else {
                             self.refresh_bluetooth_devices_forced(settings);
                         }
@@ -4289,7 +4292,7 @@ impl WidgetRuntime {
                                 .retain(|entry| !ids.iter().any(|x| x.eq_ignore_ascii_case(entry)));
                             settings_changed = true;
                             self.tooltip_text = None;
-                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                            refresh_chip(self, settings);
                         }
                         LiveOutcome::Update(build(self, settings, &session))
                     }
@@ -4319,7 +4322,7 @@ impl WidgetRuntime {
                             session.last_hidden = Some((dev_name, member_ids));
                             settings_changed = true;
                             self.tooltip_text = None;
-                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                            refresh_chip(self, settings);
                         }
                         LiveOutcome::Update(build(self, settings, &session))
                     }
@@ -4378,12 +4381,12 @@ impl WidgetRuntime {
                             session.last_hidden = Some((dev.name.clone(), member_ids));
                             settings_changed = true;
                             self.tooltip_text = None;
-                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                            refresh_chip(self, settings);
                         }
                         LiveOutcome::Update(build(self, settings, &session))
                     }
                     LiveEvent::Update => {
-                        refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        refresh_chip(self, settings);
                         LiveOutcome::Update(build(self, settings, &session))
                     }
                     _ => LiveOutcome::KeepOpen,
@@ -4721,7 +4724,7 @@ impl WidgetRuntime {
                         media_ext::cycle_media_session();
                         telemetry::schedule_fast_media_refresh(&self.media_session);
                         telemetry::refresh_media_session(&self.media_session, true);
-                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        refresh_chip(self, settings);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(6) => {
@@ -4743,7 +4746,7 @@ impl WidgetRuntime {
                             telemetry::schedule_fast_media_refresh(&self.media_session);
                         }
                         // The dock waits while this flyout runs: repaint its chip here.
-                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        refresh_chip(self, settings);
                         LiveOutcome::Update(build(self, settings))
                     }
                     LiveEvent::Click(60) => {
@@ -4855,7 +4858,7 @@ impl WidgetRuntime {
                         self.clear_stale_media_drag();
                         // Source switches, track changes and play/pause also show on the
                         // dock chip, which cannot repaint itself while this flyout runs.
-                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        refresh_chip(self, settings);
                         LiveOutcome::Update(build(self, settings))
                     }
                     _ => LiveOutcome::Close,
@@ -5268,7 +5271,7 @@ impl WidgetRuntime {
                     qs_options,
                     |ev| match (mode, ev) {
                         (_, LiveEvent::Background) => {
-                            self.background_refresh(background_id, settings, is_dark, refresh_all);
+                            self.background_refresh(background_id, settings, refresh_all);
                             LiveOutcome::Unchanged
                         }
                         (_, LiveEvent::Update) => {

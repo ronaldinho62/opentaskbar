@@ -289,12 +289,12 @@ fn stats_columns_stay_readable_at_full_and_compact_density() {
     for count in 1..=4u8 {
         let full = stats_width_dips(count);
         let wide = stats_column_layout(full, usize::from(count));
-        assert_eq!(wide.pad_x, 10.0);
-        assert_eq!(wide.gap, 10.0);
+        assert_eq!(wide.pad_x, 7.0);
+        assert_eq!(wide.gap, 7.0);
         assert!(wide.text_width >= STATS_MIN_COLUMN_DIPS);
 
-        // Widget density Compact scales the chip to 82% of its full width.
-        let compact = full * 0.82;
+        // Compact density and a crowded dock stop at the smallest readable width.
+        let compact = full * STATS_MIN_SCALE;
         let narrow = stats_column_layout(compact, usize::from(count));
         assert!(
             narrow.text_width >= STATS_MIN_COLUMN_DIPS - 0.01,

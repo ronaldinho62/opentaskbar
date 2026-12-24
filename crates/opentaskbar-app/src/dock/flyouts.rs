@@ -2879,8 +2879,8 @@ impl DockState {
         id: &str,
         rc: DipRect,
         body: impl FnOnce(
-            &mut dyn FnMut(&dcomp::WidgetChipSpec),
-            &mut dyn FnMut(&crate::widgets::ChipSpecSource<'_>),
+            &mut crate::widgets::ChipRefresh<'_>,
+            &mut crate::widgets::ChipRefresh<'_>,
             i32,
             i32,
             crate::ui::flyout::FlyoutEdge,
@@ -2924,17 +2924,23 @@ impl DockState {
                     )
                 })
         };
-        let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| {
+        let dock_is_dark = self.is_dark;
+        let spec_for =
+            |runtime: &crate::widgets::WidgetRuntime, id: &str, settings: &DockSettings| {
+                personalize::dock_spec_for(runtime, id, settings, dock_is_dark)
+            };
+        let mut refresh_chip = |runtime: &crate::widgets::WidgetRuntime,
+                                settings: &DockSettings| {
             if let Some(chip_id) = open_id.as_deref()
-                && repaint(chip_id, spec)
+                && repaint(chip_id, &spec_for(runtime, chip_id, settings))
             {
                 engine.commit();
             }
         };
-        let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
+        let mut refresh_all = |runtime: &crate::widgets::WidgetRuntime, settings: &DockSettings| {
             let mut changed = false;
             for wv in visuals.borrow_mut().iter_mut() {
-                let spec = spec_for(wv.id.as_str());
+                let spec = spec_for(runtime, wv.id.as_str(), settings);
                 changed |= paint.repaint(
                     engine,
                     wv,
@@ -2948,7 +2954,12 @@ impl DockState {
             }
         };
         let mut background_tick = || {
-            if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
+            let mut spec = crate::widgets::clock_chip_spec(&clock_settings);
+            if !layout::is_vertical(effective_edge(&clock_settings)) {
+                spec =
+                    crate::widgets::personalize::personalize("clock", spec, &clock_settings, false);
+            }
+            if repaint("clock", &spec) {
                 engine.commit();
             }
         };

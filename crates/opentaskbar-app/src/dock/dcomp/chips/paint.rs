@@ -3813,9 +3813,9 @@ impl DcompEngine {
                         let row =
                             stats_row_layout(height_dips, design::fonts::scaled_size(1.0));
                         let label_fmt =
-                            self.cached_text_format(row.label_size.max(1.0), false, 1)?;
+                            self.cached_text_format(row.label_size.max(1.0), false, 0)?;
                         let value_fmt =
-                            self.cached_text_format(row.value_size.max(1.0), true, 1)?;
+                            self.cached_text_format(row.value_size.max(1.0), true, 0)?;
                         let warm_col = if is_dark { pal.warning } else { (0xb4, 0x53, 0x09) };
                         let warm_b = dc.CreateSolidColorBrush(
                             &color_rgba(warm_col.0, warm_col.1, warm_col.2, 0.98),
@@ -3824,6 +3824,8 @@ impl DcompEngine {
                         for (i, col) in columns.iter().take(shown).enumerate() {
                             let cx_l = layout.pad_x
                                 + i as f32 * (layout.column_width + layout.gap);
+                            // Heading and value sit over the middle of their bar.
+                            let text_l = cx_l + (layout.column_width - layout.text_width) * 0.5;
                             if i > 0 && layout.gap >= 1.0 {
                                 draw_vdiv(cx_l - (layout.gap + 1.0) * 0.5, row.divider_h);
                             }
@@ -3831,9 +3833,9 @@ impl DcompEngine {
                                 col.label,
                                 &label_fmt,
                                 rect(
-                                    cx_l,
+                                    text_l,
                                     row.label_top,
-                                    cx_l + layout.text_width,
+                                    text_l + layout.text_width,
                                     row.label_bottom,
                                 ),
                                 &s_brush,
@@ -3842,9 +3844,9 @@ impl DcompEngine {
                                 &col.value_text,
                                 &value_fmt,
                                 rect(
-                                    cx_l,
+                                    text_l,
                                     row.value_top,
-                                    cx_l + layout.text_width,
+                                    text_l + layout.text_width,
                                     row.value_bottom,
                                 ),
                                 if col.warm_text { &warm_b } else { &p_brush },

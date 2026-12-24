@@ -490,43 +490,46 @@ impl WidgetRuntime {
             loc::Key::NetworkUpload,
             loc::Key::NetworkConnection,
         ]);
+        let mut blocks = vec![
+            FlyoutBlock::PanelHeader {
+                glyph: 0xE968,
+                glyph_color: tones.mint,
+                title: Cow::Borrowed(title),
+                subtitle: None,
+                action_id: None,
+                action_glyph: None,
+                action_active: false,
+            },
+            FlyoutBlock::TrafficSplit {
+                left: TrafficColumn {
+                    label: download_label.to_owned(),
+                    speed: traffic_rate(net.rx_bps),
+                    total: loc::t(loc::Key::NetworkReceivedTotal.arg(&received_total)),
+                    samples: down_series,
+                    accent: tones.blue,
+                },
+                right: TrafficColumn {
+                    label: upload_label.to_owned(),
+                    speed: traffic_rate(net.tx_bps),
+                    total: loc::t(loc::Key::NetworkSentTotal.arg(&sent_total)),
+                    samples: up_series,
+                    accent: tones.mint,
+                },
+            },
+            FlyoutBlock::Spacer(12.0),
+            FlyoutBlock::StatRow {
+                label: Cow::Borrowed(connection_label),
+                value: connection,
+            },
+        ];
+        blocks.push(FlyoutBlock::Separator);
+        blocks.append(&mut self.net_apps_blocks(is_dark));
         FlyoutSpec {
             atmosphere: None,
             title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: TEAM_A_FLYOUT_WIDTH_DIPS,
-            blocks: vec![
-                FlyoutBlock::PanelHeader {
-                    glyph: 0xE968,
-                    glyph_color: tones.mint,
-                    title: Cow::Borrowed(title),
-                    subtitle: None,
-                    action_id: None,
-                    action_glyph: None,
-                    action_active: false,
-                },
-                FlyoutBlock::TrafficSplit {
-                    left: TrafficColumn {
-                        label: download_label.to_owned(),
-                        speed: traffic_rate(net.rx_bps),
-                        total: loc::t(loc::Key::NetworkReceivedTotal.arg(&received_total)),
-                        samples: down_series,
-                        accent: tones.blue,
-                    },
-                    right: TrafficColumn {
-                        label: upload_label.to_owned(),
-                        speed: traffic_rate(net.tx_bps),
-                        total: loc::t(loc::Key::NetworkSentTotal.arg(&sent_total)),
-                        samples: up_series,
-                        accent: tones.mint,
-                    },
-                },
-                FlyoutBlock::Spacer(12.0),
-                FlyoutBlock::StatRow {
-                    label: Cow::Borrowed(connection_label),
-                    value: connection,
-                },
-            ],
+            blocks,
         }
     }
 }
@@ -1192,7 +1195,9 @@ mod tests {
         runtime.net.adapter_name = "Ethernet 2".to_owned();
         let spec = runtime.build_netspeed_gallery_spec(true);
         assert_eq!(spec.width_dips, TEAM_A_FLYOUT_WIDTH_DIPS);
-        assert_eq!(spec.blocks.len(), 4);
+        // The per-app section follows the connection line.
+        assert!(matches!(spec.blocks[4], FlyoutBlock::Separator));
+        assert!(matches!(spec.blocks[5], FlyoutBlock::StatusHeader { .. }));
         assert!(matches!(spec.blocks[0], FlyoutBlock::PanelHeader { .. }));
         assert!(matches!(spec.blocks[1], FlyoutBlock::TrafficSplit { .. }));
         assert!(matches!(spec.blocks[2], FlyoutBlock::Spacer(_)));

@@ -22,9 +22,9 @@ pub(super) fn sample_process_gpu_if_visible(
     flyout_open.then(sample).flatten()
 }
 
-/// Builds the current chip spec of a widget id (see
-/// [`WidgetRuntime::background_refresh`]).
-pub type ChipSpecSource<'a> = dyn Fn(&str) -> WidgetChipSpec + 'a;
+/// Repaints dock chips from the runtime's current state. The dock builds the specs itself, so
+/// a chip keeps the user's layout, order and colours while a flyout is open.
+pub type ChipRefresh<'a> = dyn FnMut(&WidgetRuntime, &DockSettings) + 'a;
 
 /// `StopwatchWidget` centisecond display: `mm:ss.cc`.
 pub fn format_mm_ss_cs(total_secs: u64, centis: u32) -> String {
@@ -349,6 +349,8 @@ fn scale_width_for_density(id: &str, settings: &DockSettings, density: f32, widt
                 == WidgetDensityMode::Compact;
     let effective_density = if has_semantic_compact_width && density < 1.0 {
         1.0
+    } else if canonical == "stats" && settings.stats_appearance.resolved().is_original() {
+        density.max(crate::registry::STATS_MIN_SCALE)
     } else {
         density
     };
@@ -1408,15 +1410,14 @@ impl WidgetRuntime {
     }
 
     /// The dock's once-a-second refresh while a widget flyout holds this
-    /// runtime: polls as the dock's own timer would, then hands every chip's
-    /// fresh spec to `refresh_all`. The flyout of `open_id` keeps sampling its
+    /// runtime: polls as the dock's own timer would, then repaints every chip
+    /// through `refresh_all`. The flyout of `open_id` keeps sampling its
     /// own readings, so the poll leaves those out.
     pub fn background_refresh(
         &mut self,
         open_id: &str,
         settings: &DockSettings,
-        is_dark: bool,
-        refresh_all: &mut dyn FnMut(&ChipSpecSource<'_>),
+        refresh_all: &mut ChipRefresh<'_>,
     ) {
         self.flyout_samples_widget = match open_id {
             "stats" => Some("stats"),
@@ -1426,8 +1427,7 @@ impl WidgetRuntime {
         self.tick(settings);
         self.flyout_samples_widget = None;
         self.poll_open_insights(open_id, settings);
-        let runtime = &*self;
-        refresh_all(&|id| runtime.chip_spec(id, settings, is_dark));
+        refresh_all(self, settings);
     }
 
     /// Back-off collected on a worse connection says nothing about the service, so any
