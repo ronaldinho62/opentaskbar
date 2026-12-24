@@ -295,7 +295,7 @@ pub fn send(message: u32, data: &mut APPBARDATA, reason: &str) -> usize {
 /// bits, and probe failure also yields 0 — collapsing the two made a failed
 /// probe look exactly like state 0 ("not auto-hidden") and verified a restore
 /// that never happened.
-fn send_inner(message: u32, data: &mut APPBARDATA, reason: &str) -> Option<usize> {
+pub(crate) fn send_inner(message: u32, data: &mut APPBARDATA, reason: &str) -> Option<usize> {
     let Some(taskbar) = native_tray::try_acquire() else {
         log::event(
             "AppBarSkipped",

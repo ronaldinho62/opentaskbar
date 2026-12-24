@@ -373,16 +373,22 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
             return false;
         }
         let mut abd = appbar::create_data(dock_hwnd);
-        if appbar::send(appbar::ABM_NEW, &mut abd, "Register") != 0 {
-            REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
+        match appbar::send_inner(appbar::ABM_NEW, &mut abd, "Register") {
+            // Explorer never answered the probe, so ABM_NEW was not sent. A
+            // SETPOS for an unregistered HWND still reports success yet
+            // reserves nothing, and tracking it would stop every later commit
+            // from retrying ABM_NEW: fail so the caller retries the whole pass.
+            None => return false,
+            Some(0) => {
+                // ABM_NEW can fail while Explorer still tracks this HWND as an
+                // AppBar — e.g. an ABM_REMOVE during ClearRegistration did not
+                // land, leaving a stale server-side registration that makes
+                // every later ABM_NEW fail. Fall through to QUERYPOS/SETPOS:
+                // they reassert the strip on the existing registration, and
+                // success below re-tracks the HWND.
+            }
+            Some(_) => REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst),
         }
-        // ABM_NEW can fail while Explorer still tracks this HWND as an
-        // AppBar — e.g. an ABM_REMOVE during ClearRegistration did not land,
-        // leaving a stale server-side registration that makes every later
-        // ABM_NEW fail. Fall through to QUERYPOS/SETPOS instead of aborting:
-        // they reassert the strip on the existing registration, and success
-        // below re-tracks the HWND. Without this a single failed REMOVE
-        // stranded the work area at zero thickness until the dock restarted.
     }
 
     let mut abd = appbar::create_data(dock_hwnd);
@@ -417,8 +423,8 @@ fn commit_bottom_appbar(dock_hwnd: usize, desired_total_px: i32) -> bool {
         unregister_appbar();
         return false;
     }
-    // Re-track even when ABM_NEW failed above: a successful SETPOS proves
-    // Explorer holds (or accepted) this HWND's registration, so the next
+    // Re-track even when Explorer rejected ABM_NEW above: it answered, so the
+    // rejection means it still holds this HWND's registration, and the next
     // commit must skip ABM_NEW rather than fail against the stale entry.
     REGISTERED_APPBAR.store(dock_hwnd, Ordering::SeqCst);
     true

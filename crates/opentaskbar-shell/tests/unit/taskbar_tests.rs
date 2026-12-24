@@ -349,12 +349,23 @@ fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
         .map_or(src.len(), |offset| commit_start + offset);
     let commit_body = &src[commit_start..commit_end];
     assert!(
-        commit_body.contains("appbar::send(appbar::ABM_NEW"),
-        "commit path must attempt ABM_NEW"
+        commit_body.contains("appbar::send_inner(appbar::ABM_NEW"),
+        "commit path must attempt ABM_NEW and see whether Explorer answered"
     );
     assert!(
-        !commit_body.contains("ABM_NEW, &mut abd, \"Register\") == 0"),
-        "ABM_NEW failure must fall through to QUERYPOS/SETPOS, not abort the commit"
+        commit_body.contains("Some(0) => {"),
+        "a rejected ABM_NEW must fall through to QUERYPOS/SETPOS, not abort the commit"
+    );
+    // Regression (live incident): a display change rebuilt the dock while
+    // Explorer was busy, the probe skipped ABM_NEW, SETPOS on the unregistered
+    // HWND reported success, and the HWND was tracked with no reservation, so
+    // maximized windows slid under the dock until it restarted.
+    let unanswered = commit_body
+        .find("None => return false")
+        .expect("an unanswered ABM_NEW must fail the commit so reconcile retries");
+    assert!(
+        unanswered < commit_body.find("Register/SETPOS").expect("SETPOS"),
+        "the unanswered ABM_NEW must stop before QUERYPOS/SETPOS"
     );
     let setpos = commit_body
         .find("Register/SETPOS")
