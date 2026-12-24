@@ -611,7 +611,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Quick Settings",
         "WidgetQuickSettings",
         "Media & Controls",
-        216.0,
+        opentaskbar_ui::chip_spec::QUICK_SETTINGS_CHIP_WIDTH,
         true,
         true,
         HardwareNeed::None,
@@ -1115,12 +1115,6 @@ pub fn widget_name(id: &str) -> String {
 /// Single source of truth for widgets that open a popup flyout via direct
 /// click or Dynamic Island full-flyout dispatch.
 pub fn widget_has_flyout(id: &str) -> bool {
-    // The Media chip is intentionally flyout-free: clicks on its body are handled
-    // directly (transport controls / play-pause), never open a popup. The descriptor
-    // keeps `has_flyout` for catalog/UI metadata, so exclude it explicitly here.
-    if id.eq_ignore_ascii_case("media") {
-        return false;
-    }
     // Custom widgets always expose a flyout (see `custom_widgets::descriptor_for`), even
     // before the first folder scan has produced a descriptor.
     super::custom_widgets::is_custom(id) || descriptor_for(id).is_some_and(|w| w.has_flyout)
@@ -1446,10 +1440,25 @@ pub fn weather_width_dips(compact: bool) -> f32 {
     if compact { 120.0 } else { 196.0 }
 }
 
-/// The dedicated weather switch hides the place, condition and daily range.
+const WEATHER_ICON_ONLY_SETTING: &str = "WeatherCompactMode";
+
+/// The dedicated weather switch hides the place, condition and daily range of the original
+/// chip. The other appearances ignore it, so it survives trying them.
 #[must_use]
 pub fn weather_icon_only(settings: &DockSettings) -> bool {
-    setting_bool(settings, "WeatherCompactMode", false)
+    settings.weather_appearance.resolved().is_original()
+        && setting_bool(settings, WEATHER_ICON_ONLY_SETTING, false)
+}
+
+/// Turns the icon-and-temperature form of the original chip on or off.
+pub fn set_weather_icon_only(settings: &mut DockSettings, on: bool) {
+    if on {
+        settings
+            .extra
+            .insert(WEATHER_ICON_ONLY_SETTING.to_owned(), true.into());
+    } else {
+        settings.extra.remove(WEATHER_ICON_ONLY_SETTING);
+    }
 }
 
 /// Resolve the icon-only switch independently of the shared widget density.
@@ -1663,6 +1672,40 @@ pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
     } else {
         152.0
     }
+}
+
+/// Narrowest full Prayer chip: below this the chip paints its compact one-line layout.
+pub const PRAYER_FULL_MIN_WIDTH_DIPS: f32 = 120.0;
+
+/// Prayer chip width fitted to the longest text it can show in the current language
+/// and clock format: every prayer name with a time on the first line, the longest
+/// countdown on the second. It only changes with the language or settings, never
+/// from minute to minute, and never exceeds [`prayer_width_dips_for`].
+pub fn prayer_fitted_width_dips(settings: &DockSettings, compact: bool, hours: bool) -> f32 {
+    use crate::telemetry::{PrayerPeriod, format_prayer_time, prayer_remaining_text};
+    use opentaskbar_ui::menu::estimate_text_width_dips;
+    let cap = prayer_width_dips_for(compact, hours);
+    if compact {
+        return cap;
+    }
+    // Leading crescent pocket, the trailing motif's pocket, and room for the bolder face.
+    const TEXT_LEFT: f32 = 28.0;
+    const TEXT_RIGHT: f32 = 28.0;
+    const SEMIBOLD: f32 = 1.08;
+    let time = format_prayer_time(22 * 60 + 58, 0, settings.clock_24_hour);
+    let primary = PrayerPeriod::ALL
+        .iter()
+        .map(|period| {
+            estimate_text_width_dips(&format!("{} · {time}", period.localized()), 11.0) * SEMIBOLD
+        })
+        .fold(0.0_f32, f32::max);
+    let countdown = estimate_text_width_dips(&prayer_remaining_text(settings, 23 * 60 + 59), 10.0);
+    (TEXT_LEFT + primary.max(countdown) + TEXT_RIGHT)
+        .ceil()
+        .clamp(
+            PRAYER_FULL_MIN_WIDTH_DIPS,
+            cap.max(PRAYER_FULL_MIN_WIDTH_DIPS),
+        )
 }
 
 /// Dynamic Storage chip width from fixed drives only + compact mode (`primary_only`).

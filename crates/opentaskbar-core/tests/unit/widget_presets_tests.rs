@@ -507,7 +507,7 @@ fn undo_merges_widget_personal_fields_independently() {
 
     // The button order from before the profile returns; one chosen after it stays.
     let mut before = QuickSettingsGroup::ALL;
-    before.swap(0, 3);
+    before.swap(0, 1);
     let mut after = QuickSettingsGroup::ALL;
     after.reverse();
     for edited in [None, Some(after)] {

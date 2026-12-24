@@ -369,7 +369,10 @@ mod tests {
         ];
         let mut checked = 0;
         for look in appearance_samples(&DockSettings::default(), true) {
-            let original = look.look.ends_with("Original") || look.look.ends_with("Classic");
+            // "IconOnly" is the original weather drawing without its place column.
+            let original = ["Original", "Classic", "IconOnly"]
+                .iter()
+                .any(|name| look.look.ends_with(name));
             let widget = look.widget.as_str();
             if !every_look.contains(&widget) && (original || !restyled.contains(&widget)) {
                 continue;

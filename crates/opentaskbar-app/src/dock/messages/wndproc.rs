@@ -2296,8 +2296,7 @@ impl DockState {
                             }
                             widgets::DirectClickOutcome::Handled
                             | widgets::DirectClickOutcome::Failed
-                            | widgets::DirectClickOutcome::OpenFlyout
-                            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                            | widgets::DirectClickOutcome::OpenFlyout => {
                                 self.refresh_widgets_throttled();
                                 self.update_visuals();
                             }
@@ -3295,14 +3294,10 @@ impl DockState {
             widgets::DirectClickOutcome::OpenFlyout
         } else if vertical && id == "media" {
             self.widget_runtime
-                .handle_vertical_media_click(width * 0.5, width)
+                .handle_vertical_media_click(width * 0.5, width, &self.settings)
         } else {
-            let rel_x = button.map_or_else(
-                || layout::widget_direct_click_x(&id, width * 0.5, vertical),
-                |zone| layout::quick_settings_click_x(zone, width),
-            );
             self.widget_runtime
-                .handle_direct_click(&id, rel_x, width, &mut self.settings)
+                .handle_direct_click(&id, width * 0.5, width, &mut self.settings)
         };
         match outcome {
             widgets::DirectClickOutcome::SettingsChanged => {
@@ -3318,19 +3313,9 @@ impl DockState {
                 self.update_visuals();
             }
             widgets::DirectClickOutcome::Failed => self.update_visuals(),
-            widgets::DirectClickOutcome::OpenFlyout
-            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+            widgets::DirectClickOutcome::OpenFlyout => {
                 crate::ui::flyout::set_next_hover_anchor(None);
-                let flyout_id = match outcome {
-                    widgets::DirectClickOutcome::OpenNetworkFlyout(
-                        widgets::NetworkPickerFocus::Wifi,
-                    ) => "quicknetworkwifi",
-                    widgets::DirectClickOutcome::OpenNetworkFlyout(
-                        widgets::NetworkPickerFocus::Bluetooth,
-                    ) => "quicknetworkbt",
-                    _ => id.as_str(),
-                };
-                if self.open_widget_flyout_at(flyout_id, rect) {
+                if self.open_widget_flyout_at(&id, rect) {
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
                             "Could not save widget settings: {error}"

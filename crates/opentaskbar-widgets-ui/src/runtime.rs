@@ -727,7 +727,7 @@ impl WidgetRuntime {
     }
 
     /// The lyrics cache: the process-wide one for dock runtimes, a private one for previews.
-    fn ensure_lyrics(&mut self) -> Arc<Mutex<lyrics::LyricsCache>> {
+    pub(crate) fn ensure_lyrics(&mut self) -> Arc<Mutex<lyrics::LyricsCache>> {
         let shared = self.shared_lyrics.clone();
         Arc::clone(self.lyrics.get_or_insert_with(|| {
             shared.unwrap_or_else(|| Arc::new(Mutex::new(lyrics::LyricsCache::new())))
@@ -1343,6 +1343,15 @@ impl WidgetRuntime {
         }
     }
 
+    /// Fork: the audio session of the app playing in the media flyout, when one matches by name.
+    pub(crate) fn media_app_session(&self) -> Option<media_ext::AudioAppSession> {
+        let snap = self.media_snapshot();
+        let details = media_ext::get_details(&snap, self.audio_vol, self.audio_muted);
+        let sessions = media_ext::list_app_sessions();
+        crate::media_flyout::media_app_session_index(&sessions, &details.app_name)
+            .map(|i| sessions[i].clone())
+    }
+
     /// Samples every System Stats reading and its chart history. Runs on the
     /// widget poll and on each live tick of the open stats flyout, which keeps
     /// the poll from running.
@@ -1649,7 +1658,7 @@ impl WidgetRuntime {
             || opentaskbar_core::settings::resolve_widget_density(settings, "prayer")
                 == WidgetDensityMode::Compact;
         let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
-        self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
+        self.prayer_width = prayer_fitted_width_dips(settings, prayer_compact, prayer_hours);
         self.brightness_width = brightness_width_dips(settings.brightness_show_percent());
         self.netspeed_width = netspeed_width_dips_for_settings(settings);
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
@@ -2553,7 +2562,7 @@ impl WidgetRuntime {
                         == WidgetDensityMode::Compact;
                 let hours =
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
-                prayer_width_dips_for(compact, hours)
+                prayer_fitted_width_dips(settings, compact, hours)
             }
             "netspeed" => netspeed_width_dips_for_settings(settings),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),

@@ -615,6 +615,19 @@ fn ai_provider_refresh_resets_loading_with_cooldown_on_spawn_failure() {
 }
 
 #[test]
+fn keyboard_pick_also_switches_our_own_foreground_flyout() {
+    // Our flyout holds the foreground: it decides the shared layout, so it switches too.
+    assert!(own_foreground_takes_layout(0x200, 0x100, 42, 42));
+    // The target app itself is in front: one request is enough.
+    assert!(!own_foreground_takes_layout(0x100, 0x100, 7, 42));
+    // Another app is in front: never touch a window we were not asked to switch.
+    assert!(!own_foreground_takes_layout(0x300, 0x100, 7, 42));
+    // No foreground window or unknown owner.
+    assert!(!own_foreground_takes_layout(0, 0x100, 42, 42));
+    assert!(!own_foreground_takes_layout(0x200, 0x100, 0, 0));
+}
+
+#[test]
 fn recycle_bin_query_handles_spawn_failure_completion_and_ttl() {
     static FULL: AtomicBool = AtomicBool::new(true);
     static QUERYING: AtomicBool = AtomicBool::new(false);

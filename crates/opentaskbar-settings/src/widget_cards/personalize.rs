@@ -976,7 +976,7 @@ mod tests {
         view.update(cx, |this, cx| {
             let order = move_button_group(
                 this.settings.quick_settings_order(),
-                QuickSettingsGroup::Panel,
+                QuickSettingsGroup::NightLight,
                 false,
             );
             this.settings.set_quick_settings_order(order);
@@ -1018,18 +1018,18 @@ mod tests {
 
     #[test]
     fn a_button_group_moves_one_step_and_stops_at_the_ends() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
+        use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
         let start = QuickSettingsGroup::ALL;
         assert_eq!(
-            move_button_group(start, Panel, false),
-            [WiFi, Bluetooth, Panel, NightLight]
+            move_button_group(start, NightLight, false),
+            [WiFi, NightLight, Bluetooth]
         );
         assert_eq!(
             move_button_group(start, WiFi, true),
-            [Bluetooth, WiFi, NightLight, Panel]
+            [Bluetooth, WiFi, NightLight]
         );
         assert_eq!(move_button_group(start, WiFi, false), start);
-        assert_eq!(move_button_group(start, Panel, true), start);
+        assert_eq!(move_button_group(start, NightLight, true), start);
     }
 
     #[test]

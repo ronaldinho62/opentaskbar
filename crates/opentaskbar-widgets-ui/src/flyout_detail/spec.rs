@@ -824,6 +824,11 @@ impl WidgetRuntime {
                 date_label,
                 accent: amber,
             });
+            if crate::setting_bool(settings, telemetry::PRAYER_IFTAR_SETTING, false)
+                && let Some(card) = fasting_card(&cache.days, settings.clock_24_hour)
+            {
+                blocks.push(card);
+            }
             let next_idx = telemetry::PrayerPeriod::ALL
                 .iter()
                 .position(|&p| p == moment.next)
@@ -2217,7 +2222,8 @@ impl WidgetRuntime {
         live_change
             && matches!(
                 id,
-                "stockmarket"
+                "media"
+                    | "stockmarket"
                     | "crypto"
                     | "awake"
                     | "clipboardhistory"
@@ -2398,4 +2404,53 @@ fn format_period_hm(lang: &str, hours: u32, mins: u32) -> String {
     } else {
         loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&hours.to_string(), &format!("{mins:02}")]))
     }
+}
+
+/// The iftar / sahur countdown card of the Prayer flyout, or `None` when the cached
+/// times do not reach the next imsak.
+fn fasting_card(days: &[telemetry::PrayerDay], use_24_hour: bool) -> Option<FlyoutBlock> {
+    use telemetry::FastPhase;
+    let now = telemetry::now_unix_sec()?;
+    let state = telemetry::fasting_state(days, now)?;
+    let time = telemetry::format_prayer_time(state.target.0, state.target.1, use_24_hour);
+    let left = |minutes: u32| {
+        let (hours, minutes) = (minutes / 60, minutes % 60);
+        if hours > 0 {
+            loc::t_fmt(
+                "PrayerRemainingHoursShort",
+                &[&hours.to_string(), &minutes.to_string()],
+            )
+        } else {
+            loc::t_fmt("PrayerRemainingMinutesShort", &[&minutes.to_string()])
+        }
+    };
+    let (color, title, detail, value) = match state.phase {
+        // Daytime: a warm card counting down to the evening meal.
+        FastPhase::Fasting => (
+            (0xfb, 0x9a, 0x3c),
+            loc::t("PrayerUntilIftar").to_owned(),
+            time,
+            left(state.remaining_min),
+        ),
+        FastPhase::Iftar => (
+            (0xf6, 0xc8, 0x5f),
+            loc::t("PrayerIftarBlessed").to_owned(),
+            loc::t("PrayerIftarTimeIn").to_owned(),
+            time,
+        ),
+        // Night: a violet card counting down to the end of sahur.
+        FastPhase::Night => (
+            (0xa7, 0x8b, 0xfa),
+            loc::t("PrayerUntilSahur").to_owned(),
+            time,
+            left(state.remaining_min),
+        ),
+    };
+    Some(FlyoutBlock::FastingCard {
+        color,
+        title,
+        detail,
+        value,
+        progress: state.progress,
+    })
 }

@@ -1913,6 +1913,15 @@ pub enum FlyoutBlock {
         badge: Option<String>,
         button: Option<(u32, u16, Rgb)>,
     },
+    /// A fasting countdown card: what it counts down to (`title`), when (`detail`),
+    /// the time left (`value`) and how far the fast or the night has come (`progress`).
+    FastingCard {
+        color: Rgb,
+        title: String,
+        detail: String,
+        value: String,
+        progress: f32,
+    },
     /// Emphasised row for a noteworthy entry: a softly tinted card with a leading glyph,
     /// a larger semibold label and a trailing value, all in `color`'s family.
     HighlightRow {
@@ -1968,7 +1977,8 @@ pub enum FlyoutBlock {
         glyph: u16,
         glyph_color: Rgb,
         title: String,
-        toggle_id: u32,
+        /// `None` for a page without a switch (the audio mixer).
+        toggle_id: Option<u32>,
         enabled: bool,
         accent: Rgb,
     },

@@ -543,8 +543,6 @@ impl DockState {
                         widgets::media_button_at(&self.settings, w, h.max(1.0), has_media, rel_x)
                             .map(|(sub, _)| sub)
                     }
-                    // Wi-Fi and Bluetooth (each with a picker chevron), Night light and the
-                    // Control Center chevron (`5`).
                     "quicksettings" => Some(layout::quick_settings_zone(
                         rel_x,
                         w,
@@ -1521,8 +1519,11 @@ impl DockState {
                     }
                 } else if wid == "media" {
                     if vertical {
-                        self.widget_runtime
-                            .handle_vertical_media_click(rel_x, width)
+                        self.widget_runtime.handle_vertical_media_click(
+                            rel_x,
+                            width,
+                            &self.settings,
+                        )
                     } else if on_details {
                         // Like the title: no button, no flyout.
                         widgets::DirectClickOutcome::Handled
@@ -1537,12 +1538,8 @@ impl DockState {
                             rel_x,
                             width,
                         )
-                    } else if wid == "quicksettings" && !vertical {
-                        let order = self.settings.quick_settings_order();
-                        let zone = layout::quick_settings_zone(rel_x, width, &order);
-                        layout::quick_settings_click_x(zone, width)
                     } else {
-                        layout::widget_direct_click_x(wid.as_str(), rel_x, vertical)
+                        rel_x
                     };
                     self.widget_runtime.handle_direct_click(
                         wid.as_str(),
@@ -1567,19 +1564,9 @@ impl DockState {
                     widgets::DirectClickOutcome::Failed => {
                         self.update_visuals();
                     }
-                    widgets::DirectClickOutcome::OpenFlyout
-                    | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                    widgets::DirectClickOutcome::OpenFlyout => {
                         crate::ui::flyout::set_next_hover_anchor(None);
-                        let flyout_id = match outcome {
-                            widgets::DirectClickOutcome::OpenNetworkFlyout(
-                                widgets::NetworkPickerFocus::Wifi,
-                            ) => "quicknetworkwifi",
-                            widgets::DirectClickOutcome::OpenNetworkFlyout(
-                                widgets::NetworkPickerFocus::Bluetooth,
-                            ) => "quicknetworkbt",
-                            _ => wid.as_str(),
-                        };
-                        let changed = self.open_widget_flyout_at(flyout_id, *rc);
+                        let changed = self.open_widget_flyout_at(wid.as_str(), *rc);
                         if changed {
                             if let Err(error) =
                                 self.save_settings_change(&settings::settings_path())

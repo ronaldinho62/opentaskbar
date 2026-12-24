@@ -22,7 +22,6 @@ pub enum DirectClickOutcome {
     Failed,
     SettingsChanged,
     OpenFlyout,
-    OpenNetworkFlyout(NetworkPickerFocus),
 }
 
 #[derive(Debug, Clone, PartialEq)]

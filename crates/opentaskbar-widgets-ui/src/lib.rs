@@ -44,6 +44,7 @@ pub mod focus_break;
 pub mod kick_loot;
 mod local_store;
 pub mod local_widgets;
+mod media_flyout;
 pub mod obs_widget;
 pub mod obs_window;
 pub mod opencode;
@@ -66,6 +67,7 @@ pub use opentaskbar_widgets::{
 };
 
 pub mod media_ext {
+    pub use super::media_flyout::{build_media_flyout, media_cover_atmosphere};
     pub use opentaskbar_widgets::media_ext::*;
 }
 
@@ -151,10 +153,11 @@ use telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
 pub use awake::CaffeineMood;
 pub use catalog_ops::{
     AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
-    TWITCH_CHANNELS_SETTING, VOLUME_WHEEL_STEP_MAX, VOLUME_WHEEL_STEP_SETTING,
-    audio_wheel_volume_enabled, catalog, compact_id, kick_channels, kick_chip_label,
-    media_hide_when_idle, set_setting, setting_bool, setting_i64, setting_str, setting_string_list,
-    setting_value, setting_value_from, twitch_channels, volume_wheel_step,
+    MEDIA_PLAYER_FLYOUT_SETTING, QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING, TWITCH_CHANNELS_SETTING,
+    VOLUME_WHEEL_STEP_MAX, VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog,
+    compact_id, kick_channels, kick_chip_label, media_hide_when_idle, media_player_flyout_enabled,
+    quick_settings_keyboard_layout_enabled, set_setting, setting_bool, setting_i64, setting_str,
+    setting_string_list, setting_value, setting_value_from, twitch_channels, volume_wheel_step,
 };
 pub use focus_break::{
     FocusEvent, FocusPhase, FocusSession, SharedFocusSession, format_mm_secs, play_break_chime,
@@ -176,10 +179,11 @@ pub use registry::{
     brightness_width_dips, builtin_widget_id, canonical_widget_id, catalog_widgets,
     category_i18n_key, clock_width_dips, descriptor_for, netspeed_compact, netspeed_width_dips,
     netspeed_width_dips_for, netspeed_width_dips_for_settings, period_progress_width_dips,
-    prayer_width_dips, prayer_width_dips_for, social_chip_width_dips, stats_column_layout,
-    stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
-    weather_icon_only, weather_show_range, weather_width_dips, weather_width_dips_for,
-    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_name,
+    prayer_fitted_width_dips, prayer_width_dips, prayer_width_dips_for, set_weather_icon_only,
+    social_chip_width_dips, stats_column_layout, stats_row_layout, stats_width_dips,
+    storage_width_dips, storage_width_dips_for, weather_icon_only, weather_show_range,
+    weather_width_dips, weather_width_dips_for, widget_descriptor, widget_has_flyout,
+    widget_has_hover_flyout, widget_name,
 };
 pub use resource_styles::{
     build_storage_entries, format_storage_metric, format_storage_pair, format_storage_value,

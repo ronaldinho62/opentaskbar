@@ -132,7 +132,10 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.prayer_method = defaults.prayer_method;
             s.prayer_reminder_enabled = defaults.prayer_reminder_enabled;
             s.prayer_reminder_lead_minutes = defaults.prayer_reminder_lead_minutes;
-            &[widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING]
+            &[
+                widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
+                widgets::telemetry::PRAYER_IFTAR_SETTING,
+            ]
         }
         "worldclock" => {
             s.worldclock_cities = defaults.worldclock_cities;
@@ -160,6 +163,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
                 "MediaWaveformEnabled",
                 "MediaLyricsEnabled",
                 "MediaLyricsPillEnabled",
+                widgets::MEDIA_PLAYER_FLYOUT_SETTING,
                 widgets::MEDIA_HIDE_WHEN_IDLE_SETTING,
             ]
         }

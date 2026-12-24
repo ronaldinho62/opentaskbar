@@ -572,27 +572,9 @@ pub fn apply_widget_order<'a>(ids: &[&'a str], order: &[String]) -> Vec<&'a str>
     out
 }
 
-/// Keep overflow compaction at or above the 216 DIP chip's compact density width.
-pub(crate) const QUICK_SETTINGS_MIN_WIDTH_DIPS: f32 = 177.12;
-
-/// The portrait Quick Settings summary retains its single Wi-Fi toggle action.
-pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32 {
-    if id == "quicksettings" && vertical {
-        0.0
-    } else {
-        rel_x
-    }
-}
-
-/// Click position on the original Quick Settings chip that presses button `zone`, wherever
-/// the user put it.
-pub(crate) fn quick_settings_click_x(zone: u8, width: f32) -> f32 {
-    let zones =
-        quick_settings_layout(width, &opentaskbar_core::settings::QuickSettingsGroup::ALL).zones;
-    zones
-        .get(usize::from(zone))
-        .map_or(0.0, |(left, right)| (left + right) * 0.5)
-}
+/// Keep overflow compaction at or above the chip's compact density width.
+pub(crate) const QUICK_SETTINGS_MIN_WIDTH_DIPS: f32 =
+    opentaskbar_ui::chip_spec::QUICK_SETTINGS_CHIP_WIDTH * 0.82;
 
 /// Click position on the original Screenshot chip that captures the mode under `rel_x` in
 /// the chosen look, whose capture zones may differ in width.

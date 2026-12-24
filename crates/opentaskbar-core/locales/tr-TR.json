@@ -1091,7 +1091,12 @@
     "VisibilityRuleTimeRange": "Bu saatlerde",
     "VisibilityRuleLimit": "Sınır",
     "VisibilityRuleFrom": "Başlangıç",
-    "VisibilityRuleUntil": "Bitiş"
+    "VisibilityRuleUntil": "Bitiş",
+    "QuickSettingsKeyboardLayout": "Klavye düzenlerini göster",
+    "MediaAppVolumes": "Uygulama ses düzeyleri",
+    "MediaPlayerFlyout": "Tıklayınca oynatıcıyı aç",
+    "MediaPlayerFlyoutDescription": "Widget'a düğmeler dışında tıklayınca kapak, ilerleme çubuğu ve kontrollerle bir oynatıcı açılır.",
+    "MediaSwitchSource": "Kaynağı değiştir"
   },
   "widgets": {
     "AwakeOptionHours": "{0} saat",
@@ -2178,7 +2183,15 @@
     "TwitchDropsLogin": "Giriş yap",
     "TwitchDropsLink": "Hesabı bağla",
     "TwitchDropsInventory": "Envanter",
-    "TwitchDropsAccountLabel": "Twitch hesabı"
+    "TwitchDropsAccountLabel": "Twitch hesabı",
+    "PrayerRemainingHoursShort": "{0}s {1}dk",
+    "PrayerRemainingMinutesShort": "{0}dk",
+    "PrayerIftarCountdown": "İftar sayacı",
+    "PrayerUntilIftar": "İftara kalan",
+    "PrayerUntilSahur": "Sahura kalan",
+    "PrayerIftarBlessed": "Hayırlı iftarlar",
+    "PrayerIftarTimeIn": "İftar vakti girdi",
+    "AiUsageSignInHint": "{0} ile oturum açın"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",
@@ -2554,6 +2567,8 @@
     "WeatherAppearance": "Görünüm",
     "WeatherAppearanceOriginal": "Orijinal",
     "WeatherAppearanceOriginalDesc": "Mevcut OpenTaskbar hava durumu çipi ve kompakt mod",
+    "WeatherAppearanceIconOnly": "Sade",
+    "WeatherAppearanceIconOnlyDesc": "Yalnızca simge ve sıcaklık",
     "WeatherAppearanceClassic": "Önce Durum",
     "WeatherAppearanceClassicDesc": "Sıcaklık ve yerin üstünde büyük yazılmış hava durumu",
     "WeatherAppearanceRange": "Günlük Aralık",

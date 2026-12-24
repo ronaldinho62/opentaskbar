@@ -1091,7 +1091,12 @@
     "VisibilityRuleTimeRange": "During these hours",
     "VisibilityRuleLimit": "Limit",
     "VisibilityRuleFrom": "From",
-    "VisibilityRuleUntil": "Until"
+    "VisibilityRuleUntil": "Until",
+    "QuickSettingsKeyboardLayout": "Show keyboard layouts",
+    "MediaAppVolumes": "App volumes",
+    "MediaPlayerFlyout": "Open the player on click",
+    "MediaPlayerFlyoutDescription": "Clicking the widget outside its buttons opens a player with the cover, seek bar and controls.",
+    "MediaSwitchSource": "Switch Source"
   },
   "widgets": {
     "AwakeOptionHours": "{0} hours",
@@ -2178,7 +2183,15 @@
     "TwitchDropsLogin": "Sign in",
     "TwitchDropsLink": "Link account",
     "TwitchDropsInventory": "Inventory",
-    "TwitchDropsAccountLabel": "Twitch account"
+    "TwitchDropsAccountLabel": "Twitch account",
+    "PrayerRemainingHoursShort": "{0}h {1}m",
+    "PrayerRemainingMinutesShort": "{0}m",
+    "PrayerIftarCountdown": "Iftar countdown",
+    "PrayerUntilIftar": "Until iftar",
+    "PrayerUntilSahur": "Until sahur ends",
+    "PrayerIftarBlessed": "Blessed iftar",
+    "PrayerIftarTimeIn": "It's time for iftar",
+    "AiUsageSignInHint": "Sign in via {0}"
   },
   "common": {
     "SearchButtonColor": "Search icon color",
@@ -2554,6 +2567,8 @@
     "WeatherAppearance": "Appearance",
     "WeatherAppearanceOriginal": "Original",
     "WeatherAppearanceOriginalDesc": "Classic OpenTaskbar weather chip and compact mode",
+    "WeatherAppearanceIconOnly": "Minimal",
+    "WeatherAppearanceIconOnlyDesc": "Icon and temperature only",
     "WeatherAppearanceClassic": "Condition First",
     "WeatherAppearanceClassicDesc": "Condition in large type over temperature and place",
     "WeatherAppearanceRange": "Daily Range",

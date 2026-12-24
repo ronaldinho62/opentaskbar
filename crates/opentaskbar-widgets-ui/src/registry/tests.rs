@@ -422,3 +422,18 @@ fn social_chip_widths_stay_compact_and_within_bounds() {
     assert!((104.0..=136.0).contains(&long_dual));
     assert!(long_dual <= 136.0);
 }
+
+#[test]
+fn prayer_chip_fits_its_longest_text_within_the_old_widths() {
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    settings.extra.insert(
+        crate::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    let fitted = prayer_fitted_width_dips(&settings, false, true);
+    assert!((PRAYER_FULL_MIN_WIDTH_DIPS..=prayer_width_dips_for(false, true)).contains(&fitted));
+    // Compact keeps its single-line width.
+    assert_eq!(prayer_fitted_width_dips(&settings, true, true), 90.0);
+    // Stable: the same settings always give the same width.
+    assert_eq!(fitted, prayer_fitted_width_dips(&settings, false, true));
+}

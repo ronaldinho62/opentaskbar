@@ -1599,19 +1599,18 @@ impl WidgetChipSpec {
             }
             Self::QuickSettings { pills, order } => order
                 .iter()
-                .filter_map(|group| {
+                .map(|group| {
                     let pill = match group {
                         QuickSettingsGroup::WiFi => 0,
                         QuickSettingsGroup::Bluetooth => 1,
                         QuickSettingsGroup::NightLight => 2,
-                        QuickSettingsGroup::Panel => return None,
                     };
                     let state = if pills[pill].1 {
                         loc::t(loc::Key::WidgetDetailOn)
                     } else {
                         loc::t(loc::Key::WidgetDetailOff)
                     };
-                    Some(line(group.label_key(), state.to_owned()))
+                    line(group.label_key(), state.to_owned())
                 })
                 .collect(),
             Self::Screenshot {
@@ -2573,10 +2572,15 @@ impl ProductivityChip {
     }
 }
 
-/// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
-/// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
-/// A zone keeps its number wherever the user puts its button.
-pub const QUICK_SETTINGS_ZONES: u8 = 6;
+/// Quick Settings chip has three hover zones: Wi-Fi, Bluetooth and Night light. A click
+/// anywhere opens the panel. A zone keeps its number wherever the user puts its button.
+pub const QUICK_SETTINGS_ZONES: u8 = 3;
+const QUICK_SETTINGS_ICON: f32 = 30.0;
+const QUICK_SETTINGS_GAP: f32 = 4.0;
+const QUICK_SETTINGS_PAD: f32 = 8.0;
+/// Natural width of the Quick Settings chip in every look.
+pub const QUICK_SETTINGS_CHIP_WIDTH: f32 =
+    QUICK_SETTINGS_ICON * 3.0 + QUICK_SETTINGS_GAP * 2.0 + QUICK_SETTINGS_PAD * 2.0;
 
 pub struct QuickSettingsLayout {
     pub scale: f32,
@@ -2589,17 +2593,11 @@ pub struct QuickSettingsLayout {
 pub fn quick_settings_drawn_zones(
     order: &QuickSettingsOrder,
 ) -> [u8; QUICK_SETTINGS_ZONES as usize] {
-    let zones = order.iter().flat_map(|group| match group {
-        QuickSettingsGroup::WiFi => &[0_u8, 1][..],
-        QuickSettingsGroup::Bluetooth => &[2, 3],
-        QuickSettingsGroup::NightLight => &[4],
-        QuickSettingsGroup::Panel => &[5],
-    });
-    let mut drawn = [0; QUICK_SETTINGS_ZONES as usize];
-    for (slot, zone) in drawn.iter_mut().zip(zones) {
-        *slot = *zone;
-    }
-    drawn
+    order.map(|group| match group {
+        QuickSettingsGroup::WiFi => 0,
+        QuickSettingsGroup::Bluetooth => 1,
+        QuickSettingsGroup::NightLight => 2,
+    })
 }
 
 pub fn quick_settings_layout(width: f32, order: &QuickSettingsOrder) -> QuickSettingsLayout {
@@ -2608,24 +2606,14 @@ pub fn quick_settings_layout(width: f32, order: &QuickSettingsOrder) -> QuickSet
     } else {
         1.0
     };
-    let gap = 10.0;
-    let pad = 8.0;
-    let icon = 32.0;
-    let chevron = 18.0;
-    let circle = 30.0;
-    let content = (icon + chevron) * 2.0 + gap * 3.0 + circle * 2.0;
-    let scale = (width / (content + pad * 2.0)).min(1.0);
+    let scale = (width / QUICK_SETTINGS_CHIP_WIDTH).min(1.0);
+    let content = QUICK_SETTINGS_CHIP_WIDTH - QUICK_SETTINGS_PAD * 2.0;
     let mut x = (width - content * scale) * 0.5;
     let mut zones = [(0.0, 0.0); QUICK_SETTINGS_ZONES as usize];
     for zone in quick_settings_drawn_zones(order) {
-        let (size, trailing_gap) = match zone {
-            0 | 2 => (icon, 0.0),
-            1 | 3 => (chevron, gap),
-            _ => (circle, gap),
-        };
-        let right = x + size * scale;
+        let right = x + QUICK_SETTINGS_ICON * scale;
         zones[usize::from(zone)] = (x, right);
-        x = right + trailing_gap * scale;
+        x = right + QUICK_SETTINGS_GAP * scale;
     }
     QuickSettingsLayout { scale, zones }
 }

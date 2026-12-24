@@ -79,7 +79,7 @@ fn preview_width_for_spec(
                 widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING,
                 false,
             );
-            widgets::prayer_width_dips_for(compact, hours)
+            widgets::prayer_fitted_width_dips(settings, compact, hours)
         }
         WidgetChipSpec::SystemStats {
             columns,
@@ -362,7 +362,6 @@ fn expanded_settings(source: &DockSettings) -> DockSettings {
     settings.global_widget_density = WidgetDensityMode::Full;
     settings.widget_density_overrides.clear();
     for key in [
-        "WeatherCompactMode",
         "StorageCompactMode",
         "PrayerCompactMode",
         "NetSpeedCompactMode",
@@ -386,7 +385,8 @@ struct PreviewChip {
 pub(super) enum ResourcePreviewOverride {
     Stats(opentaskbar_core::settings::SystemStatsAppearance),
     Storage(opentaskbar_core::settings::StorageAppearance),
-    Weather(opentaskbar_core::settings::WeatherAppearance),
+    /// The flag picks the icon-and-temperature form of the original chip.
+    Weather(opentaskbar_core::settings::WeatherAppearance, bool),
 }
 
 /// Cache key slice for per-widget personalization so preview entries invalidate
@@ -505,9 +505,10 @@ impl WidgetPreviews {
                 s.storage_appearance = *appearance;
                 (*id, &*settings_override.insert(s))
             }
-            PreviewKey::Override(id, ResourcePreviewOverride::Weather(appearance)) => {
+            PreviewKey::Override(id, ResourcePreviewOverride::Weather(appearance, icon_only)) => {
                 let mut s = self.expanded.clone();
                 s.weather_appearance = *appearance;
+                widgets::set_weather_icon_only(&mut s, *icon_only);
                 (*id, &*settings_override.insert(s))
             }
             PreviewKey::NetSpeedAppearance(choice) => {
@@ -607,7 +608,7 @@ impl WidgetPreviews {
             _ => {}
         }
         let height = match key {
-            PreviewKey::Override(_, ResourcePreviewOverride::Weather(_)) => 38.0,
+            PreviewKey::Override(_, ResourcePreviewOverride::Weather(..)) => 38.0,
             PreviewKey::Override(_, _) | PreviewKey::WirelessBatteryAppearance(_) => 40.0,
             PreviewKey::Widget(_, _)
             | PreviewKey::NetSpeedAppearance(_)
@@ -627,7 +628,7 @@ impl WidgetPreviews {
         // when large text would shrink it past reading.
         if matches!(
             key,
-            PreviewKey::Override(_, ResourcePreviewOverride::Weather(_))
+            PreviewKey::Override(_, ResourcePreviewOverride::Weather(..))
         ) && width * self.fit_for(key, height) > CARD_CHIP_WIDTH
             && let WidgetChipSpec::Weather {
                 style: Some(style), ..
@@ -824,10 +825,11 @@ impl SettingsView {
         &self,
         _cache_key: &'static str,
         appearance: opentaskbar_core::settings::WeatherAppearance,
+        icon_only: bool,
     ) -> AnyElement {
         self.render_preview_entry(PreviewKey::Override(
             "weather",
-            ResourcePreviewOverride::Weather(appearance),
+            ResourcePreviewOverride::Weather(appearance, icon_only),
         ))
     }
 
@@ -1210,11 +1212,18 @@ pub fn appearance_samples(settings: &DockSettings, dark: bool) -> Vec<Appearance
         });
     }
     for look in WeatherAppearance::ALL {
-        let key = PreviewKey::Override("weather", ResourcePreviewOverride::Weather(look));
+        let key = PreviewKey::Override("weather", ResourcePreviewOverride::Weather(look, false));
         push("weather", look.label_key(), Some(key), &|s| {
             s.weather_appearance = look;
         });
     }
+    let icon_only = ResourcePreviewOverride::Weather(WeatherAppearance::Original, true);
+    push(
+        "weather",
+        "WeatherAppearanceIconOnly",
+        Some(PreviewKey::Override("weather", icon_only)),
+        &|s| widgets::set_weather_icon_only(s, true),
+    );
     for look in WirelessBatteryAppearance::ALL {
         let key = PreviewKey::WirelessBatteryAppearance(look);
         push("bluetoothbattery", look.label_key(), Some(key), &|s| {
@@ -2041,9 +2050,10 @@ mod tests {
         let spec = |id| preview_spec(&runtime, id, &settings, true).0;
         assert!(matches!(
             spec("weather"),
+            // Not a density: the user picks this form as one of the appearances.
             WidgetChipSpec::Weather {
                 available: true,
-                icon_only: false,
+                icon_only: true,
                 ..
             }
         ));

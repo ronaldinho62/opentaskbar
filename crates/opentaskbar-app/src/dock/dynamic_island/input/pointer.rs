@@ -1101,8 +1101,7 @@ impl DynamicIslandWindow {
                 self.render_all();
                 self.update_fast_tick();
             }
-            widgets::DirectClickOutcome::OpenFlyout
-            | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+            widgets::DirectClickOutcome::OpenFlyout => {
                 self.expand_or_toggle_chip(idx);
             }
         }

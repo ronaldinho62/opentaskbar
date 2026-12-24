@@ -1443,8 +1443,8 @@ mod tests {
 
     #[test]
     fn the_quick_settings_order_reaches_every_look_of_the_dock_chip_only() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let chosen = [Panel, NightLight, Bluetooth, WiFi];
+        use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
+        let chosen = [NightLight, Bluetooth, WiFi];
         let shown = |spec: &WidgetChipSpec| match spec.body() {
             WidgetChipSpec::QuickSettings { order, .. } => *order,
             WidgetChipSpec::Styled {

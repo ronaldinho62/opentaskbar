@@ -4947,19 +4947,6 @@ fn hidden_docks_keep_a_twenty_second_refresh() {
     assert!(hidden_refresh_due(start, start + Duration::from_secs(30)));
 }
 
-#[test]
-fn flyout_background_tick_repaints_only_second_level_chips() {
-    use super::flyouts::background_chip_repaints;
-    // Time-driven chips stay live while the flyout blocks the dock timer.
-    assert!(background_chip_repaints("clock", Some("weather")));
-    assert!(background_chip_repaints("media", None));
-    // The open widget's own chip follows its flyout.
-    assert!(background_chip_repaints("weather", Some("weather")));
-    // Everything else waits for the next full dock tick.
-    assert!(!background_chip_repaints("weather", Some("clock")));
-    assert!(!background_chip_repaints("stats", None));
-}
-
 /// Distinct UI-thread wake-ups in one minute for a set of periodic timers
 /// `(first deadline ms, period ms)`. Timers due in the same millisecond share one wake-up.
 fn wakeups_per_minute(timers: &[(u32, u32)]) -> usize {

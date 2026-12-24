@@ -39,7 +39,6 @@ const GLYPH_FOCUS: char = '\u{E7C8}';
 const GLYPH_KEYBOARD: char = '\u{E765}';
 const GLYPH_AWAKE: char = '\u{EC32}';
 const GLYPH_CHARGING: char = '\u{E945}';
-const GLYPH_CHEVRON: char = '\u{E70D}';
 const GLYPH_UP: char = '\u{E74A}';
 const GLYPH_DOWN: char = '\u{E74B}';
 const GLYPH_FLAT: char = '\u{E738}';
@@ -47,8 +46,6 @@ const GLYPH_FLAT: char = '\u{E738}';
 const CONTROL_GLYPHS: [char; 3] = ['\u{E701}', '\u{E702}', GLYPH_MOON];
 /// Region, window and full screen capture.
 const CAPTURE_GLYPHS: [char; 3] = ['\u{E7A8}', '\u{E737}', '\u{E7F4}'];
-/// Natural width of the Quick Settings chip in every look.
-const CONTROLS_WIDTH: f32 = 216.0;
 /// Longest capture mode name in the three-name look before it is trimmed.
 const CAPTURE_NAME_MAX: f32 = 66.0;
 /// Room kept for the inline Keep Awake switch at any chip height.
@@ -568,7 +565,7 @@ fn layout_beside_switch(
             let width = available.map(|(width, _)| width);
             let drawn = match data {
                 ChipLookData::Controls { on, labels, order } => {
-                    let width = width.unwrap_or(CONTROLS_WIDTH);
+                    let width = width.unwrap_or(crate::chip_spec::QUICK_SETTINGS_CHIP_WIDTH);
                     pen.draw_controls(*on, labels, order, look, width)
                 }
                 ChipLookData::Capture(names) => pen.draw_capture(names, look, width),
@@ -1250,29 +1247,24 @@ impl Pen<'_> {
         let drawn = quick_settings_drawn_zones(order).map(usize::from);
         let accent = MarkInk::Tone(MarkTone::Accent);
         let muted = MarkInk::Tone(MarkTone::Muted);
-        // Wi-Fi and Bluetooth reach over their picker arrow.
-        let groups = [(zones[0].0, zones[1].1), (zones[2].0, zones[3].1), zones[4]];
         if look == Look::Joined {
             self.marks.push(ChipMark::Pill {
                 left: zones[drawn[0]].0 - 4.0 * scale,
-                right: zones[drawn[5]].1 + 4.0 * scale,
+                right: zones[drawn[2]].1 + 4.0 * scale,
                 height: self.graphic.min(26.0),
                 ratio: None,
                 ink: muted,
             });
             for pair in drawn.windows(2) {
-                // A picker arrow belongs to the radio before it.
-                if !matches!(pair[1], 1 | 3) {
-                    self.marks.push(ChipMark::Divider {
-                        x: (zones[pair[0]].1 + zones[pair[1]].0) * 0.5,
-                        height: self.graphic * 0.5,
-                    });
-                }
+                self.marks.push(ChipMark::Divider {
+                    x: (zones[pair[0]].1 + zones[pair[1]].0) * 0.5,
+                    height: self.graphic * 0.5,
+                });
             }
         }
         if look == Look::Joined {
             // Filled segments of the shared bar are the switched-on ones.
-            for (index, group) in groups.into_iter().enumerate() {
+            for (index, group) in zones.into_iter().enumerate() {
                 if on[index] {
                     self.marks.push(ChipMark::Pill {
                         left: group.0 - 2.0 * scale,
@@ -1285,7 +1277,7 @@ impl Pen<'_> {
             }
         }
         for (index, active) in on.into_iter().enumerate() {
-            let zone = zones[index * 2];
+            let zone = zones[index];
             let ink = match (active, look) {
                 // The switch or segment already carries the accent.
                 (true, Look::Dot | Look::Joined) => MarkInk::Primary,
@@ -1295,8 +1287,8 @@ impl Pen<'_> {
             match look {
                 Look::Labels => {
                     self.marks.push(ChipMark::Pill {
-                        left: groups[index].0,
-                        right: groups[index].1,
+                        left: zone.0,
+                        right: zone.1,
                         height: self.graphic.min(26.0),
                         ratio: active.then_some(1.0),
                         ink: accent,
@@ -1331,27 +1323,33 @@ impl Pen<'_> {
                 self.bar(knob, knob + 4.0, 12.0, SWITCH_KNOB, Some(1.0), ink);
             }
         }
-        for zone in [zones[1], zones[3]] {
-            self.zone_glyph(GLYPH_CHEVRON, zone, 8.0 * scale, MarkInk::Secondary);
-        }
         if look == Look::Count {
+            // One step above the buttons for every control that is on, whichever it is,
+            // and the sum below the middle one.
             let count = on.into_iter().filter(|on| *on).count();
-            let (left, right) = zones[5];
-            let text = format!("{count}/3");
-            let at = self.marks.len();
-            self.zone_text(&text, (left, right), 11.0, MarkInk::Primary);
-            if let Some(ChipMark::Text { dy, .. }) = self.marks.get_mut(at) {
-                *dy = -4.0 * self.font * self.scale;
-            }
-            // One step for every control that is on, whichever it is.
-            let step = ((right - left - 4.0) / 3.0).max(2.0);
-            for index in 0..3 {
-                let left = left + index as f32 * (step + 2.0);
+            for (index, zone) in drawn.into_iter().enumerate() {
+                let (left, right) = zones[zone];
                 let lit = (index < count).then_some(1.0);
-                self.bar(left, left + step, 8.0, 4.0, lit, accent);
+                self.bar(
+                    left + 4.0 * scale,
+                    right - 4.0 * scale,
+                    -13.0,
+                    3.0,
+                    lit,
+                    accent,
+                );
             }
-        } else {
-            self.zone_glyph(GLYPH_CHEVRON, zones[5], 11.0 * scale, MarkInk::Secondary);
+            let (left, right) = zones[drawn[1]];
+            self.text(
+                &format!("{count}/3"),
+                10.0,
+                true,
+                MarkAlign::Center,
+                left,
+                right,
+                13.0 * self.font * self.scale,
+                MarkInk::Primary,
+            );
         }
         width
     }
@@ -2455,8 +2453,8 @@ mod tests {
     fn quick_settings_looks_keep_the_original_width_and_a_mark_in_every_zone() {
         for on in [[true, false, true], [false; 3], [true; 3]] {
             for &look in &Family::QuickSettings.looks()[1..] {
-                assert_eq!(layout(&controls(on), look, None, &measure).width, 216.0);
-                for width in [216.0, 177.12, 80.0] {
+                assert_eq!(layout(&controls(on), look, None, &measure).width, 114.0);
+                for width in [114.0, 93.48, 60.0] {
                     let chip = layout(&controls(on), look, Some((width, 40.0)), &measure);
                     assert!(!chip.mirrored);
                     for (zone, (left, right)) in
@@ -2480,8 +2478,8 @@ mod tests {
 
     #[test]
     fn reordered_quick_settings_look_the_same_group_by_group() {
-        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let order = [Panel, Bluetooth, NightLight, WiFi];
+        use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
+        let order = [NightLight, Bluetooth, WiFi];
         let reorder = |data: ChipLookData| match data {
             ChipLookData::Controls { on, labels, .. } => {
                 ChipLookData::Controls { on, labels, order }
@@ -2490,7 +2488,7 @@ mod tests {
         };
         let on = [true, false, true];
         for &look in &Family::QuickSettings.looks()[1..] {
-            for width in [216.0, 120.0] {
+            for width in [114.0, 80.0] {
                 let size = Some((width, 40.0));
                 let usual = layout(&controls(on), look, size, &measure);
                 let moved = layout(&reorder(controls(on)), look, size, &measure);
@@ -2526,8 +2524,8 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    control_bounds(&reorder(controls(on)), look, width, 5),
-                    Some(to[5]),
+                    control_bounds(&reorder(controls(on)), look, width, 2),
+                    Some(to[2]),
                     "the highlight follows the button"
                 );
             }

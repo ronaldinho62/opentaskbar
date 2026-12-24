@@ -2180,6 +2180,10 @@ pub(crate) fn wireless_battery_chart_index_at(
     Some((ratio * 48.0).round().clamp(0.0, 48.0) as u8)
 }
 
+/// Card height of a [`FlyoutBlock::FastingCard`], and the space below it, in DIPs.
+pub(crate) const FASTING_CARD_DIPS: f32 = 84.0;
+pub(crate) const FASTING_CARD_GAP_DIPS: f32 = 8.0;
+
 /// Card height of a [`FlyoutBlock::HighlightRow`], and the space below it, in DIPs.
 pub(crate) const HIGHLIGHT_ROW_DIPS: f32 = 40.0;
 pub(crate) const HIGHLIGHT_ROW_GAP_DIPS: f32 = 6.0;
@@ -2262,6 +2266,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
                 + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                 - if rows.is_empty() { 0 } else { s(9.0) }
         }
+        FlyoutBlock::FastingCard { .. } => s(FASTING_CARD_DIPS + FASTING_CARD_GAP_DIPS),
         FlyoutBlock::HighlightRow { .. } => s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS),
         FlyoutBlock::GlyphActionRow { subtitle, .. }
         | FlyoutBlock::RichActionRow { subtitle, .. } => {
@@ -2932,6 +2937,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += h + s(5.0);
             }
+            FlyoutBlock::FastingCard { .. } => {
+                y += s(FASTING_CARD_DIPS + FASTING_CARD_GAP_DIPS);
+            }
             FlyoutBlock::HighlightRow { .. } => {
                 y += s(HIGHLIGHT_ROW_DIPS + HIGHLIGHT_ROW_GAP_DIPS);
             }
@@ -3002,11 +3010,13 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                         rect_i32(pad, y, pad + s(34.0), y + s(34.0)),
                     ));
                 }
-                let tw = s(44.0);
-                targets.push(HitTarget::click(
-                    *toggle_id,
-                    rect_i32(pad + content_w - tw, y, pad + content_w, y + s(34.0)),
-                ));
+                if let Some(toggle) = *toggle_id {
+                    let tw = s(44.0);
+                    targets.push(HitTarget::click(
+                        toggle,
+                        rect_i32(pad + content_w - tw, y, pad + content_w, y + s(34.0)),
+                    ));
+                }
                 y += s(52.0);
             }
             FlyoutBlock::EmptyState { detail, .. } => {
@@ -3919,7 +3929,7 @@ mod height_parity_tests {
                 glyph: 0xE701,
                 glyph_color: (0x74, 0xe2, 0xc4),
                 title: "Wi-Fi".to_owned(),
-                toggle_id: 47,
+                toggle_id: Some(47),
                 enabled: true,
                 accent: (0x74, 0xe2, 0xc4),
             },

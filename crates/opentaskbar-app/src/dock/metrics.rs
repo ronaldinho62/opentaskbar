@@ -654,8 +654,8 @@ fn compact_stopwatch_has_room_for_minutes_and_seconds() {
 #[test]
 fn quick_settings_overflow_respects_compact_width_at_each_dock_scale() {
     for fit in [0.4, 0.5, 1.0] {
-        let full_width = 216.0 * fit;
-        let compact_width = 216.0 * 0.82 * fit;
+        let full_width = 114.0 * fit;
+        let compact_width = 114.0 * 0.82 * fit;
         let scales = widget_shrink_factors(&[("quicksettings", full_width)], 100.0, 10, fit, 0.0);
         assert!((full_width * scales["quicksettings"] - compact_width).abs() < 0.001);
 

@@ -78,7 +78,7 @@ impl ChipPartLayout {
     /// Returns `None` when no part would be visible.
     #[must_use]
     pub fn from_parts(order: &[ChipPart], hidden: &[ChipPart]) -> Option<Self> {
-        let mut parts: Vec<(ChipPart, bool)> = Vec::with_capacity(4);
+        let mut parts: Vec<(ChipPart, bool)> = Vec::with_capacity(3);
         for part in order {
             if !parts.iter().any(|(known, _)| known == part) {
                 parts.push((*part, hidden.contains(part)));
@@ -151,23 +151,20 @@ impl ChipPartLayout {
     }
 }
 
-/// One group of Quick Settings buttons. A radio keeps its picker arrow beside it.
+/// One Quick Settings button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum QuickSettingsGroup {
     WiFi,
     Bluetooth,
     NightLight,
-    /// Button that opens the full panel.
-    Panel,
 }
 
 /// The Quick Settings groups from left to right.
-pub type QuickSettingsOrder = [QuickSettingsGroup; 4];
+pub type QuickSettingsOrder = [QuickSettingsGroup; 3];
 
 impl QuickSettingsGroup {
     /// Every group, in the order of the original chip.
-    pub const ALL: QuickSettingsOrder =
-        [Self::WiFi, Self::Bluetooth, Self::NightLight, Self::Panel];
+    pub const ALL: QuickSettingsOrder = [Self::WiFi, Self::Bluetooth, Self::NightLight];
 
     /// Locale key of the group name.
     #[must_use]
@@ -176,7 +173,6 @@ impl QuickSettingsGroup {
             Self::WiFi => "WiFi",
             Self::Bluetooth => "Bluetooth",
             Self::NightLight => "NightLight",
-            Self::Panel => "QuickSettingsPanel",
         }
     }
 

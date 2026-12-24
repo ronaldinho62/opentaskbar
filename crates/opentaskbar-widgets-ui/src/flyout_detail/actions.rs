@@ -180,6 +180,10 @@ impl WidgetRuntime {
 
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
+/// First row id of the keyboard layouts listed in Quick Settings.
+const QUICK_KEYBOARD_ROW_BASE: u32 = 400;
+/// Back button of the Quick Settings pages.
+const QUICK_BACK_ID: u32 = 10;
 
 /// Cached Wi-Fi/Bluetooth lists are reused for this long before a silent
 /// background refresh. Reopening the picker inside the window is instant.
@@ -632,6 +636,69 @@ fn start_quick_wifi_disconnect(
 }
 
 impl WidgetRuntime {
+    /// Applies one wheel event over a mixer slider: output (2), microphone (4) or an app
+    /// of `sessions` (odd ids from 101).
+    fn wheel_mixer_slider(
+        &mut self,
+        id: u32,
+        step: f32,
+        delta: i16,
+        sessions: &mut [media_ext::AudioAppSession],
+    ) {
+        if id == 2 {
+            let (volume, _) = get_audio_state();
+            if let Some(next) =
+                opentaskbar_ui::flyout::wheel_next_ratio(volume as f32 / 100.0, step, delta)
+            {
+                set_audio_volume((next * 100.0).round() as u32);
+                (self.audio_vol, self.audio_muted) = get_audio_state();
+            }
+        } else if id == 4 {
+            if let Some((volume, _)) = telemetry::get_mic_state()
+                && let Some(next) =
+                    opentaskbar_ui::flyout::wheel_next_ratio(volume as f32 / 100.0, step, delta)
+            {
+                telemetry::set_mic_volume((next * 100.0).round() as u32);
+            }
+        } else if is_app_slider(id, 101..200) {
+            let idx = ((id - 101) / 2) as usize;
+            if let Some(session) = sessions.get_mut(idx)
+                && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                    session.volume as f32 / 100.0,
+                    step,
+                    delta,
+                )
+            {
+                let _ = media_ext::apply_app_volume(session, next, media_ext::set_app_volume);
+            }
+        }
+    }
+
+    /// The audio mixer as a Quick Settings page: the same content under a header with
+    /// the back button of the Wi-Fi and Bluetooth pages.
+    fn quick_audio_mixer_spec(&self, is_dark: bool, picker: Option<bool>) -> FlyoutSpec {
+        let mut spec = self.build_audio_mixer_spec_with_picker(is_dark, picker);
+        if let Some(header) = spec.blocks.first_mut()
+            && let FlyoutBlock::PanelHeader {
+                glyph,
+                glyph_color,
+                title,
+                ..
+            } = header
+        {
+            *header = FlyoutBlock::RadioHeader {
+                back_id: Some(QUICK_BACK_ID),
+                glyph: *glyph,
+                glyph_color: *glyph_color,
+                title: std::mem::take(title).into_owned(),
+                toggle_id: None,
+                enabled: false,
+                accent: *glyph_color,
+            };
+        }
+        spec
+    }
+
     fn build_quick_network_spec(
         &self,
         is_dark: bool,
@@ -652,11 +719,11 @@ impl WidgetRuntime {
             pal.widget_blue
         };
         let mut blocks = vec![FlyoutBlock::RadioHeader {
-            back_id: show_back.then_some(10),
+            back_id: show_back.then_some(QUICK_BACK_ID),
             glyph: if wifi_focus { 0xE701 } else { 0xE702 },
             glyph_color: tone_rgb,
             title: loc::t(if wifi_focus { "WiFi" } else { "Bluetooth" }).to_owned(),
-            toggle_id: if wifi_focus { 1 } else { 2 },
+            toggle_id: Some(if wifi_focus { 1 } else { 2 }),
             enabled: if wifi_focus {
                 self.wifi_on
             } else {
@@ -1045,8 +1112,10 @@ impl WidgetRuntime {
             }
             WidgetFlyoutRoute::OpenFlyout => {}
         }
+        // Media is flyout-free unless its opt-in player flyout is enabled.
         let has_flyout = matches!(id, "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt")
-            || widget_has_flyout(id);
+            || widget_has_flyout(id)
+            || (id == "media" && media_player_flyout_enabled(settings));
         if !has_flyout {
             return false;
         }
@@ -3322,42 +3391,7 @@ impl WidgetRuntime {
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::Wheel { id, step, delta } => {
-                                if id == 2 {
-                                    let (volume, _) = get_audio_state();
-                                    if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                        volume as f32 / 100.0,
-                                        step,
-                                        delta,
-                                    ) {
-                                        set_audio_volume((next * 100.0).round() as u32);
-                                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                                    }
-                                } else if id == 4 {
-                                    if let Some((volume, _)) = telemetry::get_mic_state()
-                                        && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                            volume as f32 / 100.0,
-                                            step,
-                                            delta,
-                                        )
-                                    {
-                                        telemetry::set_mic_volume((next * 100.0).round() as u32);
-                                    }
-                                } else if is_app_slider(id, 101..200) {
-                                    let idx = ((id - 101) / 2) as usize;
-                                    if let Some(session) = sessions.get_mut(idx)
-                                        && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                            session.volume as f32 / 100.0,
-                                            step,
-                                            delta,
-                                        )
-                                    {
-                                        let _ = media_ext::apply_app_volume(
-                                            session,
-                                            next,
-                                            media_ext::set_app_volume,
-                                        );
-                                    }
-                                }
+                                self.wheel_mixer_slider(id, step, delta, &mut sessions);
                                 refresh_mixer!()
                             }
                             LiveEvent::Click(id @ (6 | 7)) => {
@@ -4546,6 +4580,288 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Update(self.live_spec("countdown", settings, is_dark)),
                 });
             }
+            // `MediaWidget` live flyout: multi-session SMTC switcher + seek anchor + per-app mixer + N6 lyrics.
+            "media" => {
+                let mut settings_changed = false;
+                // Session the volume drag writes to, resolved once per drag.
+                let mut drag_session: Option<Option<String>> = None;
+                let rendered_smtc_ids: std::cell::RefCell<Vec<String>> =
+                    std::cell::RefCell::new(Vec::new());
+                telemetry::refresh_media_session(&self.media_session, true);
+                let build = |runtime: &mut Self, cfg: &DockSettings| {
+                    let snap = runtime.media_snapshot();
+                    let details =
+                        media_ext::get_details(&snap, runtime.audio_vol, runtime.audio_muted);
+                    let sessions = media_ext::list_app_sessions();
+                    let mut spec = media_ext::build_media_flyout(&details, &sessions, cfg);
+                    spec.atmosphere = media_ext::media_cover_atmosphere(
+                        runtime.media_ambient_palette().as_ref(),
+                        &details,
+                        cfg,
+                    );
+                    // Multi-session SMTC switcher when 2+ media players are active/paused.
+                    let smtc_sessions = snap.active_sessions.clone();
+                    *rendered_smtc_ids.borrow_mut() = smtc_sessions
+                        .iter()
+                        .take(6)
+                        .map(|s| s.source_app_id.clone())
+                        .collect();
+                    if smtc_sessions.len() >= 2 {
+                        let pal = opentaskbar_design::palette(is_dark);
+                        let mut session_blocks = Vec::with_capacity(smtc_sessions.len().min(6) + 2);
+                        session_blocks.push(FlyoutBlock::Separator);
+                        session_blocks.push(FlyoutBlock::StatRow {
+                            label: loc::t("MediaSwitchSource").into(),
+                            value: smtc_sessions.len().to_string(),
+                        });
+                        for (idx, s) in smtc_sessions.iter().take(6).enumerate() {
+                            let is_active =
+                                s.source_app_id.eq_ignore_ascii_case(&snap.source_app_id);
+                            let track_line = if s.artist.trim().is_empty() {
+                                s.title.clone()
+                            } else {
+                                format!("{} — {}", s.title, s.artist)
+                            };
+                            let status = if s.playing {
+                                loc::t("MediaPlay")
+                            } else {
+                                loc::t("FocusPause")
+                            };
+                            session_blocks.push(FlyoutBlock::GlyphActionRow {
+                                id: 200 + idx as u32,
+                                glyph: if s.playing { 0xE768 } else { 0xE769 },
+                                glyph_color: if is_active {
+                                    pal.accent
+                                } else {
+                                    pal.text_secondary
+                                },
+                                title: s.app_name.clone(),
+                                subtitle: Some(track_line),
+                                badge: Some(
+                                    if is_active { loc::t("Active") } else { status }.to_owned(),
+                                ),
+                            });
+                        }
+                        // Insert directly after transport controls (before volume separator)
+                        // so active players are immediately visible without scrolling.
+                        let insert_at = spec
+                            .blocks
+                            .iter()
+                            .position(|b| matches!(b, FlyoutBlock::Separator))
+                            .unwrap_or(spec.blocks.len());
+                        spec.blocks.splice(insert_at..insert_at, session_blocks);
+                    }
+                    if cfg.media_lyrics_enabled() && !snap.title.trim().is_empty() {
+                        let pos_secs = snap.effective_position_secs_f64();
+                        let dur_f64 = snap.effective_duration_secs_f64();
+                        let dur = (dur_f64 > 0.0).then_some(dur_f64.round() as u64);
+                        let cache = runtime.ensure_lyrics();
+                        if let Ok(mut cache) = cache.lock()
+                            && let Some(synced) =
+                                cache.poll_for_track(true, &snap.title, &snap.artist, dur)
+                        {
+                            let window = synced.window_around_secs(pos_secs, 1, 1);
+                            if !window.is_empty() {
+                                let pal = opentaskbar_design::palette(is_dark);
+                                spec.blocks.push(FlyoutBlock::Separator);
+                                for (line_idx, line, is_current) in window {
+                                    spec.blocks.push(FlyoutBlock::GlyphActionRow {
+                                        id: 1000 + line_idx as u32,
+                                        glyph: if is_current { 0xE768 } else { 0xE8D2 },
+                                        glyph_color: if is_current {
+                                            pal.accent
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                        title: line.text.clone(),
+                                        subtitle: None,
+                                        badge: Some(media_ext::format_time(line.time_ms / 1000)),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let lyrics_on = cfg.media_lyrics_enabled();
+                    let lyrics_label = format!(
+                        "{}: {}",
+                        loc::t("WidgetLyrics"),
+                        loc::t(if lyrics_on { "QuickOn" } else { "QuickOff" })
+                    );
+                    spec.blocks.push(FlyoutBlock::Separator);
+                    spec.blocks.push(FlyoutBlock::ButtonBar(vec![
+                        FlyoutButton::new(6, lyrics_label, lyrics_on),
+                        FlyoutButton::new(5, loc::t("MediaSwitchSource"), false).with_glyph(0xE8AB),
+                    ]));
+                    spec.blocks
+                        .push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+                            4,
+                            loc::t_fmt("RadioSettings", &[loc::t("LauncherSound")]),
+                            false,
+                        )]));
+                    spec
+                };
+                let init = build(self, settings);
+                show_live!("media", init, |ev| match ev {
+                    LiveEvent::Click(btn @ 1..=3) => {
+                        let vk = match btn {
+                            1 => VK_MEDIA_PREV_TRACK,
+                            2 => VK_MEDIA_PLAY_PAUSE,
+                            _ => VK_MEDIA_NEXT_TRACK,
+                        };
+                        self.dispatch_media_command(vk);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(4) => {
+                        pins::launch("ms-settings:sound".to_owned());
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(5) => {
+                        self.cancel_media_drag();
+                        self.media_seek.reset();
+                        media_ext::cycle_media_session();
+                        telemetry::schedule_fast_media_refresh(&self.media_session);
+                        telemetry::refresh_media_session(&self.media_session, true);
+                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(6) => {
+                        let next = !settings.media_lyrics_enabled();
+                        settings.set_media_lyrics_enabled(next);
+                        self.sync_lazy_subsystems(settings);
+                        settings_changed = true;
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(id @ 200..=209) => {
+                        let idx = (id - 200) as usize;
+                        if let Some(source_id) = rendered_smtc_ids.borrow().get(idx).cloned() {
+                            self.cancel_media_drag();
+                            // Show the picked player's listed track before SMTC answers.
+                            self.media_seek.reset();
+                            telemetry::preview_media_source(&self.media_session, &source_id);
+                            media_ext::select_media_source_id(Some(source_id));
+                            telemetry::refresh_media_session(&self.media_session, true);
+                            telemetry::schedule_fast_media_refresh(&self.media_session);
+                        }
+                        // The dock waits while this flyout runs: repaint its chip here.
+                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(60) => {
+                        if let Some(session) = self.media_app_session() {
+                            let _ = media_ext::set_app_mute(&session.session_id, !session.muted);
+                        } else {
+                            toggle_audio_mute();
+                            (self.audio_vol, self.audio_muted) = get_audio_state();
+                        }
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Click(id) if id >= 1000 => {
+                        let snap = self.media_snapshot();
+                        let dur_f64 = snap.effective_duration_secs_f64();
+                        let dur = (dur_f64 > 0.0).then_some(dur_f64.round() as u64);
+                        let line_idx = (id - 1000) as usize;
+                        let target_ms = self.lyrics.as_ref().and_then(|cache| {
+                            cache
+                                .lock()
+                                .ok()?
+                                .poll_for_track(true, &snap.title, &snap.artist, dur)
+                                .and_then(|synced| synced.lines.get(line_idx))
+                                .map(|line| line.time_ms)
+                        });
+                        if let Some(ms) = target_ms
+                            && snap.can_seek
+                            && snap.timeline_status.is_ready()
+                            && dur_f64 > 0.0
+                        {
+                            let target_secs = (ms as f64 / 1000.0).clamp(0.0, dur_f64);
+                            let now = self.now_secs();
+                            confirm_seek(&mut self.media_timeline, target_secs, now);
+                            self.seek_media_coalesced(target_secs);
+                            telemetry::schedule_fast_media_refresh(&self.media_session);
+                        }
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    // C2 LiveEvent::SeekStart/Seek/SeekEnd — the drag owns the displayed position; provider
+                    // samples cannot move it, and seeks are coalesced onto a worker thread.
+                    LiveEvent::SeekStart { id: 50, ratio } => {
+                        self.begin_media_drag(ratio);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Seek { id: 50, ratio } => {
+                        if self.media_drag.is_some() && ratio.is_finite() {
+                            self.update_media_drag(ratio);
+                        } else {
+                            let (can_seek, dur) =
+                                self.media_session.lock().ok().map_or((false, 0.0), |g| {
+                                    (
+                                        g.can_seek && g.timeline_status.is_ready(),
+                                        g.effective_duration_secs_f64(),
+                                    )
+                                });
+                            if can_seek && dur > 0.0 {
+                                let target = media_ext::seek_position_secs(ratio, dur);
+                                let now = self.now_secs();
+                                confirm_seek(&mut self.media_timeline, target, now);
+                                self.seek_media_coalesced(target);
+                                telemetry::schedule_fast_media_refresh(&self.media_session);
+                            }
+                        }
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::SeekEnd { id: 50, ratio } => {
+                        self.finish_media_drag(ratio);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Slider { id: 51, ratio } => {
+                        let pct = (ratio * 100.0).round() as u32;
+                        let target = drag_session
+                            .get_or_insert_with(|| self.media_app_session().map(|s| s.session_id));
+                        if let Some(sid) = target.as_deref() {
+                            let _ = media_ext::set_app_volume(sid, pct);
+                        } else {
+                            set_audio_volume(pct);
+                            (self.audio_vol, self.audio_muted) = get_audio_state();
+                        }
+                        LiveOutcome::Unchanged
+                    }
+                    LiveEvent::SliderEnd { id: 51 } => {
+                        if drag_session.take().flatten().is_none() {
+                            play_volume_feedback();
+                        }
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    // Per-app mixer rows (ids 120..=131) from `media_ext::list_app_sessions`.
+                    LiveEvent::Click(id) if (120..132).contains(&id) && id % 2 == 0 => {
+                        toggle_app_mute(((id - 120) / 2) as usize);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::Slider { id, ratio } if is_app_slider(id, 121..132) => {
+                        set_app_vol(((id - 121) / 2) as usize, ratio);
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::SliderEnd { id } if is_app_slider(id, 121..132) => {
+                        LiveOutcome::KeepOpen
+                    }
+                    LiveEvent::Update => {
+                        telemetry::refresh_media_session(&self.media_session, false);
+                        if let Ok(guard) = self.media_session.lock() {
+                            let now = self.now_secs();
+                            let sample =
+                                media_ext::timeline_from_snapshot(&guard, self.timeline_epoch);
+                            let rate = guard.effective_playback_rate();
+                            self.media_timeline.update(sample, rate, now, now);
+                        }
+                        // Clear a drag whose track/session went away (no seek is sent).
+                        self.clear_stale_media_drag();
+                        // Source switches, track changes and play/pause also show on the
+                        // dock chip, which cannot repaint itself while this flyout runs.
+                        refresh_chip(&self.chip_spec("media", settings, is_dark));
+                        LiveOutcome::Update(build(self, settings))
+                    }
+                    _ => LiveOutcome::Close,
+                });
+                return Self::flyout_settings_changed("media", settings_changed);
+            }
             "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt" => {
                 let focus = if id == "quicknetworkbt" {
                     NetworkPickerFocus::Bluetooth
@@ -4882,6 +5198,21 @@ impl WidgetRuntime {
                             primary: false,
                         },
                     ];
+                    // Fork: the installed keyboard layouts, one click to switch (a single
+                    // layout has nothing to switch to).
+                    if quick_settings_keyboard_layout_enabled(qs_settings) {
+                        let layouts = telemetry::installed_keyboard_layouts();
+                        if layouts.len() >= 2 {
+                            blocks.push(FlyoutBlock::Separator);
+                            blocks.push(FlyoutBlock::StatRow {
+                                label: loc::t(loc::Key::WidgetKeyboardLayout).into(),
+                                value: String::new(),
+                            });
+                            blocks.extend(
+                                runtime.keyboard_layout_rows(&layouts, QUICK_KEYBOARD_ROW_BASE),
+                            );
+                        }
+                    }
                     if qs_settings.quick_power_actions_enabled()
                         && runtime
                             .shutdown_timer
@@ -4924,9 +5255,7 @@ impl WidgetRuntime {
                             NetworkPickerFocus::Bluetooth,
                             true,
                         ),
-                        QsView::Audio => {
-                            runtime.build_audio_mixer_spec_with_picker(is_dark, picker)
-                        }
+                        QsView::Audio => runtime.quick_audio_mixer_spec(is_dark, picker),
                     };
                 flyout::show_flyout_live_with_options(
                     "quicksettings",
@@ -5073,8 +5402,22 @@ impl WidgetRuntime {
                             );
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        // Wi-Fi / Bluetooth detail view actions
-                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(10)) => {
+                        (QsView::Home, LiveEvent::Click(id))
+                            if (QUICK_KEYBOARD_ROW_BASE..QUICK_KEYBOARD_ROW_BASE + 16)
+                                .contains(&id) =>
+                        {
+                            let layouts = telemetry::installed_keyboard_layouts();
+                            self.activate_keyboard_layout_choice(
+                                &layouts,
+                                (id - QUICK_KEYBOARD_ROW_BASE) as usize,
+                            );
+                            LiveOutcome::Update(build_qs_home(self, settings))
+                        }
+                        // Back button of the Wi-Fi, Bluetooth and mixer pages
+                        (
+                            QsView::Wifi | QsView::Bluetooth | QsView::Audio,
+                            LiveEvent::Click(QUICK_BACK_ID),
+                        ) => {
                             mode = QsView::Home;
                             LiveOutcome::Update(build_qs_home(self, settings))
                         }
@@ -5231,33 +5574,34 @@ impl WidgetRuntime {
                         // Audio view actions
                         (QsView::Audio, LiveEvent::Click(1)) => {
                             toggle_audio_mute();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 2, ratio }) => {
                             set_audio_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::SliderEnd { id: 2 }) => {
                             play_volume_feedback();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
+                        }
+                        (QsView::Audio, LiveEvent::Wheel { id, delta, .. }) => {
+                            // The configured volume step; the panel's own step is brightness'.
+                            let step = crate::volume_wheel_step(settings) as f32 / 100.0;
+                            self.wheel_mixer_slider(
+                                id,
+                                step,
+                                delta,
+                                &mut media_ext::list_app_sessions(),
+                            );
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Click(3)) => {
                             telemetry::toggle_mic_mute();
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 4, ratio }) => {
                             telemetry::set_mic_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Click(id @ (6 | 7))) => {
                             let input = id == 7;
@@ -5266,25 +5610,19 @@ impl WidgetRuntime {
                             } else {
                                 Some(input)
                             };
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Click(id))
                             if (100..200).contains(&id) && id % 2 == 0 =>
                         {
                             toggle_app_mute(((id - 100) / 2) as usize);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::Slider { id, ratio })
                             if is_app_slider(id, 101..200) =>
                         {
                             set_app_vol(((id - 101) / 2) as usize, ratio);
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         (QsView::Audio, LiveEvent::SliderEnd { id })
                             if id == 4 || is_app_slider(id, 101..200) =>
@@ -5301,9 +5639,7 @@ impl WidgetRuntime {
                                 opentaskbar_platform::core_audio::set_default_device(device_id);
                             }
                             audio_picker = None;
-                            LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
-                            )
+                            LiveOutcome::Update(self.quick_audio_mixer_spec(is_dark, audio_picker))
                         }
                         _ => LiveOutcome::Close,
                     },
@@ -5468,4 +5804,18 @@ mod quick_bluetooth_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn quick_settings_mixer_page_has_a_back_button_and_no_switch() {
+    let spec = WidgetRuntime::default().quick_audio_mixer_spec(true, None);
+    assert!(matches!(
+        spec.blocks.first(),
+        Some(FlyoutBlock::RadioHeader {
+            back_id: Some(QUICK_BACK_ID),
+            toggle_id: None,
+            ..
+        })
+    ));
 }

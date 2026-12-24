@@ -126,9 +126,7 @@ fn flyout_gate_covers_every_flyout_widget() {
     // Derived from the descriptor table so a newly added flyout widget is covered
     // automatically; AI providers and custom widgets have their own dispatch branches.
     for w in registry::BUILTINS {
-        // Media keeps its catalog descriptor flag but is explicitly excluded from the
-        // flyout gate (body clicks are handled directly).
-        let expected = w.has_flyout && w.id.as_ref() != "media";
+        let expected = w.has_flyout;
         assert_eq!(
             widget_has_flyout(w.id.as_ref()),
             expected,
@@ -137,7 +135,7 @@ fn flyout_gate_covers_every_flyout_widget() {
         );
         assert_eq!(widget_has_flyout(&w.id.to_uppercase()), expected);
     }
-    assert!(!widget_has_flyout("media"));
+    assert!(widget_has_flyout("media"));
     assert!(!widget_has_flyout("screenshot"));
     assert!(widget_has_flyout("keyboard"));
     for ai in telemetry::AI_PROVIDERS {
@@ -1255,40 +1253,24 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         "bluetoothbattery body click opens the Layout B flyout"
     );
     assert!(launched_bt.borrow().is_empty());
-    // Media is flyout-free: a body click is handled in place.
-    assert!(!widget_has_flyout("media"));
+    // The player flyout is opt-in: by default a body click is handled in place.
+    assert!(widget_has_flyout("media"));
     assert_eq!(
         runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
         DirectClickOutcome::Handled,
         "media body click must not open a flyout"
     );
-    // Only the picker and flyout zones are exercised here: the Wi-Fi, Bluetooth
-    // and Night light zones reach real OS radio/registry state, and unit tests
-    // must never mutate the machine they run on. Their hit-testing is covered by
-    // `quick_settings_zone` in the layout tests.
-    for (width, wifi, bluetooth, flyout) in
-        [(216.0, 54.0, 112.0, 185.0), (177.12, 42.0, 94.0, 157.0)]
-    {
+    // A click anywhere on the Quick Settings chip opens its panel and switches nothing.
+    for x in [0.0, 23.0, 57.0, 91.0, 114.0] {
         assert_eq!(
-            runtime.handle_direct_click("quicksettings", wifi, width, &mut settings),
-            DirectClickOutcome::OpenNetworkFlyout(crate::NetworkPickerFocus::Wifi)
-        );
-        assert_eq!(
-            runtime.handle_direct_click("quicksettings", bluetooth, width, &mut settings),
-            DirectClickOutcome::OpenNetworkFlyout(crate::NetworkPickerFocus::Bluetooth)
-        );
-        assert_eq!(
-            runtime.handle_direct_click("quicksettings", flyout, width, &mut settings),
+            runtime.handle_direct_click("quicksettings", x, 114.0, &mut settings),
             DirectClickOutcome::OpenFlyout
         );
     }
 }
 
 #[test]
-fn quick_settings_tooltips_follow_the_six_chip_zones() {
-    // Regression: the tooltip used the old four-zone order, so the Wi-Fi chevron
-    // named Bluetooth, the Bluetooth toggle named Night light and Night light
-    // fell through to the widget name.
+fn quick_settings_tooltips_follow_the_chip_zones() {
     let runtime = WidgetRuntime {
         wifi_on: false,
         bluetooth_on: true,
@@ -1298,33 +1280,16 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
     let settings = DockSettings::default();
     let tip = |zone: u8| runtime.build_hover_tooltip("quicksettings", Some(zone), &settings);
     assert!(tip(0).starts_with(&loc::t(loc::Key::RadioWifiStatus.arg(""))));
-    assert_eq!(tip(1), loc::t(loc::Key::QuickAvailableNetworks));
-    assert!(tip(2).starts_with(&loc::t(loc::Key::RadioBluetoothStatus.arg(""))));
-    assert_eq!(tip(3), loc::t(loc::Key::BluetoothDevices));
-    assert!(tip(4).starts_with(&loc::t(loc::Key::NightLightStatus.arg(""))));
-    assert_eq!(tip(5), loc::t(loc::Key::QuickSettingsPanel));
+    assert!(tip(1).starts_with(&loc::t(loc::Key::RadioBluetoothStatus.arg(""))));
+    assert!(tip(2).starts_with(&loc::t(loc::Key::NightLightStatus.arg(""))));
 }
 
 #[test]
-fn media_flyout_open_paths_are_gated_off_while_wireless_exposes_flyout() {
-    // Pure regression: both public open paths bail out at `widget_has_flyout` for Media,
-    // while Wireless Battery now exposes the Layout B flyout across all aliases.
-    let mut runtime = WidgetRuntime::default();
-    let mut settings = DockSettings::default();
+fn media_and_wireless_expose_their_flyouts() {
+    // Media opens its player flyout (opt-in, see `media_player_flyout_enabled`), and
+    // Wireless Battery the Layout B flyout across all aliases.
     for id in ["media", "Media", "MEDIA"] {
-        assert!(!widget_has_flyout(id), "{id} must not expose a flyout");
-        assert!(
-            !runtime.open_widget_flyout_on_edge(
-                id,
-                0,
-                false,
-                0,
-                0,
-                opentaskbar_ui::flyout::FlyoutEdge::Bottom,
-                &mut settings,
-            ),
-            "open_widget_flyout_on_edge must reject {id}"
-        );
+        assert!(widget_has_flyout(id), "{id} must expose the player flyout");
     }
     for id in ["bluetoothbattery", "BluetoothBattery", "btbattery"] {
         assert!(
@@ -5943,4 +5908,19 @@ fn ai_styles_wrap_the_original_spec_and_leave_defaults_untouched() {
             assert!(runtime.widget_width_dips_with_settings(id, &settings) > 50.0);
         }
     }
+}
+
+#[test]
+fn weather_icon_only_form_survives_trying_another_appearance() {
+    use opentaskbar_core::settings::WeatherAppearance;
+
+    let mut settings = DockSettings::default();
+    crate::set_weather_icon_only(&mut settings, true);
+    assert!(crate::weather_icon_only(&settings));
+    settings.weather_appearance = WeatherAppearance::Hourly;
+    assert!(!crate::weather_icon_only(&settings));
+    settings.weather_appearance = WeatherAppearance::Original;
+    assert!(crate::weather_icon_only(&settings));
+    crate::set_weather_icon_only(&mut settings, false);
+    assert!(!crate::weather_icon_only(&settings));
 }

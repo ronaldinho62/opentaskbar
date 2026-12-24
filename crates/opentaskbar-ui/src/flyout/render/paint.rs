@@ -3195,6 +3195,116 @@ impl FlyoutState<'_> {
                         }
                         y += h + s(5.0);
                     }
+                    FlyoutBlock::FastingCard {
+                        color,
+                        title,
+                        detail,
+                        value,
+                        progress,
+                    } => {
+                        let h = s(crate::flyout::layout::FASTING_CARD_DIPS);
+                        let hf = h as f32;
+                        let tone = if is_dark {
+                            *color
+                        } else {
+                            let deepen = |c: u8| (f32::from(c) * 0.62).round() as u8;
+                            (deepen(color.0), deepen(color.1), deepen(color.2))
+                        };
+                        let (l, r) = (pad_f, pad_f + content_wf);
+                        d2d.fill_rrect_bordered(
+                            l,
+                            yf,
+                            r,
+                            yf + hf,
+                            card_r,
+                            d2d_rgba(*color, if is_dark { 0.15 } else { 0.12 }),
+                            d2d_rgba(*color, if is_dark { 0.45 } else { 0.5 }),
+                            1.0,
+                        );
+                        // Title and target time on the left; the time left, large, on
+                        // the right; the progress track along the bottom.
+                        let well = sf(40.0);
+                        let wt = yf + sf(11.0);
+                        let text_l = l + sf(14.0);
+                        let right = r - sf(12.0);
+                        // Step the time left, then the title, down until both fit
+                        // side by side, so the title is never cut.
+                        const STEPS: [(f32, f32); 4] =
+                            [(23.0, 15.5), (21.0, 15.5), (19.0, 14.5), (17.0, 13.5)];
+                        let mut chosen = STEPS[STEPS.len() - 1];
+                        let mut value_w = 0.0;
+                        for (value_pt, title_pt) in STEPS {
+                            value_w = d2d.measure_text_width(
+                                value,
+                                sf(value_pt),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                true,
+                            ) + sf(4.0);
+                            let title_w = d2d.measure_text_width(
+                                title,
+                                sf(title_pt),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                false,
+                            ) + sf(4.0);
+                            chosen = (value_pt, title_pt);
+                            if title_w + sf(8.0) + value_w <= right - text_l {
+                                break;
+                            }
+                        }
+                        let (value_pt, title_pt) = chosen;
+                        let value_l = (right - value_w).max(text_l + sf(80.0));
+                        d2d.draw_text(
+                            value,
+                            d2d_rect(value_l, wt - sf(2.0), right, wt + well + sf(2.0)),
+                            sf(value_pt),
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            TextAlign::Right,
+                            d2d_rgba(tone, 1.0),
+                            true,
+                        );
+                        let text_r = (value_l - sf(8.0)).max(text_l + sf(40.0));
+                        d2d.draw_text(
+                            title,
+                            d2d_rect(text_l, wt - sf(2.0), text_r, wt + sf(20.0)),
+                            sf(title_pt),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        d2d.draw_text(
+                            detail,
+                            d2d_rect(text_l, wt + sf(20.0), text_r, wt + well + sf(3.0)),
+                            sf(14.0),
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Left,
+                            muted_fg,
+                            true,
+                        );
+                        let bar_h = sf(6.0);
+                        let bar_t = yf + hf - sf(17.0);
+                        let (bar_l, bar_r) = (l + sf(12.0), r - sf(12.0));
+                        d2d.fill_rrect(
+                            bar_l,
+                            bar_t,
+                            bar_r,
+                            bar_t + bar_h,
+                            bar_h * 0.5,
+                            d2d_rgba(*color, if is_dark { 0.2 } else { 0.22 }),
+                        );
+                        let fill_r = bar_l + (bar_r - bar_l) * progress.clamp(0.0, 1.0);
+                        if fill_r > bar_l + bar_h {
+                            d2d.fill_rrect(
+                                bar_l,
+                                bar_t,
+                                fill_r,
+                                bar_t + bar_h,
+                                bar_h * 0.5,
+                                d2d_rgba(tone, 1.0),
+                            );
+                        }
+                        y += h + s(crate::flyout::layout::FASTING_CARD_GAP_DIPS);
+                    }
                     FlyoutBlock::HighlightRow {
                         glyph,
                         color,
@@ -3941,14 +4051,14 @@ impl FlyoutState<'_> {
                         );
                         let sw_w = sf(44.0);
                         let sw_l = pad_f + content_wf - sw_w;
+                        let title_r = if toggle_id.is_some() {
+                            sw_l - sf(8.0)
+                        } else {
+                            pad_f + content_wf
+                        };
                         d2d.draw_text(
                             title,
-                            d2d_rect(
-                                x + sf(30.0),
-                                yf,
-                                (sw_l - sf(8.0)).max(x + sf(40.0)),
-                                yf + row_h,
-                            ),
+                            d2d_rect(x + sf(30.0), yf, title_r.max(x + sf(40.0)), yf + row_h),
                             sf(15.82),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Start,
@@ -3956,43 +4066,44 @@ impl FlyoutState<'_> {
                             false,
                         );
                         // Gallery `.radio` 44×23 DIP pill toggle switch.
-                        let sw_h = sf(23.0);
-                        let sw_t = yf + (row_h - sw_h) * 0.5;
-                        let sw_r = sw_h * 0.5;
-                        let sw_hot =
-                            hovered_id == Some(*toggle_id) || focused_id == Some(*toggle_id);
-                        let track_fill = if *enabled {
-                            d2d_rgba(*tone_rgb, 1.0)
-                        } else if is_dark {
-                            d2d_rgba((0x66, 0x70, 0x7c), 1.0)
-                        } else {
-                            d2d_rgba((0x9a, 0xa3, 0xb0), 1.0)
-                        };
-                        d2d.fill_rrect(sw_l, sw_t, sw_l + sw_w, sw_t + sw_h, sw_r, track_fill);
-                        if sw_hot {
-                            d2d.stroke_rrect(
-                                sw_l,
-                                sw_t,
-                                sw_l + sw_w,
-                                sw_t + sw_h,
-                                sw_r,
-                                text_fg,
-                                1.2,
-                            );
+                        if let Some(toggle) = *toggle_id {
+                            let sw_h = sf(23.0);
+                            let sw_t = yf + (row_h - sw_h) * 0.5;
+                            let sw_r = sw_h * 0.5;
+                            let sw_hot = hovered_id == Some(toggle) || focused_id == Some(toggle);
+                            let track_fill = if *enabled {
+                                d2d_rgba(*tone_rgb, 1.0)
+                            } else if is_dark {
+                                d2d_rgba((0x66, 0x70, 0x7c), 1.0)
+                            } else {
+                                d2d_rgba((0x9a, 0xa3, 0xb0), 1.0)
+                            };
+                            d2d.fill_rrect(sw_l, sw_t, sw_l + sw_w, sw_t + sw_h, sw_r, track_fill);
+                            if sw_hot {
+                                d2d.stroke_rrect(
+                                    sw_l,
+                                    sw_t,
+                                    sw_l + sw_w,
+                                    sw_t + sw_h,
+                                    sw_r,
+                                    text_fg,
+                                    1.2,
+                                );
+                            }
+                            let knob_r = sf(7.5);
+                            let knob_cx = if *enabled {
+                                sw_l + sw_w - sf(4.0) - knob_r
+                            } else {
+                                sw_l + sf(4.0) + knob_r
+                            };
+                            let knob_cy = sw_t + sw_h * 0.5;
+                            let knob_col = if *enabled && is_dark {
+                                d2d_rgba((0x17, 0x20, 0x2a), 1.0)
+                            } else {
+                                d2d_rgba((0xff, 0xff, 0xff), 1.0)
+                            };
+                            d2d.fill_circle(knob_cx, knob_cy, knob_r, knob_col);
                         }
-                        let knob_r = sf(7.5);
-                        let knob_cx = if *enabled {
-                            sw_l + sw_w - sf(4.0) - knob_r
-                        } else {
-                            sw_l + sf(4.0) + knob_r
-                        };
-                        let knob_cy = sw_t + sw_h * 0.5;
-                        let knob_col = if *enabled && is_dark {
-                            d2d_rgba((0x17, 0x20, 0x2a), 1.0)
-                        } else {
-                            d2d_rgba((0xff, 0xff, 0xff), 1.0)
-                        };
-                        d2d.fill_circle(knob_cx, knob_cy, knob_r, knob_col);
                         y += block_h;
                     }
                     FlyoutBlock::EmptyState {

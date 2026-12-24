@@ -28,14 +28,6 @@ pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, b
     bound != current
 }
 
-/// Chips the once-a-second background tick repaints while a widget flyout's
-/// modal loop holds the dock timer: the clock's seconds, media progress and the
-/// widget the flyout belongs to. Other chips keep their data fresh through the
-/// runtime tick and are repainted by the next full dock tick.
-pub(super) fn background_chip_repaints(id: &str, open_id: Option<&str>) -> bool {
-    matches!(id, "clock" | "media") || open_id == Some(id)
-}
-
 fn position_shell_bubble(
     node: &VisualNode,
     surface: &IDCompositionSurface,
@@ -2942,9 +2934,6 @@ impl DockState {
         let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
             let mut changed = false;
             for wv in visuals.borrow_mut().iter_mut() {
-                if !background_chip_repaints(wv.id.as_str(), open_id.as_deref()) {
-                    continue;
-                }
                 let spec = spec_for(wv.id.as_str());
                 changed |= paint.repaint(
                     engine,

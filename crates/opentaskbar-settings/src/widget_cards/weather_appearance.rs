@@ -18,20 +18,34 @@ impl SettingsView {
         use plainui::semantic_actions::{ActionError, SemanticAction};
         use std::rc::Rc;
 
-        let options: Vec<(Look, &'static str, String, String)> = Look::ALL
+        // The icon-and-temperature form of the original chip is a card of its own, so it can be
+        // seen and picked again after trying the others.
+        let mut options: Vec<((Look, bool), &'static str, String, String)> = Look::ALL
             .into_iter()
             .map(|choice| {
                 let key = choice.label_key();
                 (
-                    choice,
+                    (choice, false),
                     key,
                     loc::t(choice.label_key()).to_owned(),
                     loc::t(choice.desc_key()).to_owned(),
                 )
             })
             .collect();
+        options.insert(
+            1,
+            (
+                (Look::Original, true),
+                "WeatherAppearanceIconOnly",
+                loc::t("WeatherAppearanceIconOnly").to_owned(),
+                loc::t("WeatherAppearanceIconOnlyDesc").to_owned(),
+            ),
+        );
         let count = options.len();
-        let active = self.settings.weather_appearance.resolved();
+        let active = (
+            self.settings.weather_appearance.resolved(),
+            widgets::weather_icon_only(&self.settings),
+        );
         let handles: Vec<FocusHandle> = options
             .iter()
             .map(|(choice, key, _, _)| {
@@ -40,16 +54,20 @@ impl SettingsView {
                     .tab_stop(active == *choice)
             })
             .collect();
-        let targets: Vec<Look> = options.iter().map(|(choice, _, _, _)| *choice).collect();
+        let targets: Vec<(Look, bool)> = options.iter().map(|(choice, _, _, _)| *choice).collect();
         let focus_targets = handles.clone();
         let select = Rc::new(cx.listener(move |this, index: &usize, window, cx| {
             if let Some(handle) = focus_targets.get(*index) {
                 handle.focus(window, cx);
             }
             if let Some(&next) = targets.get(*index)
-                && this.settings.weather_appearance != next
+                && active != next
             {
-                this.settings.weather_appearance = next;
+                let (look, icon_only) = next;
+                this.settings.weather_appearance = look;
+                if look.is_original() {
+                    widgets::set_weather_icon_only(&mut this.settings, icon_only);
+                }
                 this.auto_save(cx);
                 cx.notify();
             }
@@ -125,7 +143,7 @@ impl SettingsView {
                             .rounded(px(7.))
                             .bg(rgba(t.surface_muted))
                             .overflow_hidden()
-                            .child(self.render_weather_appearance_preview(key, *choice)),
+                            .child(self.render_weather_appearance_preview(key, choice.0, choice.1)),
                     );
                 let frame = apply_focus_ring(
                     div()

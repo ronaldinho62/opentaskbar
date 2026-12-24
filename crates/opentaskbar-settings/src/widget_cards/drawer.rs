@@ -687,9 +687,31 @@ impl SettingsView {
                 rows.extend(self.render_prayer_picker(t, window, cx));
                 rows
             }
-            "stopwatch" | "battery" | "quicksettings" | "keyboard" | "screenshot" => {
-                self.chip_look_rows(wid, t, cx)
+            "quicksettings" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.push(
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E765}"),
+                        loc::t("QuickSettingsKeyboardLayout"),
+                        None,
+                        self.bool_switch(
+                            "sw-quick-keyboard-layout",
+                            t,
+                            BoolSwitchBinding::Extra {
+                                key: widgets::QUICK_SETTINGS_KEYBOARD_LAYOUT_SETTING.into(),
+                                default: true,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                );
+                rows
             }
+            "stopwatch" | "battery" | "keyboard" | "screenshot" => self.chip_look_rows(wid, t, cx),
             "email" => {
                 let mut rows = self.chip_look_rows(wid, t, cx);
                 rows.extend(self.render_email_drawer(t, window, cx));
@@ -1296,6 +1318,24 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E8A7}"),
+                        loc::t("MediaPlayerFlyout"),
+                        Some(loc::t("MediaPlayerFlyoutDescription").into()),
+                        self.bool_switch(
+                            "sw-media-player-flyout",
+                            t,
+                            BoolSwitchBinding::Extra {
+                                key: widgets::MEDIA_PLAYER_FLYOUT_SETTING.into(),
+                                default: false,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
                     self.setting_row(
                         None,
                         t,

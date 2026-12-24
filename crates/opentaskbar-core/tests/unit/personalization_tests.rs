@@ -166,7 +166,7 @@ fn normalizing_applies_the_limits_and_keeps_a_widget_in_one_group() {
         WidgetPersonal {
             layout: Some(ChipPartLayout::default()),
             // Only Quick Settings has buttons to reorder.
-            buttons: Some(PANEL_FIRST),
+            buttons: Some(NIGHT_LIGHT_FIRST),
             expand: true,
             // Screenshot has no percentage.
             rule: Some(rule(VisibilityTrigger::ValueBelow, 30)),
@@ -436,8 +436,7 @@ fn special_widgets_store_only_supported_personalization_and_round_trip_json() {
 }
 
 /// A Quick Settings order with the panel button at the start.
-const PANEL_FIRST: QuickSettingsOrder = [
-    QuickSettingsGroup::Panel,
+const NIGHT_LIGHT_FIRST: QuickSettingsOrder = [
     QuickSettingsGroup::NightLight,
     QuickSettingsGroup::WiFi,
     QuickSettingsGroup::Bluetooth,
@@ -449,10 +448,10 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
     assert_eq!(settings.quick_settings_order(), QuickSettingsGroup::ALL);
     let untouched = serde_json::to_string(&settings).expect("serialize defaults");
 
-    settings.set_quick_settings_order(PANEL_FIRST);
+    settings.set_quick_settings_order(NIGHT_LIGHT_FIRST);
     let json = serde_json::to_string(&settings).expect("serialize order");
     let loaded: DockSettings = serde_json::from_str(&json).expect("load order");
-    assert_eq!(loaded.quick_settings_order(), PANEL_FIRST);
+    assert_eq!(loaded.quick_settings_order(), NIGHT_LIGHT_FIRST);
 
     settings.set_quick_settings_order(QuickSettingsGroup::ALL);
     assert!(settings.widget_personal("quicksettings").is_none());
@@ -461,7 +460,7 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
         untouched
     );
 
-    // Unknown and repeated names are skipped, missing groups follow at the end.
+    // Unknown and repeated names are skipped (older versions stored a "Panel"), missing groups follow at the end.
     let read = |buttons: &str| {
         let json = format!(
             r#"{{"WidgetPersonalization":{{"Widgets":{{"QuickSettings":{{"Buttons":{buttons}}}}}}}}}"#
@@ -469,8 +468,8 @@ fn quick_settings_order_is_stored_only_when_changed_and_never_loses_a_button() {
         serde_json::from_str::<DockSettings>(&json).expect("load settings")
     };
     assert_eq!(
-        read(r#"["Panel","Panel","Hotspot","NightLight"]"#).quick_settings_order(),
-        PANEL_FIRST
+        read(r#"["Panel","NightLight","NightLight","Hotspot"]"#).quick_settings_order(),
+        NIGHT_LIGHT_FIRST
     );
     for ignored in ["[]", "7", r#"["WiFi","Bluetooth"]"#] {
         let settings = read(ignored);

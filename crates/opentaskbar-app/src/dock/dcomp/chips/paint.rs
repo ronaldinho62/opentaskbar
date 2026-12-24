@@ -5144,12 +5144,11 @@ impl DcompEngine {
                 }
                 WidgetChipSpec::QuickSettings { pills, order } => {
                     draw_card(border_rgb)?;
-                    // One segmented surface groups both split radio controls with the
-                    // Night light and flyout buttons, matching the Quick Toggles card.
+                    // The two radios and Night light, drawn straight on the card.
                     let layout = crate::dock::layout::quick_settings_layout(width_dips, order);
                     let scale = layout.scale;
                     let zones = layout.zones;
-                    // Ink of an active split control: the accent pushed towards white
+                    // Ink of an active radio: the accent pushed towards white
                     // (dark) or black (light), so the icon stands out of its
                     // accent-tinted pill instead of sinking into it.
                     let accent_rgba =
@@ -5167,16 +5166,13 @@ impl DcompEngine {
                     // (A tinted container + edge used to sit as a second,
                     // slightly greyer background over the card.)
 
-                    for i in 0..2usize {
-                        let (x0, split_x) = zones[i * 2];
-                        let (_, x1) = zones[i * 2 + 1];
+                    for (i, (x0, x1)) in zones.into_iter().take(2).enumerate() {
                         let active = pills.get(i).is_some_and(|(_, active)| *active);
-                        let icon_hover = active_sub == Some(if i == 0 { 0 } else { 2 });
-                        let chev_hover = active_sub == Some(if i == 0 { 1 } else { 3 });
+                        let icon_hover = active_sub == Some(i as u8);
                         let accent =
                             color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 1.0);
 
-                        let split_rect = D2D1_ROUNDED_RECT {
+                        let pill = D2D1_ROUNDED_RECT {
                             rect: rect(x0, cy - side, x1, cy + side),
                             radiusX: 10.0 * scale,
                             radiusY: 10.0 * scale,
@@ -5189,21 +5185,16 @@ impl DcompEngine {
                                 if is_dark { 0.24 } else { 0.14 },
                             );
                             dc.FillRoundedRectangle(
-                                &split_rect,
+                                &pill,
                                 &dc.CreateSolidColorBrush(&fill, None)?,
                             );
                             dc.DrawRoundedRectangle(
-                                &split_rect,
+                                &pill,
                                 &dc.CreateSolidColorBrush(&accent, None)?,
                                 1.2 * scale,
                                 None,
                             );
-                        } else if icon_hover || chev_hover {
-                            let (hx0, hx1) = if icon_hover {
-                                (x0, split_x)
-                            } else {
-                                (split_x, x1)
-                            };
+                        } else if icon_hover {
                             let hb = dc.CreateSolidColorBrush(
                                 &if is_dark {
                                     color_rgba(0xff, 0xff, 0xff, 0.12)
@@ -5215,9 +5206,9 @@ impl DcompEngine {
                             dc.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: rect(
-                                        hx0 + scale,
+                                        x0 + scale,
                                         cy - side + scale,
-                                        hx1 - scale,
+                                        x1 - scale,
                                         cy + side - scale,
                                     ),
                                     radiusX: 9.0 * scale,
@@ -5226,27 +5217,8 @@ impl DcompEngine {
                                 &hb,
                             );
                         }
-                        let sep = if is_dark {
-                            color_rgba(0xff, 0xff, 0xff, if active { 0.22 } else { 0.10 })
-                        } else {
-                            color_rgba(0x00, 0x00, 0x00, if active { 0.18 } else { 0.08 })
-                        };
-                        let sep_b = dc.CreateSolidColorBrush(&sep, None)?;
-                        dc.DrawLine(
-                            Vector2 {
-                                X: split_x,
-                                Y: cy - side + 6.0 * scale,
-                            },
-                            Vector2 {
-                                X: split_x,
-                                Y: cy + side - 6.0 * scale,
-                            },
-                            &sep_b,
-                            scale,
-                            None,
-                        );
 
-                        let center = (x0 + split_x) * 0.5;
+                        let center = (x0 + x1) * 0.5;
                         let icon_color = if active {
                             color_rgba(active_ink.0, active_ink.1, active_ink.2, 1.0)
                         } else if is_dark {
@@ -5321,25 +5293,11 @@ impl DcompEngine {
                             sink.Close()?;
                             dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                         }
-                        let chev_color = if chev_hover {
-                            pal.text_primary
-                        } else if active {
-                            active_ink
-                        } else {
-                            pal.text_secondary
-                        };
-                        draw_glyph(
-                            "\u{E76C}",
-                            rect(split_x, cy - side, x1, cy + side),
-                            9.5 * scale,
-                            chev_color,
-                            0.92,
-                        )?;
                     }
 
-                    let (night_left, night_right) = zones[4];
+                    let (night_left, night_right) = zones[2];
                     let night_center = (night_left + night_right) * 0.5;
-                    let hov = active_sub == Some(4);
+                    let hov = active_sub == Some(2);
                     let active = pills.get(2).is_some_and(|(_, active)| *active);
                     let r = (night_right - night_left) * 0.5;
                     let ell = D2D1_ELLIPSE {
@@ -5439,52 +5397,6 @@ impl DcompEngine {
                     } else {
                         dc.DrawGeometry(&path, &ib, 1.55 * scale, Some(&stroke));
                     }
-
-                    let (up_left, up_right) = zones[5];
-                    let up_center = (up_left + up_right) * 0.5;
-                    let up_radius = (up_right - up_left) * 0.5;
-                    let up_hover = active_sub == Some(5);
-                    let up_ell = D2D1_ELLIPSE {
-                        point: Vector2 {
-                            X: up_center,
-                            Y: cy,
-                        },
-                        radiusX: up_radius,
-                        radiusY: up_radius,
-                    };
-                    let up_base = if is_dark {
-                        color_rgba(0xff, 0xff, 0xff, 0.05)
-                    } else {
-                        color_rgba(0x00, 0x00, 0x00, 0.04)
-                    };
-                    dc.FillEllipse(&up_ell, &dc.CreateSolidColorBrush(&up_base, None)?);
-                    if up_hover {
-                        let ub = dc.CreateSolidColorBrush(
-                            &if is_dark {
-                                color_rgba(0xff, 0xff, 0xff, 0.12)
-                            } else {
-                                color_rgba(0x00, 0x00, 0x00, 0.07)
-                            },
-                            None,
-                        )?;
-                        dc.FillEllipse(&up_ell, &ub);
-                    }
-                    draw_glyph(
-                        "\u{E70E}",
-                        rect(
-                            up_left,
-                            cy - side,
-                            up_right,
-                            cy + side,
-                        ),
-                        9.5 * scale,
-                        if up_hover {
-                            pal.text_primary
-                        } else {
-                            pal.text_secondary
-                        },
-                        0.92,
-                    )?;
                 }
                 WidgetChipSpec::Prayer {
                     available,
@@ -8040,7 +7952,6 @@ fn reordered_and_tail_buttons_are_highlighted_in_place() {
     };
 
     let order = [
-        QuickSettingsGroup::Panel,
         QuickSettingsGroup::NightLight,
         QuickSettingsGroup::Bluetooth,
         QuickSettingsGroup::WiFi,
@@ -8049,12 +7960,12 @@ fn reordered_and_tail_buttons_are_highlighted_in_place() {
         pills: [false; 3].map(|on| (String::new(), on)),
         order,
     };
-    let rest = render(&controls, 216.0, None);
-    let zones = crate::dock::layout::quick_settings_layout(216.0, &order).zones;
+    let rest = render(&controls, 114.0, None);
+    let zones = crate::dock::layout::quick_settings_layout(114.0, &order).zones;
     for (zone, (left, right)) in zones.into_iter().enumerate() {
-        let hovered = render(&controls, 216.0, Some(zone as u8));
+        let hovered = render(&controls, 114.0, Some(zone as u8));
         let (first, last) = changed_columns(&rest, &hovered).expect("a highlight");
-        let scale = rest.width() as f32 / 216.0;
+        let scale = rest.width() as f32 / 114.0;
         assert!(
             first as f32 >= left * scale - 1.5 && last as f32 <= right * scale + 1.5,
             "zone {zone}: {first}..{last}"

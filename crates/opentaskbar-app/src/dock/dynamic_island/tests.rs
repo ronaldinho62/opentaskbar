@@ -511,11 +511,9 @@ fn every_widget_has_an_expanded_detail_card() {
 fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
     let catalog: Vec<_> = registry::BUILTINS.iter().filter(|w| w.catalog).collect();
     for widget in catalog {
-        // Media intentionally has no flyout; the registry descriptor keeps its
-        // catalog metadata, but `widget_has_flyout` gates it off globally.
         assert_eq!(
             has_real_widget_flyout(widget.id.as_ref()),
-            widget.has_flyout && !widget.id.eq_ignore_ascii_case("media"),
+            widget.has_flyout,
             "{} island flyout gate must follow the registry",
             widget.id
         );
@@ -546,8 +544,6 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "worldclock",
         "battery",
         "Battery",
-        "media",
-        "Media",
         "aiusage_codex",
         "AiUsageCodex",
     ] {

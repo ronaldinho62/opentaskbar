@@ -2008,24 +2008,19 @@ impl WidgetRuntime {
                     }
                 }
             }
-            // Zones follow `quick_settings_zone`: each radio toggle is followed by its
-            // picker chevron, then Night light and the full-flyout chevron.
             "quicksettings" => match sub {
                 Some(0) => loc::t(
                     loc::Key::RadioWifiStatus.arg(&radio_label(self.wifi_on, self.radio_loading)),
                 ),
-                Some(1) => loc::t(loc::Key::QuickAvailableNetworks).to_owned(),
-                Some(2) => loc::t(
+                Some(1) => loc::t(
                     loc::Key::RadioBluetoothStatus
                         .arg(&radio_label(self.bluetooth_on, self.radio_loading)),
                 ),
-                Some(3) => loc::t(loc::Key::BluetoothDevices).to_owned(),
-                Some(4) => loc::t(loc::Key::NightLightStatus.arg(if self.night_light_on {
+                Some(2) => loc::t(loc::Key::NightLightStatus.arg(if self.night_light_on {
                     loc::t(loc::Key::QuickOn)
                 } else {
                     loc::t(loc::Key::QuickOff)
                 })),
-                Some(5) => loc::t(loc::Key::QuickSettingsPanel).to_owned(),
                 _ => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
             },
             "screenshot" => match sub.and_then(TailAction::from_zone) {
@@ -2734,6 +2729,9 @@ impl WidgetRuntime {
             media_button_at(settings, width_dips, height_dips, has_media, rel_x_dips)
         {
             self.dispatch_media_command(media_key(action));
+        } else if media_player_flyout_enabled(settings) {
+            // The player flyout is opt-in; otherwise the body is handled in place.
+            return DirectClickOutcome::OpenFlyout;
         }
         DirectClickOutcome::Handled
     }
@@ -2743,10 +2741,13 @@ impl WidgetRuntime {
         &mut self,
         rel_x_dips: f32,
         width_dips: f32,
+        settings: &DockSettings,
     ) -> DirectClickOutcome {
         let has_media = !self.media_snapshot().title.is_empty();
         if let Some(vk) = vertical_media_command(width_dips, has_media, rel_x_dips) {
             self.dispatch_media_command(vk);
+        } else if media_player_flyout_enabled(settings) {
+            return DirectClickOutcome::OpenFlyout;
         }
         DirectClickOutcome::Handled
     }
@@ -2775,38 +2776,8 @@ impl WidgetRuntime {
         }
         match canonical_widget_id(id) {
             "media" => self.handle_media_click(rel_x_dips, width_dips, 40.0, settings),
-            "quicksettings" => {
-                // Six independent zones: Wi-Fi toggle/picker, Bluetooth toggle/picker,
-                // Night light, and the full-flyout chevron. A dock whose buttons the user
-                // reordered passes the place of the pressed button on the original chip.
-                match opentaskbar_ui::chip_spec::quick_settings_zone(
-                    rel_x_dips,
-                    width_dips,
-                    &QuickSettingsGroup::ALL,
-                ) {
-                    0 => {
-                        self.toggle_radio("wifi");
-                        DirectClickOutcome::Handled
-                    }
-                    1 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Wifi),
-                    2 => {
-                        self.toggle_radio("bluetooth");
-                        DirectClickOutcome::Handled
-                    }
-                    3 => DirectClickOutcome::OpenNetworkFlyout(NetworkPickerFocus::Bluetooth),
-                    4 => {
-                        if telemetry::toggle_night_light() {
-                            self.night_light_on =
-                                telemetry::read_night_light().unwrap_or(!self.night_light_on);
-                            self.last_night_light_check = Some(Instant::now());
-                        } else {
-                            launch("ms-settings:nightlight");
-                        }
-                        DirectClickOutcome::Handled
-                    }
-                    _ => DirectClickOutcome::OpenFlyout,
-                }
-            }
+            // Everything the chip shows is switched from its panel.
+            "quicksettings" => DirectClickOutcome::OpenFlyout,
             "screenshot" => {
                 if widget_screenshot::capture_chip_zone(
                     rel_x_dips,
@@ -3740,10 +3711,10 @@ mod chip_behavior_tests {
     }
 
     #[test]
-    fn media_is_flyout_free_while_wireless_and_dayprogress_open_flyout() {
+    fn media_wireless_and_dayprogress_open_flyout() {
         let mut runtime = WidgetRuntime::default();
         let mut settings = DockSettings::default();
-        assert!(!widget_has_flyout("media"));
+        assert!(widget_has_flyout("media"));
         assert!(widget_has_flyout("bluetoothbattery"));
         assert!(widget_has_flyout("dayprogress"));
         assert!(widget_has_flyout("weekprogress"));
@@ -3756,6 +3727,13 @@ mod chip_behavior_tests {
             DirectClickOutcome::Handled
         );
         // Wireless Battery now opens the Layout B flyout (Bluetooth settings moved to middle-click & flyout header).
+        // Opt-in: the body opens the player flyout instead.
+        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, true.into());
+        assert_eq!(
+            runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
+            DirectClickOutcome::OpenFlyout
+        );
+        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, false.into());
         let launched = std::cell::RefCell::new(Vec::new());
         assert_eq!(
             runtime.handle_direct_click_with_launcher(

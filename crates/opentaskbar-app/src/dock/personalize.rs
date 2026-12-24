@@ -990,8 +990,8 @@ mod tests {
 
     #[test]
     fn arrows_walk_the_buttons_of_a_chip_as_they_are_drawn() {
-        use opentaskbar_core::settings::QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
-        let buttons = layout::quick_settings_drawn_zones(&[Panel, WiFi, NightLight, Bluetooth]);
+        use opentaskbar_core::settings::QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
+        let buttons = layout::quick_settings_drawn_zones(&[WiFi, NightLight, Bluetooth]);
         let step = |focused, vk| button_after_key(&buttons, focused, vk);
 
         // Left and right belong to the dock until Down enters the chip.
@@ -1004,12 +1004,12 @@ mod tests {
             focused = step(focused, VK_RIGHT);
         }
         assert_eq!(walked, buttons);
-        assert_eq!(walked, [5, 0, 1, 4, 2, 3]);
-        assert_eq!(step(Some(4), VK_LEFT), Some(1));
-        assert_eq!(step(Some(4), VK_DOWN), Some(4));
+        assert_eq!(walked, [0, 2, 1]);
+        assert_eq!(step(Some(2), VK_LEFT), Some(0));
+        assert_eq!(step(Some(2), VK_DOWN), Some(2));
         // Past either end the arrows go on to the neighbouring chip.
-        assert_eq!(step(Some(5), VK_LEFT), None);
-        assert_eq!(step(Some(3), VK_RIGHT), None);
+        assert_eq!(step(Some(0), VK_LEFT), None);
+        assert_eq!(step(Some(1), VK_RIGHT), None);
 
         // A chip that acts as a whole, and a button that is gone.
         assert_eq!(button_after_key(&[], None, VK_DOWN), None);
