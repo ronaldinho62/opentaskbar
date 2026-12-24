@@ -180,6 +180,46 @@ impl WidgetRuntime {
             && self.ai_full_retry_due(id)
     }
 
+    /// A click on the Claude widget renews an expired Claude Code sign-in in the background
+    /// (one hidden, minimal Claude Code request) and then refetches the usage.
+    pub(crate) fn renew_claude_session_on_click(&self, id: &str) {
+        if telemetry::canonical_ai_provider_id(id) != Some("aiusage_claude")
+            || telemetry::claude_session_renewing()
+            || telemetry::claude_session_expired().is_none()
+        {
+            return;
+        }
+        let cache = Arc::clone(&self.ai_usage);
+        let spawned = std::thread::Builder::new()
+            .name("otb-claude-renew".to_owned())
+            .spawn(move || {
+                if telemetry::renew_claude_session() {
+                    telemetry::refresh_ai_provider(&cache, "aiusage_claude", true);
+                }
+            });
+        if spawned.is_err() {
+            opentaskbar_core::log::warn("Claude sign-in renewal thread could not start");
+        }
+    }
+
+    pub(crate) fn ai_flyout_detail(
+        &self,
+        id: &str,
+        snap: &telemetry::AiUsageSnapshot,
+    ) -> ai_flyout::AiFullDetail {
+        if let Some(full) = self.ai_full_detail(id) {
+            return ai_flyout::from_telemetry(&full);
+        }
+        let peak = snap.windows.iter().map(|w| w.used).fold(0.0f32, f32::max);
+        // Route through the same adapter as a fetched payload so severity and formatting
+        // have a single source of truth.
+        ai_flyout::from_telemetry(&telemetry::AiFullDetail {
+            provider_id: id.to_owned(),
+            used: peak,
+            ..Default::default()
+        })
+    }
+
     /// Fetches `ai_fetch_full` off the UI thread and writes the result into the shared cache.
     /// Concurrent refreshes for the same provider are coalesced. The claim
     /// captures the flight generation atomically; completion re-checks both
@@ -198,6 +238,8 @@ impl WidgetRuntime {
         let retry_at = Arc::clone(&self.ai_full_retry_at);
         let in_flight = Arc::clone(&self.ai_full_in_flight);
         let worker_in_flight = Arc::clone(&in_flight);
+        // A Claude account scrolled away from mid-fetch must not get the new account's slot.
+        let claude_account = (id == "aiusage_claude").then(telemetry::shown_claude_account_dir);
         let spawned = std::thread::Builder::new()
             .name(format!("otb-ai-full-{id}"))
             .spawn(move || {
@@ -207,6 +249,8 @@ impl WidgetRuntime {
                     generation,
                 };
                 let detail = telemetry::ai_fetch_full(id);
+                let moved_on = claude_account
+                    .is_some_and(|account| account != telemetry::shown_claude_account_dir());
                 let generation_current = worker_in_flight
                     .lock()
                     .is_ok_and(|state| state.is_current(generation));
@@ -230,6 +274,7 @@ impl WidgetRuntime {
                             }
                         }
                         if detail.error.is_none()
+                            && !moved_on
                             && let Ok(mut guard) = cache.lock()
                         {
                             guard.insert(id.to_owned(), (Instant::now(), detail));

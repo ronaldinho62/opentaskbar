@@ -91,8 +91,11 @@ pub fn ai_provider_meta(id: &str) -> Option<&'static AiProviderMeta> {
 /// user's explicit consent (see [`ai_local_consent_granted`]); a manually
 /// pasted DPAPI key never does. API-key-only providers (DeepSeek, Kimi,
 /// Ollama, OpenRouter) read no local credential files and are not listed.
+///
+/// Fork: Claude is not listed. The fork's Claude widget reads every signed-in
+/// Claude Code folder (two accounts, wheel switching) without this consent;
+/// upstream changes to the Claude widget are never merged into the fork.
 pub const AI_LOCAL_CREDENTIAL_PROVIDERS: &[&str] = &[
-    "aiusage_claude",
     "aiusage_codex",
     "aiusage_opencode",
     "aiusage_copilot",
@@ -831,6 +834,33 @@ pub fn ai_full_retry_delay(retry_after_secs: Option<u32>) -> Duration {
 #[derive(Default)]
 pub struct AiUsageCache {
     pub providers: HashMap<String, AiUsageSnapshot>,
+    /// Readings of the Claude accounts not shown right now, keyed by their config folder.
+    /// The `aiusage_claude` entry of `providers` always belongs to the shown account.
+    pub claude_accounts: HashMap<PathBuf, AiUsageSnapshot>,
+    /// The Claude account folder the `aiusage_claude` entry of `providers` was read for.
+    /// Kept in step with the shown account by [`align_claude_slot`], whatever changed it
+    /// (wheel, `CLAUDE_CONFIG_DIR`, a sign-in appearing or going away).
+    pub claude_slot: Option<PathBuf>,
+}
+
+/// Makes the `aiusage_claude` entry belong to `shown`: the entry read for another account is
+/// put aside under that account's folder and `shown`'s own readings (if any) come back. Without
+/// this, a change of the shown account outside the wheel showed one account's usage under the
+/// other's badge until the next poll.
+pub fn align_claude_slot(cache: &mut AiUsageCache, shown: Option<&Path>) {
+    if cache.claude_slot.as_deref() == shown {
+        return;
+    }
+    let left = cache.providers.remove("aiusage_claude");
+    if let (Some(dir), Some(left)) = (cache.claude_slot.take(), left) {
+        cache.claude_accounts.insert(dir, left);
+    }
+    if let Some(dir) = shown
+        && let Some(back) = cache.claude_accounts.remove(dir)
+    {
+        cache.providers.insert("aiusage_claude".to_owned(), back);
+    }
+    cache.claude_slot = shown.map(Path::to_path_buf);
 }
 
 /// `AiSecretStore.EntropyBytes` — must never change or old blobs become unreadable.
@@ -1589,7 +1619,7 @@ pub(crate) fn claude_oauth_expired(auth: &serde_json::Value, now_ms: i64) -> boo
 /// `CLAUDE_CONFIG_DIR` as the user's environment holds it now. Read from the
 /// registry rather than this process's environment, which is frozen at launch:
 /// switching Claude accounts by changing the variable must reach a running dock.
-fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
+pub fn claude_config_dir_from_user_environment() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (subkey, name) = (wide("Environment"), wide("CLAUDE_CONFIG_DIR"));
@@ -1644,8 +1674,7 @@ pub(crate) fn read_active_claude_token(
     home: &Path,
     now_ms: i64,
 ) -> Option<(String, Option<String>)> {
-    let process = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    claude_config_dirs(claude_config_dir_from_user_environment(), process, home)
+    active_claude_config_dirs(home)
         .iter()
         .find_map(|dir| read_claude_token_in(dir, now_ms))
 }
@@ -1675,6 +1704,467 @@ pub(crate) fn read_claude_token_in(dir: &Path, now_ms: i64) -> Option<(String, O
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     (!token.is_empty()).then(|| (token.to_owned(), plan))
+}
+
+/// Whether the Claude Code config folder `dir` holds a signed-in token that has expired.
+pub(crate) fn claude_token_expired_in(dir: &Path, now_ms: i64) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join(".credentials.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let auth = value.get("claudeAiOauth").unwrap_or(&value);
+    let has_refresh = auth
+        .get("refreshToken")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|token| !token.trim().is_empty());
+    has_refresh && claude_oauth_expired(auth, now_ms)
+}
+
+/// The config folder whose expired Claude sign-in a click can renew: only when no
+/// folder of [`claude_config_dirs`] still holds a live token.
+pub(crate) fn expired_claude_session_dir(
+    dirs: &[PathBuf],
+    live: impl Fn(&Path) -> bool,
+    expired: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if dirs.iter().any(|dir| live(dir)) {
+        return None;
+    }
+    dirs.iter().find(|dir| expired(dir)).cloned()
+}
+
+fn active_claude_config_dirs(home: &Path) -> Vec<PathBuf> {
+    let process = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    claude_config_dirs(claude_config_dir_from_user_environment(), process, home)
+}
+
+/// The Claude Code config folder whose sign-in has expired, when Claude has no live token.
+#[must_use]
+pub fn claude_session_expired() -> Option<PathBuf> {
+    if let Some(dir) = claude_account_pick() {
+        let now_ms = unix_now_ms();
+        return (read_claude_token_in(&dir, now_ms).is_none()
+            && claude_token_expired_in(&dir, now_ms))
+        .then_some(dir);
+    }
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    if env_token(&["ANTHROPIC_API_KEY"]).is_some() {
+        return None;
+    }
+    let now_ms = unix_now_ms();
+    expired_claude_session_dir(
+        &active_claude_config_dirs(&home),
+        |dir| read_claude_token_in(dir, now_ms).is_some(),
+        |dir| claude_token_expired_in(dir, now_ms),
+    )
+}
+
+/// Last-modified time of the credentials file Claude Code currently signs in with (the
+/// first config folder of [`claude_config_dirs`] that has one), or `None` without one.
+#[must_use]
+pub fn claude_credentials_stamp() -> Option<SystemTime> {
+    if let Some(dir) = claude_account_pick() {
+        return std::fs::metadata(dir.join(".credentials.json"))
+            .and_then(|meta| meta.modified())
+            .ok();
+    }
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    active_claude_config_dirs(&home)
+        .iter()
+        .find_map(|dir| std::fs::metadata(dir.join(".credentials.json")).ok())
+        .and_then(|meta| meta.modified().ok())
+}
+
+/// Whether a credentials stamp read now means Claude Code wrote a new sign-in since the
+/// previous check. The first check only records the stamp.
+#[must_use]
+pub fn claude_credentials_changed(
+    first_check: bool,
+    previous: Option<SystemTime>,
+    current: Option<SystemTime>,
+) -> bool {
+    !first_check && current.is_some() && previous != current
+}
+
+/// One Claude Code sign-in on this PC: a config folder with a credentials file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudeAccount {
+    pub dir: PathBuf,
+    /// Short name taken from the folder (`.claude-ana` -> `Ana`).
+    pub label: String,
+    /// The account Claude Code signs in with right now (shown by default).
+    pub active: bool,
+}
+
+/// The Claude account the widget shows when the user scrolled away from the active one.
+static CLAUDE_ACCOUNT_PICK: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Folder scan result, reused for a while: chips repaint far more often than accounts change.
+static CLAUDE_ACCOUNTS: Mutex<Option<(Instant, Vec<ClaudeAccount>)>> = Mutex::new(None);
+const CLAUDE_ACCOUNTS_TTL: Duration = Duration::from_secs(30);
+
+/// Settings key: the mouse wheel over the Claude chip switches between signed-in accounts.
+pub const AI_CLAUDE_ACCOUNT_WHEEL_SETTING: &str = "AiClaudeAccountWheel";
+
+/// Whether the wheel switches Claude accounts (on unless the user turned it off).
+#[must_use]
+pub fn claude_account_wheel_enabled(settings: &DockSettings) -> bool {
+    settings
+        .extra
+        .get(AI_CLAUDE_ACCOUNT_WHEEL_SETTING)
+        .and_then(|value| {
+            value
+                .as_bool()
+                .or_else(|| value.as_str().map(|s| s.eq_ignore_ascii_case("true")))
+        })
+        .unwrap_or(true)
+}
+
+/// Display name of the Claude config folder `dir`.
+#[must_use]
+pub fn claude_account_label(dir: &Path) -> String {
+    let name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix(".claude")
+        .map_or(name.as_str(), |_| &name[".claude".len()..])
+        .trim_start_matches(['-', '_', '.', ' ']);
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Claude".to_owned(),
+    }
+}
+
+/// The account a Claude config folder is signed in to: the account id Claude Code records
+/// (credentials, then its `.claude.json`), else the folder itself.
+fn claude_account_key(dir: &Path, home: &Path) -> String {
+    let from = |value: Option<serde_json::Value>, pointer: &str| {
+        value.and_then(|value| {
+            value
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+    };
+    let config = if dir == home.join(".claude") {
+        home.join(".claude.json")
+    } else {
+        dir.join(".claude.json")
+    };
+    from(
+        read_json_file(&dir.join(".credentials.json")),
+        "/claudeAiOauth/accountUuid",
+    )
+    .or_else(|| from(read_json_file(&config), "/oauthAccount/accountUuid"))
+    .unwrap_or_else(|| dir.to_string_lossy().to_lowercase())
+}
+
+/// Orders the found sign-ins (`(folder, account key, live token)`): one entry per account,
+/// then sorted by name so the wheel order stays fixed whichever account is active (scrolling
+/// up always reaches the same account). Of the folders signed in to one account, the one
+/// `CLAUDE_CONFIG_DIR` names wins, then one with a live token, then a named folder
+/// (`.claude-yedek`) over the plain `~/.claude`, then the other active folders.
+pub(crate) fn order_claude_accounts(
+    active: &[PathBuf],
+    mut found: Vec<(PathBuf, String, bool)>,
+) -> Vec<ClaudeAccount> {
+    found.sort_by_key(|(dir, _, live)| {
+        let position = active.iter().position(|a| a == dir).unwrap_or(usize::MAX);
+        let plain = dir
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".claude"));
+        (
+            position != 0,
+            !live,
+            plain,
+            position,
+            dir.to_string_lossy().to_lowercase(),
+        )
+    });
+    let mut keys: Vec<String> = Vec::new();
+    let mut accounts: Vec<ClaudeAccount> = Vec::new();
+    for (dir, key, _) in found {
+        if keys.contains(&key) {
+            continue;
+        }
+        keys.push(key);
+        accounts.push(ClaudeAccount {
+            label: claude_account_label(&dir),
+            active: accounts.is_empty() && active.contains(&dir),
+            dir,
+        });
+    }
+    accounts.sort_by_key(|account| account.label.to_lowercase());
+    accounts
+}
+
+fn scan_claude_accounts() -> Vec<ClaudeAccount> {
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let active = active_claude_config_dirs(&home);
+    let mut dirs: Vec<PathBuf> = active.clone();
+    if let Ok(entries) = std::fs::read_dir(&home) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with(".claude") && path.is_dir() && !dirs.contains(&path) {
+                dirs.push(path);
+            }
+        }
+    }
+    let found = dirs
+        .into_iter()
+        .filter(|dir| dir.join(".credentials.json").is_file())
+        .map(|dir| {
+            let key = claude_account_key(&dir, &home);
+            let live = read_claude_token_in(&dir, unix_now_ms()).is_some();
+            (dir, key, live)
+        })
+        .collect();
+    order_claude_accounts(&active, found)
+}
+
+/// Every Claude account signed in on this PC, sorted by name.
+#[must_use]
+pub fn claude_accounts() -> Vec<ClaudeAccount> {
+    let mut cached = CLAUDE_ACCOUNTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, accounts)) = cached.as_ref()
+        && at.elapsed() < CLAUDE_ACCOUNTS_TTL
+    {
+        return accounts.clone();
+    }
+    let accounts = scan_claude_accounts();
+    *cached = Some((Instant::now(), accounts.clone()));
+    accounts
+}
+
+/// Index of the account Claude Code uses in `accounts` (the first one without it).
+fn active_claude_account_index(accounts: &[ClaudeAccount]) -> usize {
+    accounts
+        .iter()
+        .position(|account| account.active)
+        .unwrap_or(0)
+}
+
+/// Index of the shown account in `accounts`: the pick while it is still signed in, else the
+/// active one.
+pub(crate) fn shown_claude_account_index(accounts: &[ClaudeAccount], pick: Option<&Path>) -> usize {
+    pick.and_then(|pick| accounts.iter().position(|account| account.dir == pick))
+        .unwrap_or_else(|| active_claude_account_index(accounts))
+}
+
+/// The account one wheel step shows: the one above (`down == false`) or below the current one,
+/// stopping at the first and last account instead of wrapping around.
+#[must_use]
+pub(crate) fn claude_wheel_target(current: usize, count: usize, down: bool) -> usize {
+    if down {
+        (current + 1).min(count.saturating_sub(1))
+    } else {
+        current.saturating_sub(1)
+    }
+}
+
+fn current_claude_pick() -> Option<PathBuf> {
+    CLAUDE_ACCOUNT_PICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The config folder the user scrolled to, when it is not the active account.
+fn claude_account_pick() -> Option<PathBuf> {
+    let pick = current_claude_pick()?;
+    let accounts = claude_accounts();
+    let shown = shown_claude_account_index(&accounts, Some(&pick));
+    (shown != active_claude_account_index(&accounts)).then_some(pick)
+}
+
+/// Folder of the account the widget shows (`None` without any Claude sign-in).
+#[must_use]
+pub fn shown_claude_account_dir() -> Option<PathBuf> {
+    claude_account_pick().or_else(|| {
+        let accounts = claude_accounts();
+        accounts
+            .get(active_claude_account_index(&accounts))
+            .map(|account| account.dir.clone())
+    })
+}
+
+/// The account the Claude widget shows, when more than one is signed in (for its badge).
+#[must_use]
+pub fn shown_claude_account() -> Option<ClaudeAccount> {
+    let accounts = claude_accounts();
+    if accounts.len() < 2 {
+        return None;
+    }
+    let pick = current_claude_pick();
+    accounts
+        .get(shown_claude_account_index(&accounts, pick.as_deref()))
+        .cloned()
+}
+
+/// Shows `accounts[target]`. The readings of the account left behind are kept, so going back
+/// shows them at once and the 5-minute limit holds per account.
+fn show_claude_account(
+    cache: &Arc<Mutex<AiUsageCache>>,
+    accounts: &[ClaudeAccount],
+    current: usize,
+    target: usize,
+) {
+    *CLAUDE_ACCOUNT_PICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        (target != active_claude_account_index(accounts)).then(|| accounts[target].dir.clone());
+    if target == current {
+        return;
+    }
+    if let Ok(mut g) = cache.lock() {
+        align_claude_slot(&mut g, Some(&accounts[target].dir));
+    }
+    refresh_ai_provider(cache, "aiusage_claude", false);
+}
+
+/// One wheel step over the Claude chip: shows the account above (`down == false`) or below.
+/// Returns the account now shown (unchanged at the first or last one), or `None` with fewer
+/// than two accounts.
+pub fn cycle_claude_account(cache: &Arc<Mutex<AiUsageCache>>, down: bool) -> Option<ClaudeAccount> {
+    let accounts = claude_accounts();
+    if accounts.len() < 2 {
+        return None;
+    }
+    let current = shown_claude_account_index(&accounts, current_claude_pick().as_deref());
+    let target = claude_wheel_target(current, accounts.len(), down);
+    show_claude_account(cache, &accounts, current, target);
+    Some(accounts[target].clone())
+}
+
+/// Forgets the folder scan and the scrolled-to account after `CLAUDE_CONFIG_DIR` changed, so
+/// the widget shows the newly active account and fetches its readings.
+pub fn claude_active_account_changed(cache: &Arc<Mutex<AiUsageCache>>) {
+    *CLAUDE_ACCOUNT_PICK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *CLAUDE_ACCOUNTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    if let Ok(mut g) = cache.lock() {
+        align_claude_slot(&mut g, shown_claude_account_dir().as_deref());
+    }
+    refresh_ai_provider(cache, "aiusage_claude", true);
+}
+
+/// Returns the widget to the account Claude Code uses (the wheel option was turned off).
+pub fn reset_claude_account(cache: &Arc<Mutex<AiUsageCache>>) {
+    let Some(pick) = current_claude_pick() else {
+        return;
+    };
+    let accounts = claude_accounts();
+    if accounts.is_empty() {
+        *CLAUDE_ACCOUNT_PICK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        return;
+    }
+    let current = shown_claude_account_index(&accounts, Some(&pick));
+    show_claude_account(
+        cache,
+        &accounts,
+        current,
+        active_claude_account_index(&accounts),
+    );
+}
+
+/// The token of the Claude account in `dir`: that folder's sign-in, or `ANTHROPIC_API_KEY`
+/// for the account Claude Code uses. Without any signed-in folder, the environment key, the
+/// active folders and the saved key are tried in turn.
+fn claude_token_for(dir: Option<&Path>, home: Option<&Path>) -> Option<(String, Option<String>)> {
+    let env_key = || env_token(&["ANTHROPIC_API_KEY"]).map(|key| (key, None));
+    match dir {
+        Some(dir) => {
+            let accounts = claude_accounts();
+            let active = accounts
+                .get(active_claude_account_index(&accounts))
+                .is_some_and(|account| account.dir == dir);
+            active
+                .then(env_key)
+                .flatten()
+                .or_else(|| read_claude_token_in(dir, unix_now_ms()))
+        }
+        None => env_key()
+            .or_else(|| read_active_claude_token(home?, unix_now_ms()))
+            .or_else(|| read_dpapi_secret("api-key:claude").map(|key| (key, None))),
+    }
+}
+
+/// Claude Code's CLI: the standalone install under `~/.local/bin`, else `claude` on `PATH`.
+pub fn claude_cli_program() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join(r".local\bin\claude.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("claude"))
+}
+
+static CLAUDE_RENEWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a Claude sign-in renewal started by [`renew_claude_session`] is running.
+#[must_use]
+pub fn claude_session_renewing() -> bool {
+    CLAUDE_RENEWING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Renews an expired Claude Code sign-in by running one minimal, hidden Claude Code
+/// request in that config folder: the CLI refreshes its OAuth token and writes it back,
+/// so the CLI stays the only owner of the refresh token. Blocks up to a minute; call it
+/// off the UI thread. Returns `true` when a live token is readable afterwards.
+pub fn renew_claude_session() -> bool {
+    use std::sync::atomic::Ordering;
+    let Some(dir) = claude_session_expired() else {
+        return false;
+    };
+    if CLAUDE_RENEWING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let child = Command::new(claude_cli_program())
+        .args([
+            "-p",
+            "Reply with OK",
+            "--model",
+            "haiku",
+            "--max-turns",
+            "1",
+        ])
+        .env("CLAUDE_CONFIG_DIR", &dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    if let Ok(mut child) = child {
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if started.elapsed() >= Duration::from_secs(60) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    } else {
+        opentaskbar_core::log::warn("Claude sign-in renewal could not start Claude Code");
+    }
+    CLAUDE_RENEWING.store(false, Ordering::Release);
+    read_claude_token_in(&dir, unix_now_ms()).is_some()
 }
 
 /// Reads a provider token. For providers in [`AI_LOCAL_CREDENTIAL_PROVIDERS`]
@@ -1733,19 +2223,9 @@ fn read_provider_token_inner(
                 None
             }
         }
-        "aiusage_claude" => {
-            if local_allowed {
-                if let Some(key) = env_token(&["ANTHROPIC_API_KEY"]) {
-                    return Some((key, None));
-                }
-                if let Some(home) = home
-                    && let Some(token) = read_active_claude_token(home, unix_now_ms())
-                {
-                    return Some(token);
-                }
-            }
-            read_dpapi_secret("api-key:claude").map(|key| (key, None))
-        }
+        // Fork: the shown account's own folder only, so one account's token never stands in
+        // for another's.
+        "aiusage_claude" => claude_token_for(shown_claude_account_dir().as_deref(), home),
         "aiusage_codex" => {
             if local_allowed {
                 if let Some(key) = env_token(&["CODEX_API_KEY"]) {
@@ -1891,9 +2371,10 @@ fn display_plan(plan: &str) -> String {
 }
 
 fn claude_identity(home: Option<&Path>) -> AiAccountIdentity {
-    let Some(value) =
-        home.and_then(|home| read_json_file(&home.join(".claude").join(".credentials.json")))
-    else {
+    let credentials = claude_account_pick()
+        .or_else(|| home.map(|home| home.join(".claude")))
+        .map(|dir| dir.join(".credentials.json"));
+    let Some(value) = credentials.and_then(|path| read_json_file(&path)) else {
         return AiAccountIdentity::default();
     };
     let auth = value.get("claudeAiOauth").unwrap_or(&value);
@@ -2176,6 +2657,12 @@ fn clear_opencode_usage_diagnostic() {
 }
 
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
+    fetch_ai_snapshot_with(provider_id, None)
+}
+
+/// [`fetch_ai_snapshot`] for Claude with the token of the account folder `claude_dir`, so the
+/// reading belongs to the account it is stored for even if the shown one changes meanwhile.
+fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsageSnapshot {
     if matches!(provider_id, "aiusage_ollama" | "aiusage_kimi") {
         let detail = fetch_ai_detail(provider_id, false);
         return AiUsageSnapshot {
@@ -2189,9 +2676,26 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             ..Default::default()
         };
     }
-    let Some((token, extra)) = read_provider_token(provider_id) else {
+    let token = match claude_dir {
+        Some(dir) => claude_token_for(
+            Some(dir),
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .as_deref(),
+        ),
+        None => read_provider_token(provider_id),
+    };
+    let Some((token, extra)) = token else {
         return AiUsageSnapshot {
-            has_cred: provider_id != "aiusage_claude" && ai_provider_detected(provider_id),
+            // An expired Claude sign-in still counts as signed in, so the last readings stay
+            // on screen until the user renews it.
+            has_cred: if let Some(dir) = claude_dir {
+                claude_token_expired_in(dir, unix_now_ms())
+            } else if provider_id == "aiusage_claude" {
+                claude_session_expired().is_some()
+            } else {
+                ai_provider_detected(provider_id)
+            },
             last_fetch: Some(Instant::now()),
             ..Default::default()
         };
@@ -2469,10 +2973,16 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
 ) where
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
 {
+    // The Claude account shown when the fetch starts; the user may scroll to another one
+    // before it ends, and the reading must then land with the account it was made for.
+    let claude_account = (provider_id == "aiusage_claude").then(shown_claude_account_dir);
     let should = {
         let mut g = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(shown) = &claude_account {
+            align_claude_slot(&mut g, shown.as_deref());
+        }
         let entry = g.providers.entry(provider_id.to_owned()).or_default();
         let stale = entry
             .last_fetch
@@ -2491,18 +3001,30 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
     let spawned = spawn(
         format!("otb-{provider_id}"),
         Box::new(move || {
-            let snap = fetch_ai_snapshot(provider_id);
+            let snap = fetch_ai_snapshot_with(
+                provider_id,
+                claude_account.as_ref().and_then(|dir| dir.as_deref()),
+            );
             let now_ms = unix_now_ms();
-            if snap.has_readings() {
-                record_ai_provider_refresh(provider_id, now_ms);
-            } else if !snap.has_cred {
-                clear_ai_provider_refresh(provider_id);
-            }
             let mut g = worker_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, now_ms);
-            g.providers.insert(provider_id.to_owned(), merged);
+            // The entry may belong to another account by now (see `align_claude_slot`).
+            let moved_on = claude_account
+                .as_ref()
+                .is_some_and(|account| *account != g.claude_slot);
+            if !moved_on {
+                if snap.has_readings() {
+                    record_ai_provider_refresh(provider_id, now_ms);
+                } else if !snap.has_cred {
+                    clear_ai_provider_refresh(provider_id);
+                }
+                let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, now_ms);
+                g.providers.insert(provider_id.to_owned(), merged);
+            } else if let Some(Some(dir)) = claude_account {
+                let merged = merge_ai_snapshot(g.claude_accounts.get(&dir), snap, now_ms);
+                g.claude_accounts.insert(dir, merged);
+            }
             drop(g);
         }),
     )

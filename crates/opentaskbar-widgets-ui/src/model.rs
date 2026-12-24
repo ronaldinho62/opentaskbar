@@ -385,6 +385,11 @@ pub struct WidgetRuntime {
     /// Host callbacks installed by the app shell (settings spawn, Genie
     /// window actions, data-ready wakeups); `None` in previews/tests.
     pub open_settings_for_widget_cb: Option<OpenSettingsCallback>,
+    /// Full flyout detail of the Claude accounts not shown right now, by config folder.
+    pub(crate) claude_full_stash: HashMap<std::path::PathBuf, (Instant, telemetry::AiFullDetail)>,
+    /// When the Claude credentials file was last checked (`None` before the first check)
+    /// and its modified time then, so a fresh sign-in is fetched at once.
+    pub(crate) claude_credentials_watch: (Option<Instant>, Option<std::time::SystemTime>),
     pub post_genie_action_cb: Option<PostGenieCallback>,
     pub notify_data_ready_cb: Option<NotifyDataReadyCallback>,
     /// Local minute of day when the current Received / Sent totals started.
@@ -496,7 +501,7 @@ pub struct WidgetRuntime {
     /// The process-wide NetSpeed sampler when this runtime shares telemetry with
     /// another dock; `None` in previews and tests, which sample privately.
     pub(crate) net_shared: Option<Arc<Mutex<telemetry::NetSpeedSampler>>>,
-    pub(crate) ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
+    pub ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
     /// State of the opt-in widget extras.
     pub(crate) insights: Arc<crate::insights::InsightState>,
     pub(crate) social: Arc<Mutex<telemetry::SocialCache>>,
@@ -1285,6 +1290,8 @@ impl WidgetRuntime {
             ai_usage: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_usage)),
             insights: shared.map_or_else(Arc::default, |s| Arc::clone(&s.insights)),
             social: shared.map_or_else(Arc::default, |s| Arc::clone(&s.social)),
+            claude_full_stash: HashMap::new(),
+            claude_credentials_watch: (None, None),
             ai_full: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_full)),
             ai_full_in_flight: shared
                 .map_or_else(Arc::default, |s| Arc::clone(&s.ai_full_in_flight)),

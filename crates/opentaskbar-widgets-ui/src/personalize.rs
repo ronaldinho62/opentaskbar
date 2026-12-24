@@ -1632,6 +1632,7 @@ mod tests {
             rows: vec![("5h".into(), Some(0.25), (0, 0, 0), String::new())],
             session_row: 0,
             percent,
+            account_badge: None,
         };
         for (mode, value, share) in [
             (telemetry::AiPercentMode::Off, "75%", 750),
@@ -1820,6 +1821,7 @@ mod tests {
             ],
             session_row: 0,
             percent,
+            account_badge: None,
         };
         // The window closest to its limit, in the direction the chip prints.
         let remaining = quota(telemetry::AiPercentMode::Remaining);

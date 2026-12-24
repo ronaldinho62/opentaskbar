@@ -895,6 +895,7 @@ mod tests {
                 .collect(),
             session_row: 0,
             percent: AiPercentMode::Off,
+            account_badge: None,
         }
     }
 

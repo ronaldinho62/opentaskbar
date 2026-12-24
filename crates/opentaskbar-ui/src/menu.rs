@@ -233,6 +233,10 @@ pub enum MenuEntry {
         label: Cow<'static, str>,
         shortcut: Option<Cow<'static, str>>,
         destructive: bool,
+        /// Fork: a green check mark at the row's right end (an option that is on).
+        checked: bool,
+        /// Fork: no icon column, the label starts at the row's left edge.
+        flush: bool,
     },
     Submenu {
         icon: MenuIcon,
@@ -262,6 +266,8 @@ impl MenuEntry {
             label: label.into(),
             shortcut: None,
             destructive: false,
+            checked: false,
+            flush: false,
         }
     }
 
@@ -278,6 +284,8 @@ impl MenuEntry {
             label: label.into(),
             shortcut: Some(shortcut.into()),
             destructive: false,
+            checked: false,
+            flush: false,
         }
     }
 
@@ -289,7 +297,27 @@ impl MenuEntry {
             label: label.into(),
             shortcut: None,
             destructive: true,
+            checked: false,
+            flush: false,
         }
+    }
+
+    /// Fork: marks an item with a green check mark at its right end when `on`.
+    #[must_use]
+    pub fn checked(mut self, on: bool) -> Self {
+        if let Self::Item { checked, .. } = &mut self {
+            *checked = on;
+        }
+        self
+    }
+
+    /// Fork: drops the icon column of an item, so its label starts at the left edge.
+    #[must_use]
+    pub fn flush(mut self) -> Self {
+        if let Self::Item { flush, .. } = &mut self {
+            *flush = true;
+        }
+        self
     }
 
     pub fn submenu(

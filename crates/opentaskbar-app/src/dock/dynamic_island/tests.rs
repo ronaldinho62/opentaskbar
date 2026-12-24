@@ -536,6 +536,8 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "btbattery",
         "custom:demo",
         "Custom:Other",
+        "aiusage_claude",
+        "AiUsageClaude",
     ] {
         assert!(has_real_widget_flyout(id), "{id} must open its flyout");
     }
@@ -546,8 +548,8 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "Battery",
         "media",
         "Media",
-        "aiusage_claude",
-        "AiUsageClaude",
+        "aiusage_codex",
+        "AiUsageCodex",
     ] {
         assert!(
             !has_real_widget_flyout(id),

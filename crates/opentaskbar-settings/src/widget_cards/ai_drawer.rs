@@ -1218,6 +1218,70 @@ impl SettingsView {
                 )
                 .into_any_element(),
             );
+            // Only meaningful with two or more Claude sign-ins on this PC.
+            if widgets::telemetry::claude_accounts().len() >= 2 {
+                rows.push(
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E8AB}"),
+                        loc::t("AiUsageClaudeAccountWheel"),
+                        Some(loc::t("SettingDescAiUsageClaudeAccountWheel").into()),
+                        self.bool_switch(
+                            "sw-ai-claude-account-wheel",
+                            t,
+                            BoolSwitchBinding::Extra {
+                                key: widgets::telemetry::AI_CLAUDE_ACCOUNT_WHEEL_SETTING.into(),
+                                default: true,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                );
+            }
+            // Fork: options of the former Claude Hesap tray app.
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E768}"),
+                    loc::t("ClaudeAutoStartWindow"),
+                    Some(loc::t("SettingDescClaudeAutoStartWindow").into()),
+                    self.bool_switch(
+                        "sw-ai-claude-auto-start",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::claude_switch::AUTO_START_SETTING.into(),
+                            default: true,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{EA8F}"),
+                    loc::t("ClaudeQuotaAlert"),
+                    Some(loc::t("SettingDescClaudeQuotaAlert").into()),
+                    self.bool_switch(
+                        "sw-ai-claude-quota-alert",
+                        t,
+                        BoolSwitchBinding::Extra {
+                            key: widgets::claude_switch::QUOTA_ALERT_SETTING.into(),
+                            default: true,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
         }
         rows
     }

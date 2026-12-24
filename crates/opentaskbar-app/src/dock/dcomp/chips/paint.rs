@@ -1717,6 +1717,7 @@ impl DcompEngine {
         let fmt_10_r = self.cached_text_format(design::fonts::scaled_size(10.0), false, 2)?;
         let fmt_10_c = self.cached_text_format(design::fonts::scaled_size(10.0), false, 0)?;
         let fmt_10_b_c = self.cached_text_format(design::fonts::scaled_size(10.0), true, 0)?;
+        let fmt_8_b_c = self.cached_text_format(design::fonts::scaled_size(8.0), true, 0)?;
         let fmt_9_l = self.cached_text_format(design::fonts::scaled_size(9.0), false, 1)?;
 
         let tnum_typo = self.tnum_typo.clone();
@@ -2039,9 +2040,19 @@ impl DcompEngine {
                     brand_color,
                     rows,
                     percent,
+                    account_badge,
                     ..
                 } => {
                     draw_brand(provider_id, mrect(10.0, cy - 8.0, 26.0, cy + 8.0), brand_color.unwrap_or(pal.text_primary))?;
+                    // Several Claude accounts: the shown one's initial sits on the logo's corner.
+                    if let Some(initial) = account_badge {
+                        let tone = brand_color.unwrap_or(pal.text_primary);
+                        let badge_b = dc.CreateSolidColorBrush(&color_rgba(tone.0, tone.1, tone.2, 1.0), None)?;
+                        let ring_b = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.95), None)?;
+                        let badge = rrect(19.0, cy + 1.0, 30.0, cy + 11.0, 3.0);
+                        dc.FillRoundedRectangle(&badge, &badge_b);
+                        draw_text(initial, &fmt_8_b_c, rect(19.0, cy + 1.0, 30.0, cy + 11.0), &ring_b);
+                    }
                     draw_vdiv(32.0, 18.0);
                     let rx = 38.0;
                     let (lbl_r, bl, bw, reset_span) = {
@@ -7623,6 +7634,7 @@ fn styled_ai_chips_render_for_every_provider_in_both_themes() {
             .collect(),
         session_row: 0,
         percent: AiPercentMode::Off,
+        account_badge: None,
     };
     let balance = |id, name, value: &str, credit_ratio, dark| WidgetChipSpec::AiBalance {
         credit_ratio,
@@ -7867,6 +7879,7 @@ fn high_contrast_ai_looks_use_only_the_system_pair() {
                 ],
                 session_row: 0,
                 percent: opentaskbar_widgets::telemetry::AiPercentMode::Off,
+                account_badge: None,
             },
         ),
         (
@@ -8719,6 +8732,7 @@ fn vertical_surface_key_follows_what_the_cell_paints() {
             rows: vec![("5h".into(), Some(used), (42, 181, 138), reset.into())],
             session_row: 0,
             percent: opentaskbar_widgets::telemetry::AiPercentMode::Off,
+            account_badge: None,
         }),
         appearance: opentaskbar_core::settings::AiWidgetFamily::for_widget("aiusage_claude")
             .expect("styled provider")

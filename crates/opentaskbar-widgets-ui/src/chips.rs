@@ -655,6 +655,12 @@ impl WidgetRuntime {
                         rows,
                         session_row,
                         percent: telemetry::AiPercentMode::for_provider(settings, ai.id),
+                        account_badge: (ai.id == "aiusage_claude"
+                            && telemetry::claude_account_wheel_enabled(settings))
+                        .then(telemetry::shown_claude_account)
+                        .flatten()
+                        .and_then(|account| account.label.chars().next())
+                        .map(|initial| initial.to_uppercase().collect()),
                     }
                 }
                 "aiusage_cursor" => {
@@ -677,6 +683,7 @@ impl WidgetRuntime {
                         )],
                         session_row: 0,
                         percent: telemetry::AiPercentMode::Off,
+                        account_badge: None,
                     }
                 }
                 "aiusage_opencode" => {
@@ -723,6 +730,7 @@ impl WidgetRuntime {
                     rows: vec![("5h".to_owned(), None, pal.text_secondary, "—".to_owned())],
                     session_row: 0,
                     percent: telemetry::AiPercentMode::Off,
+                    account_badge: None,
                 },
             };
             let style = settings.ai_widget_style(ai.id);
@@ -2735,6 +2743,7 @@ impl WidgetRuntime {
         if custom_widgets::is_custom(id) {
             return DirectClickOutcome::OpenFlyout;
         }
+        self.renew_claude_session_on_click(id);
         if telemetry::chip_click_opens_claude(id, settings) {
             launch(&telemetry::claude_app_target());
             return DirectClickOutcome::Handled;
@@ -2841,6 +2850,7 @@ impl WidgetRuntime {
     pub fn handle_middle_click(&mut self, widget_id: &str, settings: &DockSettings) -> bool {
         let id = canonical_widget_id(widget_id);
         if let Some(ai) = telemetry::ai_provider_meta(id) {
+            self.renew_claude_session_on_click(ai.id);
             telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
             self.refresh_ai_full(ai.id);
             return true;

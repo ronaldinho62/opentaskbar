@@ -42,8 +42,9 @@ fn hover_flyout_gate_accepts_legacy_casing_and_custom_ids() {
     assert!(widget_has_flyout_ci("SystemStats"));
     assert!(widget_has_hover_flyout_ci("Clock"));
     assert!(widget_has_hover_flyout_ci("SystemStats"));
-    // AI quota widgets remain flyout-free.
-    assert!(!widget_has_flyout_ci("AiUsageClaude"));
+    // Only Claude has a quota flyout, opened by click and never on hover.
+    assert!(widget_has_flyout_ci("AiUsageClaude"));
+    assert!(!widget_has_flyout_ci("AiUsageCodex"));
     assert!(!widget_has_hover_flyout_ci("AiUsageClaude"));
     assert!(!widget_has_flyout_ci("screenshot"));
     assert!(!widget_has_hover_flyout_ci("screenshot"));

@@ -402,7 +402,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetAiUsageClaude",
         "AI Quotas",
         168.0,
-        false,
+        true,
         true,
         HardwareNeed::None,
         ShrinkPriority::Normal,

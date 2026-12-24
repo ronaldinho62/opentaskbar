@@ -657,6 +657,8 @@ pub enum WidgetChipSpec {
         session_row: usize,
         /// Percent column drawn beside each bar.
         percent: opentaskbar_widgets::telemetry::AiPercentMode,
+        /// Initial of the Claude account shown, drawn on the logo while several are signed in.
+        account_badge: Option<String>,
     },
     /// Opt-in look of a dock chip. `base` is the unchanged spec of the widget, so the
     /// Dynamic Island, tooltips and vertical docks keep their existing path.

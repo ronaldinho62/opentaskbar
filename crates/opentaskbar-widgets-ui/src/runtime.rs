@@ -2252,6 +2252,20 @@ impl WidgetRuntime {
                 self.battery_charging = false;
             }
         }
+        if !telemetry::claude_account_wheel_enabled(settings) {
+            self.reset_claude_account();
+        }
+        let claude_signed_in_again = settings.is_widget_enabled("aiusage_claude")
+            && allow_remote_fetch()
+            && self.claude_credentials_rewritten();
+        if claude_signed_in_again {
+            // Claude Code just wrote a new sign-in: fetch once now instead of waiting
+            // out the 5-minute poll (that limit stays for routine polls).
+            telemetry::refresh_ai_provider(&self.ai_usage, "aiusage_claude", true);
+            self.refresh_ai_full("aiusage_claude");
+        }
+        // Quota alerts and starting ended 5-hour windows.
+        crate::claude_switch::tick(settings);
         for ai in telemetry::AI_PROVIDERS {
             if due.contains(PollSource::Feeds)
                 && settings.is_widget_enabled(ai.id)
@@ -2373,6 +2387,19 @@ impl WidgetRuntime {
         self.battery_anim_start.elapsed()
     }
 
+    /// Checks the Claude credentials file every few seconds; `true` once after Claude Code
+    /// rewrote it (a renewed or new sign-in).
+    fn claude_credentials_rewritten(&mut self) -> bool {
+        const CHECK_EVERY: Duration = Duration::from_secs(5);
+        let (checked_at, previous) = self.claude_credentials_watch;
+        if checked_at.is_some_and(|at| at.elapsed() < CHECK_EVERY) {
+            return false;
+        }
+        let current = telemetry::claude_credentials_stamp();
+        self.claude_credentials_watch = (Some(Instant::now()), current);
+        telemetry::claude_credentials_changed(checked_at.is_none(), previous, current)
+    }
+
     /// Returns `true` when any dock widget needs a 15 FPS animation tick (e.g. reference Battery charging wave).
     pub fn needs_animation_tick(&self, settings: &DockSettings) -> bool {
         self.needs_animation_tick_with_os(
@@ -2397,6 +2424,56 @@ impl WidgetRuntime {
             // Only the original battery chip draws the wave.
             && settings.chip_look("battery").is_original()
             && self.battery_charging
+    }
+
+    /// Wheel on the Claude chip: shows the signed-in Claude account above or below the shown
+    /// one. Returns whether the wheel belongs to the chip (option on, two or more accounts). The
+    /// flyout detail of the account left behind is kept, so going back needs no new request.
+    pub fn cycle_claude_account(&mut self, settings: &DockSettings, down: bool) -> bool {
+        if !telemetry::claude_account_wheel_enabled(settings) {
+            return false;
+        }
+        let left = telemetry::shown_claude_account();
+        let Some(shown) = telemetry::cycle_claude_account(&self.ai_usage, down) else {
+            return false;
+        };
+        if left.as_ref().is_some_and(|left| left.dir == shown.dir) {
+            return true;
+        }
+        self.swap_claude_full_detail(left, &shown);
+        true
+    }
+
+    /// Shows the account Claude Code uses again once the wheel option is off.
+    fn reset_claude_account(&mut self) {
+        let left = telemetry::shown_claude_account();
+        telemetry::reset_claude_account(&self.ai_usage);
+        if let Some(shown) = telemetry::shown_claude_account()
+            && left.as_ref().is_some_and(|left| left.dir != shown.dir)
+        {
+            self.swap_claude_full_detail(left, &shown);
+        }
+    }
+
+    fn swap_claude_full_detail(
+        &mut self,
+        left: Option<telemetry::ClaudeAccount>,
+        shown: &telemetry::ClaudeAccount,
+    ) {
+        if let Ok(mut full) = self.ai_full.lock() {
+            if let (Some(left), Some(detail)) = (left, full.remove("aiusage_claude")) {
+                self.claude_full_stash.insert(left.dir, detail);
+            }
+            if let Some(detail) = self.claude_full_stash.remove(&shown.dir) {
+                full.insert("aiusage_claude".to_owned(), detail);
+            }
+        }
+        if let Ok(mut retry) = self.ai_full_retry_at.lock() {
+            retry.remove("aiusage_claude");
+        }
+        // Another account means another credentials file: re-seed the sign-in watch so the
+        // switch itself is not taken for a new sign-in (that would skip the 5-minute limit).
+        self.claude_credentials_watch = (None, None);
     }
 
     pub fn cycle_keyboard_layout(&mut self, forward: bool) {

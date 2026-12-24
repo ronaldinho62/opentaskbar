@@ -1171,6 +1171,44 @@ impl WidgetRuntime {
             store.ensure_loaded();
         }
 
+        // The Claude widget keeps its own quota flyout.
+        if let Some(ai) = telemetry::ai_provider_meta(id).filter(|ai| ai.id == "aiusage_claude") {
+            // Kick off a full fetch when there is no cached payload yet; the live flyout
+            // updates as soon as the background fetch lands (no `AiFullDetail::default()`).
+            if self.ai_full_detail(ai.id).is_none() {
+                self.refresh_ai_full(ai.id);
+            }
+            let build_ai_spec = |runtime: &WidgetRuntime, cfg: &DockSettings| {
+                let snap = runtime
+                    .ai_usage
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.providers.get(ai.id).cloned())
+                    .unwrap_or_default();
+                let detail = runtime.ai_flyout_detail(ai.id, &snap);
+                ai_flyout::build_ai_flyout(ai.id, &snap, &detail, cfg, is_dark)
+            };
+            let init = build_ai_spec(self, settings);
+            show_live!(ai.id, init, |event| match event {
+                LiveEvent::Click(1) => {
+                    opentaskbar_platform::pins::launch(ai.dashboard_url.to_owned());
+                    LiveOutcome::Close
+                }
+                LiveEvent::Click(2) => {
+                    self.renew_claude_session_on_click(ai.id);
+                    telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
+                    LiveOutcome::Update(build_ai_spec(self, settings))
+                }
+                LiveEvent::Click(3) => {
+                    self.refresh_ai_full(ai.id);
+                    LiveOutcome::Update(build_ai_spec(self, settings))
+                }
+                LiveEvent::Update => LiveOutcome::Update(build_ai_spec(self, settings)),
+                _ => LiveOutcome::Close,
+            });
+            return false;
+        }
+
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             let handle = flyout::LiveUpdateHandle::new();
             if let Ok(mut slot) = self.analytics_live_update.lock() {

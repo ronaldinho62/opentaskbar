@@ -1401,6 +1401,8 @@ impl DynamicIslandWindow {
             )
         };
         match action {
+            // Only the dock chip menu adds extra entries.
+            WidgetContextAction::Extra(_) => {}
             WidgetContextAction::ScreenshotInstant => {
                 let _ = crate::widgets::widget_screenshot::handle_screenshot_flyout_action(
                     crate::widgets::widget_screenshot::SCREENSHOT_ACTION_INSTANT,

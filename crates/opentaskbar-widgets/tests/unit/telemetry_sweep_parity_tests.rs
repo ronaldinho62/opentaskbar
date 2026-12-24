@@ -549,3 +549,191 @@ fn claude_reads_the_account_of_the_current_config_dir_first() {
         [main, home.join(".claude")]
     );
 }
+
+#[test]
+fn claude_token_counts_as_expired_only_with_a_refresh_token_past_its_deadline() {
+    let dir =
+        std::env::temp_dir().join(format!("opentaskbar-claude-expired-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(".credentials.json");
+    let now = 1_800_000_000_000;
+
+    for (credentials, expected) in [
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1799999999999}}"#,
+            true,
+        ),
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":1800003600000}}"#,
+            false,
+        ),
+        // Nothing a renewal could use: no refresh token.
+        (
+            r#"{"claudeAiOauth":{"accessToken":"a","expiresAt":1799999999999}}"#,
+            false,
+        ),
+        ("not json", false),
+    ] {
+        std::fs::write(&path, credentials).unwrap();
+        assert_eq!(
+            claude_token_expired_in(&dir, now),
+            expected,
+            "{credentials}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        !claude_token_expired_in(&dir, now),
+        "missing file is not expired"
+    );
+}
+
+#[test]
+fn claude_renewal_targets_the_first_expired_folder_only_without_a_live_token() {
+    let dirs = [PathBuf::from("user"), PathBuf::from("home")];
+    let live = |name: &'static str| move |dir: &Path| dir == Path::new(name);
+    let none = |_: &Path| false;
+
+    assert_eq!(
+        expired_claude_session_dir(&dirs, none, |_| true),
+        Some(PathBuf::from("user"))
+    );
+    assert_eq!(
+        expired_claude_session_dir(&dirs, none, live("home")),
+        Some(PathBuf::from("home"))
+    );
+    // Another folder still signed in: Claude has data, nothing to renew.
+    assert_eq!(
+        expired_claude_session_dir(&dirs, live("home"), |_| true),
+        None
+    );
+    assert_eq!(expired_claude_session_dir(&dirs, none, none), None);
+}
+
+#[test]
+fn claude_credentials_change_is_reported_once_after_the_first_check() {
+    use std::time::{Duration, SystemTime};
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    let new = old + Duration::from_secs(60);
+    // First check only records what is there.
+    assert!(!claude_credentials_changed(true, None, Some(old)));
+    assert!(!claude_credentials_changed(false, Some(old), Some(old)));
+    assert!(claude_credentials_changed(false, Some(old), Some(new)));
+    // A sign-in file appearing later counts; one disappearing does not.
+    assert!(claude_credentials_changed(false, None, Some(new)));
+    assert!(!claude_credentials_changed(false, Some(old), None));
+}
+
+#[test]
+fn claude_account_labels_come_from_the_config_folder_name() {
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude-ana")),
+        "Ana"
+    );
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude_yedek")),
+        "Yedek"
+    );
+    assert_eq!(
+        claude_account_label(Path::new("C:/Users/u/.claude")),
+        "Claude"
+    );
+    assert_eq!(claude_account_label(Path::new("D:/work")), "Work");
+}
+
+#[test]
+fn claude_accounts_merge_one_account_per_id_and_keep_a_fixed_name_order() {
+    let home = PathBuf::from("home");
+    let yedek = home.join(".claude-yedek");
+    let plain = home.join(".claude");
+    let ana = home.join(".claude-ana");
+    let accounts = order_claude_accounts(
+        &[yedek.clone(), plain.clone()],
+        vec![
+            (ana.clone(), "account-b".to_owned(), true),
+            (plain.clone(), "account-a".to_owned(), true),
+            (yedek.clone(), "account-a".to_owned(), true),
+        ],
+    );
+    let dirs: Vec<_> = accounts.iter().map(|a| a.dir.clone()).collect();
+    // Sorted by name: "Ana" above "Yedek"; the active folder stands for its account.
+    assert_eq!(dirs, [ana.clone(), yedek.clone()]);
+    assert!(!accounts[0].active);
+    assert!(accounts[1].active);
+
+    // Without a pick the active account is shown; a pick that is gone falls back to it.
+    assert_eq!(shown_claude_account_index(&accounts, None), 1);
+    assert_eq!(
+        shown_claude_account_index(&accounts, Some(Path::new("gone"))),
+        1
+    );
+    assert_eq!(shown_claude_account_index(&accounts, Some(&ana)), 0);
+}
+
+#[test]
+fn claude_account_prefers_a_live_named_folder_over_plain_dot_claude() {
+    let home = PathBuf::from("home");
+    let ana = home.join(".claude-ana");
+    let plain = home.join(".claude");
+    let yedek = home.join(".claude-yedek");
+    let order = |plain_live: bool, yedek_live: bool| {
+        order_claude_accounts(
+            &[ana.clone(), plain.clone()],
+            vec![
+                (ana.clone(), "a".to_owned(), true),
+                (plain.clone(), "y".to_owned(), plain_live),
+                (yedek.clone(), "y".to_owned(), yedek_live),
+            ],
+        )
+        .into_iter()
+        .map(|account| account.dir)
+        .collect::<Vec<_>>()
+    };
+    // Both live: the named folder stands for the account, not `~/.claude`.
+    assert_eq!(order(true, true), [ana.clone(), yedek.clone()]);
+    // Only `~/.claude` has a live token: it is the one that can be read.
+    assert_eq!(order(true, false), [ana.clone(), plain.clone()]);
+}
+
+#[test]
+fn claude_slot_follows_the_shown_account_whatever_changed_it() {
+    let ana = PathBuf::from("home/.claude-ana");
+    let yedek = PathBuf::from("home/.claude-yedek");
+    let reading = |id: &str| AiUsageSnapshot {
+        credential_id: id.to_owned(),
+        ..Default::default()
+    };
+    let mut cache = AiUsageCache::default();
+    align_claude_slot(&mut cache, Some(&ana));
+    cache
+        .providers
+        .insert("aiusage_claude".to_owned(), reading("ana"));
+
+    // The shown account changed without the wheel: Ana's reading is put aside, not shown
+    // under Yedek's badge.
+    align_claude_slot(&mut cache, Some(&yedek));
+    assert!(!cache.providers.contains_key("aiusage_claude"));
+    assert_eq!(cache.claude_accounts[&ana].credential_id, "ana");
+    cache
+        .providers
+        .insert("aiusage_claude".to_owned(), reading("yedek"));
+
+    align_claude_slot(&mut cache, Some(&ana));
+    assert_eq!(cache.providers["aiusage_claude"].credential_id, "ana");
+    assert_eq!(cache.claude_accounts[&yedek].credential_id, "yedek");
+    // Aligning again changes nothing.
+    align_claude_slot(&mut cache, Some(&ana));
+    assert_eq!(cache.providers["aiusage_claude"].credential_id, "ana");
+}
+
+#[test]
+fn claude_wheel_stops_at_the_first_and_last_account() {
+    // Up from the second of two reaches the first and stays there.
+    assert_eq!(claude_wheel_target(1, 2, false), 0);
+    assert_eq!(claude_wheel_target(0, 2, false), 0);
+    // Down stops at the last one instead of wrapping around.
+    assert_eq!(claude_wheel_target(0, 2, true), 1);
+    assert_eq!(claude_wheel_target(1, 2, true), 1);
+    assert_eq!(claude_wheel_target(1, 3, true), 2);
+    assert_eq!(claude_wheel_target(0, 1, true), 0);
+}
