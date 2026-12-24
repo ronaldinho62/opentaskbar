@@ -277,7 +277,7 @@ pub fn quota_details(quota: Option<&Quota>, now: i64) -> Vec<String> {
 /// Windows of `quota` at or over the alert level that were not announced yet:
 /// `(key, window name key, percent, reset)`. The key matches the old tray app's.
 #[must_use]
-pub fn due_alerts(
+pub(crate) fn due_alerts(
     label: &str,
     quota: &Quota,
     now: i64,
