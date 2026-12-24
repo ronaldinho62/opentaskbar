@@ -117,6 +117,7 @@ pub fn spawn_settings_window_for_section(
     }
     match cmd.spawn() {
         Ok(child) => {
+            window_chrome::allow_foreground(child.id());
             if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
                 // Drop exited children: a reused PID must never receive our WM_CLOSE.
                 retain_live_children(&mut children);

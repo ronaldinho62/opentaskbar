@@ -719,6 +719,15 @@ pub fn find_settings_window() -> Option<HWND> {
     (!search.found.is_null()).then_some(search.found)
 }
 
+/// Hands this process' right to take the foreground to a window process it just started, so
+/// that window opens in front of the others instead of behind them.
+pub fn allow_foreground(pid: u32) {
+    // SAFETY: plain Win32 call with a process id; no pointers.
+    unsafe {
+        AllowSetForegroundWindow(pid);
+    }
+}
+
 /// Restores (if minimized or hidden) and brings a live Settings HWND to the foreground.
 ///
 /// Windows' foreground lock can still refuse this when another application owns

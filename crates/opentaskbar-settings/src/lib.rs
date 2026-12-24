@@ -477,9 +477,11 @@ pub fn run_settings_window(
                 // failed); another opener must never race this decision.
                 drop(window_slot);
                 cx.update(|cx| match result {
-                    Ok(_) => {
+                    Ok(handle) => {
                         opentaskbar_core::log::info("Settings: window created");
-                        cx.activate(true);
+                        // `App::activate` does nothing on Windows; the window itself has
+                        // to ask, or it opens behind the application in use.
+                        let _ = handle.update(cx, |_, window, _| window.activate_window());
                     }
                     Err(error) => {
                         opentaskbar_core::log::error(format!(

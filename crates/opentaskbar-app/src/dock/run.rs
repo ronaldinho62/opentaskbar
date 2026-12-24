@@ -1156,6 +1156,7 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
         .spawn()
     {
         Ok(child) => {
+            settings_ui::window_chrome::allow_foreground(child.id());
             if let Ok(mut children) = settings_ui::SETTINGS_CHILDREN.lock() {
                 children.retain_mut(|existing| matches!(existing.try_wait(), Ok(None)));
                 children.push(child);
