@@ -423,7 +423,7 @@ pub enum WidgetChipSpec {
         /// A religious day is under way: its sky replaces the time of day's.
         special_day: Option<crate::atmosphere::SpecialDayMotif>,
         /// Glyph and colour of the day being observed, in place of the clock glyph.
-        day_mark: Option<(u16, Rgb)>,
+        day_mark: Option<(char, Rgb)>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {

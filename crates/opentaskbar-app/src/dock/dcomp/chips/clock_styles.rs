@@ -141,7 +141,7 @@ const STACKED_DAY_MARK_SHIFT_DIPS: f32 = 12.375;
 /// reads as centred next to the bold time.
 const STACKED_DAY_MARK_NUDGE_DIPS: f32 = 5.125;
 
-fn day_mark_width(mark: Option<(u16, Rgb)>) -> f32 {
+fn day_mark_width(mark: Option<(char, Rgb)>) -> f32 {
     mark.map_or(0.0, |_| DAY_MARK_DIPS)
 }
 
@@ -160,7 +160,7 @@ pub(super) fn paint_after_day_mark(
     renderer: &DcompEngine,
     dc: &ID2D1RenderTarget,
     (p_brush, s_brush): (&ID2D1SolidColorBrush, &ID2D1SolidColorBrush),
-    mark: Option<(u16, Rgb)>,
+    mark: Option<(char, Rgb)>,
     args: ClockStylePaint<'_>,
 ) -> Result<()> {
     let Some((glyph, color)) = mark else {
@@ -191,9 +191,9 @@ pub(super) fn paint_after_day_mark(
     let color = args.system_colors.map_or(color, |(ink, _)| ink);
     // SAFETY: called between BeginDraw and EndDraw; the transform is restored before returning.
     unsafe {
-        let format = crate::dock::dcomp::text::fluent_glyph_format(renderer, DAY_MARK_GLYPH_DIPS)?;
+        let format = crate::dock::dcomp::text::glyph_format(renderer, glyph, DAY_MARK_GLYPH_DIPS)?;
         let layout = renderer.dwrite_factory.CreateTextLayout(
-            &[glyph],
+            glyph.encode_utf16(&mut [0; 2]),
             &format,
             DAY_MARK_DIPS,
             DAY_MARK_GLYPH_DIPS,

@@ -2468,7 +2468,7 @@ fn bayram_prayer_row(
             .find(|event| event.kind.is_bayram_prayer_day())?;
     let at = telemetry::bayram_prayer_utc_min(sunrise_day, sunrise_min, event.day);
     (now_min <= at + 60).then(|| FlyoutBlock::HighlightRow {
-        glyph: 0xE823,
+        glyph: '\u{E823}',
         color: (0x34, 0xd3, 0x99),
         label: loc::t("PrayerReligiousBayramPrayer").to_owned(),
         value: loc::t_fmt(

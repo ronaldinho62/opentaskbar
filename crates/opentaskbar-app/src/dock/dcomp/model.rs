@@ -630,8 +630,8 @@ thread_local! {
     // thread and shares these instead of creating a copy per engine.
     pub(crate) static TEXT_FORMATS: RefCell<TextCache<TextFormatKey, IDWriteTextFormat, 128>> =
         RefCell::default();
-    // Fluent icon glyph formats keyed by `font_size.to_bits()`; same thread affinity.
-    pub(crate) static GLYPH_FORMATS: RefCell<TextCache<u32, IDWriteTextFormat, 128>> =
+    // Glyph formats keyed by font family and `font_size.to_bits()`; same thread affinity.
+    pub(crate) static GLYPH_FORMATS: RefCell<TextCache<(&'static str, u32), IDWriteTextFormat, 128>> =
         RefCell::default();
 }
 
@@ -647,7 +647,7 @@ pub(crate) fn with_text_formats<R>(
 }
 
 pub(crate) fn with_glyph_formats<R>(
-    f: impl FnOnce(&mut TextCache<u32, IDWriteTextFormat, 128>) -> R,
+    f: impl FnOnce(&mut TextCache<(&'static str, u32), IDWriteTextFormat, 128>) -> R,
 ) -> R {
     GLYPH_FORMATS.with_borrow_mut(f)
 }

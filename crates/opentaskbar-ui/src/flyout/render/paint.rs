@@ -3364,9 +3364,8 @@ impl FlyoutState<'_> {
                             sf(8.0),
                             d2d_rgba(*color, if is_dark { 0.22 } else { 0.18 }),
                         );
-                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E787}');
                         d2d.draw_glyph(
-                            ch,
+                            *glyph,
                             d2d_rect(wl, wt, wl + well, wt + well),
                             sf(15.0),
                             d2d_rgba(tone, 1.0),

@@ -1925,7 +1925,8 @@ pub enum FlyoutBlock {
     /// Emphasised row for a noteworthy entry: a softly tinted card with a leading glyph,
     /// a larger semibold label and a trailing value, all in `color`'s family.
     HighlightRow {
-        glyph: u16,
+        /// Shell icon or Unicode pictograph.
+        glyph: char,
         color: Rgb,
         label: String,
         value: String,

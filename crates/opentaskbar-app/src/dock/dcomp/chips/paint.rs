@@ -3211,17 +3211,17 @@ impl DcompEngine {
                     // ("11") made room for the sky motif and wide ones took it away,
                     // and the motif blinked in and out from one second to the next.
                     let steady_time = stable_clock_time(time);
-                    let clock_glyph = icons::named_glyph("Clock").unwrap_or("\u{E823}");
+                    let clock_glyph = icons::named_glyph("Clock")
+                        .and_then(|glyph| glyph.chars().next())
+                        .unwrap_or('\u{E823}');
                     let draw_clock_glyph = |r: D2D_RECT_F, size: f32, col: Rgb, alpha: f32| -> Result<()> {
-                        use crate::dock::dcomp::text::{fluent_glyph_format, text_ink_center_offset};
-                        let day_glyph = day_mark.map(|(glyph, _)| String::from_utf16_lossy(&[glyph]));
-                        let clock_glyph = day_glyph.as_deref().unwrap_or(clock_glyph);
+                        use crate::dock::dcomp::text::{glyph_format, text_ink_center_offset};
+                        let glyph = day_mark.map_or(clock_glyph, |(glyph, _)| glyph);
                         let (col, alpha) = day_mark.map_or((col, alpha), |(_, color)| (color, 1.0));
                         let (col, alpha) = system_colors.map_or((col, alpha), |(ink, _)| (ink, 1.0));
-                        let fmt = fluent_glyph_format(self, size)?;
-                        let glyph: Vec<u16> = clock_glyph.encode_utf16().collect();
+                        let fmt = glyph_format(self, glyph, size)?;
                         let layout = self.dwrite_factory.CreateTextLayout(
-                            &glyph, &fmt, r.right - r.left, r.bottom - r.top,
+                            glyph.encode_utf16(&mut [0; 2]), &fmt, r.right - r.left, r.bottom - r.top,
                         )?;
                         let brush = dc.CreateSolidColorBrush(&color_rgba(col.0, col.1, col.2, alpha), None)?;
                         dc.DrawTextLayout(

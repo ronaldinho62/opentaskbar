@@ -768,9 +768,13 @@ mod dc_renderer {
             size_px: f32,
             color: D2D1_COLOR_F,
         ) {
-            let Some(fmt) =
-                self.text_format(true, size_px, DWRITE_FONT_WEIGHT_NORMAL, TextAlign::Center)
-            else {
+            let Some(fmt) = self.text_format_with_family(
+                true,
+                Some(icons::glyph_font_family(glyph)),
+                size_px,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                TextAlign::Center,
+            ) else {
                 return;
             };
             let Some(brush) = self.brush(color) else {

@@ -11,8 +11,8 @@ use opentaskbar_widgets::telemetry::{
 };
 
 /// Record dot glyph of the chip and the recording row.
-pub const OBS_GLYPH: u16 = 0xE7C8;
-const STREAM_GLYPH: u16 = 0xE93E;
+pub const OBS_GLYPH: char = '\u{E7C8}';
+const STREAM_GLYPH: char = '\u{E93E}';
 const RECORD_RED: opentaskbar_design::Rgb = (0xef, 0x44, 0x44);
 const PAUSE_AMBER: opentaskbar_design::Rgb = (0xf5, 0x9e, 0x0b);
 const STREAM_VIOLET: opentaskbar_design::Rgb = (0xa7, 0x8b, 0xfa);
@@ -27,7 +27,7 @@ const MONITOR_GLYPH: u16 = 0xE7F4;
 const SAVE_GLYPH: u16 = 0xE74E;
 const CHECK_GLYPH: u16 = 0xE73E;
 /// Replay buffer glyph (history) of its row and chip state.
-const REPLAY_GLYPH: u16 = 0xE81C;
+const REPLAY_GLYPH: char = '\u{E81C}';
 const REPLAY_GREEN: opentaskbar_design::Rgb = (0x22, 0xc5, 0x5e);
 
 /// Wakes the docks whenever OBS's state changes, so the chip follows a start or
@@ -107,7 +107,7 @@ pub fn obs_chip_spec(accent: opentaskbar_design::Rgb) -> crate::WidgetChipSpec {
     };
     crate::WidgetChipSpec::Simple {
         icon: opentaskbar_design::brand_paths::brand_path_data("obs")
-            .map_or(WidgetIcon::Glyph(OBS_GLYPH), |path| {
+            .map_or(WidgetIcon::Glyph(OBS_GLYPH as u16), |path| {
                 WidgetIcon::PathData(path.to_owned())
             }),
         icon_color: color,

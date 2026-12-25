@@ -227,15 +227,32 @@ pub(crate) fn fluent_glyph_format(
     engine: &DcompEngine,
     font_size: f32,
 ) -> Result<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+    family_glyph_format(engine, design::icons::icon_font_family(), font_size)
+}
+
+/// Format for a shell icon or a Unicode pictograph.
+pub(crate) fn glyph_format(
+    engine: &DcompEngine,
+    glyph: char,
+    font_size: f32,
+) -> Result<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+    family_glyph_format(engine, design::icons::glyph_font_family(glyph), font_size)
+}
+
+fn family_glyph_format(
+    engine: &DcompEngine,
+    family: &'static str,
+    font_size: f32,
+) -> Result<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
     // SAFETY: the engine owns the live DirectWrite factory and text formats.
     unsafe {
-        let key = font_size.to_bits();
+        let key = (family, font_size.to_bits());
         let cached = with_glyph_formats(|formats| formats.get_mut(&key).cloned());
         let fmt = if let Some(cached) = cached {
             cached
         } else {
             let fmt = engine.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(design::icons::icon_font_family()),
+                &HSTRING::from(family),
                 None,
                 windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,

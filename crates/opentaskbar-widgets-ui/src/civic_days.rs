@@ -134,16 +134,40 @@ impl CivicDay {
         .to_owned()
     }
 
-    /// Segoe Fluent glyph that replaces the clock face.
+    /// Pictograph that replaces the clock face.
     #[must_use]
-    pub const fn glyph(self) -> u16 {
+    pub const fn glyph(self) -> char {
         match self {
-            Self::Teachers => 0xE7BE,
-            Self::Labour => 0xE716,
-            Self::WomensDay => 0xE77B,
-            Self::Valentines | Self::MothersDay | Self::FathersDay => 0xEB52,
-            Self::NewYearsEve | Self::NewYear | Self::Christmas => 0xE735,
-            _ => 0xE7C1,
+            // Anchor: the day is a naval victory.
+            Self::Canakkale => '\u{2693}',
+            // Balloon: it is also Children's Day.
+            Self::Sovereignty => '\u{1F388}',
+            // Hammer and wrench.
+            Self::Labour => '\u{1F6E0}',
+            // Runner: it is also Sports Day.
+            Self::Youth => '\u{1F3C3}',
+            // Trophy.
+            Self::Victory => '\u{1F3C6}',
+            // Crescent and star of the national flag.
+            Self::Democracy | Self::Republic => '\u{262A}',
+            // Remembrance ribbon.
+            Self::AtaturkMemorial => '\u{1F397}',
+            // Graduation cap.
+            Self::Teachers => '\u{1F393}',
+            // Clinking glasses.
+            Self::NewYearsEve => '\u{1F942}',
+            // Fireworks.
+            Self::NewYear => '\u{1F386}',
+            // Heart with an arrow.
+            Self::Valentines => '\u{1F498}',
+            // Female sign.
+            Self::WomensDay => '\u{2640}',
+            // Bouquet.
+            Self::MothersDay => '\u{1F490}',
+            // Shirt and tie.
+            Self::FathersDay => '\u{1F454}',
+            // Christmas tree.
+            Self::Christmas => '\u{1F384}',
         }
     }
 
@@ -275,6 +299,17 @@ mod tests {
             civic_days_on(2026, 5, 17, true, true),
             Vec::<CivicDay>::new()
         );
+    }
+
+    #[test]
+    fn days_of_different_character_have_their_own_glyph() {
+        assert_eq!(CivicDay::Christmas.glyph(), '\u{1F384}');
+        for (i, a) in CivicDay::ALL.iter().enumerate() {
+            for b in &CivicDay::ALL[i + 1..] {
+                let both_flag = matches!((a, b), (CivicDay::Democracy, CivicDay::Republic));
+                assert_eq!(a.glyph() == b.glyph(), both_flag, "{a:?} and {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -168,6 +168,16 @@ pub fn icon_font_family() -> &'static str {
     }
 }
 
+/// Font family that draws `glyph`: the shell icon font for its private-use code points,
+/// `Segoe UI Symbol` for Unicode pictographs, which the icon fonts lack.
+#[must_use]
+pub fn glyph_font_family(glyph: char) -> &'static str {
+    match glyph {
+        '\u{2600}'..='\u{27BF}' | '\u{1F300}'..='\u{1FAFF}' => "Segoe UI Symbol",
+        _ => icon_font_family(),
+    }
+}
+
 /// Glyph matching [`icon_font_family`] for `icon`.
 pub fn glyph_for_icon(icon: AppIcon) -> &'static str {
     if fluent_font_installed() {

@@ -125,6 +125,16 @@ fn fluent_font_probe_agrees_with_the_installed_family_list() {
 }
 
 #[test]
+fn pictographs_use_the_symbol_font_and_shell_glyphs_the_icon_font() {
+    assert_eq!(super::glyph_font_family('\u{1F384}'), "Segoe UI Symbol");
+    assert_eq!(super::glyph_font_family('\u{2640}'), "Segoe UI Symbol");
+    assert_eq!(
+        super::glyph_font_family('\u{E7BE}'),
+        super::icon_font_family()
+    );
+}
+
+#[test]
 fn all_ninety_four_lucide_paths_parse_cleanly() {
     let names: Vec<_> = lucide_names().collect();
     assert_eq!(names.len(), 94, "expected 94 ported Lucide paths");

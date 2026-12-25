@@ -11,7 +11,7 @@ use opentaskbar_design::Rgb;
 use opentaskbar_ui::atmosphere::SpecialDayMotif;
 
 /// Crescent glyph and gold tone of a kandil.
-pub(crate) const KANDIL_MARK: (u16, Rgb) = (0xE708, (0xf6, 0xc8, 0x5f));
+pub(crate) const KANDIL_MARK: (char, Rgb) = ('\u{E708}', (0xf6, 0xc8, 0x5f));
 
 /// Religious days under way. Unit tests never see one, so they do not depend on the date
 /// or on files on the machine running them.
@@ -72,7 +72,7 @@ impl ClockDays {
     }
 
     /// Glyph and colour that replace the clock's own; a kandil comes before a civic day.
-    pub(crate) fn mark(self) -> Option<(u16, Rgb)> {
+    pub(crate) fn mark(self) -> Option<(char, Rgb)> {
         self.kandil
             .map(|_| KANDIL_MARK)
             .or_else(|| self.civic.map(|day| (day.glyph(), day.color())))

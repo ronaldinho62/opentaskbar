@@ -10,7 +10,7 @@ use opentaskbar_design::Rgb;
 use opentaskbar_ui::flyout::{BarTone, FlyoutBlock, FlyoutButton, FlyoutSpec};
 
 /// Icon of the widget (game controller); the flyout sections show the brand marks.
-pub const KICK_LOOT_GLYPH: u16 = 0xE7FC;
+pub const KICK_LOOT_GLYPH: char = '\u{E7FC}';
 const KICK_GREEN: Rgb = (0x53, 0xfc, 0x18);
 const READY_AMBER: Rgb = (0xf5, 0x9e, 0x0b);
 const DONE_GREEN: Rgb = (0x22, 0xc5, 0x5e);
@@ -159,7 +159,7 @@ pub fn kick_loot_chip_spec(settings: &DockSettings) -> crate::WidgetChipSpec {
         icon_color
     };
     crate::WidgetChipSpec::Simple {
-        icon: WidgetIcon::Glyph(KICK_LOOT_GLYPH),
+        icon: WidgetIcon::Glyph(KICK_LOOT_GLYPH as u16),
         icon_color,
         top,
         bottom,
@@ -291,7 +291,7 @@ fn kick_blocks(settings: &DockSettings) -> Vec<FlyoutBlock> {
     for case in ordered_cases(&state) {
         match case.status {
             ChallengeStatus::Claimed => blocks.push(FlyoutBlock::HighlightRow {
-                glyph: 0xE73E,
+                glyph: '\u{E73E}',
                 color: DONE_GREEN,
                 label: case.name.clone(),
                 value: case
