@@ -490,32 +490,36 @@ fn gpu_pid_is_extracted_from_pdh_instance() {
 }
 
 #[test]
-fn gpu_per_process_sums_engines_and_caps_at_one_hundred() {
-    let items = vec![
+fn gpu_percent_is_the_busiest_engine_of_an_application() {
+    let item = |pid: u32, engine: u32, kind: &str, load: f64| {
         (
-            "pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
-            12.5,
-        ),
-        (
-            "pid_10_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
-            3.5,
-        ),
-        (
-            "pid_11_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
-            70.0,
-        ),
-        (
-            "pid_11_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
-            70.0,
-        ),
-        // Malformed or non-finite instances never contribute.
-        ("pid_12_idle".to_owned(), f64::NAN),
-        ("not-a-process".to_owned(), 9.0),
-    ];
-    let per_process = gpu_per_process(&items);
-    assert_eq!(per_process.get(&10), Some(&16.0));
-    assert_eq!(per_process.get(&11), Some(&100.0));
-    assert!(!per_process.contains_key(&12));
+            format!("pid_{pid}_luid_0x0_0x1_phys_0_eng_{engine}_engtype_{kind}"),
+            load,
+        )
+    };
+    let counters = UsageCounters {
+        gpu_engines: gpu_engine_loads(&[
+            // A recorder spreads one stream over three encoders.
+            item(10, 0, "3D", 5.0),
+            item(10, 6, "VideoEncode", 20.0),
+            item(10, 7, "VideoEncode", 19.5),
+            item(10, 8, "VideoEncode", 19.0),
+            // Two processes of one application share the 3D engine.
+            item(11, 0, "3D", 8.0),
+            item(12, 0, "3D", 4.0),
+            item(12, 1, "VideoDecode", 9.0),
+            item(13, 0, "3D", 130.0),
+            // Malformed or non-finite instances never contribute.
+            item(14, 0, "3D", f64::NAN),
+            ("not-a-process".to_owned(), 9.0),
+        ]),
+        ..UsageCounters::default()
+    };
+    assert_eq!(counters.gpu_percent(&[10]), 20.0);
+    assert_eq!(counters.gpu_percent(&[11, 12]), 12.0);
+    assert_eq!(counters.gpu_percent(&[13]), 100.0);
+    assert_eq!(counters.gpu_percent(&[14]), 0.0);
+    assert_eq!(counters.gpu_percent(&[]), 0.0);
 }
 
 #[test]

@@ -3711,8 +3711,7 @@ impl WidgetRuntime {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .read()
                 });
-                let gpu = counters.as_ref().map(|c| &c.gpu_percent);
-                let mut processes = telemetry::sample_processes_with_gpu(gpu);
+                let mut processes = telemetry::sample_processes_with_gpu(counters.as_ref());
                 let icon = |process: &telemetry::TopProcess| {
                     process.exe_path.as_deref().and_then(|exe| {
                         opentaskbar_platform::icon_cache::extract_process_icon_cached(exe).map(

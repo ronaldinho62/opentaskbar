@@ -520,8 +520,8 @@ pub struct TopProcess {
     pub bytes: u64,
     /// Total kernel + user CPU time of every merged process, in 100 ns units.
     pub cpu_time: u64,
-    /// GPU utilization percent summed over the merged processes and capped at
-    /// 100; `None` when GPU sampling was unavailable for this sweep.
+    /// GPU utilization percent of the merged processes, see
+    /// [`crate::telemetry::UsageCounters::gpu_percent`]; `None` when GPU sampling was unavailable for this sweep.
     pub gpu_percent: Option<f32>,
     /// The merged processes.
     pub pids: Vec<u32>,
@@ -611,20 +611,14 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
 /// Every running process, system and elevated ones included, merged by executable name, with its memory and
 /// cumulative CPU time.
 pub fn sample_processes() -> Vec<TopProcess> {
-    sample_processes_with_gpu(None::<&HashMap<u32, f32>>)
+    sample_processes_with_gpu(None)
 }
 
-/// [`sample_processes`] with per-process GPU utilization: `gpu` maps process
-/// IDs to percent, as returned by [`crate::telemetry::UsageCounters::gpu_percent`]. Names that own
-/// several processes sum their shares (capped at 100); a process missing from
-/// the map counts as zero while the map itself exists, and every entry stays
-/// `None` when GPU sampling failed entirely.
-pub fn sample_processes_with_gpu<S: std::hash::BuildHasher>(
-    gpu: Option<&HashMap<u32, f32, S>>,
-) -> Vec<TopProcess> {
+/// [`sample_processes`] with the GPU utilization of each entry. An idle entry counts as zero;
+/// every entry stays `None` when GPU sampling failed entirely.
+pub fn sample_processes_with_gpu(gpu: Option<&UsageCounters>) -> Vec<TopProcess> {
     let mut merged: HashMap<String, TopProcess> = HashMap::new();
     for process in list_processes() {
-        let share = gpu.map(|gpu| gpu.get(&process.pid).copied().unwrap_or(0.0));
         let entry = merged
             .entry(process.name)
             .or_insert_with_key(|name| TopProcess {
@@ -632,7 +626,7 @@ pub fn sample_processes_with_gpu<S: std::hash::BuildHasher>(
                 exe_path: None,
                 bytes: 0,
                 cpu_time: 0,
-                gpu_percent: gpu.map(|_| 0.0),
+                gpu_percent: None,
                 pids: Vec::new(),
             });
         if entry.exe_path.is_none() {
@@ -640,13 +634,15 @@ pub fn sample_processes_with_gpu<S: std::hash::BuildHasher>(
         }
         entry.bytes += process.bytes;
         entry.cpu_time = entry.cpu_time.saturating_add(process.cpu_time);
-        entry.gpu_percent = entry
-            .gpu_percent
-            .zip(share)
-            .map(|(total, share)| (total + share).min(100.0));
         entry.pids.push(process.pid);
     }
-    merged.into_values().collect()
+    merged
+        .into_values()
+        .map(|mut entry| {
+            entry.gpu_percent = gpu.map(|gpu| gpu.gpu_percent(&entry.pids));
+            entry
+        })
+        .collect()
 }
 
 // --- GPU Usage & Temperature (PDH + optional NVIDIA NVML) ---

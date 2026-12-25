@@ -123,23 +123,17 @@ pub fn gpu_instance_pid(instance: &str) -> Option<u32> {
         .ok()
 }
 
-/// Per-process GPU utilization (percent, `0..=100`) from raw GPU Engine
-/// counter items `(instance name, value)`.
-///
-/// A process usually owns one instance per engine (3D, Copy, Video Decode...)
-/// and engine work runs concurrently, so the instances are summed and capped
-/// at 100 like Task Manager's single per-process figure.
-pub fn gpu_per_process(items: &[(String, f64)]) -> HashMap<u32, f32> {
-    let mut per_pid: HashMap<u32, f32> = HashMap::new();
+/// Load in percent of every GPU engine node a process uses, keyed by pid, from raw GPU
+/// Engine counter items `(instance name, value)`.
+pub fn gpu_engine_loads(items: &[(String, f64)]) -> HashMap<u32, Vec<(String, f32)>> {
+    let mut per_pid: HashMap<u32, Vec<(String, f32)>> = HashMap::new();
     for (instance, value) in items {
         if !value.is_finite() {
             continue;
         }
-        let Some(pid) = gpu_instance_pid(instance) else {
-            continue;
-        };
-        let load = per_pid.entry(pid).or_insert(0.0);
-        *load = (*load + *value as f32).min(100.0);
+        if let Some((pid, node)) = gpu_instance_pid(instance).zip(gpu_engine_key(instance)) {
+            per_pid.entry(pid).or_default().push((node, *value as f32));
+        }
     }
     per_pid
 }

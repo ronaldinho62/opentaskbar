@@ -159,13 +159,28 @@ fn read_usize(bytes: &[u8], at: usize) -> Option<usize> {
 /// One reading of the per-process GPU counters.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsageCounters {
-    /// GPU utilization by process ID, see [`gpu_per_process`].
-    pub gpu_percent: HashMap<u32, f32>,
+    /// Load per GPU engine node, keyed by pid, see [`gpu_engine_loads`].
+    pub gpu_engines: HashMap<u32, Vec<(String, f32)>>,
     /// Bytes of graphics memory resident on the adapter, keyed by pid.
     pub gpu_memory: HashMap<u32, f64>,
 }
 
 impl UsageCounters {
+    /// GPU utilization (`0..=100`) of the application that owns `pids`: its load on its
+    /// busiest engine node, like the overall GPU meter and Task Manager. Engines run side by
+    /// side, so adding them up would exceed the load of the whole GPU.
+    pub fn gpu_percent(&self, pids: &[u32]) -> f32 {
+        let mut nodes: HashMap<&str, f32> = HashMap::new();
+        for (node, load) in pids
+            .iter()
+            .filter_map(|pid| self.gpu_engines.get(pid))
+            .flatten()
+        {
+            *nodes.entry(node).or_default() += load;
+        }
+        nodes.into_values().fold(0.0, f32::max).min(100.0)
+    }
+
     pub fn gpu_bytes(&self, pids: &[u32]) -> f64 {
         pids.iter().filter_map(|pid| self.gpu_memory.get(pid)).sum()
     }
@@ -224,7 +239,7 @@ impl UsageQuery {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return UsageCounters::default();
         }
-        let gpu_percent = gpu_per_process(&self.values(self.engines));
+        let gpu_engines = gpu_engine_loads(&self.values(self.engines));
         let local: HashMap<String, f64> = self.values(self.local).into_iter().collect();
         let mut gpu_memory: HashMap<u32, f64> = HashMap::new();
         for (instance, dedicated) in self.values(self.dedicated) {
@@ -236,7 +251,7 @@ impl UsageQuery {
             }
         }
         UsageCounters {
-            gpu_percent,
+            gpu_engines,
             gpu_memory,
         }
     }
